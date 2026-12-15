@@ -14,6 +14,7 @@ mod architecture;
 mod cargo;
 mod pipeline;
 mod report;
+mod sources;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
