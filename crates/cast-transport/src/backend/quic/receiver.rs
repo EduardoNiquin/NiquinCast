@@ -1,18 +1,17 @@
 //! The receiving half of a QUIC connection.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use quinn::{ReadError, ReadExactError, ReadToEndError, RecvStream};
 use tokio::sync::mpsc;
 
-use super::{CLOSE_VIOLATION, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, is_orderly};
+use super::link::{
+    CLOSE_VIOLATION, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation, is_orderly,
+};
 use crate::{MessageReceiver, TransportError};
-
-/// A way in which the peer broke the rules of this transport.
-type Violation = &'static str;
 
 const OVERSIZED: Violation = "the peer sent a message over the size limit";
 const TRUNCATED: Violation = "the peer cut a reliable message short";
@@ -71,28 +70,29 @@ impl MessageReceiver for QuicReceiver {
 /// All streams are read by this one task, in the order their data arrives.
 /// Messages that reach this machine in order are therefore delivered in
 /// order; a message only overtakes another that is still incomplete.
+///
+/// A violation by the peer is also left in `violation`, for the sending half.
 pub(super) async fn run(
     connection: quinn::Connection,
     events: mpsc::Sender<Event>,
     max_message_len: usize,
+    violation: Arc<OnceLock<Violation>>,
 ) {
-    let reliable_seen = Arc::new(AtomicBool::new(false));
+    let reliable = Arc::new(ReliableStream::default());
     let mut reads = FuturesUnordered::new();
-    let mut violation: Option<Violation> = None;
 
     let end = loop {
         tokio::select! {
             // Finishing what is in flight comes before admitting more.
             biased;
-            Some(outcome) = reads.next(), if !reads.is_empty() => {
-                violation = violation.or(Result::<(), Violation>::err(outcome));
-            }
+            Some(()) = reads.next(), if !reads.is_empty() => {}
             accepted = connection.accept_uni() => match accepted {
                 Ok(stream) => {
                     let reader = Reader {
                         connection: connection.clone(),
                         events: events.clone(),
-                        reliable_seen: Arc::clone(&reliable_seen),
+                        reliable: Arc::clone(&reliable),
+                        violation: Arc::clone(&violation),
                         max_message_len,
                     };
                     reads.push(reader.read(stream));
@@ -103,47 +103,62 @@ pub(super) async fn run(
     };
 
     // Streams that arrived before the connection ended can still be read.
-    while let Some(outcome) = reads.next().await {
-        violation = violation.or(Result::<(), Violation>::err(outcome));
-    }
+    while reads.next().await.is_some() {}
 
-    let event = match violation {
-        Some(violation) => Event::Lost(violation.to_owned()),
-        None if is_orderly(&end) => Event::Ended,
+    // The frame that closes a connection travels once and may be lost. A
+    // peer that finished its reliable stream was closing in an orderly way,
+    // however the connection ended afterwards.
+    let orderly = is_orderly(&end) || reliable.finished.load(Ordering::Relaxed);
+    let event = match violation.get() {
+        Some(violation) => Event::Lost((*violation).to_owned()),
+        None if orderly => Event::Ended,
         None => Event::Lost(end.to_string()),
     };
     // Nobody is listening if the receiver is already gone.
     let _ = events.send(event).await;
 }
 
+/// What is known about the peer's stream of reliable messages.
+#[derive(Default)]
+struct ReliableStream {
+    /// The peer opened it. It may do so once.
+    opened: AtomicBool,
+    /// The peer ended it, which it does when it closes the connection.
+    finished: AtomicBool,
+}
+
 /// Reads one incoming stream.
 struct Reader {
     connection: quinn::Connection,
     events: mpsc::Sender<Event>,
-    reliable_seen: Arc<AtomicBool>,
+    reliable: Arc<ReliableStream>,
+    violation: Arc<OnceLock<Violation>>,
     max_message_len: usize,
 }
 
 impl Reader {
     /// Reads `stream` to its end. A violation closes the connection.
-    async fn read(self, mut stream: RecvStream) -> Result<(), Violation> {
+    async fn read(self, mut stream: RecvStream) {
         let mut kind = [0];
         if stream.read_exact(&mut kind).await.is_err() {
             // Given up, or cut by the end of the connection, before saying
             // what it carried.
-            return Ok(());
+            return;
         }
 
         let outcome = match kind[0] {
             SINGLE_MESSAGE_STREAM => self.read_single(&mut stream).await,
-            RELIABLE_STREAM if self.reliable_seen.swap(true, Ordering::Relaxed) => Err(DUPLICATED),
+            RELIABLE_STREAM if self.reliable.opened.swap(true, Ordering::Relaxed) => {
+                Err(DUPLICATED)
+            }
             RELIABLE_STREAM => self.read_reliable(&mut stream).await,
             _ => Err(UNKNOWN_KIND),
         };
         if let Err(violation) = outcome {
+            // Only the first violation is kept: it is the one that closes.
+            let _ = self.violation.set(violation);
             self.connection.close(CLOSE_VIOLATION, violation.as_bytes());
         }
-        outcome
     }
 
     async fn read_single(&self, stream: &mut RecvStream) -> Result<(), Violation> {
@@ -171,7 +186,10 @@ impl Reader {
             match stream.read_exact(&mut length).await {
                 Ok(()) => {}
                 // The sender finished the stream between two messages.
-                Err(ReadExactError::FinishedEarly(0)) => return Ok(()),
+                Err(ReadExactError::FinishedEarly(0)) => {
+                    self.reliable.finished.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
                 Err(error) => return reliable_failure(&error),
             }
             let length = usize::try_from(u32::from_le_bytes(length)).map_err(|_| OVERSIZED)?;

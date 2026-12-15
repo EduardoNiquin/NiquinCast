@@ -1,10 +1,17 @@
 //! Checks of the QUIC transport over the loopback interface.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
-use super::*;
-use crate::Delivery;
+mod hostile;
+mod slow_link;
+
+use self::slow_link::SlowLink;
+use super::config::{MAX_MESSAGE_LEN, WAITING_CLIENTS};
+use super::{Identity, QuicListener, connect};
+use crate::{Connection, Delivery, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
@@ -20,9 +27,28 @@ fn connected_with_host_limit(max_message_len: usize) -> (Connection, Connection)
     let address = listener.local_address();
     let fingerprint = identity.fingerprint();
 
-    let client = thread::spawn(move || connect(address, fingerprint).unwrap());
+    // Clients are admitted in the background, so connecting first is fine,
+    // and a connection that fails does not leave `accept` waiting forever.
+    let client = connect(address, fingerprint).unwrap();
     let host = listener.accept().unwrap();
-    (host, client.join().unwrap())
+    (host, client)
+}
+
+/// Messages sent by the test of their order.
+const ORDERED_MESSAGES: u8 = 16;
+
+/// What a slow link carries each way, in bytes per second.
+const SLOW_LINK_SPEED: u32 = 250_000;
+
+/// A host and a client connected through a link far slower than either.
+fn connected_through_a_slow_link() -> (Connection, Connection, SlowLink) {
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+    let link = SlowLink::to(listener.local_address(), SLOW_LINK_SPEED);
+
+    let client = connect(link.address(), identity.fingerprint()).unwrap();
+    let host = listener.accept().unwrap();
+    (host, client, link)
 }
 
 /// Bytes that differ along the message, so a reordered or cut one is noticed.
@@ -45,8 +71,20 @@ fn send_in_background(
                 .send(Delivery::Unreliable, message)
                 .unwrap();
         }
-        connection.sender.close();
+        connection.sender.close().unwrap();
     })
+}
+
+/// Waits for something that happens in the background, within reason.
+fn eventually(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
 }
 
 fn receive_all(connection: &mut Connection) -> Vec<Vec<u8>> {
@@ -67,7 +105,7 @@ fn reliable_messages_arrive_once_and_in_order() {
             .send(Delivery::Reliable, message.clone())
             .unwrap();
     }
-    host.sender.close();
+    host.sender.close().unwrap();
 
     assert_eq!(receive_all(&mut client), sent);
 }
@@ -97,8 +135,11 @@ fn unreliable_messages_are_delivered_in_the_order_they_were_sent() {
     let (host, mut client) = connected();
     // Large and small messages alternate, as keyframes and the frames after
     // them do. A small one must not get ahead of the large one before it.
-    let sent: Vec<Vec<u8>> = (0..64)
-        .map(|number| pattern(if number % 2 == 0 { 20_000 } else { 100 }, number))
+    //
+    // All of them together fit in the buffer of a socket: a datagram dropped
+    // by a busy machine would be sent again, and arrive out of order.
+    let sent: Vec<Vec<u8>> = (0..ORDERED_MESSAGES)
+        .map(|number| pattern(if number % 2 == 0 { 5_000 } else { 100 }, number))
         .collect();
 
     let sender = send_in_background(host, sent.clone());
@@ -109,7 +150,7 @@ fn unreliable_messages_are_delivered_in_the_order_they_were_sent() {
     let order: Vec<u8> = received.iter().map(|message| message[0]).collect();
     assert_eq!(
         order,
-        (0..64).collect::<Vec<u8>>(),
+        (0..ORDERED_MESSAGES).collect::<Vec<u8>>(),
         "messages were reordered or lost"
     );
     assert!(received == sent, "a message was altered");
@@ -159,7 +200,7 @@ fn empty_and_large_messages_arrive_intact() {
 fn an_orderly_close_is_seen_by_both_halves_of_the_peer() {
     let (mut host, mut client) = connected();
 
-    host.sender.close();
+    host.sender.close().unwrap();
 
     assert_eq!(client.receiver.recv().unwrap(), None);
     assert_eq!(client.receiver.recv().unwrap(), None);
@@ -174,8 +215,11 @@ fn an_orderly_close_is_seen_by_both_halves_of_the_peer() {
 fn sending_after_closing_fails() {
     let (mut host, _client) = connected();
 
-    host.sender.close();
-    host.sender.close();
+    host.sender.close().unwrap();
+    assert!(
+        host.sender.close().is_ok(),
+        "closing twice must be harmless"
+    );
 
     for delivery in [Delivery::Reliable, Delivery::Unreliable] {
         assert!(matches!(
@@ -183,6 +227,24 @@ fn sending_after_closing_fails() {
             Err(TransportError::Closed)
         ));
     }
+}
+
+#[test]
+fn dropping_the_sender_alone_ends_the_connection() {
+    let (host, mut client) = connected();
+    let Connection { sender, receiver } = host;
+    let (report, at_client) = mpsc::channel();
+    thread::spawn(move || report.send(client.receiver.recv()));
+
+    drop(sender);
+
+    // The receiving half is still alive, and must not keep the client waiting.
+    let at_client = at_client.recv_timeout(Duration::from_secs(3));
+    assert!(
+        matches!(at_client, Ok(Err(TransportError::Lost(_)))),
+        "the client got {at_client:?}"
+    );
+    drop(receiver);
 }
 
 #[test]
@@ -274,13 +336,30 @@ fn a_peer_that_sends_a_message_over_the_limit_is_disconnected() {
 }
 
 #[test]
+fn a_client_that_left_while_it_waited_is_not_accepted() {
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+    let address = listener.local_address();
+
+    drop(connect(address, identity.fingerprint()).unwrap());
+    let mut patient = connect(address, identity.fingerprint()).unwrap();
+    patient
+        .sender
+        .send(Delivery::Reliable, b"still here".to_vec())
+        .unwrap();
+
+    let mut host = listener.accept().unwrap();
+    assert_eq!(host.receiver.recv().unwrap().unwrap(), b"still here");
+}
+
+#[test]
 fn a_slow_receiver_slows_the_sender_instead_of_losing_messages() {
     let (host, mut client) = connected();
     let sent: Vec<Vec<u8>> = (0..200).map(|seed| pattern(50_000, seed)).collect();
 
     let sender = send_in_background(host, sent.clone());
     // Far more is sent than the queues hold, so the sender has to wait here.
-    thread::sleep(std::time::Duration::from_millis(200));
+    thread::sleep(Duration::from_millis(200));
     assert!(
         !sender.is_finished(),
         "the sender did not wait for the receiver"
@@ -288,6 +367,122 @@ fn a_slow_receiver_slows_the_sender_instead_of_losing_messages() {
 
     assert_eq!(receive_all(&mut client).len(), sent.len());
     sender.join().unwrap();
+}
+
+#[test]
+fn an_orderly_close_delivers_what_a_slow_link_still_holds() {
+    let (host, mut client, _link) = connected_through_a_slow_link();
+    // More than the link carries in a second, handed over all at once.
+    let sent: Vec<Vec<u8>> = (0..10).map(|seed| pattern(30_000, seed)).collect();
+
+    let sender = send_in_background(host, sent.clone());
+    let mut received = receive_all(&mut client);
+    sender.join().unwrap();
+
+    // A link that is full drops packets, so the order is not promised.
+    received.sort();
+    assert!(
+        received == sent,
+        "{} of {} messages arrived intact",
+        received.len(),
+        sent.len()
+    );
+}
+
+#[test]
+fn closing_towards_a_peer_that_vanished_fails() {
+    let (mut host, client) = connected();
+
+    drop(client);
+    // Once the receiving half has noticed, the sending half knows too.
+    assert!(matches!(host.receiver.recv(), Err(TransportError::Lost(_))));
+
+    let outcome = host.sender.close();
+    assert!(
+        matches!(outcome, Err(TransportError::Lost(_))),
+        "closing gave {outcome:?}"
+    );
+}
+
+#[test]
+fn a_peer_that_stops_reading_congests_the_connection_until_it_catches_up() {
+    let (mut host, mut client) = connected();
+    assert!(!host.sender.is_congested(), "congested before sending");
+
+    // Messages this small are delivered at once. What runs out is the number
+    // of unread messages the peer accepts.
+    let mut sent = 0;
+    while !host.sender.is_congested() {
+        assert!(sent < 1_000, "the connection never became congested");
+        host.sender
+            .send(Delivery::Unreliable, vec![0; 100])
+            .unwrap();
+        sent += 1;
+    }
+
+    for _ in 0..sent {
+        client.receiver.recv().unwrap().unwrap();
+    }
+    assert!(
+        eventually(|| !host.sender.is_congested()),
+        "still congested after the peer caught up"
+    );
+}
+
+#[test]
+fn a_sender_that_heeds_congestion_keeps_a_slow_link_current() {
+    const MESSAGE_LEN: usize = 10_000;
+    /// Eight times what the link carries.
+    const INTERVAL: Duration = Duration::from_millis(5);
+    const DURATION: Duration = Duration::from_secs(3);
+
+    let (mut host, mut client, _link) = connected_through_a_slow_link();
+    let started = Instant::now();
+    // Each message says when it was sent, so the receiver can tell its age.
+    let reader = thread::spawn(move || {
+        let mut ages = Vec::new();
+        while let Some(message) = client.receiver.recv().unwrap() {
+            let sent_after = u64::from_le_bytes(*message.first_chunk().unwrap());
+            ages.push(
+                started
+                    .elapsed()
+                    .saturating_sub(Duration::from_micros(sent_after)),
+            );
+        }
+        ages
+    });
+
+    let (mut sent, mut skipped) = (0, 0);
+    while started.elapsed() < DURATION {
+        if host.sender.is_congested() {
+            skipped += 1;
+        } else {
+            let mut message = vec![0; MESSAGE_LEN];
+            let sent_after = u64::try_from(started.elapsed().as_micros()).unwrap();
+            message[..8].copy_from_slice(&sent_after.to_le_bytes());
+            host.sender.send(Delivery::Unreliable, message).unwrap();
+            sent += 1;
+        }
+        thread::sleep(INTERVAL);
+    }
+    host.sender.close().unwrap();
+    let ages = reader.join().unwrap();
+    let oldest = ages.iter().max().unwrap();
+
+    assert_eq!(ages.len(), sent, "messages were lost");
+    assert!(skipped > 0, "the excess went unnoticed");
+    // Sending everything would have left the last message twenty seconds
+    // behind; the link alone needs 40 ms per message.
+    assert!(
+        *oldest < Duration::from_secs(1),
+        "a message took {oldest:?} to arrive"
+    );
+    // The link has room for 75 messages in that time. Most of the gap is the
+    // connection finding out how fast the link is.
+    assert!(
+        sent >= 15,
+        "only {sent} messages were sent: the link went unused"
+    );
 }
 
 #[test]

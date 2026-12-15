@@ -23,20 +23,39 @@ pub enum Delivery {
 pub trait MessageSender: Send {
     /// Hands `message` to the transport for delivery to the peer.
     ///
+    /// Blocks while the transport has no room for the message, which is how a
+    /// peer that falls behind slows its sender down.
+    ///
     /// # Errors
     ///
     /// Returns a [`TransportError`] when the message cannot be sent.
     fn send(&mut self, delivery: Delivery, message: Vec<u8>) -> Result<(), TransportError>;
 
+    /// Whether the connection is falling behind: a message sent now would
+    /// wait behind earlier ones instead of leaving at once.
+    ///
+    /// A source of real-time data should skip what it was about to send and
+    /// ask again before the next message. It is an estimate; sending anyway
+    /// is allowed and waits as [`send`](Self::send) describes.
+    ///
+    /// A connection that has ended is never congested, so that the next
+    /// [`send`](Self::send) reports how it ended.
+    fn is_congested(&mut self) -> bool;
+
     /// Ends the connection in an orderly way.
     ///
-    /// Messages already sent are given the chance to arrive; the peer's
-    /// receiver then reports the end of the connection. Sending afterwards
-    /// fails with [`TransportError::Closed`].
+    /// Blocks until the messages already sent have been delivered, however
+    /// long that takes; the peer's receiver then reports the end of the
+    /// connection. Sending afterwards fails with [`TransportError::Closed`].
     ///
     /// Dropping a sender without closing it tells the peer that the
     /// connection was lost.
-    fn close(&mut self);
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Lost`] when the connection is lost before
+    /// everything was delivered.
+    fn close(&mut self) -> Result<(), TransportError>;
 }
 
 /// The receiving half of a connection.

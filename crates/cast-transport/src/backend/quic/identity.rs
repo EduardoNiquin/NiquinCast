@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -14,6 +14,8 @@ use ring::digest::{SHA256, SHA256_OUTPUT_LEN, digest};
 
 const CERTIFICATE_FILE: &str = "certificate.der";
 const PRIVATE_KEY_FILE: &str = "private-key.der";
+/// Extension of a file of the identity while it is being written.
+const UNFINISHED_EXTENSION: &str = "unfinished";
 
 /// Name written into the certificate. Peers ignore it: only the fingerprint
 /// identifies a host.
@@ -51,7 +53,8 @@ impl FromStr for Fingerprint {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let digits = text.as_bytes();
-        if digits.len() != SHA256_OUTPUT_LEN * 2 {
+        // Checked digit by digit: the number parser below would also take a sign.
+        if digits.len() != SHA256_OUTPUT_LEN * 2 || !digits.iter().all(u8::is_ascii_hexdigit) {
             return Err(InvalidFingerprint);
         }
 
@@ -105,7 +108,8 @@ impl Identity {
         let certificate_path = directory.join(CERTIFICATE_FILE);
         let private_key_path = directory.join(PRIVATE_KEY_FILE);
 
-        match (certificate_path.exists(), private_key_path.exists()) {
+        let stored = |path: &Path| path.try_exists().map_err(io_error(path));
+        match (stored(&certificate_path)?, stored(&private_key_path)?) {
             (true, true) => Ok(Self {
                 certificate: read(&certificate_path)?,
                 private_key: read(&private_key_path)?,
@@ -114,9 +118,8 @@ impl Identity {
                 let identity = Self::generate()?;
                 std::fs::create_dir_all(directory).map_err(io_error(directory))?;
                 // The key goes first: a certificate without its key is useless.
-                write_private(&private_key_path, &identity.private_key)?;
-                std::fs::write(&certificate_path, &identity.certificate)
-                    .map_err(io_error(&certificate_path))?;
+                store(&private_key_path, &identity.private_key)?;
+                store(&certificate_path, &identity.certificate)?;
                 Ok(identity)
             }
             _ => Err(IdentityError::Incomplete(directory.to_owned())),
@@ -170,6 +173,23 @@ fn read(path: &Path) -> Result<Vec<u8>, IdentityError> {
     std::fs::read(path).map_err(io_error(path))
 }
 
+/// Stores a new file that only the current user can read.
+///
+/// The file gets its name once it is complete, so an interrupted run never
+/// leaves half an identity to be loaded later.
+fn store(path: &Path, contents: &[u8]) -> Result<(), IdentityError> {
+    let unfinished = path.with_extension(UNFINISHED_EXTENSION);
+    match std::fs::remove_file(&unfinished) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            return Err(io_error(&unfinished)(error));
+        }
+        // Nothing was left behind, or it is gone now.
+        _ => {}
+    }
+    write_private(&unfinished, contents)?;
+    std::fs::rename(&unfinished, path).map_err(io_error(path))
+}
+
 /// Writes a new file that only the current user can read.
 fn write_private(path: &Path, contents: &[u8]) -> Result<(), IdentityError> {
     let mut options = File::options();
@@ -209,6 +229,8 @@ mod tests {
             &valid[1..],
             &format!("{valid}ab"),
             &valid.replace('a', "g"),
+            // A sign and a digit, which a number parser takes for a byte.
+            &"+a".repeat(32),
         ] {
             assert_eq!(
                 text.parse::<Fingerprint>(),
@@ -241,6 +263,22 @@ mod tests {
 
         assert_eq!(created.fingerprint(), loaded.fingerprint());
         assert_eq!(created.private_key, loaded.private_key);
+    }
+
+    #[test]
+    fn what_an_interrupted_run_left_behind_does_not_get_in_the_way() {
+        let directory = tempfile::tempdir().unwrap();
+        let unfinished = directory
+            .path()
+            .join(PRIVATE_KEY_FILE)
+            .with_extension(UNFINISHED_EXTENSION);
+        std::fs::write(&unfinished, b"half a key").unwrap();
+
+        let created = Identity::load_or_generate(directory.path()).unwrap();
+        let loaded = Identity::load_or_generate(directory.path()).unwrap();
+
+        assert_eq!(created.fingerprint(), loaded.fingerprint());
+        assert!(!unfinished.exists());
     }
 
     #[test]
@@ -280,5 +318,6 @@ mod tests {
 
         assert!(text.contains(&identity.fingerprint().to_string()));
         assert!(!text.contains("private_key"));
+        assert!(!text.contains(&format!("{:?}", identity.private_key)));
     }
 }
