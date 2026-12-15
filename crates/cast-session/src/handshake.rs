@@ -17,11 +17,9 @@ pub(crate) fn perform(connection: &mut Connection) -> Result<(), SessionError> {
     )?;
 
     loop {
-        let bytes = connection
-            .receiver
-            .recv()?
+        let (message, _) = messaging::recv(connection.receiver.as_mut())?
             .ok_or(SessionError::ClosedBeforeHandshake)?;
-        match Message::decode(&bytes)? {
+        match message {
             Message::Hello {
                 version: PROTOCOL_VERSION,
             } => return Ok(()),
