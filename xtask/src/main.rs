@@ -4,9 +4,14 @@
 //! `target/xtask/<gate>.log` and the run is summarized in
 //! `target/xtask/report.json`.
 
-// This is a command-line tool: the terminal is its user interface.
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "this is a command-line tool: the terminal is its user interface"
+)]
 
+mod architecture;
+mod cargo;
 mod pipeline;
 mod report;
 
@@ -15,7 +20,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::pipeline::Step;
+use crate::pipeline::{MissingTool, Step};
 
 /// Runs the NiquinCast quality gates.
 #[derive(Debug, Parser)]
@@ -31,6 +36,8 @@ enum Command {
     Ci,
     /// Check formatting.
     Fmt,
+    /// Check the dependency rules between workspace crates.
+    Arch,
     /// Run Clippy with warnings denied.
     Lint,
     /// Run every test in the workspace.
@@ -46,10 +53,20 @@ impl Command {
         match self {
             Self::Ci => &pipeline::ALL,
             Self::Fmt => &[pipeline::FMT],
+            Self::Arch => &[pipeline::ARCH],
             Self::Lint => &[pipeline::LINT],
             Self::Test => &[pipeline::TEST],
             Self::Doc => &[pipeline::DOC],
             Self::Deny => &[pipeline::DENY],
+        }
+    }
+
+    /// A full run tolerates an optional tool that is not installed; a gate
+    /// requested by name must actually run.
+    fn missing_tool(self) -> MissingTool {
+        match self {
+            Self::Ci => MissingTool::Skip,
+            _ => MissingTool::Fail,
         }
     }
 }
@@ -57,7 +74,8 @@ impl Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    match pipeline::run(&workspace_root(), cli.command.steps()) {
+    let command = cli.command;
+    match pipeline::run(&workspace_root(), command.steps(), command.missing_tool()) {
         Ok(report) if report.passed() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
