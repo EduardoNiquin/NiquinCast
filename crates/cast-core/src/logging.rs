@@ -10,6 +10,7 @@
 //! Panics are logged as `ERROR` events before the usual panic report is
 //! printed, so a crash on any thread leaves a trace in the log file.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use tracing_appender::non_blocking::WorkerGuard;
@@ -127,6 +128,8 @@ pub fn init(config: &LogConfig) -> Result<LogGuard, LogError> {
 
     let console = tracing_subscriber::fmt::layer()
         .compact()
+        // Escape codes would only litter a file or a pipe.
+        .with_ansi(std::io::stderr().is_terminal())
         .with_writer(std::io::stderr)
         .with_filter(console_filter);
     let file = tracing_subscriber::fmt::layer()
