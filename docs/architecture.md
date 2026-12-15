@@ -96,7 +96,10 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Flow:** the host skips whole frames while the connection is congested, so
   a slow link lowers the frame rate instead of the quality. A frame that
   loses a packet waits for its retransmission and may arrive too late to be
-  shown. Rate control and error correction come with real codecs.
+  shown. On a path that loses packets and has a long round trip, QUIC's
+  congestion control keeps the rate far below what the path carries. Rate
+  control and error correction come with real codecs; see
+  [ADR 0006](adr/0006-real-time-flow.md).
 - **Stalled peers:** nothing has a deadline. A client that connects and stays
   silent holds the host in the greeting, and one that stops acknowledging
   data holds it in `send` or `close`, for as long as it keeps the connection

@@ -73,7 +73,22 @@ measures the path again.
 ## Consequences
 
 - On the measured link the host keeps to its clock: what the link cannot carry
-  is skipped at the source instead of arriving late.
+  is skipped at the source instead of arriving late. A stream of 5 seconds
+  takes 5 seconds, where it took up to 19, and ends with an orderly close.
+- How much the link carries is decided by QUIC's congestion control, which
+  the signal only reports. The default, Cubic, shrinks its window at every
+  lost packet and grows it back slowly when the round trip is long. On the
+  measured link one packet lost in the first second left a stream at 1 to 5
+  frames per second for its 5 seconds, while a stream that lost none reached
+  60 within three.
+- BBR, which the QUIC library ships as experimental, was tried and not
+  adopted. It carried a 4 Mbit/s stream at full rate from the first second,
+  but it estimated the link at many times its capacity (a window of 14 MB)
+  and, given a source faster than the link, lost 7% to 36% of its packets.
+  A controller suited to real-time video is part of rate control.
+- Every connection logs the state of its path when it ends (round trip,
+  window, packets sent and lost), which is what explains a stream that
+  skipped many frames.
 - The policy is on or off. It keeps latency bounded but does not use the link
   well: the frame rate drops while the frames stay as large as before. Rate
   control, which makes frames smaller instead of fewer, replaces it once a
