@@ -21,6 +21,8 @@ pub enum Unit {
     Milliseconds,
     /// Throughput in bits per second.
     BitsPerSecond,
+    /// Rate in frames per second.
+    FramesPerSecond,
 }
 
 impl Unit {
@@ -30,6 +32,7 @@ impl Unit {
         match self {
             Self::Milliseconds => "ms",
             Self::BitsPerSecond => "bps",
+            Self::FramesPerSecond => "fps",
         }
     }
 }

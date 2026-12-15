@@ -13,6 +13,10 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+cast-codec.workspace = true
 cast-core.workspace = true
+cast-render.workspace = true
+cast-session.workspace = true
+cast-transport.workspace = true
 clap.workspace = true
 tracing.workspace = true

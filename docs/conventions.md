@@ -63,6 +63,8 @@ and its error type; implementations live in their own modules.
   `CAST_LOG_FILE` (default `debug`). Both accept directives such as
   `info,cast_core=trace`.
 - Panics on any thread are logged as `error` events automatically.
+- Binaries start through `cast_core::app::run`, which sets up logging and
+  logs the error that stops the process, with its causes.
 - Log files are JSON lines, rotated daily, 14 files kept:
   - Linux: `~/.local/state/niquincast/logs/`
   - Windows: `%LOCALAPPDATA%\NiquinCast\data\logs\`
@@ -77,7 +79,8 @@ and its error type; implementations live in their own modules.
 - Test names state the expected behavior:
   `skipped_steps_do_not_fail_the_run`.
 - Tests must pass without a GPU, a display or a network. Hardware paths are
-  covered through the synthetic backends.
+  covered through the synthetic backends. Sockets on the loopback interface
+  are allowed, bound to port 0 so that the system picks a free one.
 - A bug fix comes with a test that fails without it.
 - A test must fail, not hang, when the behavior is wrong. If it waits on a
   thread or a channel, close the other end first.

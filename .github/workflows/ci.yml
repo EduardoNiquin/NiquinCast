@@ -47,3 +47,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # Release binaries for trying a branch on real machines. Started by hand:
+  #   gh workflow run CI --ref <branch>
+  package:
+    name: package (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build the release binaries
+        run: cargo build --release --locked -p cast-host -p cast-client
+      - name: Upload the binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: niquincast-${{ runner.os }}
+          path: |
+            target/release/cast-host
+            target/release/cast-client
+            target/release/cast-host.exe
+            target/release/cast-client.exe
+          if-no-files-found: error

@@ -4,15 +4,16 @@ use std::time::{Duration, Instant};
 
 use cast_codec::Decoder;
 use cast_core::metrics;
-use cast_proto::{Message, PROTOCOL_VERSION};
+use cast_proto::{Message, VideoPacket};
 use cast_render::Renderer;
-use cast_transport::MessageReceiver;
+use cast_transport::Connection;
 
-use crate::SessionError;
+use crate::progress::Progress;
+use crate::{SessionError, handshake};
 
 /// Presents the stream of one host.
 pub struct ClientPipeline {
-    receiver: Box<dyn MessageReceiver>,
+    connection: Connection,
     decoder: Box<dyn Decoder>,
     renderer: Box<dyn Renderer>,
 }
@@ -22,20 +23,23 @@ pub struct ClientPipeline {
 pub struct ClientSummary {
     /// Number of frames handed to the renderer.
     pub frames_presented: u64,
+    /// Number of frames the host sent that were never presented: they were
+    /// lost, or arrived after a newer frame.
+    pub frames_lost: u64,
     /// Time from the handshake to the end of the stream.
     pub duration: Duration,
 }
 
 impl ClientPipeline {
-    /// Assembles a pipeline from its three stages.
+    /// Assembles a pipeline from the connection to the host and its stages.
     #[must_use]
     pub fn new(
-        receiver: Box<dyn MessageReceiver>,
+        connection: Connection,
         decoder: Box<dyn Decoder>,
         renderer: Box<dyn Renderer>,
     ) -> Self {
         Self {
-            receiver,
+            connection,
             decoder,
             renderer,
         }
@@ -46,54 +50,57 @@ impl ClientPipeline {
     ///
     /// # Errors
     ///
-    /// Returns a [`SessionError`] when the handshake is rejected or as soon as
-    /// any stage fails.
+    /// Returns a [`SessionError`] when the handshake is rejected, as soon as
+    /// any stage fails, or when the connection is lost instead of closed.
     pub fn run(mut self) -> Result<ClientSummary, SessionError> {
         let started = Instant::now();
-        self.handshake()?;
-        tracing::info!(protocol_version = PROTOCOL_VERSION, "client stream started");
+        handshake::perform(&mut self.connection)?;
+        tracing::info!("client stream started");
 
+        let mut progress = Progress::starting_at(Instant::now());
         let mut frames_presented = 0;
-        while let Some(bytes) = self.receiver.recv()? {
-            match Message::decode(&bytes)? {
-                Message::Video(packet) => {
-                    let frame = self.decoder.decode(&packet.frame)?;
-                    self.renderer.present(&frame)?;
-                    frames_presented += 1;
-                }
+        let mut frames_lost = 0;
+        // Sequence number of the oldest frame still worth presenting.
+        let mut next_sequence = 0;
+
+        while let Some(bytes) = self.connection.receiver.recv()? {
+            let packet = match Message::decode(&bytes)? {
+                Message::Video(packet) => packet,
                 message @ Message::Hello { .. } => {
                     return Err(SessionError::UnexpectedMessage(message.kind()));
                 }
+            };
+            // A frame older than one already presented would move the picture
+            // backwards. It was counted as lost when it was skipped.
+            if packet.sequence < next_sequence {
+                continue;
+            }
+            frames_lost += packet.sequence - next_sequence;
+            next_sequence = packet.sequence.saturating_add(1);
+
+            self.present(&packet)?;
+            frames_presented += 1;
+            if let Some(rates) = progress.frame(bytes.len(), Instant::now()) {
+                rates.record("client");
             }
         }
 
         let summary = ClientSummary {
             frames_presented,
+            frames_lost,
             duration: started.elapsed(),
         };
-        tracing::info!(frames_presented, "client stream finished");
+        tracing::info!(frames_presented, frames_lost, "client stream finished");
         metrics::count("client.frames_presented", summary.frames_presented);
+        metrics::count("client.frames_lost", summary.frames_lost);
         metrics::duration("client.stream_duration", summary.duration);
         Ok(summary)
     }
 
-    /// Waits for the host's greeting and checks that it speaks our protocol.
-    fn handshake(&mut self) -> Result<(), SessionError> {
-        let bytes = self
-            .receiver
-            .recv()?
-            .ok_or(SessionError::ClosedBeforeHandshake)?;
-
-        match Message::decode(&bytes)? {
-            Message::Hello {
-                version: PROTOCOL_VERSION,
-            } => Ok(()),
-            Message::Hello { version } => Err(SessionError::IncompatibleVersion {
-                ours: PROTOCOL_VERSION,
-                theirs: version,
-            }),
-            message @ Message::Video(_) => Err(SessionError::UnexpectedMessage(message.kind())),
-        }
+    fn present(&mut self, packet: &VideoPacket) -> Result<(), SessionError> {
+        let frame = self.decoder.decode(&packet.frame)?;
+        self.renderer.present(&frame)?;
+        Ok(())
     }
 }
 

@@ -14,6 +14,7 @@ Read `docs/architecture.md` and `docs/conventions.md` before changing code.
 - Fix formatting with `cargo fmt --all`.
 - xtask runs with `--locked`. After changing dependencies, refresh the
   lockfile with `cargo check` first.
+- A test that hangs blocks the run. Wrap it: `timeout 600 cargo xtask ci`.
 
 ## Rules
 
