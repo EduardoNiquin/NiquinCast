@@ -3,9 +3,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use quinn::{ReadError, ReadExactError, ReadToEndError, RecvStream};
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
 
 use super::{CLOSE_VIOLATION, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, is_orderly};
 use crate::{MessageReceiver, TransportError};
@@ -66,36 +67,44 @@ impl MessageReceiver for QuicReceiver {
 
 /// Reads everything the peer sends and reports it through `events`, until the
 /// connection ends.
+///
+/// All streams are read by this one task, in the order their data arrives.
+/// Messages that reach this machine in order are therefore delivered in
+/// order; a message only overtakes another that is still incomplete.
 pub(super) async fn run(
     connection: quinn::Connection,
     events: mpsc::Sender<Event>,
     max_message_len: usize,
 ) {
     let reliable_seen = Arc::new(AtomicBool::new(false));
-    let mut readers = JoinSet::new();
-    let mut violation = None;
+    let mut reads = FuturesUnordered::new();
+    let mut violation: Option<Violation> = None;
 
     let end = loop {
-        match connection.accept_uni().await {
-            Ok(stream) => {
-                let reader = Reader {
-                    connection: connection.clone(),
-                    events: events.clone(),
-                    reliable_seen: Arc::clone(&reliable_seen),
-                    max_message_len,
-                };
-                readers.spawn(reader.read(stream));
+        tokio::select! {
+            // Finishing what is in flight comes before admitting more.
+            biased;
+            Some(outcome) = reads.next(), if !reads.is_empty() => {
+                violation = violation.or(Result::<(), Violation>::err(outcome));
             }
-            Err(error) => break error,
-        }
-        while let Some(finished) = readers.try_join_next() {
-            violation = violation.or(finished.unwrap_or(Err("a stream reader failed")).err());
+            accepted = connection.accept_uni() => match accepted {
+                Ok(stream) => {
+                    let reader = Reader {
+                        connection: connection.clone(),
+                        events: events.clone(),
+                        reliable_seen: Arc::clone(&reliable_seen),
+                        max_message_len,
+                    };
+                    reads.push(reader.read(stream));
+                }
+                Err(error) => break error,
+            },
         }
     };
 
     // Streams that arrived before the connection ended can still be read.
-    while let Some(finished) = readers.join_next().await {
-        violation = violation.or(finished.unwrap_or(Err("a stream reader failed")).err());
+    while let Some(outcome) = reads.next().await {
+        violation = violation.or(Result::<(), Violation>::err(outcome));
     }
 
     let event = match violation {

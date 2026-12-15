@@ -93,6 +93,19 @@ fn unreliable_messages_arrive_whole() {
 }
 
 #[test]
+fn unreliable_messages_that_arrive_in_order_are_delivered_in_order() {
+    let (host, mut client) = connected();
+    // Small enough to fit in one packet each, so none can arrive in pieces.
+    let sent: Vec<Vec<u8>> = (0..=255).map(|seed| pattern(200, seed)).collect();
+
+    let sender = send_in_background(host, sent.clone());
+    let received = receive_all(&mut client);
+    sender.join().unwrap();
+
+    assert!(received == sent, "the messages were reordered or lost");
+}
+
+#[test]
 fn messages_flow_in_both_directions() {
     let (mut host, mut client) = connected();
 

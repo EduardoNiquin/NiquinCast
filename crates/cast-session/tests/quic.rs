@@ -40,8 +40,10 @@ fn every_frame_crosses_a_real_network_connection_intact() {
     let client_summary = client.join().unwrap().unwrap();
 
     assert_eq!(host_summary.frames_sent, FRAME_COUNT);
-    assert_eq!(client_summary.frames_presented, FRAME_COUNT);
-    assert_eq!(client_summary.frames_lost, 0);
+    assert_eq!(
+        (client_summary.frames_presented, client_summary.frames_lost),
+        (FRAME_COUNT, 0)
+    );
     assert_presented(
         &presented.lock().unwrap(),
         &(0..FRAME_COUNT).collect::<Vec<_>>(),

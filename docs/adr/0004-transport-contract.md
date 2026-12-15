@@ -35,6 +35,11 @@ over lossy links, error correction.
 - Every message travels on a unidirectional stream opened by its sender. One
   long-lived stream per direction carries all reliable messages; each
   unreliable message gets a stream of its own.
+- One task reads every incoming stream, in the order their data arrives.
+  Unreliable messages that reach the machine in order are therefore delivered
+  in order; one overtakes another only while that other is incomplete. A task
+  per stream let the scheduler reorder complete messages, which showed up as
+  lost frames on a single-core machine.
 - The host admits clients in the background. A few may wait for the
   application to take them; beyond that they are turned away.
 - The backend owns a small async runtime and exposes the blocking traits, as
