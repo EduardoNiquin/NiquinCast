@@ -86,6 +86,12 @@ mod tests {
         sender.send(vec![1]).unwrap();
 
         let blocked = std::thread::spawn(move || sender.send(vec![2]));
+        // Long enough for the send to finish if the queue wrongly had room.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !blocked.is_finished(),
+            "the sender did not wait for room in the queue"
+        );
 
         assert_eq!(receiver.recv().unwrap(), Some(vec![1]));
         assert_eq!(receiver.recv().unwrap(), Some(vec![2]));

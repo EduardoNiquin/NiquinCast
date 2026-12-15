@@ -69,8 +69,9 @@ impl Decoder for RawDecoder {
         let format = format_from_tag(tag)
             .ok_or(CodecError::MalformedBitstream("unknown pixel format tag"))?;
 
-        // `from_packed` checks the length before anything is copied, so a
-        // header announcing a huge frame cannot trigger a huge allocation.
+        // The copy is bounded by the bytes actually received, never by the
+        // dimensions the header announces, so a forged header cannot trigger
+        // a huge allocation.
         Ok(Frame::from_packed(
             size,
             format,
@@ -122,11 +123,11 @@ mod tests {
         let decoded = RawDecoder.decode(&encoded).unwrap();
 
         assert!(encoded.keyframe);
-        let packed = vec![1, 2, 3, 4, 5, 6, 7, 8];
-        assert_eq!(
-            decoded,
-            Frame::from_packed(size, PixelFormat::Bgra8, packed, PTS).unwrap()
-        );
+        assert_eq!(decoded.size(), size);
+        assert_eq!(decoded.format(), PixelFormat::Bgra8);
+        assert_eq!(decoded.pts(), PTS);
+        let FrameBuffer::Cpu(buffer) = decoded.buffer();
+        assert_eq!(buffer.data(), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]
@@ -153,19 +154,49 @@ mod tests {
         assert!(matches!(error, CodecError::MalformedBitstream(_)));
     }
 
-    #[test]
-    fn pixel_data_that_does_not_match_the_header_is_rejected() {
+    fn bitstream(width: u32, height: u32, pixel_bytes: usize) -> Vec<u8> {
         let mut data = Vec::new();
-        data.extend_from_slice(&u32::MAX.to_le_bytes());
-        data.extend_from_slice(&u32::MAX.to_le_bytes());
+        data.extend_from_slice(&width.to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
         data.push(FORMAT_TAG_BGRA8);
-        data.extend_from_slice(&[0; 4]);
+        data.resize(HEADER_LEN + pixel_bytes, 0);
+        data
+    }
 
-        let error = RawDecoder.decode(&encoded(data)).unwrap_err();
+    #[test]
+    fn pixel_data_shorter_or_longer_than_the_header_announces_is_rejected() {
+        for pixel_bytes in [0, 15, 17] {
+            let error = RawDecoder
+                .decode(&encoded(bitstream(2, 2, pixel_bytes)))
+                .unwrap_err();
+
+            assert!(
+                matches!(
+                    error,
+                    CodecError::Frame(FrameError::PackedLengthMismatch { .. })
+                ),
+                "{pixel_bytes} pixel bytes for a 2x2 frame gave {error:?}"
+            );
+        }
+        assert!(RawDecoder.decode(&encoded(bitstream(2, 2, 16))).is_ok());
+    }
+
+    #[test]
+    fn a_header_announcing_an_impossible_size_is_rejected() {
+        let error = RawDecoder
+            .decode(&encoded(bitstream(u32::MAX, u32::MAX, 4)))
+            .unwrap_err();
 
         assert!(matches!(
             error,
             CodecError::Frame(FrameError::TooLarge(_) | FrameError::PackedLengthMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn a_header_announcing_an_empty_frame_is_rejected() {
+        let error = RawDecoder.decode(&encoded(bitstream(0, 2, 0))).unwrap_err();
+
+        assert!(matches!(error, CodecError::Frame(FrameError::EmptySize)));
     }
 }

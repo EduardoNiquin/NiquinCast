@@ -49,12 +49,23 @@ Crates are created when their first real code is written.
 
 ## Dependency rules
 
-1. Layer crates depend only on `cast-core` and `cast-frame`, never on each
-   other.
-2. `cast-session` is the only crate that wires layers together. It receives
-   every stage already built, as a trait object, and never names a backend.
-3. Apps choose the backends and depend on `cast-session` and `cast-core`.
-4. `cast-core` contains no platform-specific code.
+Every workspace package has a role, and the role decides what it may depend on.
+
+| Role | Packages | May depend on |
+|---|---|---|
+| Foundation | `cast-core`, `cast-frame` | Foundation crates listed before it |
+| Layer | Every other crate in `crates/` | Foundation |
+| Assembler | `cast-session` | Foundation, layers |
+| App | Everything in `apps/` | Foundation, layers, assembler |
+| Tool | `xtask` | No workspace package |
+
+`cargo xtask arch` enforces this table on every run of the quality gates.
+Development dependencies are exempt. Three consequences worth spelling out:
+
+1. Layers never depend on each other; they meet only through `cast-frame`.
+2. `cast-session` receives every stage already built, as a trait object, and
+   never names a backend. Apps choose the backends.
+3. `cast-core` contains no platform-specific code.
 
 ## Execution model
 
@@ -64,9 +75,28 @@ ready. A pipeline runs on the thread that calls `run`, and every stage is
 that need an async runtime keep it to themselves. See
 [ADR 0002](adr/0002-synchronous-layer-traits.md).
 
+## Known limits of the current contracts
+
+The layer traits are the minimum the hardware-free pipeline needs. These gaps
+are deliberate and are closed by the step that first needs them:
+
+- **Transport:** one direction and one delivery class. A network backend needs
+  both directions, and reliable and unreliable delivery side by side.
+- **Protocol:** assumes every message arrives whole and in order, and only the
+  host greets. There is no negotiation of codec or capabilities.
+- **Codec:** strictly one frame in, one frame out. An encoder cannot be asked
+  for a keyframe or a new bitrate, and any decode error ends the session.
+- **Frame:** holds only packed pixels in system memory. GPU handles and planar
+  formats such as NV12 are not representable yet.
+- **Renderer:** driven only when a frame arrives, so it cannot process window
+  events in between.
+- **Session:** a pipeline cannot be stopped from outside, and a client cannot
+  tell a finished stream from a host that died.
+
 ## Layer crate shape
 
-Every layer exposes one trait and hides its implementations:
+Every layer crate has the same shape: its traits and error type at the root,
+its implementations under `backend/`:
 
 ```
 crates/cast-capture/src/

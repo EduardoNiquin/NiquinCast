@@ -43,7 +43,10 @@ impl PixelFormat {
 }
 
 /// One uncompressed picture and the moment it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Frames can be neither cloned nor compared: a frame may come to hold a GPU
+/// resource, for which neither operation is cheap or meaningful.
+#[derive(Debug)]
 pub struct Frame {
     size: Size,
     format: PixelFormat,
@@ -67,7 +70,7 @@ impl Frame {
         data: Vec<u8>,
         pts: Duration,
     ) -> Result<Self, FrameError> {
-        let layout = Layout::new(size, format)?;
+        let layout = RowLayout::new(size, format)?;
         if stride < layout.row_bytes {
             return Err(FrameError::StrideTooSmall {
                 stride,
@@ -112,7 +115,7 @@ impl Frame {
         data: Vec<u8>,
         pts: Duration,
     ) -> Result<Self, FrameError> {
-        let layout = Layout::new(size, format)?;
+        let layout = RowLayout::new(size, format)?;
         let expected = layout
             .row_bytes
             .checked_mul(layout.row_count)
@@ -163,27 +166,21 @@ impl Frame {
 }
 
 /// Storage holding the pixels of a [`Frame`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum FrameBuffer {
     /// Pixels in system memory.
     Cpu(CpuBuffer),
 }
 
 /// Pixels in system memory, stored row by row from top to bottom.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct CpuBuffer {
     stride: usize,
-    layout: Layout,
+    layout: RowLayout,
     data: Vec<u8>,
 }
 
 impl CpuBuffer {
-    /// Distance in bytes between the starts of consecutive rows.
-    #[must_use]
-    pub const fn stride(&self) -> usize {
-        self.stride
-    }
-
     /// The whole buffer, including any padding between rows.
     #[must_use]
     pub fn data(&self) -> &[u8] {
@@ -201,13 +198,13 @@ impl CpuBuffer {
 
 /// Size of a frame expressed in bytes and rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Layout {
+struct RowLayout {
     /// Bytes of visible pixels in one row.
     row_bytes: usize,
     row_count: usize,
 }
 
-impl Layout {
+impl RowLayout {
     fn new(size: Size, format: PixelFormat) -> Result<Self, FrameError> {
         if size.is_empty() {
             return Err(FrameError::EmptySize);

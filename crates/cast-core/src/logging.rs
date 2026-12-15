@@ -6,6 +6,9 @@
 //! - **File**: one JSON object per line, rotated daily. Filtered by [`FILE_FILTER_ENV`].
 //!
 //! Both filters use the [`EnvFilter`] directive syntax, e.g. `info,cast_core=trace`.
+//!
+//! Panics are logged as `ERROR` events before the usual panic report is
+//! printed, so a crash on any thread leaves a trace in the log file.
 
 use std::path::PathBuf;
 
@@ -135,9 +138,25 @@ pub fn init(config: &LogConfig) -> Result<LogGuard, LogError> {
         .with_filter(file_filter);
 
     tracing::subscriber::set_global_default(Registry::default().with(console).with(file))?;
+    log_panics();
     Ok(LogGuard {
         _file_writer: guard,
     })
+}
+
+/// Makes every panic emit an `ERROR` event, then run the hook that was
+/// installed before, which prints the usual report and backtrace.
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(
+            panic = info.payload_as_str().unwrap_or("non-string payload"),
+            location = info.location().map(tracing::field::display),
+            thread = std::thread::current().name().unwrap_or("unnamed"),
+            "a thread panicked"
+        );
+        previous(info);
+    }));
 }
 
 fn filter_from_env(variable: &str, default: &str) -> String {

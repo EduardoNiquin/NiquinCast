@@ -16,6 +16,9 @@ const FLAG_KEYFRAME: u8 = 0b0000_0001;
 
 const CODEC_RAW: u8 = 0x00;
 
+/// Bytes before the payload: tag, sequence, timestamp, flags and codec.
+const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 1 + 1;
+
 pub(crate) fn encode(message: &Message) -> Vec<u8> {
     match message {
         Message::Hello { version } => {
@@ -41,9 +44,6 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
         }
     }
 }
-
-/// Tag, sequence, timestamp, flags and codec.
-const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 1 + 1;
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
     let mut reader = Reader { remaining: bytes };

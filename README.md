@@ -19,7 +19,7 @@ test; real capture, codecs and networking come next.
 | Command | What it does |
 |---|---|
 | `cargo xtask ci` | Runs every quality gate, exactly as CI does |
-| `cargo xtask fmt` / `lint` / `test` / `doc` / `deny` | Runs a single gate |
+| `cargo xtask fmt` / `arch` / `lint` / `test` / `doc` / `deny` | Runs a single gate |
 | `cargo fmt --all` | Formats the code |
 | `cargo run -p cast-host` | Runs the host |
 | `cargo run -p cast-client` | Runs the client |
