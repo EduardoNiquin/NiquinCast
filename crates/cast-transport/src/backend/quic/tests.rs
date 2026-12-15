@@ -93,16 +93,26 @@ fn unreliable_messages_arrive_whole() {
 }
 
 #[test]
-fn unreliable_messages_that_arrive_in_order_are_delivered_in_order() {
+fn unreliable_messages_are_delivered_in_the_order_they_were_sent() {
     let (host, mut client) = connected();
-    // Small enough to fit in one packet each, so none can arrive in pieces.
-    let sent: Vec<Vec<u8>> = (0..=255).map(|seed| pattern(200, seed)).collect();
+    // Large and small messages alternate, as keyframes and the frames after
+    // them do. A small one must not get ahead of the large one before it.
+    let sent: Vec<Vec<u8>> = (0..64)
+        .map(|number| pattern(if number % 2 == 0 { 20_000 } else { 100 }, number))
+        .collect();
 
     let sender = send_in_background(host, sent.clone());
     let received = receive_all(&mut client);
     sender.join().unwrap();
 
-    assert!(received == sent, "the messages were reordered or lost");
+    // The first byte of the pattern is its seed, which numbers the messages.
+    let order: Vec<u8> = received.iter().map(|message| message[0]).collect();
+    assert_eq!(
+        order,
+        (0..64).collect::<Vec<u8>>(),
+        "messages were reordered or lost"
+    );
+    assert!(received == sent, "a message was altered");
 }
 
 #[test]

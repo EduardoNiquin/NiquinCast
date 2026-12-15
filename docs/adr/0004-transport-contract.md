@@ -35,6 +35,10 @@ over lossy links, error correction.
 - Every message travels on a unidirectional stream opened by its sender. One
   long-lived stream per direction carries all reliable messages; each
   unreliable message gets a stream of its own.
+- Streams are sent in the order they were written, each one whole before the
+  next (`send_fairness` off). QUIC's default, taking turns between streams,
+  let small messages overtake a large one sent before them: the frames after
+  a keyframe would arrive first and the keyframe would be discarded as late.
 - One task reads every incoming stream, in the order their data arrives.
   Unreliable messages that reach the machine in order are therefore delivered
   in order; one overtakes another only while that other is incomplete. A task

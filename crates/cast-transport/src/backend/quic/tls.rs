@@ -97,7 +97,11 @@ fn transport() -> Arc<TransportConfig> {
         .keep_alive_interval(Some(KEEP_ALIVE_INTERVAL))
         .max_concurrent_uni_streams(VarInt::from_u32(MAX_CONCURRENT_STREAMS))
         // Every stream of this transport is unidirectional.
-        .max_concurrent_bidi_streams(VarInt::from_u32(0));
+        .max_concurrent_bidi_streams(VarInt::from_u32(0))
+        // Messages leave in the order they were sent, each one whole before
+        // the next. Taking turns would let a small message overtake a large
+        // one sent before it, and delay both.
+        .send_fairness(false);
     Arc::new(transport)
 }
 
