@@ -1,0 +1,167 @@
+# Roadmap
+
+Where the project stands and what comes next. This file is the checklist:
+whoever finishes a step ticks it here, in the same pull request.
+
+## How to use this file
+
+- Work on the first unticked step of the current milestone, one step per
+  branch and pull request.
+- A step is done when it is merged into `main` with `cargo xtask ci` and CI
+  green on Linux and Windows. Tick it then, and add the pull request number.
+- When a step leaves something for later, add it here: under the milestone
+  that needs it, or under [Housekeeping](#housekeeping) if none does.
+- When a known limit in [architecture.md](architecture.md) is closed, remove
+  it there in the same pull request.
+- Do not build ahead of the current step. Reordering steps or milestones is
+  the user's decision.
+
+## Milestones
+
+| Milestone | Goal | Exit criterion | Status |
+|---|---|---|---|
+| M0 Foundations | Workspace, CI, hardware-free backends, protocol skeleton | Synthetic host to null client over loopback, green on Linux and Windows | done |
+| M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | **in progress** |
+| M2 Interaction | Input, gamepads, audio | Playable on a LAN | |
+| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | |
+| M4 Symmetry | Windows host, Linux client | All four host and client combinations work | |
+| M5 Internet | Signaling, pairing, NAT traversal, relay | Connects outside the LAN without opening ports | |
+| M6 Product | Graphical interface, installers, updates, unattended access | Installable by a third party | |
+
+## M0 Foundations
+
+- [x] Workspace, pinned toolchain, lints, `cargo xtask ci`, CI on Linux and
+      Windows (#1)
+- [x] Layer crates with their contracts and hardware-free backends: synthetic
+      capturer, raw codec, loopback transport, null renderer (#1)
+- [x] Wire format and protocol document (#1)
+- [x] Host and client pipelines, tested end to end in one process (#1)
+- [x] Architecture rules enforced by `cargo xtask arch` (#1)
+
+## M1 Video on a LAN
+
+Done:
+
+- [x] QUIC transport, with the host identified by a pinned fingerprint;
+      protocol v2; host and client as separate programs (#2)
+- [x] On-demand CI job that packages release binaries (#2)
+- [x] Real-time flow: the host skips frames while the connection is
+      congested; closing delivers everything or reports a loss (#3)
+- [x] QUIC mapping specified and versioned; hostile-peer tests; slow-link
+      test relay (#3)
+- [x] First runs between two machines on different networks, both
+      directions (#3)
+
+Next, in order:
+
+- [ ] **1. Receiving with a deadline, and stopping a pipeline.** The
+      transport contract offers only a blocking `recv`, which nothing can
+      interrupt. Decide in an ADR between a timed receive and a handle that
+      wakes it, then use it for: a deadline on the greeting, a limit on
+      video discarded before the greeting, and a stop signal for both
+      pipelines (promised in ADR 0002).
+- [ ] **2. Host hardening.** Needed before the host accepts clients it does
+      not trust.
+  - [ ] The host reads what the client sends after the greeting and ends the
+        session on anything the protocol forbids.
+  - [ ] Separate limits for sending and receiving, and a small one for
+        reliable messages. Today a client can make the host hold several
+        messages of 64 MiB.
+  - [ ] `send` and `close` give up on a peer that stops acknowledging data.
+  - [ ] Listener lifecycle: stop admitting and close waiting clients when it
+        is dropped, free the place of a client that left, refuse early when
+        full, validate addresses, log failed attempts at `debug`.
+- [ ] **3. Client window.** An SDL3 renderer. The main thread owns the
+      window and its events; the pipeline hands it decoded frames through a
+      slot that keeps only the latest. `Renderer` loses its `Send` bound.
+  - [ ] Decide first how native backends are selected and built: Cargo
+        features per backend and libraries installed in CI, or gates that no
+        longer use `--all-features`.
+- [ ] **4. Screen capture on Linux.** xdg-desktop-portal ScreenCast with
+      PipeWire, frames in system memory first. `cast-frame` learns the
+      formats it delivers; a backend-failure variant joins `CaptureError`.
+- [ ] **5. Hardware encoding.** FFmpeg with NVENC, HEVC first and H.264 as
+      fallback. The encoder contract gains a keyframe request and a target
+      bitrate; the protocol negotiates the codec (new protocol version).
+- [ ] **6. Decoding on the client.** Through FFmpeg, in software first, then
+      D3D11VA with D3D11 presentation on Windows. A decoding error asks for
+      a keyframe instead of ending the session.
+- [ ] **7. Measured latency.** A timestamp per stage (capture, encode, send,
+      receive, decode, present), the two clocks related to each other, and
+      the result in the metrics and on screen.
+- [ ] **8. Fewer copies per frame.** Decode takes ownership instead of
+      copying, the client reads a frame's header before its payload, the
+      receive path reserves the padding FFmpeg needs, and the stream window
+      fits the largest frame.
+- [ ] **Exit check:** 1080p60 from the Fedora host to the Windows client on
+      the same network, stable for ten minutes, with latency reported.
+
+## M2 Interaction
+
+- [ ] Messages from client to host, on a reliable stream with priority over
+      video and a receive queue of its own
+- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`
+- [ ] Gamepads
+- [ ] Audio: Opus, captured with PipeWire, played with WASAPI
+- [ ] More than one client, or a clear refusal: a `Listener` contract, with
+      the serve loop moved from the app into `cast-session`
+
+## M3 Quality
+
+- [ ] A congestion controller made for real-time video. Cubic collapses on
+      every lost packet and BBR as shipped overdrives the link
+      ([ADR 0006](adr/0006-real-time-flow.md))
+- [ ] Rate control: the encoder follows what the connection can carry, so
+      frames get smaller instead of fewer
+- [ ] Video on QUIC datagrams with fragmentation and forward error
+      correction, as a new version of the QUIC mapping
+- [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
+- [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
+- [ ] A tool that adds loss and delay to a link, to test all of the above
+
+## M4 Symmetry
+
+- [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
+      WASAPI capture
+- [ ] Linux client: hardware decoding and presentation
+- [ ] Run-time choice among the backends compiled in (`probe()`)
+- [ ] All four combinations tested
+
+## M5 Internet
+
+- [ ] Pairing: the host authenticates its clients. Identity moves out of the
+      QUIC backend
+- [ ] Signaling service (`cast-signal`)
+- [ ] NAT traversal, and a relay when it fails
+
+## M6 Product
+
+- [ ] Graphical interface
+- [ ] Installers: RPM with systemd unit and udev rules; MSI
+- [ ] Updates
+- [ ] Unattended access
+
+## Housekeeping
+
+Small things found along the way that no milestone needs yet. Take one when
+it is in the way, or between steps.
+
+- [ ] One suite of contract tests shared by every transport backend; today
+      loopback and QUIC are tested separately and differ in small ways
+- [ ] A time limit per gate in `xtask`, so a hung test is reported on
+      Windows too
+- [ ] A way to shorten the idle timeout in tests; one test waits the full
+      five seconds
+- [ ] A client that tries several addresses waits five seconds on each one
+      that does not answer
+- [ ] `--print-fingerprint` on the host, so the value does not depend on the
+      log level
+- [ ] `connect` binds to the loopback address when the host is on it, to
+      avoid firewall prompts on Windows
+- [ ] `RenderError::Backend` and `Frame::from_cpu` have no user yet: confirm
+      or remove them with the first real renderer and capturer
+- [ ] An unused-dependency gate, and `tracing-subscriber` without its
+      default features
+- [ ] CI actions pinned by commit instead of by tag
+- [ ] `CLAUDE.md` says no `println!` outside `xtask`; `cast-core` has one,
+      justified, for errors before logging starts

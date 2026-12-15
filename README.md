@@ -61,6 +61,7 @@ Two things that look like problems and are not:
 
 ## Documentation
 
+- [Roadmap](docs/roadmap.md): what is done and what comes next.
 - [Architecture](docs/architecture.md): pipeline, crates and dependency rules.
 - [Protocol](docs/protocol.md): the messages and how they travel over QUIC.
 - [Conventions](docs/conventions.md): code, testing, logging and Git standards.
