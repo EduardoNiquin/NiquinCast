@@ -1,6 +1,6 @@
 //! Hardware-free capturer that generates a deterministic test pattern.
 //!
-//! It stands in for a real display in tests, CI and benchmarks.
+//! It stands in for a real display in tests and CI.
 
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
@@ -40,12 +40,16 @@ impl SyntheticCapturer {
     ///
     /// # Errors
     ///
-    /// Returns [`CaptureError::InvalidConfig`] when the frame size is empty.
+    /// Returns [`CaptureError::InvalidConfig`] when the frame size is empty,
+    /// or too large for a frame to be addressed in memory.
     pub fn new(config: SyntheticConfig) -> Result<Self, CaptureError> {
         if config.size.is_empty() {
             return Err(CaptureError::InvalidConfig(
                 "the frame size must not be empty",
             ));
+        }
+        if frame_len(config.size).is_none() {
+            return Err(CaptureError::InvalidConfig("the frame size is too large"));
         }
         Ok(Self {
             config,
@@ -101,8 +105,8 @@ pub fn test_pattern(size: Size, frame_index: u64) -> Vec<u8> {
     // every row. Together with the exact reservation this is about twenty
     // times faster than building the frame pixel by pixel.
     let blues: Vec<u8> = (0..size.width).map(shade).collect();
-    let rows = (0..size.height).len();
-    let mut pixels = Vec::with_capacity(blues.len() * BYTES_PER_PIXEL * rows);
+    // Only a hint: a size too large to reserve fails when the frame grows.
+    let mut pixels = Vec::with_capacity(frame_len(size).unwrap_or_default());
     for y in 0..size.height {
         let green = shade(y);
         for &blue in &blues {
@@ -110,6 +114,13 @@ pub fn test_pattern(size: Size, frame_index: u64) -> Vec<u8> {
         }
     }
     pixels
+}
+
+/// Bytes in one frame of `size`, unless that many cannot be addressed.
+fn frame_len(size: Size) -> Option<usize> {
+    let width = usize::try_from(size.width).ok()?;
+    let height = usize::try_from(size.height).ok()?;
+    width.checked_mul(height)?.checked_mul(BYTES_PER_PIXEL)
 }
 
 #[cfg(test)]
@@ -191,6 +202,20 @@ mod tests {
         assert_eq!(pixels[..4], [255, 255, 255, 255]);
         assert_eq!(pixels[4..8], [0, 255, 255, 255]);
         assert_eq!(pixels.len(), 300 * 4);
+    }
+
+    #[test]
+    fn a_size_too_large_to_address_is_rejected() {
+        let config = SyntheticConfig {
+            size: Size::new(u32::MAX, u32::MAX),
+            frame_rate: NonZeroU32::MIN,
+            frame_limit: None,
+        };
+
+        assert!(matches!(
+            SyntheticCapturer::new(config),
+            Err(CaptureError::InvalidConfig(_))
+        ));
     }
 
     #[test]

@@ -53,6 +53,15 @@ fn main() -> ExitCode {
 
 /// Serves clients one after another until the process is stopped.
 fn serve(cli: &Cli) -> anyhow::Result<()> {
+    let source = SyntheticConfig {
+        size: Size::new(cli.width, cli.height),
+        frame_rate: cli.fps,
+        frame_limit: cli.frames,
+    };
+    // Checked before listening: a host that cannot stream must say so when it
+    // starts, not when its first client arrives.
+    SyntheticCapturer::new(source).context("the test pattern cannot be generated")?;
+
     let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
     let identity = Identity::load_or_generate(&identity_directory)
         .context("could not load the identity of this host")?;
@@ -64,11 +73,6 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
         "waiting for a client"
     );
 
-    let source = SyntheticConfig {
-        size: Size::new(cli.width, cli.height),
-        frame_rate: cli.fps,
-        frame_limit: cli.frames,
-    };
     loop {
         let connection = listener.accept()?;
         let capturer = SyntheticCapturer::new(source)?;
@@ -79,5 +83,17 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
             tracing::warn!(error = app::chain(&error), "the stream ended with an error");
         }
         tracing::info!("waiting for a client");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Cli::command().debug_assert();
     }
 }
