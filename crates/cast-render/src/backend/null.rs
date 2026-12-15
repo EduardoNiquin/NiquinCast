@@ -1,7 +1,6 @@
 //! Renderer that discards every frame.
 //!
-//! It lets a client pipeline run without a display: in tests, CI and
-//! benchmarks that measure everything up to presentation.
+//! It lets a client pipeline run without a display, as tests and CI need.
 
 use cast_frame::Frame;
 
