@@ -1,6 +1,6 @@
 # 0004. Transport contract and its QUIC mapping
 
-- Status: accepted
+- Status: accepted; refined by 0006 (flow, close and limits)
 - Date: 2026-12-15
 - Refines: 0001 (transport), 0003 (wire format)
 

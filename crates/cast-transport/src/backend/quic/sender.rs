@@ -1,24 +1,26 @@
 //! The sending half of a QUIC connection.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::Instant;
 
+use bytes::Bytes;
+use futures_util::FutureExt;
 use quinn::{SendStream, WriteError};
-use tokio::task::JoinSet;
 
-use super::{CLOSE_DONE, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, transport_error};
+use super::in_flight::{InFlight, PathState};
+use super::link::{
+    CLOSE_ABORTED, CLOSE_DONE, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, is_orderly,
+};
 use crate::{Delivery, MessageSender, TransportError};
-
-/// How long an orderly close waits for the peer to acknowledge what was sent.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct QuicSender {
     link: Arc<Link>,
     max_message_len: usize,
     /// The stream of reliable messages, opened by the first of them.
     reliable: Option<SendStream>,
-    /// One task per finished stream the peer has not fully acknowledged yet.
-    unacknowledged: JoinSet<()>,
+    /// A stream opened ahead of the unreliable message that will use it.
+    spare: Option<SendStream>,
+    in_flight: InFlight,
     closed: bool,
 }
 
@@ -28,63 +30,69 @@ impl QuicSender {
             link,
             max_message_len,
             reliable: None,
-            unacknowledged: JoinSet::new(),
+            spare: None,
+            in_flight: InFlight::default(),
             closed: false,
         }
     }
 
-    fn send_reliable(&mut self, message: &[u8]) -> Result<(), TransportError> {
+    fn send_reliable(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
         let too_large = || TransportError::MessageTooLarge {
             len: message.len(),
             limit: self.max_message_len,
         };
         let length = u32::try_from(message.len()).map_err(|_| too_large())?;
+        let mut chunks = [
+            Bytes::copy_from_slice(&length.to_le_bytes()),
+            Bytes::from(message),
+        ];
 
         let Self { link, reliable, .. } = self;
         link.endpoint.runtime.block_on(async {
-            let mut stream = if let Some(stream) = reliable.take() {
-                stream
-            } else {
-                let mut stream = link.connection.open_uni().await.map_err(open_error)?;
-                stream
-                    .write_all(&[RELIABLE_STREAM])
-                    .await
-                    .map_err(write_error)?;
-                stream
+            let mut stream = match reliable.take() {
+                Some(stream) => stream,
+                None => open_reliable(link).await?,
             };
-
-            let written = async {
-                stream.write_all(&length.to_le_bytes()).await?;
-                stream.write_all(message).await
-            }
-            .await;
+            let written = stream.write_all_chunks(&mut chunks).await;
             *reliable = Some(stream);
-            written.map_err(write_error)
+            written.map_err(|error| write_error(link, error))
         })
     }
 
-    fn send_single(&mut self, message: &[u8]) -> Result<(), TransportError> {
+    fn send_single(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
+        let len = message.len();
+        // Handed over as they are: the message is not copied again.
+        let mut chunks = [
+            Bytes::from_static(&[SINGLE_MESSAGE_STREAM]),
+            Bytes::from(message),
+        ];
+
         let Self {
             link,
-            unacknowledged,
+            spare,
+            in_flight,
             ..
         } = self;
         link.endpoint.runtime.block_on(async {
-            let mut stream = link.connection.open_uni().await.map_err(open_error)?;
+            let mut stream = match spare.take() {
+                Some(stream) => stream,
+                None => open(link).await?,
+            };
 
-            let written = async {
-                stream.write_all(&[SINGLE_MESSAGE_STREAM]).await?;
-                stream.write_all(message).await
-            }
-            .await;
-            match written {
+            match stream.write_all_chunks(&mut chunks).await {
                 Ok(()) => {}
                 // The peer discarded the message, which this class allows.
                 Err(WriteError::Stopped(_)) => return Ok(()),
-                Err(error) => return Err(write_error(error)),
+                Err(error) => return Err(write_error(link, error)),
             }
 
-            finish(&mut stream, unacknowledged);
+            // Finishing fails only on a stream that is already finished.
+            let _ = stream.finish();
+            let acknowledged = stream.stopped();
+            in_flight.track(len, async {
+                // However it ends, the message is no longer in flight.
+                let _ = acknowledged.await;
+            });
             Ok(())
         })
     }
@@ -102,67 +110,102 @@ impl MessageSender for QuicSender {
             });
         }
         match delivery {
-            Delivery::Reliable => self.send_reliable(&message),
-            Delivery::Unreliable => self.send_single(&message),
+            Delivery::Reliable => self.send_reliable(message),
+            Delivery::Unreliable => self.send_single(message),
         }
     }
 
-    fn close(&mut self) {
+    fn is_congested(&mut self) -> bool {
+        if self.spare.is_none() {
+            // Polled once: either the peer has room for another stream now,
+            // or it is still working through the ones it has.
+            match self.link.connection.open_uni().now_or_never() {
+                Some(Ok(stream)) => self.spare = Some(stream),
+                None => return true,
+                // The connection is gone, which the next send reports.
+                Some(Err(_)) => return false,
+            }
+        }
+
+        let path = self.link.connection.stats().path;
+        let path = PathState {
+            round_trip: path.rtt,
+            congestion_window: path.cwnd,
+        };
+        self.in_flight.is_backed_up(path, Instant::now())
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
         if std::mem::replace(&mut self.closed, true) {
-            return;
+            return Ok(());
         }
 
         let Self {
             link,
             reliable,
-            unacknowledged,
+            spare,
+            in_flight,
             ..
         } = self;
         link.endpoint.runtime.block_on(async {
-            if let Some(mut stream) = reliable.take() {
-                finish(&mut stream, unacknowledged);
-            }
+            // An unused stream ends empty, which the peer ignores.
+            drop(spare.take());
+
+            // The end of the reliable stream is how the peer learns that this
+            // is an orderly close: the frame that closes the connection
+            // travels once and may be lost. The stream is opened for that
+            // alone if nothing reliable was ever sent.
+            let ending = match reliable.take() {
+                Some(stream) => Ok(stream),
+                None => open_reliable(link).await,
+            };
 
             // Closing a QUIC connection discards what is still in transit, so
-            // everything sent must be acknowledged first.
-            let acknowledged = async { while unacknowledged.join_next().await.is_some() {} };
-            if tokio::time::timeout(FLUSH_TIMEOUT, acknowledged)
-                .await
-                .is_err()
-            {
-                tracing::warn!("closing a connection whose peer did not acknowledge every message");
+            // everything sent must be acknowledged first. There is no time
+            // limit: a slow link needs as long as it needs, and a peer that
+            // vanishes ends the wait through the idle timeout.
+            if let Ok(mut stream) = ending {
+                let _ = stream.finish();
+                let _ = stream.stopped().await;
             }
+            in_flight.drain().await;
         });
+
+        let lost = link
+            .connection
+            .close_reason()
+            .filter(|end| !is_orderly(end));
         link.connection.close(CLOSE_DONE, b"done");
+        lost.map_or(Ok(()), |end| Err(link.error(&end)))
     }
 }
 
-/// Ends `stream` and remembers it until the peer has acknowledged all of it.
-///
-/// Must run inside the runtime.
-fn finish(stream: &mut SendStream, unacknowledged: &mut JoinSet<()>) {
-    // Finishing fails only on a stream that is already finished.
-    let _ = stream.finish();
-    let acknowledged = stream.stopped();
-    unacknowledged.spawn(async move {
-        let _ = acknowledged.await;
-    });
-
-    // Forget the streams acknowledged since the last call.
-    while unacknowledged.try_join_next().is_some() {}
+impl Drop for QuicSender {
+    /// A sender dropped without being closed tells the peer right away that
+    /// the connection is lost, even while the receiving half lives on.
+    fn drop(&mut self) {
+        if !self.closed {
+            self.link.connection.close(CLOSE_ABORTED, b"dropped");
+        }
+    }
 }
 
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the signature `map_err` expects"
-)]
-fn open_error(error: quinn::ConnectionError) -> TransportError {
-    transport_error(&error)
+async fn open(link: &Link) -> Result<SendStream, TransportError> {
+    let opened = link.connection.open_uni().await;
+    opened.map_err(|end| link.error(&end))
 }
 
-fn write_error(error: WriteError) -> TransportError {
+/// Opens the stream that carries every reliable message.
+async fn open_reliable(link: &Link) -> Result<SendStream, TransportError> {
+    let mut stream = open(link).await?;
+    let announced = stream.write_all(&[RELIABLE_STREAM]).await;
+    announced.map_err(|error| write_error(link, error))?;
+    Ok(stream)
+}
+
+fn write_error(link: &Link, error: WriteError) -> TransportError {
     match error {
-        WriteError::ConnectionLost(error) => transport_error(&error),
+        WriteError::ConnectionLost(end) => link.error(&end),
         other => TransportError::Lost(other.to_string()),
     }
 }

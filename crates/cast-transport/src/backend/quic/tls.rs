@@ -1,10 +1,8 @@
-//! TLS 1.3 and transport settings for both ends of a connection.
+//! TLS 1.3 for both ends of a connection.
 
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use quinn::{IdleTimeout, TransportConfig, VarInt};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{
     CryptoProvider, WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
@@ -12,18 +10,16 @@ use rustls::crypto::{
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 
+use super::config::transport;
 use super::identity::{Fingerprint, Identity};
+use super::link::setup_error;
 use crate::TransportError;
 
-/// Application protocol both ends must name during the TLS handshake.
-const ALPN: &[u8] = b"niquincast";
-
-/// Silence after which a peer is considered gone.
-const IDLE_TIMEOUT_MILLIS: u32 = 5_000;
-/// Keeps a connection alive while no messages flow, well inside the timeout.
-const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
-/// Streams the peer may have open at once, which bounds the messages in transit.
-const MAX_CONCURRENT_STREAMS: u32 = 16;
+/// Application protocol both ends must name during the TLS handshake. The
+/// number is the version of the way messages are carried over QUIC, as
+/// `docs/protocol.md` specifies it; peers with different versions cannot
+/// connect.
+const ALPN: &[u8] = b"niquincast/1";
 
 /// Settings for the end that accepts connections and proves `identity`.
 pub(super) fn server(identity: &Identity) -> Result<quinn::ServerConfig, TransportError> {
@@ -32,13 +28,13 @@ pub(super) fn server(identity: &Identity) -> Result<quinn::ServerConfig, Transpo
 
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(setup)?
+        .map_err(setup_error)?
         .with_no_client_auth()
         .with_single_cert(vec![certificate], private_key)
-        .map_err(setup)?;
+        .map_err(setup_error)?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
 
-    let crypto = QuicServerConfig::try_from(tls).map_err(setup)?;
+    let crypto = QuicServerConfig::try_from(tls).map_err(setup_error)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     config.transport_config(transport());
     Ok(config)
@@ -63,20 +59,16 @@ pub(super) fn client(
 
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(setup)?
+        .map_err(setup_error)?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
     tls.alpn_protocols = vec![ALPN.to_vec()];
 
-    let crypto = QuicClientConfig::try_from(tls).map_err(setup)?;
+    let crypto = QuicClientConfig::try_from(tls).map_err(setup_error)?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
     config.transport_config(transport());
     Ok((config, refused))
-}
-
-pub(super) fn setup(error: impl std::error::Error + Send + Sync + 'static) -> TransportError {
-    TransportError::Setup(Box::new(error))
 }
 
 /// Named explicitly so that no other crate in the build can change it.
@@ -88,21 +80,6 @@ fn provider() -> Arc<CryptoProvider> {
     )]
     let provider = rustls::crypto::ring::default_provider();
     Arc::new(provider)
-}
-
-fn transport() -> Arc<TransportConfig> {
-    let mut transport = TransportConfig::default();
-    transport
-        .max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(IDLE_TIMEOUT_MILLIS))))
-        .keep_alive_interval(Some(KEEP_ALIVE_INTERVAL))
-        .max_concurrent_uni_streams(VarInt::from_u32(MAX_CONCURRENT_STREAMS))
-        // Every stream of this transport is unidirectional.
-        .max_concurrent_bidi_streams(VarInt::from_u32(0))
-        // Messages leave in the order they were sent, each one whole before
-        // the next. Taking turns would let a small message overtake a large
-        // one sent before it, and delay both.
-        .send_fairness(false);
-    Arc::new(transport)
 }
 
 /// Accepts exactly one certificate, recognized by its fingerprint.

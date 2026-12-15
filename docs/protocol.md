@@ -74,6 +74,13 @@ One encoded frame, sent by the host.
 
 A second Hello after the first is an error.
 
+## Sending video
+
+The host leaves out a captured frame, before encoding it, while the transport
+reports that the connection is congested: a frame that would wait behind
+earlier ones is worth less than the next one. `sequence` counts the frames
+that are sent, so a frame left out is not a gap.
+
 ## Receiving video
 
 Unreliable delivery means frames can go missing or arrive out of order. The
@@ -90,8 +97,50 @@ client keeps the sequence number it expects next and, for each frame:
 - **Anything else** (silence, a vanished peer): the connection was lost, and
   the side that notices reports an error.
 
+## QUIC mapping
+
+Version: **1**. Implemented by the `quic` backend of `cast-transport`; its
+tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md) and
+[ADR 0006](adr/0006-real-time-flow.md).
+
+The connection uses TLS 1.3 with the ALPN name `niquincast/1`, where the
+number is the version of this mapping. The host proves an identity that the
+client recognizes by its fingerprint
+([ADR 0005](adr/0005-host-identity.md)).
+
+Messages travel on unidirectional streams opened by their sender. The first
+byte of a stream says what it carries:
+
+| First byte | Stream | Content after the first byte |
+|---|---|---|
+| `0x00` | Reliable | Any number of messages, each preceded by its length as a `u32` |
+| `0x01` | Single message | One unreliable message, which runs to the end of the stream |
+
+- A side opens at most one reliable stream. It finishes that stream when it
+  closes the connection, and at no other time.
+- A stream that ends before its first byte, or a single-message stream that
+  is reset, carries nothing and is ignored.
+- A message is at most 64 MiB.
+- At most 64 streams may be open towards a side at once.
+
+A side that receives anything else closes the connection: an unknown first
+byte, a second reliable stream, a reliable stream that is reset or ends
+inside a message, or a message over the limit.
+
+| Close code | Meaning |
+|---|---|
+| 0 | Reserved: what QUIC sends when a connection is dropped |
+| 1 | Orderly close, after delivering every message |
+| 2 | The connection was dropped without being closed |
+| 3 | The peer broke the rules above |
+| 4 | The host has no room for another client |
+
+The connection ended in an orderly way when the peer finished its reliable
+stream or closed with code 1. Any other end means the connection was lost.
+
 ## Changing the protocol
 
-Any change to these layouts or to the connection flow requires bumping
+Any change to the message layouts or to the connection flow requires bumping
 `PROTOCOL_VERSION`, updating this document and updating the tests in
-`cast-proto` and `cast-session`.
+`cast-proto` and `cast-session`. Any change to the QUIC mapping requires
+bumping the number in its ALPN name instead, with the tests of the backend.

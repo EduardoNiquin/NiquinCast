@@ -1,8 +1,9 @@
-//! Checks the workspace against the dependency rules in `docs/architecture.md`.
+//! Checks the workspace against the rules in `docs/architecture.md`.
 //!
 //! Every workspace package has a role, given by its directory and name, and a
-//! role decides which other workspace packages it may depend on. Development
-//! dependencies are exempt: they never reach a shipped binary.
+//! role decides which other packages it may depend on. Development
+//! dependencies are exempt: they never reach a shipped binary. What the
+//! dependencies cannot show is checked in the sources themselves.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ use serde::Deserialize;
 const FOUNDATION_CRATES: [&str; 2] = ["cast-core", "cast-frame"];
 /// Crates allowed to wire layers together.
 const ASSEMBLER_CRATES: [&str; 1] = ["cast-session"];
+/// Crates only binaries may use: a library returns typed errors.
+const BINARY_ONLY_CRATES: [&str; 1] = ["anyhow"];
 
 const LIBRARY_DIRECTORY: &str = "crates";
 const APP_DIRECTORY: &str = "apps";
@@ -64,11 +67,11 @@ impl fmt::Display for Role {
 struct Package {
     name: String,
     role: Role,
-    /// Names of the workspace packages it depends on outside of tests.
+    /// Names of the packages it depends on outside of tests.
     dependencies: Vec<String>,
 }
 
-/// Returns one line per broken dependency rule in the workspace at `root`.
+/// Returns one line per broken rule in the workspace at `root`.
 pub(crate) fn check(root: &Path) -> anyhow::Result<Vec<String>> {
     let output = crate::cargo::command(root)
         .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
@@ -83,7 +86,9 @@ pub(crate) fn check(root: &Path) -> anyhow::Result<Vec<String>> {
 
     let metadata: Metadata =
         serde_json::from_slice(&output.stdout).context("could not parse `cargo metadata`")?;
-    Ok(violations(&packages(root, metadata)?))
+    let mut problems = violations(&packages(root, metadata)?);
+    problems.extend(crate::sources::check(root, &ASSEMBLER_CRATES)?);
+    Ok(problems)
 }
 
 fn violations(packages: &[Package]) -> Vec<String> {
@@ -91,11 +96,19 @@ fn violations(packages: &[Package]) -> Vec<String> {
 
     let mut violations = Vec::new();
     for package in packages {
-        for dependency in package.dependencies.iter().filter_map(|name| find(name)) {
-            if !allows(package, dependency) {
+        let is_binary = matches!(package.role, Role::App | Role::Tool);
+        for name in &package.dependencies {
+            if let Some(dependency) = find(name) {
+                if !allows(package, dependency) {
+                    violations.push(format!(
+                        "`{}` ({}) must not depend on `{}` ({})",
+                        package.name, package.role, dependency.name, dependency.role
+                    ));
+                }
+            } else if !is_binary && BINARY_ONLY_CRATES.contains(&name.as_str()) {
                 violations.push(format!(
-                    "`{}` ({}) must not depend on `{}` ({})",
-                    package.name, package.role, dependency.name, dependency.role
+                    "`{}` ({}) must not depend on `{name}`: only binaries may",
+                    package.name, package.role
                 ));
             }
         }
@@ -117,12 +130,6 @@ fn allows(package: &Package, dependency: &Package) -> bool {
 }
 
 fn packages(root: &Path, metadata: Metadata) -> anyhow::Result<Vec<Package>> {
-    let names: Vec<String> = metadata
-        .packages
-        .iter()
-        .map(|package| package.name.clone())
-        .collect();
-
     metadata
         .packages
         .into_iter()
@@ -133,7 +140,6 @@ fn packages(root: &Path, metadata: Metadata) -> anyhow::Result<Vec<Package>> {
                 .into_iter()
                 .filter(|dependency| dependency.kind.as_deref() != Some(DEVELOPMENT_KIND))
                 .map(|dependency| dependency.name)
-                .filter(|name| names.contains(name))
                 .collect();
             Ok(Package {
                 name: package.name,
@@ -244,6 +250,19 @@ mod tests {
         ));
 
         assert_eq!(violations(&packages), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_binaries_may_use_untyped_errors() {
+        let mut packages = workspace(package("cast-client", Role::App, &["anyhow"]));
+        packages[6] = package("xtask", Role::Tool, &["anyhow"]);
+        assert_eq!(violations(&packages), Vec::<String>::new());
+
+        packages.push(package("cast-render", Role::Layer, &["anyhow"]));
+        assert_eq!(
+            violations(&packages),
+            ["`cast-render` (layer crate) must not depend on `anyhow`: only binaries may"]
+        );
     }
 
     #[test]

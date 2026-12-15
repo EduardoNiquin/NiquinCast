@@ -9,7 +9,7 @@ use cast_render::Renderer;
 use cast_transport::Connection;
 
 use crate::progress::Progress;
-use crate::{SessionError, handshake};
+use crate::{SessionError, handshake, messaging};
 
 /// Presents the stream of one host.
 pub struct ClientPipeline {
@@ -63,8 +63,8 @@ impl ClientPipeline {
         // Sequence number of the oldest frame still worth presenting.
         let mut next_sequence = 0;
 
-        while let Some(bytes) = self.connection.receiver.recv()? {
-            let packet = match Message::decode(&bytes)? {
+        while let Some((message, len)) = messaging::recv(self.connection.receiver.as_mut())? {
+            let packet = match message {
                 Message::Video(packet) => packet,
                 message @ Message::Hello { .. } => {
                     return Err(SessionError::UnexpectedMessage(message.kind()));
@@ -80,7 +80,7 @@ impl ClientPipeline {
 
             self.present(&packet)?;
             frames_presented += 1;
-            if let Some(rates) = progress.frame(bytes.len(), Instant::now()) {
+            if let Some(rates) = progress.frame(len, Instant::now()) {
                 rates.record("client");
             }
         }

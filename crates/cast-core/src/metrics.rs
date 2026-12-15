@@ -27,8 +27,7 @@ pub enum Unit {
 
 impl Unit {
     /// Stable identifier written to the log.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Milliseconds => "ms",
             Self::BitsPerSecond => "bps",

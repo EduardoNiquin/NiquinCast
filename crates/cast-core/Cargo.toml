@@ -1,6 +1,6 @@
 [package]
 name = "cast-core"
-description = "Shared foundations for NiquinCast: logging and metrics."
+description = "Shared foundations for NiquinCast: logging, metrics, paths and application start-up."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

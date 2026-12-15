@@ -1,0 +1,119 @@
+//! The accepting end: a host waiting for clients.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use tokio::sync::mpsc;
+
+use super::config::{MAX_MESSAGE_LEN, WAITING_CLIENTS};
+use super::identity::Identity;
+use super::link::{self, CLOSE_BUSY, Endpoint, setup_error};
+use super::tls;
+use crate::{Connection, TransportError};
+
+/// Accepts connections from clients.
+///
+/// Clients are admitted in the background as they arrive and wait to be taken
+/// with [`accept`](Self::accept). A few may wait at once; beyond that, new
+/// clients are turned away.
+#[derive(Debug)]
+pub struct QuicListener {
+    endpoint: Arc<Endpoint>,
+    local_address: SocketAddr,
+    admitted: mpsc::Receiver<quinn::Connection>,
+    max_message_len: usize,
+}
+
+impl QuicListener {
+    /// Starts listening on the UDP `address` and proving `identity`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Setup`] when the identity is unusable or the
+    /// address cannot be bound.
+    pub fn bind(address: SocketAddr, identity: &Identity) -> Result<Self, TransportError> {
+        Self::bind_with_limit(address, identity, MAX_MESSAGE_LEN)
+    }
+
+    /// Like [`bind`](Self::bind), with another limit on the size of a
+    /// message. Tests use it to reach the limit with small messages.
+    pub(super) fn bind_with_limit(
+        address: SocketAddr,
+        identity: &Identity,
+        max_message_len: usize,
+    ) -> Result<Self, TransportError> {
+        let config = tls::server(identity)?;
+        let endpoint = Endpoint::open(|| quinn::Endpoint::server(config, address))?;
+        let local_address = endpoint.quic.local_addr().map_err(setup_error)?;
+
+        let (waiting, admitted) = mpsc::channel(WAITING_CLIENTS);
+        endpoint
+            .runtime
+            .spawn(admit_clients(endpoint.quic.clone(), waiting));
+        Ok(Self {
+            endpoint,
+            local_address,
+            admitted,
+            max_message_len,
+        })
+    }
+
+    /// The address the listener is bound to, with the port actually in use.
+    #[must_use]
+    pub fn local_address(&self) -> SocketAddr {
+        self.local_address
+    }
+
+    /// Blocks until a client is connected and returns the connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Closed`] when the listener can accept no more
+    /// connections.
+    pub fn accept(&mut self) -> Result<Connection, TransportError> {
+        loop {
+            let connection = self
+                .admitted
+                .blocking_recv()
+                .ok_or(TransportError::Closed)?;
+            // A client that left while it waited is not worth a session.
+            if connection.close_reason().is_none() {
+                return Ok(link::establish(
+                    &self.endpoint,
+                    connection,
+                    self.max_message_len,
+                ));
+            }
+        }
+    }
+}
+
+/// Completes the handshake of every client that arrives and hands the
+/// connection to the listener through `waiting`.
+///
+/// Each handshake runs on its own, so a slow or failing client delays nobody.
+async fn admit_clients(quic: quinn::Endpoint, waiting: mpsc::Sender<quinn::Connection>) {
+    while let Some(incoming) = quic.accept().await {
+        let waiting = waiting.clone();
+        tokio::spawn(async move {
+            let remote = incoming.remote_address();
+            let connection = match incoming.await {
+                Ok(connection) => connection,
+                Err(error) => {
+                    tracing::warn!(%remote, %error, "a connection attempt failed");
+                    return;
+                }
+            };
+
+            match waiting.try_send(connection) {
+                Ok(()) => tracing::info!(%remote, "a client connected"),
+                Err(mpsc::error::TrySendError::Full(connection)) => {
+                    tracing::warn!(%remote, "turned a client away: too many are waiting");
+                    connection.close(CLOSE_BUSY, b"too many clients are waiting");
+                }
+                // The listener is gone; dropping the connection closes it.
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        });
+    }
+}

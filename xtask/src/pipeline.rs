@@ -83,7 +83,15 @@ pub(crate) const LINT: Step = Step::cargo(
 
 pub(crate) const TEST: Step = Step::cargo(
     "test",
-    &["test", "--workspace", "--all-features", "--locked"],
+    &[
+        "test",
+        "--workspace",
+        "--all-features",
+        "--locked",
+        // Every failing test of the workspace is reported, not only those of
+        // the first crate that has one.
+        "--no-fail-fast",
+    ],
 );
 
 pub(crate) const DOC: Step = Step {
@@ -94,6 +102,8 @@ pub(crate) const DOC: Step = Step {
             "--workspace",
             "--all-features",
             "--no-deps",
+            // Most of the code is private; its documentation is checked too.
+            "--document-private-items",
             "--locked",
         ],
         env: &[("RUSTDOCFLAGS", "-D warnings")],
@@ -157,6 +167,8 @@ fn execute(
     missing_tool: MissingTool,
 ) -> StepResult {
     let log = output_directory.join(format!("{}.log", step.name));
+    // What an earlier run left must not pass for the output of this one.
+    let _ = std::fs::remove_file(&log);
     let started = Instant::now();
 
     let status = match step.action.perform(root, &log) {

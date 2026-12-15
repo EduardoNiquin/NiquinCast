@@ -23,6 +23,7 @@ cast-transport = { path = "crates/cast-transport" }
 
 # External crates
 anyhow = "1"
+bytes = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

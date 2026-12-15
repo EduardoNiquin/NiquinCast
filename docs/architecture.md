@@ -29,7 +29,7 @@ Crates are created when their first real code is written.
 
 | Crate | Responsibility | Status |
 |---|---|---|
-| `cast-core` | Logging and metrics shared by everything | exists |
+| `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
 | `cast-frame` | Raw and encoded frame types exchanged between layers | exists: CPU buffers |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video |
 | `cast-capture` | Screen capture | exists: synthetic |
@@ -67,6 +67,11 @@ Development dependencies are exempt. Three consequences worth spelling out:
    never names a backend. Apps choose the backends.
 3. `cast-core` contains no platform-specific code.
 
+The same gate reads the sources for what dependencies cannot show: a platform
+is named (`target_os`, `cfg(unix)`, `std::os::windows`...) only under a
+`backend/` directory, `cast-session` names no backend, and only binaries
+depend on `anyhow`.
+
 ## Execution model
 
 Layer traits are synchronous: a call blocks until its frame or message is
@@ -76,6 +81,10 @@ that need an async runtime keep it to themselves, as the QUIC transport does.
 See [ADR 0002](adr/0002-synchronous-layer-traits.md) and
 [ADR 0004](adr/0004-transport-contract.md).
 
+The host works in real time: before encoding a frame it asks the transport
+whether the connection is congested, and skips the frame if it is. See
+[ADR 0006](adr/0006-real-time-flow.md).
+
 ## Known limits
 
 These gaps are deliberate and are closed by the step that first needs them.
@@ -84,8 +93,19 @@ These gaps are deliberate and are closed by the step that first needs them.
   clients, so it listens on the loopback address by default. See
   [ADR 0005](adr/0005-host-identity.md).
 - **Host:** serves one client at a time; others wait their turn.
-- **Flow:** when the network or the client is slower than the source, sending
-  blocks and the host falls behind instead of dropping frames.
+- **Flow:** the host skips whole frames while the connection is congested, so
+  a slow link lowers the frame rate instead of the quality. A frame that
+  loses a packet waits for its retransmission and may arrive too late to be
+  shown. On a path that loses packets and has a long round trip, QUIC's
+  congestion control keeps the rate far below what the path carries. Rate
+  control and error correction come with real codecs; see
+  [ADR 0006](adr/0006-real-time-flow.md).
+- **Stalled peers:** nothing has a deadline. A client that connects and stays
+  silent holds the host in the greeting, and one that stops acknowledging
+  data holds it in `send` or `close`, for as long as it keeps the connection
+  alive. The host also never reads what a client sends after the greeting, so
+  a client can make it hold several messages of the largest size. All of it
+  must be closed before the host accepts clients it does not trust.
 - **Protocol:** no negotiation of codec or capabilities, and nothing flows
   from client to host after the greeting.
 - **Codec:** strictly one frame in, one frame out. An encoder cannot be asked
@@ -102,8 +122,9 @@ These gaps are deliberate and are closed by the step that first needs them.
 
 ## Layer crate shape
 
-Every layer crate has the same shape: its traits and error type at the root,
-its implementations under `backend/`:
+Every layer crate with more than one implementation has the same shape: its
+traits and error type at the root, its implementations under `backend/`
+(`cast-proto` has a single wire format and no backends):
 
 ```
 crates/cast-capture/src/

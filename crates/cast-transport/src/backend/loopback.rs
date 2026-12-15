@@ -1,11 +1,13 @@
 //! In-process transport backed by bounded queues.
 //!
 //! It connects a host and a client pipeline living in the same process, which
-//! is what tests, CI and benchmarks need: no sockets, no ports, no flakiness.
+//! is what tests and CI need: no sockets, no ports, no flakiness.
 //! Both delivery classes behave as reliable: nothing is ever lost or
-//! reordered.
+//! reordered. A direction is congested while its queue is full.
 
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use crate::{Connection, Delivery, MessageReceiver, MessageSender, TransportError};
@@ -26,12 +28,16 @@ pub fn pair(capacity: NonZeroUsize) -> (Connection, Connection) {
 
 fn half(capacity: NonZeroUsize) -> (LoopbackSender, LoopbackReceiver) {
     let (sender, receiver) = sync_channel(capacity.get());
+    let state = Arc::new(QueueState::default());
     (
         LoopbackSender {
             queue: Some(sender),
+            state: Arc::clone(&state),
+            capacity: capacity.get(),
         },
         LoopbackReceiver {
             queue: receiver,
+            state,
             ended: false,
         },
     )
@@ -44,6 +50,14 @@ fn connection(sender: LoopbackSender, receiver: LoopbackReceiver) -> Connection 
     }
 }
 
+/// What the sender of a queue needs to know about its other end.
+#[derive(Default)]
+struct QueueState {
+    /// Messages sent that the receiver has not taken yet.
+    unread: AtomicUsize,
+    receiver_gone: AtomicBool,
+}
+
 /// What travels through a queue.
 enum Item {
     Message(Vec<u8>),
@@ -54,6 +68,8 @@ enum Item {
 struct LoopbackSender {
     /// `None` once the connection has been closed from this side.
     queue: Option<SyncSender<Item>>,
+    state: Arc<QueueState>,
+    capacity: usize,
 }
 
 impl MessageSender for LoopbackSender {
@@ -61,20 +77,38 @@ impl MessageSender for LoopbackSender {
         let queue = self.queue.as_ref().ok_or(TransportError::Closed)?;
         queue
             .send(Item::Message(message))
-            .map_err(|_| TransportError::Lost("the peer is gone".to_owned()))
+            .map_err(|_| peer_gone())?;
+        self.state.unread.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
-    fn close(&mut self) {
-        if let Some(queue) = self.queue.take() {
-            // If the peer is already gone there is nobody left to tell.
-            let _ = queue.send(Item::Closed);
+    fn is_congested(&mut self) -> bool {
+        !self.state.receiver_gone.load(Ordering::Relaxed)
+            && self.state.unread.load(Ordering::Relaxed) >= self.capacity
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        match self.queue.take() {
+            Some(queue) => queue.send(Item::Closed).map_err(|_| peer_gone()),
+            None => Ok(()),
         }
     }
 }
 
+fn peer_gone() -> TransportError {
+    TransportError::Lost("the peer is gone".to_owned())
+}
+
 struct LoopbackReceiver {
     queue: Receiver<Item>,
+    state: Arc<QueueState>,
     ended: bool,
+}
+
+impl Drop for LoopbackReceiver {
+    fn drop(&mut self) {
+        self.state.receiver_gone.store(true, Ordering::Relaxed);
+    }
 }
 
 impl MessageReceiver for LoopbackReceiver {
@@ -83,7 +117,10 @@ impl MessageReceiver for LoopbackReceiver {
             return Ok(None);
         }
         match self.queue.recv() {
-            Ok(Item::Message(message)) => Ok(Some(message)),
+            Ok(Item::Message(message)) => {
+                self.state.unread.fetch_sub(1, Ordering::Relaxed);
+                Ok(Some(message))
+            }
             Ok(Item::Closed) => {
                 self.ended = true;
                 Ok(None)
@@ -125,7 +162,7 @@ mod tests {
         let (mut host, mut client) = pair(NonZeroUsize::new(2).unwrap());
 
         send(&mut host, &[7]).unwrap();
-        host.sender.close();
+        host.sender.close().unwrap();
         drop(host);
 
         assert_eq!(client.receiver.recv().unwrap(), Some(vec![7]));
@@ -151,9 +188,52 @@ mod tests {
     fn sending_after_closing_fails() {
         let (mut host, _client) = pair(ONE);
 
-        host.sender.close();
+        host.sender.close().unwrap();
 
         assert!(matches!(send(&mut host, &[7]), Err(TransportError::Closed)));
+        assert!(
+            host.sender.close().is_ok(),
+            "closing twice must be harmless"
+        );
+    }
+
+    #[test]
+    fn closing_towards_a_peer_that_is_gone_fails() {
+        let (mut host, client) = pair(ONE);
+
+        drop(client);
+
+        assert!(matches!(host.sender.close(), Err(TransportError::Lost(_))));
+    }
+
+    #[test]
+    fn a_connection_is_congested_while_its_queue_is_full() {
+        let (mut host, mut client) = pair(NonZeroUsize::new(2).unwrap());
+        assert!(!host.sender.is_congested());
+
+        send(&mut host, &[1]).unwrap();
+        assert!(!host.sender.is_congested());
+        send(&mut host, &[2]).unwrap();
+        assert!(host.sender.is_congested());
+
+        client.receiver.recv().unwrap();
+        assert!(!host.sender.is_congested());
+    }
+
+    #[test]
+    fn a_full_queue_nobody_reads_any_more_is_not_congested() {
+        let (mut host, client) = pair(ONE);
+        send(&mut host, &[1]).unwrap();
+        assert!(host.sender.is_congested());
+
+        drop(client);
+
+        // So that the next send is attempted and reports the loss.
+        assert!(!host.sender.is_congested());
+        assert!(matches!(
+            send(&mut host, &[2]),
+            Err(TransportError::Lost(_))
+        ));
     }
 
     #[test]

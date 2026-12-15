@@ -46,15 +46,29 @@ impl Renderer for RecordingRenderer {
     }
 }
 
-/// A host that streams the synthetic test pattern through the raw codec.
-pub(crate) fn synthetic_host(connection: Connection, frame_limit: Option<u64>) -> HostPipeline {
+/// A source of the synthetic test pattern.
+pub(crate) fn synthetic_capturer(frame_limit: Option<u64>) -> SyntheticCapturer {
     let config = SyntheticConfig {
         size: SIZE,
         frame_rate: FRAME_RATE,
         frame_limit,
     };
-    let capturer = SyntheticCapturer::new(config).unwrap();
+    SyntheticCapturer::new(config).unwrap()
+}
+
+/// A host that streams the synthetic test pattern through the raw codec.
+pub(crate) fn synthetic_host(connection: Connection, frame_limit: Option<u64>) -> HostPipeline {
+    let capturer = synthetic_capturer(frame_limit);
     HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), connection)
+}
+
+/// The index of the synthetic frame each of `presented` shows, by its
+/// timestamp.
+pub(crate) fn frame_indices(presented: &[Presented]) -> Vec<u64> {
+    presented
+        .iter()
+        .map(|frame| u64::try_from(frame.pts.as_millis()).unwrap())
+        .collect()
 }
 
 /// The timestamp the synthetic host gives to the frame at `index`.

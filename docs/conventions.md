@@ -12,7 +12,7 @@ Windows.
 | Formatting | rustfmt | `rustfmt.toml` |
 | Lints | Clippy (`all` + `pedantic`), rustc | `[workspace.lints]` in `Cargo.toml`, `clippy.toml` |
 | Dependencies | cargo-deny | `deny.toml` |
-| Dependency rules between crates | `cargo xtask arch` | `xtask/src/architecture.rs` |
+| Architecture rules: dependencies, platform code, who names backends | `cargo xtask arch` | `xtask/src/architecture.rs`, `xtask/src/sources.rs` |
 | Automation | xtask | `xtask/` |
 
 Warnings fail the build in `cargo xtask ci`. Silence a lint only at the

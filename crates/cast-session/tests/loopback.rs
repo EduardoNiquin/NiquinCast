@@ -11,24 +11,31 @@
 mod common;
 
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use cast_codec::backend::raw::RawDecoder;
-use cast_frame::{Codec, EncodedFrame};
+use cast_capture::backend::synthetic::SyntheticCapturer;
+use cast_capture::{CaptureError, Capturer};
+use cast_codec::backend::raw::{RawDecoder, RawEncoder};
+use cast_frame::{Codec, EncodedFrame, Frame};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
-use cast_session::{ClientPipeline, ClientSummary, HostSummary, SessionError};
+use cast_session::{ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError};
 use cast_transport::backend::loopback;
 use cast_transport::{Connection, Delivery, TransportError};
 
-use crate::common::{RecordingRenderer, assert_presented, synthetic_host, video_message};
+use crate::common::{
+    RecordingRenderer, assert_presented, synthetic_capturer, synthetic_host, video_message,
+};
 
 const FRAME_COUNT: u64 = 5;
-/// Small enough to make the host wait for the client.
-const QUEUE_CAPACITY: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+/// Room for a whole stream and its greeting and close, so that the
+/// connection never looks congested to the host.
+const ROOMY: NonZeroUsize = NonZeroUsize::new(16).unwrap();
+/// Fills up after a greeting and two frames.
+const CRAMPED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 /// How the side played by the test leaves the connection.
 #[derive(Clone, Copy)]
@@ -52,7 +59,7 @@ fn script(peer: Connection, messages: &[Vec<u8>], ending: Ending) -> impl Sized 
         sender.send(Delivery::Reliable, message.clone()).unwrap();
     }
     if matches!(ending, Ending::Closes) {
-        sender.close();
+        sender.close().unwrap();
     }
     receiver
 }
@@ -80,9 +87,8 @@ fn client_outcome(messages: &[Vec<u8>]) -> Result<ClientSummary, SessionError> {
 /// Runs a synthetic host against a client that sends `messages` and ends as
 /// told.
 fn host_outcome(messages: &[Vec<u8>], ending: Ending) -> Result<HostSummary, SessionError> {
-    // The host must also have room for everything it sends: nobody reads it.
-    let room = capacity_for(messages).saturating_add(usize::try_from(FRAME_COUNT).unwrap() + 1);
-    let (host, client) = loopback::pair(room);
+    // Nobody reads what the host sends, so it all has to fit.
+    let (host, client) = loopback::pair(ROOMY);
     let _client = script(client, messages, ending);
     synthetic_host(host, Some(FRAME_COUNT)).run()
 }
@@ -93,6 +99,36 @@ fn hello(version: u16) -> Vec<u8> {
 
 fn greeting() -> Vec<u8> {
     hello(PROTOCOL_VERSION)
+}
+
+/// The sequence numbers of `messages`, which must all be video.
+fn video_sequences(messages: &[Message]) -> Vec<u64> {
+    messages
+        .iter()
+        .map(|message| match message {
+            Message::Video(packet) => packet.sequence,
+            other @ Message::Hello { .. } => {
+                panic!("unexpected `{}` message in the stream", other.kind())
+            }
+        })
+        .collect()
+}
+
+/// A capturer that tells the test when its source has ended.
+struct SignalsEnd {
+    inner: SyntheticCapturer,
+    ended: mpsc::Sender<()>,
+}
+
+impl Capturer for SignalsEnd {
+    fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+        let frame = self.inner.next_frame()?;
+        if frame.is_none() {
+            // Nobody is waiting if the test has already failed.
+            let _ = self.ended.send(());
+        }
+        Ok(frame)
+    }
 }
 
 /// A video message whose payload no decoder accepts.
@@ -109,7 +145,7 @@ fn undecodable_video() -> Vec<u8> {
 
 #[test]
 fn every_frame_reaches_the_renderer_intact_and_in_order() {
-    let (host, client) = loopback::pair(QUEUE_CAPACITY);
+    let (host, client) = loopback::pair(ROOMY);
     let renderer = RecordingRenderer::default();
     let presented = Arc::clone(&renderer.presented);
     let client = ClientPipeline::new(client, Box::new(RawDecoder), Box::new(renderer));
@@ -118,7 +154,10 @@ fn every_frame_reaches_the_renderer_intact_and_in_order() {
     let client_summary = client.run().unwrap();
     let host_summary = host.join().unwrap().unwrap();
 
-    assert_eq!(host_summary.frames_sent, FRAME_COUNT);
+    assert_eq!(
+        (host_summary.frames_sent, host_summary.frames_skipped),
+        (FRAME_COUNT, 0)
+    );
     assert_eq!(client_summary.frames_presented, FRAME_COUNT);
     assert_eq!(client_summary.frames_lost, 0);
     assert_presented(&presented.lock().unwrap(), &[0, 1, 2, 3, 4]);
@@ -126,7 +165,7 @@ fn every_frame_reaches_the_renderer_intact_and_in_order() {
 
 #[test]
 fn host_greets_then_sends_frames_numbered_from_zero_and_closes() {
-    let (host, mut client) = loopback::pair(QUEUE_CAPACITY);
+    let (host, mut client) = loopback::pair(ROOMY);
     let host = thread::spawn(move || synthetic_host(host, Some(FRAME_COUNT)).run());
 
     client.sender.send(Delivery::Reliable, greeting()).unwrap();
@@ -142,16 +181,10 @@ fn host_greets_then_sends_frames_numbered_from_zero_and_closes() {
             version: PROTOCOL_VERSION
         }
     );
-    let sequences: Vec<u64> = messages[1..]
-        .iter()
-        .map(|message| match message {
-            Message::Video(packet) => packet.sequence,
-            other @ Message::Hello { .. } => {
-                panic!("unexpected `{}` message in the stream", other.kind())
-            }
-        })
-        .collect();
-    assert_eq!(sequences, (0..FRAME_COUNT).collect::<Vec<_>>());
+    assert_eq!(
+        video_sequences(&messages[1..]),
+        (0..FRAME_COUNT).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -181,8 +214,42 @@ fn host_does_not_stream_to_a_client_that_never_greets() {
 }
 
 #[test]
+fn host_skips_frames_while_the_client_falls_behind() {
+    const CAPTURED: u64 = 50;
+    let (host, mut client) = loopback::pair(CRAMPED);
+    let (ended, source_ended) = mpsc::channel();
+    let capturer = SignalsEnd {
+        inner: synthetic_capturer(Some(CAPTURED)),
+        ended,
+    };
+    let pipeline = HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), host);
+
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    let host = thread::spawn(move || pipeline.run());
+    // The client takes nothing until the host has gone through every frame.
+    // A host that waits for room instead of skipping never gets there.
+    source_ended
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the host is stuck behind a client that reads nothing");
+    let mut messages = Vec::new();
+    while let Some(bytes) = client.receiver.recv().unwrap() {
+        messages.push(Message::decode(&bytes).unwrap());
+    }
+    let summary = host.join().unwrap().unwrap();
+
+    // Two frames fit behind the greeting; the host never waited to send more.
+    assert_eq!(
+        (summary.frames_sent, summary.frames_skipped),
+        (2, CAPTURED - 2)
+    );
+    // The frames that were sent are numbered without gaps, so the client
+    // does not mistake the skipped ones for lost ones.
+    assert_eq!(video_sequences(&messages[1..]), [0, 1]);
+}
+
+#[test]
 fn host_stops_when_the_client_disconnects_mid_stream() {
-    let (host, mut client) = loopback::pair(QUEUE_CAPACITY);
+    let (host, mut client) = loopback::pair(CRAMPED);
     let host = thread::spawn(move || synthetic_host(host, None).run());
 
     client.sender.send(Delivery::Reliable, greeting()).unwrap();
