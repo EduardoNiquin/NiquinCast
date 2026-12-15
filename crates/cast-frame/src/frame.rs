@@ -1,0 +1,345 @@
+//! Raw, uncompressed frames.
+
+use std::time::Duration;
+
+/// Dimensions of a frame in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    /// Number of pixel columns.
+    pub width: u32,
+    /// Number of pixel rows.
+    pub height: u32,
+}
+
+impl Size {
+    /// Creates a size of `width` by `height` pixels.
+    #[must_use]
+    pub const fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    /// Whether the size contains no pixels.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+}
+
+/// Memory layout of a pixel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// Four 8-bit channels stored as blue, green, red, alpha.
+    Bgra8,
+}
+
+impl PixelFormat {
+    /// Number of bytes one pixel occupies.
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Bgra8 => 4,
+        }
+    }
+}
+
+/// One uncompressed picture and the moment it belongs to.
+///
+/// Frames can be neither cloned nor compared: a frame may come to hold a GPU
+/// resource, for which neither operation is cheap or meaningful.
+#[derive(Debug)]
+pub struct Frame {
+    size: Size,
+    format: PixelFormat,
+    pts: Duration,
+    buffer: FrameBuffer,
+}
+
+impl Frame {
+    /// Wraps pixels held in system memory whose rows are `stride` bytes apart.
+    ///
+    /// `data` may be longer than the frame needs; the excess is ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FrameError`] when `size` is empty, `stride` is shorter than
+    /// one row of pixels, or `data` is too short for the frame.
+    pub fn from_cpu(
+        size: Size,
+        format: PixelFormat,
+        stride: usize,
+        data: Vec<u8>,
+        pts: Duration,
+    ) -> Result<Self, FrameError> {
+        let layout = RowLayout::new(size, format)?;
+        if stride < layout.row_bytes {
+            return Err(FrameError::StrideTooSmall {
+                stride,
+                minimum: layout.row_bytes,
+            });
+        }
+
+        // The last row needs no padding after it.
+        let required = stride
+            .checked_mul(layout.row_count - 1)
+            .and_then(|bytes| bytes.checked_add(layout.row_bytes))
+            .ok_or(FrameError::TooLarge(size))?;
+        if data.len() < required {
+            return Err(FrameError::BufferTooSmall {
+                actual: data.len(),
+                required,
+            });
+        }
+
+        let buffer = CpuBuffer {
+            stride,
+            layout,
+            data,
+        };
+        Ok(Self {
+            size,
+            format,
+            pts,
+            buffer: FrameBuffer::Cpu(buffer),
+        })
+    }
+
+    /// Wraps pixels held in system memory with no padding between rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FrameError`] when `size` is empty or `data` is not exactly
+    /// the length the frame needs.
+    pub fn from_packed(
+        size: Size,
+        format: PixelFormat,
+        data: Vec<u8>,
+        pts: Duration,
+    ) -> Result<Self, FrameError> {
+        let layout = RowLayout::new(size, format)?;
+        let expected = layout
+            .row_bytes
+            .checked_mul(layout.row_count)
+            .ok_or(FrameError::TooLarge(size))?;
+        if data.len() != expected {
+            return Err(FrameError::PackedLengthMismatch {
+                actual: data.len(),
+                expected,
+            });
+        }
+
+        let buffer = CpuBuffer {
+            stride: layout.row_bytes,
+            layout,
+            data,
+        };
+        Ok(Self {
+            size,
+            format,
+            pts,
+            buffer: FrameBuffer::Cpu(buffer),
+        })
+    }
+
+    /// Dimensions in pixels.
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        self.size
+    }
+
+    /// Memory layout of each pixel.
+    #[must_use]
+    pub const fn format(&self) -> PixelFormat {
+        self.format
+    }
+
+    /// Presentation timestamp: time since the start of the stream.
+    #[must_use]
+    pub const fn pts(&self) -> Duration {
+        self.pts
+    }
+
+    /// Where the pixels live.
+    #[must_use]
+    pub const fn buffer(&self) -> &FrameBuffer {
+        &self.buffer
+    }
+}
+
+/// Storage holding the pixels of a [`Frame`].
+#[derive(Debug)]
+pub enum FrameBuffer {
+    /// Pixels in system memory.
+    Cpu(CpuBuffer),
+}
+
+/// Pixels in system memory, stored row by row from top to bottom.
+#[derive(Debug)]
+pub struct CpuBuffer {
+    stride: usize,
+    layout: RowLayout,
+    data: Vec<u8>,
+}
+
+impl CpuBuffer {
+    /// The whole buffer, including any padding between rows.
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// The visible bytes of each row, top to bottom, without padding.
+    pub fn rows(&self) -> impl Iterator<Item = &[u8]> {
+        self.data
+            .chunks(self.stride)
+            .take(self.layout.row_count)
+            .map(|row| &row[..self.layout.row_bytes])
+    }
+}
+
+/// Size of a frame expressed in bytes and rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowLayout {
+    /// Bytes of visible pixels in one row.
+    row_bytes: usize,
+    row_count: usize,
+}
+
+impl RowLayout {
+    fn new(size: Size, format: PixelFormat) -> Result<Self, FrameError> {
+        if size.is_empty() {
+            return Err(FrameError::EmptySize);
+        }
+
+        let too_large = || FrameError::TooLarge(size);
+        let width = usize::try_from(size.width).map_err(|_| too_large())?;
+        let row_count = usize::try_from(size.height).map_err(|_| too_large())?;
+        let row_bytes = width
+            .checked_mul(format.bytes_per_pixel())
+            .ok_or_else(too_large)?;
+
+        Ok(Self {
+            row_bytes,
+            row_count,
+        })
+    }
+}
+
+/// Reasons why a [`Frame`] cannot be built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FrameError {
+    /// The width or the height is zero.
+    #[error("a frame cannot have an empty size")]
+    EmptySize,
+    /// The byte size of the frame overflows the address space.
+    #[error("a {}x{} frame does not fit in memory", .0.width, .0.height)]
+    TooLarge(Size),
+    /// The stride cannot hold one row of pixels.
+    #[error("a stride of {stride} bytes is below the {minimum} bytes one row needs")]
+    StrideTooSmall {
+        /// The rejected stride.
+        stride: usize,
+        /// Bytes of visible pixels in one row.
+        minimum: usize,
+    },
+    /// The buffer ends before the last row does.
+    #[error("the buffer holds {actual} bytes but the frame needs {required}")]
+    BufferTooSmall {
+        /// Length of the rejected buffer.
+        actual: usize,
+        /// Minimum length for the frame.
+        required: usize,
+    },
+    /// A packed buffer must match the frame exactly.
+    #[error("the packed buffer holds {actual} bytes but the frame is {expected}")]
+    PackedLengthMismatch {
+        /// Length of the rejected buffer.
+        actual: usize,
+        /// Exact length of the frame.
+        expected: usize,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FORMAT: PixelFormat = PixelFormat::Bgra8;
+    const PTS: Duration = Duration::from_millis(16);
+
+    #[test]
+    fn rows_skip_stride_padding() {
+        let size = Size::new(1, 2);
+        // Two rows of one pixel, each followed by two padding bytes.
+        let data = vec![1, 2, 3, 4, 0xEE, 0xEE, 5, 6, 7, 8, 0xEE, 0xEE];
+
+        let frame = Frame::from_cpu(size, FORMAT, 6, data, PTS).unwrap();
+
+        let FrameBuffer::Cpu(buffer) = frame.buffer();
+        let rows: Vec<&[u8]> = buffer.rows().collect();
+        assert_eq!(rows, [[1, 2, 3, 4], [5, 6, 7, 8]]);
+        assert_eq!(frame.size(), size);
+        assert_eq!(frame.pts(), PTS);
+    }
+
+    #[test]
+    fn last_row_needs_no_trailing_padding() {
+        let data = vec![0; 6 + 4];
+
+        assert!(Frame::from_cpu(Size::new(1, 2), FORMAT, 6, data, PTS).is_ok());
+    }
+
+    #[test]
+    fn empty_size_is_rejected() {
+        let error = Frame::from_packed(Size::new(0, 4), FORMAT, Vec::new(), PTS).unwrap_err();
+
+        assert_eq!(error, FrameError::EmptySize);
+    }
+
+    #[test]
+    fn stride_shorter_than_a_row_is_rejected() {
+        let error = Frame::from_cpu(Size::new(2, 1), FORMAT, 7, vec![0; 8], PTS).unwrap_err();
+
+        assert_eq!(
+            error,
+            FrameError::StrideTooSmall {
+                stride: 7,
+                minimum: 8
+            }
+        );
+    }
+
+    #[test]
+    fn short_buffer_is_rejected() {
+        let error = Frame::from_cpu(Size::new(1, 2), FORMAT, 4, vec![0; 7], PTS).unwrap_err();
+
+        assert_eq!(
+            error,
+            FrameError::BufferTooSmall {
+                actual: 7,
+                required: 8
+            }
+        );
+    }
+
+    #[test]
+    fn packed_buffer_must_match_exactly() {
+        let error = Frame::from_packed(Size::new(1, 1), FORMAT, vec![0; 5], PTS).unwrap_err();
+
+        assert_eq!(
+            error,
+            FrameError::PackedLengthMismatch {
+                actual: 5,
+                expected: 4
+            }
+        );
+    }
+
+    #[test]
+    fn sizes_that_overflow_are_rejected_without_allocating() {
+        let size = Size::new(u32::MAX, u32::MAX);
+
+        let error = Frame::from_cpu(size, FORMAT, usize::MAX, Vec::new(), PTS).unwrap_err();
+
+        assert_eq!(error, FrameError::TooLarge(size));
+    }
+}

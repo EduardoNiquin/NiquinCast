@@ -1,41 +1,75 @@
 //! The quality gates and the runner that executes them.
 
+use std::fs::File;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 use std::time::Instant;
 
 use anyhow::Context;
 
 use crate::report::{Report, Status, StepResult};
+use crate::{architecture, cargo};
 
 /// Directory, relative to the workspace root, that receives logs and the report.
 const OUTPUT_DIRECTORY: &str = "target/xtask";
 const REPORT_FILE: &str = "report.json";
 
-/// One quality gate: a Cargo invocation that must succeed.
+/// One quality gate.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Step {
     /// Short identifier, also used as the log file name.
     pub(crate) name: &'static str,
-    /// Arguments passed to Cargo.
-    args: &'static [&'static str],
-    /// Extra environment variables for the invocation.
-    env: &'static [(&'static str, &'static str)],
-    /// Cargo arguments that succeed only when the tool behind this gate is
-    /// installed. The gate is skipped when the probe fails.
-    probe: Option<&'static [&'static str]>,
+    action: Action,
 }
 
-pub(crate) const FMT: Step = Step {
-    name: "fmt",
-    args: &["fmt", "--all", "--check"],
-    env: &[],
-    probe: None,
+/// How a gate is checked.
+#[derive(Debug, Clone, Copy)]
+enum Action {
+    /// A Cargo invocation that must exit successfully.
+    Cargo {
+        args: &'static [&'static str],
+        /// Extra environment variables for the invocation.
+        env: &'static [(&'static str, &'static str)],
+        /// Cargo arguments that succeed only when the tool behind the gate is
+        /// installed.
+        probe: Option<&'static [&'static str]>,
+    },
+    /// A check implemented in this crate, returning one line per problem.
+    Check(fn(&Path) -> anyhow::Result<Vec<String>>),
+}
+
+/// What to do with a gate whose tool is not installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MissingTool {
+    /// Report the gate as skipped; the run can still pass.
+    Skip,
+    /// Report the gate as failed.
+    Fail,
+}
+
+impl Step {
+    const fn cargo(name: &'static str, args: &'static [&'static str]) -> Self {
+        Self {
+            name,
+            action: Action::Cargo {
+                args,
+                env: &[],
+                probe: None,
+            },
+        }
+    }
+}
+
+pub(crate) const FMT: Step = Step::cargo("fmt", &["fmt", "--all", "--check"]);
+
+pub(crate) const ARCH: Step = Step {
+    name: "arch",
+    action: Action::Check(architecture::check),
 };
 
-pub(crate) const LINT: Step = Step {
-    name: "lint",
-    args: &[
+pub(crate) const LINT: Step = Step::cargo(
+    "lint",
+    &[
         "clippy",
         "--workspace",
         "--all-targets",
@@ -45,100 +79,170 @@ pub(crate) const LINT: Step = Step {
         "-D",
         "warnings",
     ],
-    env: &[],
-    probe: None,
-};
+);
 
-pub(crate) const TEST: Step = Step {
-    name: "test",
-    args: &["test", "--workspace", "--all-features", "--locked"],
-    env: &[],
-    probe: None,
-};
+pub(crate) const TEST: Step = Step::cargo(
+    "test",
+    &["test", "--workspace", "--all-features", "--locked"],
+);
 
 pub(crate) const DOC: Step = Step {
     name: "doc",
-    args: &[
-        "doc",
-        "--workspace",
-        "--all-features",
-        "--no-deps",
-        "--locked",
-    ],
-    env: &[("RUSTDOCFLAGS", "-D warnings")],
-    probe: None,
+    action: Action::Cargo {
+        args: &[
+            "doc",
+            "--workspace",
+            "--all-features",
+            "--no-deps",
+            "--locked",
+        ],
+        env: &[("RUSTDOCFLAGS", "-D warnings")],
+        probe: None,
+    },
 };
 
 pub(crate) const DENY: Step = Step {
     name: "deny",
-    args: &["deny", "check"],
-    env: &[],
-    probe: Some(&["deny", "--version"]),
+    action: Action::Cargo {
+        args: &["deny", "check"],
+        env: &[],
+        probe: Some(&["deny", "--version"]),
+    },
 };
 
-/// Every gate, in the order continuous integration runs them.
-pub(crate) const ALL: [Step; 5] = [FMT, LINT, TEST, DOC, DENY];
+/// Every gate, cheapest first.
+pub(crate) const ALL: [Step; 6] = [FMT, ARCH, LINT, TEST, DOC, DENY];
 
 /// Runs `steps` from the workspace `root`, printing progress as it goes.
 ///
 /// Every step runs even if an earlier one fails, so a single run reports all
 /// problems. The report is also written to disk.
-pub(crate) fn run(root: &Path, steps: &[Step]) -> anyhow::Result<Report> {
+pub(crate) fn run(
+    root: &Path,
+    steps: &[Step],
+    missing_tool: MissingTool,
+) -> anyhow::Result<Report> {
     let output_directory = root.join(OUTPUT_DIRECTORY);
     std::fs::create_dir_all(&output_directory)
         .with_context(|| format!("could not create `{}`", output_directory.display()))?;
 
+    // A run that dies half-way must not leave the previous verdict behind.
+    let report_file = output_directory.join(REPORT_FILE);
+    match std::fs::remove_file(&report_file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(error)
+                .with_context(|| format!("could not remove `{}`", report_file.display()));
+        }
+        _ => {}
+    }
+
     let mut report = Report::new();
     for step in steps {
-        let result = execute(root, &output_directory, step)?;
+        let result = execute(root, &output_directory, step, missing_tool);
         println!("{result}");
         report.steps.push(result);
     }
 
-    report.write(&output_directory.join(REPORT_FILE))?;
+    report.write(&report_file)?;
     println!("{}", report.verdict());
     Ok(report)
 }
 
-fn execute(root: &Path, output_directory: &Path, step: &Step) -> anyhow::Result<StepResult> {
-    if let Some(probe) = step.probe
-        && !cargo(root)
-            .args(probe)
-            .output()
-            .is_ok_and(|output| output.status.success())
-    {
-        return Ok(StepResult::skipped(step.name));
-    }
-
-    let started = Instant::now();
-    let output = cargo(root)
-        .args(step.args)
-        .envs(step.env.iter().copied())
-        .output()
-        .with_context(|| format!("could not run the `{}` step", step.name))?;
-    let duration = started.elapsed();
-
+/// Runs one step. Problems running it are reported as a failed step, never as
+/// an error, so the remaining steps still run and the report is still written.
+fn execute(
+    root: &Path,
+    output_directory: &Path,
+    step: &Step,
+    missing_tool: MissingTool,
+) -> StepResult {
     let log = output_directory.join(format!("{}.log", step.name));
-    let combined = [output.stdout, output.stderr].concat();
-    std::fs::write(&log, &combined)
-        .with_context(|| format!("could not write `{}`", log.display()))?;
+    let started = Instant::now();
 
-    let status = if output.status.success() {
-        Status::Passed
-    } else {
-        Status::Failed
+    let status = match step.action.perform(root, &log) {
+        Ok(Outcome::Passed) => Status::Passed,
+        Ok(Outcome::Failed) => Status::Failed,
+        Ok(Outcome::ToolMissing) if missing_tool == MissingTool::Skip => {
+            return StepResult::skipped(step.name);
+        }
+        Ok(Outcome::ToolMissing) => {
+            append(&log, "the tool behind this gate is not installed");
+            Status::Failed
+        }
+        Err(error) => {
+            append(&log, &format!("the gate could not run: {error:#}"));
+            Status::Failed
+        }
     };
-    if status == Status::Failed {
-        println!("{}", String::from_utf8_lossy(&combined));
+
+    if status == Status::Failed
+        && let Ok(output) = std::fs::read(&log)
+    {
+        println!("{}", String::from_utf8_lossy(&output));
     }
-    Ok(StepResult::finished(step.name, status, duration, log))
+    StepResult::finished(step.name, status, started.elapsed(), log)
 }
 
-fn cargo(root: &Path) -> Command {
-    // Cargo exports its own path to the processes it runs; reuse it so the
-    // nested invocations use the same toolchain.
-    let program = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(program);
-    command.current_dir(root);
-    command
+/// Adds a line to a step's log, falling back to the terminal if it cannot.
+fn append(log: &Path, line: &str) {
+    let written = File::options()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut file| writeln!(file, "{line}"));
+    if written.is_err() {
+        eprintln!("{line}");
+    }
+}
+
+/// What performing an [`Action`] led to.
+enum Outcome {
+    Passed,
+    Failed,
+    /// The tool the action needs is not installed, so nothing ran.
+    ToolMissing,
+}
+
+impl Action {
+    /// Performs the action, sending everything it reports to the `log` file.
+    fn perform(self, root: &Path, log: &Path) -> anyhow::Result<Outcome> {
+        match self {
+            Self::Cargo { args, env, probe } => {
+                if let Some(probe) = probe
+                    && !cargo::command(root)
+                        .args(probe)
+                        .output()
+                        .is_ok_and(|o| o.status.success())
+                {
+                    return Ok(Outcome::ToolMissing);
+                }
+
+                // The child writes straight to the log, so a gate that hangs
+                // leaves its output on disk and both streams keep their order.
+                let stdout = File::create(log).context("could not create the log file")?;
+                let stderr = stdout.try_clone().context("could not share the log file")?;
+                let status = cargo::command(root)
+                    .args(args)
+                    .envs(env.iter().copied())
+                    .stdout(stdout)
+                    .stderr(stderr)
+                    .status()
+                    .context("could not start Cargo")?;
+                Ok(if status.success() {
+                    Outcome::Passed
+                } else {
+                    Outcome::Failed
+                })
+            }
+            Self::Check(check) => {
+                let problems = check(root)?;
+                std::fs::write(log, problems.join("\n")).context("could not write the log file")?;
+                Ok(if problems.is_empty() {
+                    Outcome::Passed
+                } else {
+                    Outcome::Failed
+                })
+            }
+        }
+    }
 }

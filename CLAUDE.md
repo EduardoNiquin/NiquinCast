@@ -10,16 +10,19 @@ Read `docs/architecture.md` and `docs/conventions.md` before changing code.
 - It prints one line per gate and a verdict. On failure, the full output is
   printed and saved to `target/xtask/<gate>.log`; `target/xtask/report.json`
   has the machine-readable summary.
-- Single gates: `cargo xtask fmt | lint | test | doc | deny`.
+- Single gates: `cargo xtask fmt | arch | lint | test | doc | deny`.
 - Fix formatting with `cargo fmt --all`.
+- xtask runs with `--locked`. After changing dependencies, refresh the
+  lockfile with `cargo check` first.
 
 ## Rules
 
 - Every change must build on Linux and Windows. Platform code lives in
   `backend/` modules behind `#[cfg(target_os = "...")]`; nothing else may name
   an operating system.
-- Layer crates depend only on `cast-core` (and `cast-frame` once it exists),
-  never on each other. Only `cast-session` wires layers together.
+- Layer crates depend only on `cast-core` and `cast-frame`, never on each
+  other. Only `cast-session` wires layers together, and only apps name
+  backends. `cargo xtask arch` enforces the table in `docs/architecture.md`.
 - Create a crate when its first real code is written, not before. Follow the
   crate checklist in `docs/conventions.md`.
 - Libraries return typed errors (`thiserror`); only binaries and `xtask` use
@@ -27,7 +30,10 @@ Read `docs/architecture.md` and `docs/conventions.md` before changing code.
 - No `println!`/`eprintln!` outside `xtask`: use `tracing` and
   `cast_core::metrics`.
 - `unsafe` is denied workspace-wide. FFI modules opt in with
-  `#[allow(unsafe_code)]` and a `// SAFETY:` comment on every block.
+  `#[allow(unsafe_code, reason = "...")]` and a `// SAFETY:` comment on every
+  block. Every `#[allow]` needs a `reason`.
+- Do not add a type, variant, parameter or public function until something
+  uses it.
 - New behavior ships with tests. Hardware-dependent code must stay testable
   through the synthetic backends.
 - Record non-trivial design decisions as a new file in `docs/adr/`.

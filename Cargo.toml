@@ -12,7 +12,13 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+cast-capture = { path = "crates/cast-capture" }
+cast-codec = { path = "crates/cast-codec" }
 cast-core = { path = "crates/cast-core" }
+cast-frame = { path = "crates/cast-frame" }
+cast-proto = { path = "crates/cast-proto" }
+cast-render = { path = "crates/cast-render" }
+cast-transport = { path = "crates/cast-transport" }
 
 # External crates
 anyhow = "1"
@@ -37,10 +43,12 @@ unreachable_pub = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
 dbg_macro = "warn"
 print_stderr = "warn"
 print_stdout = "warn"
 todo = "warn"
+undocumented_unsafe_blocks = "warn"
 unwrap_used = "warn"
 module_name_repetitions = "allow"
 

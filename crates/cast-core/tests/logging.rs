@@ -3,13 +3,16 @@
 //! `logging::init` installs a process-wide logger, so this file holds a single
 //! test: integration test files run in their own process.
 
-// Clippy only exempts `#[test]` functions, not their helpers.
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "Clippy exempts `#[test]` functions but not their helpers"
+)]
 
 use std::path::Path;
+use std::time::Duration;
 
 use cast_core::logging::{self, LogConfig};
-use cast_core::metrics::{self, Timer, Unit};
+use cast_core::metrics::{self, Unit};
 use serde_json::Value;
 
 #[test]
@@ -26,11 +29,14 @@ fn events_and_metrics_are_written_as_json_lines() {
     tracing::info!(frame = 42, "frame captured");
     tracing::debug!("filtered out");
     metrics::record("bitrate", 8_000_000.0, Unit::BitsPerSecond);
-    drop(Timer::start("encode"));
+    metrics::duration("encode", Duration::from_micros(2_500));
+    metrics::count("frames", u64::MAX);
+    let worker = std::thread::Builder::new().name("worker".to_owned());
+    assert!(worker.spawn(|| panic!("boom")).unwrap().join().is_err());
     drop(guard);
 
     let events = read_events(directory.path());
-    assert_eq!(events.len(), 3, "unexpected events: {events:#?}");
+    assert_eq!(events.len(), 5, "unexpected events: {events:#?}");
 
     assert_eq!(events[0]["level"], "INFO");
     assert_eq!(events[0]["fields"]["message"], "frame captured");
@@ -43,7 +49,21 @@ fn events_and_metrics_are_written_as_json_lines() {
 
     assert_eq!(events[2]["fields"]["metric"], "encode");
     assert_eq!(events[2]["fields"]["unit"], "ms");
-    assert!(events[2]["fields"]["value"].as_f64().unwrap() >= 0.0);
+    assert_eq!(events[2]["fields"]["value"], 2.5);
+
+    assert_eq!(events[3]["fields"]["metric"], "frames");
+    assert_eq!(events[3]["fields"]["value"], u64::MAX);
+    assert_eq!(events[3]["fields"]["unit"], "count");
+
+    assert_eq!(events[4]["level"], "ERROR");
+    assert_eq!(events[4]["fields"]["panic"], "boom");
+    assert_eq!(events[4]["fields"]["thread"], "worker");
+    assert!(
+        events[4]["fields"]["location"]
+            .as_str()
+            .unwrap()
+            .contains("logging.rs")
+    );
 
     assert!(matches!(
         logging::init(&config),

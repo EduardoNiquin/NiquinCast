@@ -1,2 +1,4 @@
 [alias]
-xtask = "run --package xtask --quiet --"
+# `--locked` keeps the tool from silently rewriting a stale Cargo.lock, which
+# would make the `--locked` checks of the gates meaningless.
+xtask = "run --locked --package xtask --quiet --"

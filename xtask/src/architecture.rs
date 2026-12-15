@@ -1,0 +1,291 @@
+//! Checks the workspace against the dependency rules in `docs/architecture.md`.
+//!
+//! Every workspace package has a role, given by its directory and name, and a
+//! role decides which other workspace packages it may depend on. Development
+//! dependencies are exempt: they never reach a shipped binary.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use serde::Deserialize;
+
+/// Crates every other crate may build on, in dependency order.
+const FOUNDATION_CRATES: [&str; 2] = ["cast-core", "cast-frame"];
+/// Crates allowed to wire layers together.
+const ASSEMBLER_CRATES: [&str; 1] = ["cast-session"];
+
+const LIBRARY_DIRECTORY: &str = "crates";
+const APP_DIRECTORY: &str = "apps";
+const TOOL_DIRECTORY: &str = "xtask";
+
+const DEVELOPMENT_KIND: &str = "dev";
+
+/// What a package is for, which decides what it may depend on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Shared by everything; depends on nothing above itself.
+    Foundation,
+    /// One pipeline stage; depends only on foundation crates.
+    Layer,
+    /// Wires layers together.
+    Assembler,
+    /// A binary; chooses backends and runs pipelines.
+    App,
+    /// Workspace automation; independent of the product.
+    Tool,
+}
+
+impl Role {
+    fn may_depend_on(self, dependency: Self) -> bool {
+        match self {
+            Self::Foundation | Self::Layer => dependency == Self::Foundation,
+            Self::Assembler => matches!(dependency, Self::Foundation | Self::Layer),
+            Self::App => matches!(dependency, Self::Foundation | Self::Layer | Self::Assembler),
+            Self::Tool => false,
+        }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Foundation => "foundation crate",
+            Self::Layer => "layer crate",
+            Self::Assembler => "assembler crate",
+            Self::App => "app",
+            Self::Tool => "tool",
+        })
+    }
+}
+
+/// A workspace package reduced to what the rules need.
+#[derive(Debug)]
+struct Package {
+    name: String,
+    role: Role,
+    /// Names of the workspace packages it depends on outside of tests.
+    dependencies: Vec<String>,
+}
+
+/// Returns one line per broken dependency rule in the workspace at `root`.
+pub(crate) fn check(root: &Path) -> anyhow::Result<Vec<String>> {
+    let output = crate::cargo::command(root)
+        .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
+        .output()
+        .context("could not run `cargo metadata`")?;
+    if !output.status.success() {
+        bail!(
+            "`cargo metadata` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    let metadata: Metadata =
+        serde_json::from_slice(&output.stdout).context("could not parse `cargo metadata`")?;
+    Ok(violations(&packages(root, metadata)?))
+}
+
+fn violations(packages: &[Package]) -> Vec<String> {
+    let find = |name: &str| packages.iter().find(|package| package.name == name);
+
+    let mut violations = Vec::new();
+    for package in packages {
+        for dependency in package.dependencies.iter().filter_map(|name| find(name)) {
+            if !allows(package, dependency) {
+                violations.push(format!(
+                    "`{}` ({}) must not depend on `{}` ({})",
+                    package.name, package.role, dependency.name, dependency.role
+                ));
+            }
+        }
+    }
+    violations
+}
+
+fn allows(package: &Package, dependency: &Package) -> bool {
+    if !package.role.may_depend_on(dependency.role) {
+        return false;
+    }
+    // Foundation crates are ordered: each may use only the ones listed before it.
+    let rank = |name: &str| {
+        FOUNDATION_CRATES
+            .iter()
+            .position(|foundation| *foundation == name)
+    };
+    package.role != Role::Foundation || rank(&dependency.name) < rank(&package.name)
+}
+
+fn packages(root: &Path, metadata: Metadata) -> anyhow::Result<Vec<Package>> {
+    let names: Vec<String> = metadata
+        .packages
+        .iter()
+        .map(|package| package.name.clone())
+        .collect();
+
+    metadata
+        .packages
+        .into_iter()
+        .map(|package| {
+            let role = role(root, &package)?;
+            let dependencies = package
+                .dependencies
+                .into_iter()
+                .filter(|dependency| dependency.kind.as_deref() != Some(DEVELOPMENT_KIND))
+                .map(|dependency| dependency.name)
+                .filter(|name| names.contains(name))
+                .collect();
+            Ok(Package {
+                name: package.name,
+                role,
+                dependencies,
+            })
+        })
+        .collect()
+}
+
+fn role(root: &Path, package: &MetadataPackage) -> anyhow::Result<Role> {
+    let location = package.manifest_path.strip_prefix(root).with_context(|| {
+        format!(
+            "`{}` is outside the workspace root",
+            package.manifest_path.display()
+        )
+    })?;
+    let directory = location
+        .iter()
+        .next()
+        .and_then(|component| component.to_str());
+
+    match directory {
+        Some(LIBRARY_DIRECTORY) if FOUNDATION_CRATES.contains(&package.name.as_str()) => {
+            Ok(Role::Foundation)
+        }
+        Some(LIBRARY_DIRECTORY) if ASSEMBLER_CRATES.contains(&package.name.as_str()) => {
+            Ok(Role::Assembler)
+        }
+        Some(LIBRARY_DIRECTORY) => Ok(Role::Layer),
+        Some(APP_DIRECTORY) => Ok(Role::App),
+        Some(TOOL_DIRECTORY) => Ok(Role::Tool),
+        _ => bail!(
+            "`{}` lives in `{}`, which is not a known workspace directory",
+            package.name,
+            location.display()
+        ),
+    }
+}
+
+/// The parts of `cargo metadata` the rules need.
+#[derive(Debug, Deserialize)]
+struct Metadata {
+    packages: Vec<MetadataPackage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MetadataPackage {
+    name: String,
+    manifest_path: PathBuf,
+    dependencies: Vec<MetadataDependency>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MetadataDependency {
+    name: String,
+    /// `None` for normal dependencies, otherwise `dev` or `build`.
+    kind: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package(name: &str, role: Role, dependencies: &[&str]) -> Package {
+        let dependencies = dependencies.iter().map(ToString::to_string).collect();
+        Package {
+            name: name.to_owned(),
+            role,
+            dependencies,
+        }
+    }
+
+    fn workspace(extra: Package) -> Vec<Package> {
+        vec![
+            package("cast-core", Role::Foundation, &[]),
+            package("cast-frame", Role::Foundation, &["cast-core"]),
+            package("cast-capture", Role::Layer, &["cast-core", "cast-frame"]),
+            package("cast-codec", Role::Layer, &["cast-frame"]),
+            package(
+                "cast-session",
+                Role::Assembler,
+                &["cast-core", "cast-capture", "cast-codec"],
+            ),
+            package(
+                "cast-host",
+                Role::App,
+                &["cast-core", "cast-capture", "cast-session"],
+            ),
+            package("xtask", Role::Tool, &[]),
+            extra,
+        ]
+    }
+
+    #[test]
+    fn a_workspace_that_follows_the_rules_has_no_violations() {
+        let packages = workspace(package("cast-client", Role::App, &["cast-session"]));
+
+        assert_eq!(violations(&packages), Vec::<String>::new());
+    }
+
+    #[test]
+    fn dependencies_outside_the_workspace_are_ignored() {
+        let packages = workspace(package(
+            "cast-render",
+            Role::Layer,
+            &["thiserror", "tracing"],
+        ));
+
+        assert_eq!(violations(&packages), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_layer_must_not_depend_on_another_layer() {
+        let packages = workspace(package("cast-render", Role::Layer, &["cast-codec"]));
+
+        assert_eq!(
+            violations(&packages),
+            ["`cast-render` (layer crate) must not depend on `cast-codec` (layer crate)"]
+        );
+    }
+
+    #[test]
+    fn a_layer_must_not_depend_on_the_assembler() {
+        let packages = workspace(package("cast-render", Role::Layer, &["cast-session"]));
+
+        assert_eq!(violations(&packages).len(), 1);
+    }
+
+    #[test]
+    fn foundation_crates_depend_only_on_earlier_foundation_crates() {
+        let mut packages = workspace(package("cast-client", Role::App, &[]));
+        packages[0] = package("cast-core", Role::Foundation, &["cast-frame"]);
+
+        assert_eq!(
+            violations(&packages),
+            ["`cast-core` (foundation crate) must not depend on `cast-frame` (foundation crate)"]
+        );
+    }
+
+    #[test]
+    fn nothing_may_depend_on_an_app_or_on_the_tool() {
+        let packages = workspace(package("cast-client", Role::App, &["cast-host", "xtask"]));
+
+        assert_eq!(violations(&packages).len(), 2);
+    }
+
+    #[test]
+    fn the_tool_stays_independent_of_the_product() {
+        let mut packages = workspace(package("cast-client", Role::App, &[]));
+        packages[6] = package("xtask", Role::Tool, &["cast-core"]);
+
+        assert_eq!(violations(&packages).len(), 1);
+    }
+}

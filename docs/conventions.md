@@ -12,10 +12,12 @@ Windows.
 | Formatting | rustfmt | `rustfmt.toml` |
 | Lints | Clippy (`all` + `pedantic`), rustc | `[workspace.lints]` in `Cargo.toml`, `clippy.toml` |
 | Dependencies | cargo-deny | `deny.toml` |
+| Dependency rules between crates | `cargo xtask arch` | `xtask/src/architecture.rs` |
 | Automation | xtask | `xtask/` |
 
 Warnings fail the build in `cargo xtask ci`. Silence a lint only at the
-narrowest scope, with a comment explaining why.
+narrowest scope and always with a reason, which Clippy requires:
+`#[allow(clippy::some_lint, reason = "...")]`.
 
 ## Code
 
@@ -25,11 +27,28 @@ narrowest scope, with a comment explaining why.
   use `anyhow` and add context at the boundary.
 - No `unwrap` outside tests. Use `expect` only for invariants, with a message
   that states the invariant.
-- `unsafe` requires `#[allow(unsafe_code)]` on the module and a `// SAFETY:`
-  comment on every block. Keep it inside `backend/` modules.
+- `unsafe` requires `#[allow(unsafe_code, reason = "...")]` on the module and a
+  `// SAFETY:` comment on every block; Clippy rejects blocks without one. Keep
+  it inside `backend/` modules.
 - Dependencies and their versions are declared once in
   `[workspace.dependencies]`; crates use `name.workspace = true`.
 - Comments explain why, not what.
+- Do not add a type, variant, parameter or public function until something
+  uses it.
+
+## File layout
+
+A source file reads top to bottom, from what a caller needs to how it is done:
+
+1. `//!` comment stating what the file is for.
+2. Imports: standard library, external crates, workspace crates, then `crate`.
+3. Constants.
+4. Public types and their `impl` blocks, most important first.
+5. Private helpers.
+6. `#[cfg(test)] mod tests`.
+
+One file holds one concept. A crate's `lib.rs` declares its modules, its trait
+and its error type; implementations live in their own modules.
 
 ## Logging and metrics
 
@@ -43,6 +62,7 @@ narrowest scope, with a comment explaining why.
 - Console verbosity: `CAST_LOG` (default `info`). File verbosity:
   `CAST_LOG_FILE` (default `debug`). Both accept directives such as
   `info,cast_core=trace`.
+- Panics on any thread are logged as `error` events automatically.
 - Log files are JSON lines, rotated daily, 14 files kept:
   - Linux: `~/.local/state/niquincast/logs/`
   - Windows: `%LOCALAPPDATA%\NiquinCast\data\logs\`
@@ -52,13 +72,17 @@ narrowest scope, with a comment explaining why.
 - Unit tests live in a `tests` module next to the code. Tests that go through
   the public API live in the crate's `tests/` directory.
 - `unwrap` is fine in tests. Files in `tests/` start with
-  `#![allow(clippy::unwrap_used)]`, because Clippy exempts only `#[test]`
-  functions and not their helpers.
+  `#![allow(clippy::unwrap_used, reason = "...")]`, because Clippy exempts
+  only `#[test]` functions and not their helpers.
 - Test names state the expected behavior:
   `skipped_steps_do_not_fail_the_run`.
 - Tests must pass without a GPU, a display or a network. Hardware paths are
   covered through the synthetic backends.
 - A bug fix comes with a test that fails without it.
+- A test must fail, not hang, when the behavior is wrong. If it waits on a
+  thread or a channel, close the other end first.
+- Prove that a new test can fail: break the code it covers once and watch it
+  go red.
 
 ## Adding a crate
 
@@ -67,9 +91,10 @@ narrowest scope, with a comment explaining why.
    plus `[lints] workspace = true`.
 2. Start `src/lib.rs` with a `//!` comment stating the crate's single
    responsibility.
-3. Register it in `[workspace.dependencies]` and in the table in
-   `docs/architecture.md`.
-4. Check that it respects the dependency rules in `docs/architecture.md`.
+3. Add it to the table in `docs/architecture.md`, and to
+   `[workspace.dependencies]` once another crate depends on it.
+4. If it is not a layer, give it its role in `xtask/src/architecture.rs` and
+   in the dependency table in `docs/architecture.md`.
 
 ## Git
 

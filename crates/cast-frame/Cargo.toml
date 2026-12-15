@@ -1,0 +1,15 @@
+[package]
+name = "cast-frame"
+description = "Raw and encoded frame types exchanged between pipeline layers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
