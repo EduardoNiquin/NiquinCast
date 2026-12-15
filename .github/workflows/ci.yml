@@ -1,9 +1,9 @@
 name: CI
 
+# Every branch is checked on push, so a pull request needs no run of its own.
 on:
   push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
