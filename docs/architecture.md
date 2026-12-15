@@ -10,9 +10,9 @@ Client:  network ~~~ transport -> decode -> render
 Input and audio travel over the same transport: input from client to host,
 audio from host to client.
 
-Today the whole path runs end to end with hardware-free backends: a synthetic
-capturer, a raw codec, an in-process loopback transport and a null renderer.
-Real backends replace them one layer at a time.
+Today host and client run as separate programs connected over QUIC. What they
+exchange is still hardware-free: a synthetic capturer, a raw codec and a null
+renderer. Real backends replace them one layer at a time.
 
 ## Workspace layout
 
@@ -34,7 +34,7 @@ Crates are created when their first real code is written.
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video |
 | `cast-capture` | Screen capture | exists: synthetic |
 | `cast-codec` | Video encoding and decoding | exists: raw |
-| `cast-transport` | Message transport | exists: loopback |
+| `cast-transport` | Message transport | exists: loopback, QUIC |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
 | `cast-render` | Presentation of decoded frames | exists: null |
@@ -43,8 +43,8 @@ Crates are created when their first real code is written.
 
 | App | Responsibility | Status |
 |---|---|---|
-| `cast-host` | Streams this machine's display | skeleton |
-| `cast-client` | Displays a host's stream | skeleton |
+| `cast-host` | Streams this machine's display | streams a test pattern |
+| `cast-client` | Displays a host's stream | receives and counts frames |
 | `cast-signal` | Signaling and pairing service | planned |
 
 ## Dependency rules
@@ -72,26 +72,33 @@ Development dependencies are exempt. Three consequences worth spelling out:
 Layer traits are synchronous: a call blocks until its frame or message is
 ready. A pipeline runs on the thread that calls `run`, and every stage is
 `Send`, so the session decides how stages are spread over threads. Backends
-that need an async runtime keep it to themselves. See
-[ADR 0002](adr/0002-synchronous-layer-traits.md).
+that need an async runtime keep it to themselves, as the QUIC transport does.
+See [ADR 0002](adr/0002-synchronous-layer-traits.md) and
+[ADR 0004](adr/0004-transport-contract.md).
 
-## Known limits of the current contracts
+## Known limits
 
-The layer traits are the minimum the hardware-free pipeline needs. These gaps
-are deliberate and are closed by the step that first needs them:
+These gaps are deliberate and are closed by the step that first needs them.
 
-- **Transport:** one direction and one delivery class. A network backend needs
-  both directions, and reliable and unreliable delivery side by side.
-- **Protocol:** assumes every message arrives whole and in order, and only the
-  host greets. There is no negotiation of codec or capabilities.
+- **Security:** the host proves its identity but does not authenticate
+  clients, so it listens on the loopback address by default. See
+  [ADR 0005](adr/0005-host-identity.md).
+- **Host:** serves one client at a time; others wait their turn.
+- **Flow:** when the network or the client is slower than the source, sending
+  blocks and the host falls behind instead of dropping frames.
+- **Protocol:** no negotiation of codec or capabilities, and nothing flows
+  from client to host after the greeting.
 - **Codec:** strictly one frame in, one frame out. An encoder cannot be asked
   for a keyframe or a new bitrate, and any decode error ends the session.
 - **Frame:** holds only packed pixels in system memory. GPU handles and planar
   formats such as NV12 are not representable yet.
 - **Renderer:** driven only when a frame arrives, so it cannot process window
   events in between.
-- **Session:** a pipeline cannot be stopped from outside, and a client cannot
-  tell a finished stream from a host that died.
+- **Session:** a pipeline cannot be stopped from outside. Stopping a program
+  ends its connection without a close, which the peer reports as lost after
+  five seconds.
+- **Latency:** not measured yet. Comparing timestamps across machines needs
+  their clocks to be related first.
 
 ## Layer crate shape
 

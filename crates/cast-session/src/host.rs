@@ -5,16 +5,17 @@ use std::time::{Duration, Instant};
 use cast_capture::Capturer;
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
-use cast_transport::MessageSender;
+use cast_proto::{Message, VideoPacket};
+use cast_transport::Connection;
 
-use crate::SessionError;
+use crate::progress::Progress;
+use crate::{SessionError, handshake, messaging};
 
 /// Streams a capture source to one client.
 pub struct HostPipeline {
     capturer: Box<dyn Capturer>,
     encoder: Box<dyn Encoder>,
-    sender: Box<dyn MessageSender>,
+    connection: Connection,
 }
 
 /// What a finished [`HostPipeline`] did.
@@ -27,46 +28,49 @@ pub struct HostSummary {
 }
 
 impl HostPipeline {
-    /// Assembles a pipeline from its three stages.
+    /// Assembles a pipeline from its stages and the connection to the client.
     #[must_use]
     pub fn new(
         capturer: Box<dyn Capturer>,
         encoder: Box<dyn Encoder>,
-        sender: Box<dyn MessageSender>,
+        connection: Connection,
     ) -> Self {
         Self {
             capturer,
             encoder,
-            sender,
+            connection,
         }
     }
 
-    /// Streams on the calling thread until the capture source ends.
+    /// Streams on the calling thread until the capture source ends, then
+    /// closes the connection in an orderly way.
     ///
     /// # Errors
     ///
-    /// Returns a [`SessionError`] as soon as any stage fails; a client that
-    /// disconnects surfaces as a transport error.
+    /// Returns a [`SessionError`] as soon as the handshake is rejected or any
+    /// stage fails; a client that disconnects surfaces as a transport error.
+    /// The client then sees the connection as lost.
     pub fn run(mut self) -> Result<HostSummary, SessionError> {
         let started = Instant::now();
-        self.sender.send(
-            Message::Hello {
-                version: PROTOCOL_VERSION,
-            }
-            .encode(),
-        )?;
-        tracing::info!(protocol_version = PROTOCOL_VERSION, "host stream started");
+        handshake::perform(&mut self.connection)?;
+        tracing::info!("host stream started");
 
+        let mut progress = Progress::starting_at(Instant::now());
         let mut frames_sent = 0;
         while let Some(frame) = self.capturer.next_frame()? {
             let frame = self.encoder.encode(&frame)?;
-            let packet = VideoPacket {
+            let message = Message::Video(VideoPacket {
                 sequence: frames_sent,
                 frame,
-            };
-            self.sender.send(Message::Video(packet).encode())?;
+            });
+            let bytes = messaging::send(self.connection.sender.as_mut(), &message)?;
             frames_sent += 1;
+
+            if let Some(rates) = progress.frame(bytes, Instant::now()) {
+                rates.record("host");
+            }
         }
+        self.connection.sender.close();
 
         let summary = HostSummary {
             frames_sent,

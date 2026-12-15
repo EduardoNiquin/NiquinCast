@@ -1,11 +1,14 @@
 //! Assembles the host and client pipelines from layer implementations.
 //!
 //! This is the only crate that knows about every layer. The pipelines receive
-//! their capturer, codec, transport and renderer already built, so they work
+//! their capturer, codec, connection and renderer already built, so they work
 //! the same with hardware backends and with the synthetic ones.
 
 mod client;
+mod handshake;
 mod host;
+mod messaging;
+mod progress;
 
 pub use client::{ClientPipeline, ClientSummary};
 pub use host::{HostPipeline, HostSummary};

@@ -12,18 +12,18 @@
 
 use std::path::PathBuf;
 
-use directories::ProjectDirs;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, Layer, Registry};
+
+use crate::paths::{self, NoHomeDirectory};
 
 /// Environment variable holding the console filter directives.
 pub const CONSOLE_FILTER_ENV: &str = "CAST_LOG";
 /// Environment variable holding the log file filter directives.
 pub const FILE_FILTER_ENV: &str = "CAST_LOG_FILE";
 
-const APPLICATION_NAME: &str = "NiquinCast";
 const DEFAULT_CONSOLE_FILTER: &str = "info";
 const DEFAULT_FILE_FILTER: &str = "debug";
 const LOG_FILE_SUFFIX: &str = "jsonl";
@@ -53,12 +53,9 @@ impl LogConfig {
     /// Returns [`LogError::NoHomeDirectory`] when the user's home directory
     /// cannot be determined.
     pub fn for_app(app_name: &str) -> Result<Self, LogError> {
-        let dirs = ProjectDirs::from("", "", APPLICATION_NAME).ok_or(LogError::NoHomeDirectory)?;
-        let base = dirs.state_dir().unwrap_or_else(|| dirs.data_local_dir());
-
         Ok(Self {
             app_name: app_name.to_owned(),
-            directory: base.join("logs"),
+            directory: paths::state_dir()?.join("logs"),
             console_filter: filter_from_env(CONSOLE_FILTER_ENV, DEFAULT_CONSOLE_FILTER),
             file_filter: filter_from_env(FILE_FILTER_ENV, DEFAULT_FILE_FILTER),
         })
@@ -76,8 +73,8 @@ pub struct LogGuard {
 #[derive(Debug, thiserror::Error)]
 pub enum LogError {
     /// The user's home directory is unknown, so there is no place for log files.
-    #[error("could not determine a home directory for log files")]
-    NoHomeDirectory,
+    #[error("there is no place for log files")]
+    NoHomeDirectory(#[from] NoHomeDirectory),
     /// The log directory does not exist and could not be created.
     #[error("could not create the log directory `{}`", path.display())]
     CreateDirectory {

@@ -2,9 +2,9 @@
 
 Low-latency screen streaming for Linux and Windows, host and client on both.
 
-The project is in its foundation stage. The full pipeline (capture, encode,
-transport, decode, render) runs end to end with hardware-free backends under
-test; real capture, codecs and networking come next.
+The project is in an early stage. Host and client connect over the network
+with an encrypted, authenticated QUIC transport and stream a synthetic test
+pattern; real capture, codecs and a window on the client come next.
 
 ## Requirements
 
@@ -21,11 +21,31 @@ test; real capture, codecs and networking come next.
 | `cargo xtask ci` | Runs every quality gate, exactly as CI does |
 | `cargo xtask fmt` / `arch` / `lint` / `test` / `doc` / `deny` | Runs a single gate |
 | `cargo fmt --all` | Formats the code |
-| `cargo run -p cast-host` | Runs the host |
-| `cargo run -p cast-client` | Runs the client |
 
 Each gate writes its full output to `target/xtask/<gate>.log`; the run is
 summarized in `target/xtask/report.json`.
+
+## Trying it
+
+Start the host. It prints the address it listens on and its fingerprint:
+
+```bash
+cargo run --release -p cast-host
+```
+
+Connect a client, giving it the host's fingerprint:
+
+```bash
+cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint>
+```
+
+Both sides report frames per second and bitrate once per second. The client
+decodes and counts the frames; it does not show them yet.
+
+To connect from another machine, start the host with
+`--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give
+the client the host's network address. The host does not authenticate clients
+yet, so do this only on a network you trust. `--help` lists the other options.
 
 ## Documentation
 

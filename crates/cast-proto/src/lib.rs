@@ -11,12 +11,12 @@ use cast_frame::EncodedFrame;
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding does.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    /// First message of a connection: announces the sender's protocol version.
+    /// First message each side sends: announces its protocol version.
     Hello {
         /// The sender's [`PROTOCOL_VERSION`].
         version: u16,
@@ -54,7 +54,8 @@ impl Message {
 /// An encoded video frame and its position in the stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoPacket {
-    /// Counts frames from zero, so the receiver can detect loss and reordering.
+    /// Counts frames from zero. The receiver uses it to notice lost frames and
+    /// to discard the ones that arrive after a newer frame.
     pub sequence: u64,
     /// The frame itself. Its timestamp travels with microsecond precision.
     pub frame: EncodedFrame,
