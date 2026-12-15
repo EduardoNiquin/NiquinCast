@@ -3,11 +3,13 @@
 //! A metric is an `INFO` event with the target [`TARGET`] and the fields
 //! `metric`, `value` and `unit`, so it lands in the JSON log file next to the
 //! events that explain it and can be extracted by filtering on the target.
+//! Measurements go through [`record`], elapsed times through [`duration`] and
+//! whole quantities through [`count`].
 //!
 //! These helpers are meant for low-frequency measurements. Per-frame values
 //! must be aggregated by the caller before being recorded.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Log target shared by every metric event.
 pub const TARGET: &str = "cast::metrics";
@@ -23,8 +25,6 @@ pub enum Unit {
     BitsPerSecond,
     /// Rate in frames per second.
     FramesPerSecond,
-    /// Dimensionless count.
-    Count,
 }
 
 impl Unit {
@@ -36,14 +36,26 @@ impl Unit {
             Self::Bytes => "bytes",
             Self::BitsPerSecond => "bps",
             Self::FramesPerSecond => "fps",
-            Self::Count => "count",
         }
     }
 }
 
+/// Unit written for the metrics recorded by [`count`].
+const COUNT_UNIT: &str = "count";
+
 /// Records a single measurement.
 pub fn record(name: &str, value: f64, unit: Unit) {
     tracing::info!(target: TARGET, metric = name, value, unit = unit.as_str());
+}
+
+/// Records an elapsed time in milliseconds.
+pub fn duration(name: &str, value: Duration) {
+    record(name, value.as_secs_f64() * 1000.0, Unit::Milliseconds);
+}
+
+/// Records a whole quantity, such as a number of frames, without rounding.
+pub fn count(name: &str, value: u64) {
+    tracing::info!(target: TARGET, metric = name, value, unit = COUNT_UNIT);
 }
 
 /// Measures the time between its creation and its drop, then records it in
@@ -67,7 +79,6 @@ impl Timer {
 
 impl Drop for Timer {
     fn drop(&mut self) {
-        let elapsed_ms = self.started.elapsed().as_secs_f64() * 1000.0;
-        record(self.name, elapsed_ms, Unit::Milliseconds);
+        duration(self.name, self.started.elapsed());
     }
 }

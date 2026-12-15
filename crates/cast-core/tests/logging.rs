@@ -27,10 +27,11 @@ fn events_and_metrics_are_written_as_json_lines() {
     tracing::debug!("filtered out");
     metrics::record("bitrate", 8_000_000.0, Unit::BitsPerSecond);
     drop(Timer::start("encode"));
+    metrics::count("frames", u64::MAX);
     drop(guard);
 
     let events = read_events(directory.path());
-    assert_eq!(events.len(), 3, "unexpected events: {events:#?}");
+    assert_eq!(events.len(), 4, "unexpected events: {events:#?}");
 
     assert_eq!(events[0]["level"], "INFO");
     assert_eq!(events[0]["fields"]["message"], "frame captured");
@@ -44,6 +45,10 @@ fn events_and_metrics_are_written_as_json_lines() {
     assert_eq!(events[2]["fields"]["metric"], "encode");
     assert_eq!(events[2]["fields"]["unit"], "ms");
     assert!(events[2]["fields"]["value"].as_f64().unwrap() >= 0.0);
+
+    assert_eq!(events[3]["fields"]["metric"], "frames");
+    assert_eq!(events[3]["fields"]["value"], u64::MAX);
+    assert_eq!(events[3]["fields"]["unit"], "count");
 
     assert!(matches!(
         logging::init(&config),

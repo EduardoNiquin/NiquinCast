@@ -2,8 +2,9 @@
 
 Low-latency screen streaming for Linux and Windows, host and client on both.
 
-The project is in its foundation stage: the workspace, quality gates, logging
-and continuous integration exist; the streaming pipeline does not yet.
+The project is in its foundation stage. The full pipeline (capture, encode,
+transport, decode, render) runs end to end with hardware-free backends under
+test; real capture, codecs and networking come next.
 
 ## Requirements
 
@@ -29,5 +30,6 @@ summarized in `target/xtask/report.json`.
 ## Documentation
 
 - [Architecture](docs/architecture.md): pipeline, crates and dependency rules.
+- [Protocol](docs/protocol.md): the wire format.
 - [Conventions](docs/conventions.md): code, testing, logging and Git standards.
 - [Decision records](docs/adr/): why things are the way they are.

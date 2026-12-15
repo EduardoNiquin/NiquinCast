@@ -1,0 +1,23 @@
+[package]
+name = "cast-session"
+description = "Assembles the host and client pipelines from layer implementations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cast-capture.workspace = true
+cast-codec.workspace = true
+cast-core.workspace = true
+cast-frame.workspace = true
+cast-proto.workspace = true
+cast-render.workspace = true
+cast-transport.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

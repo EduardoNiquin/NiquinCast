@@ -12,7 +12,13 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+cast-capture = { path = "crates/cast-capture" }
+cast-codec = { path = "crates/cast-codec" }
 cast-core = { path = "crates/cast-core" }
+cast-frame = { path = "crates/cast-frame" }
+cast-proto = { path = "crates/cast-proto" }
+cast-render = { path = "crates/cast-render" }
+cast-transport = { path = "crates/cast-transport" }
 
 # External crates
 anyhow = "1"

@@ -1,0 +1,82 @@
+//! Wire messages and protocol versioning.
+//!
+//! A [`Message`] is the unit host and client exchange. This crate defines the
+//! messages and their binary encoding; moving the bytes is the transport's job.
+//! The encoding is specified in `docs/protocol.md`.
+
+mod wire;
+
+use cast_frame::EncodedFrame;
+
+/// Version of the protocol this build speaks.
+///
+/// Peers must agree on it exactly; it changes whenever the encoding does.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// Everything host and client can say to each other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Message {
+    /// First message of a connection: announces the sender's protocol version.
+    Hello {
+        /// The sender's [`PROTOCOL_VERSION`].
+        version: u16,
+    },
+    /// One encoded video frame.
+    Video(VideoPacket),
+}
+
+impl Message {
+    /// Short name of the message type, for logs and errors.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Hello { .. } => "hello",
+            Self::Video(_) => "video",
+        }
+    }
+
+    /// Serializes the message into its wire form.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        wire::encode(self)
+    }
+
+    /// Parses a message from its wire form.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ProtoError`] when `bytes` is not a valid message.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
+        wire::decode(bytes)
+    }
+}
+
+/// An encoded video frame and its position in the stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoPacket {
+    /// Counts frames from zero, so the receiver can detect loss and reordering.
+    pub sequence: u64,
+    /// The frame itself. Its timestamp travels with microsecond precision.
+    pub frame: EncodedFrame,
+}
+
+/// Reasons why bytes are not a valid [`Message`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProtoError {
+    /// The message ends before all of its fields do.
+    #[error("the message is truncated")]
+    Truncated,
+    /// A fixed-size message is followed by extra bytes.
+    #[error("the message has trailing bytes")]
+    TrailingBytes,
+    /// The message type is not part of this protocol version.
+    #[error("unknown message type {0:#04x}")]
+    UnknownMessage(u8),
+    /// The greeting does not start with the protocol's magic bytes, so the
+    /// peer is not speaking this protocol at all.
+    #[error("the peer is not speaking the NiquinCast protocol")]
+    BadMagic,
+    /// The codec identifier is not part of this protocol version.
+    #[error("unknown codec identifier {0:#04x}")]
+    UnknownCodec(u8),
+}

@@ -67,8 +67,8 @@ narrowest scope, with a comment explaining why.
    plus `[lints] workspace = true`.
 2. Start `src/lib.rs` with a `//!` comment stating the crate's single
    responsibility.
-3. Register it in `[workspace.dependencies]` and in the table in
-   `docs/architecture.md`.
+3. Add it to the table in `docs/architecture.md`, and to
+   `[workspace.dependencies]` once another crate depends on it.
 4. Check that it respects the dependency rules in `docs/architecture.md`.
 
 ## Git

@@ -1,0 +1,51 @@
+//! Assembles the host and client pipelines from layer implementations.
+//!
+//! This is the only crate that knows about every layer. The pipelines receive
+//! their capturer, codec, transport and renderer already built, so they work
+//! the same with hardware backends and with the synthetic ones.
+
+mod client;
+mod host;
+
+pub use client::{ClientPipeline, ClientSummary};
+pub use host::{HostPipeline, HostSummary};
+
+use cast_capture::CaptureError;
+use cast_codec::CodecError;
+use cast_proto::ProtoError;
+use cast_render::RenderError;
+use cast_transport::TransportError;
+
+/// Reasons why a pipeline stops with a failure.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// Capturing a frame failed.
+    #[error("capture failed")]
+    Capture(#[from] CaptureError),
+    /// Encoding or decoding a frame failed.
+    #[error("the codec failed")]
+    Codec(#[from] CodecError),
+    /// The connection failed.
+    #[error("the transport failed")]
+    Transport(#[from] TransportError),
+    /// The peer sent bytes that are not a valid message.
+    #[error("the peer sent an invalid message")]
+    Protocol(#[from] ProtoError),
+    /// Presenting a frame failed.
+    #[error("rendering failed")]
+    Render(#[from] RenderError),
+    /// The connection ended before the peer introduced itself.
+    #[error("the peer closed the connection before the handshake")]
+    ClosedBeforeHandshake,
+    /// The peer speaks a different protocol version.
+    #[error("the peer speaks protocol version {theirs} but this build speaks {ours}")]
+    IncompatibleVersion {
+        /// The version this build speaks.
+        ours: u16,
+        /// The version the peer announced.
+        theirs: u16,
+    },
+    /// The peer sent a valid message at a point where it is not allowed.
+    #[error("the peer sent an unexpected `{0}` message")]
+    UnexpectedMessage(&'static str),
+}
