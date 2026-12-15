@@ -98,6 +98,17 @@ impl Drop for Link {
     /// connection was already closed in an orderly way.
     fn drop(&mut self) {
         self.connection.close(CLOSE_ABORTED, b"dropped");
+
+        // What the path was like explains most of what a stream did on it.
+        let path = self.connection.stats().path;
+        tracing::debug!(
+            round_trip_ms = path.rtt.as_millis(),
+            congestion_window = path.cwnd,
+            sent_packets = path.sent_packets,
+            lost_packets = path.lost_packets,
+            congestion_events = path.congestion_events,
+            "the connection ended"
+        );
     }
 }
 
