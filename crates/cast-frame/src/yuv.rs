@@ -61,6 +61,12 @@ impl Yuv420Buffer {
         self.layout.chroma
     }
 
+    /// Columns and rows of each plane of chroma of a picture of `size`.
+    #[must_use]
+    pub const fn chroma_size_of(size: Size) -> Size {
+        Size::new(size.width.div_ceil(2), size.height.div_ceil(2))
+    }
+
     /// Luma, blue chroma and red chroma. The buffer is exactly as long as
     /// the three, which was checked when it was made.
     fn planes(&self) -> (&[u8], &[u8], &[u8]) {
@@ -84,7 +90,7 @@ impl Layout {
         if size.is_empty() {
             return Err(FrameError::EmptySize);
         }
-        let chroma = Size::new(size.width.div_ceil(2), size.height.div_ceil(2));
+        let chroma = Yuv420Buffer::chroma_size_of(size);
         let area = |plane: Size| {
             let columns = usize::try_from(plane.width).ok()?;
             columns.checked_mul(usize::try_from(plane.height).ok()?)

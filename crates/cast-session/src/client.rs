@@ -277,7 +277,10 @@ impl Reception {
                 Standing::Late => continue,
                 Standing::Undecodable => None,
                 Standing::Decodable => match decode(decoder, &packet) {
-                    Ok(frame) => Some(frame),
+                    // A decoder that is a frame late has nothing yet.
+                    // Nothing is wrong with the stream.
+                    Ok(None) => continue,
+                    Ok(Some(frame)) => Some(frame),
                     Err(Undecodable::ForGood(failure)) => return Err(failure),
                     Err(Undecodable::UntilAKeyframe(failure)) => {
                         tracing::debug!(%failure, "a frame could not be decoded");
@@ -325,8 +328,9 @@ enum Undecodable {
     UntilAKeyframe(SessionError),
 }
 
-/// Decodes the frame of `packet`, which has to be of the decoder's codec.
-fn decode(decoder: &mut dyn Decoder, packet: &VideoPacket) -> Result<Frame, Undecodable> {
+/// Decodes the frame of `packet`, which has to be of the decoder's codec,
+/// and returns the picture the decoder has ready.
+fn decode(decoder: &mut dyn Decoder, packet: &VideoPacket) -> Result<Option<Frame>, Undecodable> {
     let agreed = decoder.codec();
     let sent = packet.frame.codec;
     if sent != agreed {

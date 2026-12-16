@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 
 use cast_frame::Codec;
 
-use crate::Encoder;
+use crate::{Decoder, Encoder};
 
 /// What a stream is encoded for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,5 +64,40 @@ impl Hardware {
             let _ = target;
             Vec::new()
         }
+    }
+}
+
+/// A decoder for every video codec this build decodes on this machine, most
+/// wanted first. Which codecs those are depends on the system.
+///
+/// A build without a backend has none.
+#[must_use]
+pub fn decoders() -> Vec<Box<dyn Decoder>> {
+    #[cfg(feature = "ffmpeg")]
+    {
+        let boxed = |decoder| Box::new(decoder) as Box<dyn Decoder>;
+        ffmpeg::SoftwareDecoder::every()
+            .into_iter()
+            .map(boxed)
+            .collect()
+    }
+    #[cfg(not(feature = "ffmpeg"))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(all(test, feature = "ffmpeg"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_with_ffmpeg_has_a_decoder_of_h264_and_none_of_raw_pixels() {
+        let codecs: Vec<Codec> = decoders().iter().map(|decoder| decoder.codec()).collect();
+
+        // Every system this is built for decodes H.264. Raw pixels have a
+        // decoder of their own, which is not found here.
+        assert!(codecs.contains(&Codec::H264), "found {codecs:?}");
+        assert!(!codecs.contains(&Codec::Raw), "found {codecs:?}");
     }
 }

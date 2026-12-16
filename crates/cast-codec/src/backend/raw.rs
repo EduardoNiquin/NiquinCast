@@ -63,7 +63,7 @@ impl Decoder for RawDecoder {
         Codec::Raw
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError> {
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
         if frame.codec != Codec::Raw {
             return Err(CodecError::AnotherCodec {
                 expected: Codec::Raw,
@@ -97,12 +97,8 @@ impl Decoder for RawDecoder {
             }
             .into());
         }
-        Ok(Frame::from_packed(
-            size,
-            format,
-            pixels.to_vec(),
-            frame.pts,
-        )?)
+        let frame = Frame::from_packed(size, format, pixels.to_vec(), frame.pts)?;
+        Ok(Some(frame))
     }
 }
 
@@ -148,7 +144,7 @@ mod tests {
             let frame = Frame::from_cpu(size, format, 8, padded, PTS).unwrap();
 
             let encoded = RawEncoder.encode(&frame).unwrap();
-            let decoded = RawDecoder.decode(&encoded).unwrap();
+            let decoded = RawDecoder.decode(&encoded).unwrap().unwrap();
 
             assert!(encoded.keyframe);
             assert_eq!(decoded.size(), size);

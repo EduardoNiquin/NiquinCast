@@ -177,7 +177,7 @@ impl Decoder for ReportsFrames {
         self.inner.codec()
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError> {
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
         let frame = self.inner.decode(frame)?;
         // Nobody is waiting if the test has already failed.
         let _ = self.decoded.send(());
@@ -314,17 +314,31 @@ impl Decoder for Blank {
         self.codec
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError> {
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
         // Nobody is waiting if the test has already failed.
         let _ = self.decoded.send(());
         let pixels = vec![0; 4];
         let size = cast_frame::Size::new(1, 1);
-        Ok(Frame::from_packed(
-            size,
-            cast_frame::PixelFormat::Bgrx8,
-            pixels,
-            frame.pts,
-        )?)
+        let frame = Frame::from_packed(size, cast_frame::PixelFormat::Bgrx8, pixels, frame.pts)?;
+        Ok(Some(frame))
+    }
+}
+
+/// A decoder that is a frame late: of each frame it makes the picture of
+/// the one before.
+struct Late {
+    inner: RawDecoder,
+    held: Option<Frame>,
+}
+
+impl Decoder for Late {
+    fn codec(&self) -> Codec {
+        self.inner.codec()
+    }
+
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+        let decoded = self.inner.decode(frame)?;
+        Ok(std::mem::replace(&mut self.held, decoded))
     }
 }
 
@@ -336,7 +350,7 @@ impl Decoder for PanickingDecoder {
         Codec::Raw
     }
 
-    fn decode(&mut self, _frame: &EncodedFrame) -> Result<Frame, CodecError> {
+    fn decode(&mut self, _frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
         panic!("the decoder broke down");
     }
 }
@@ -1135,6 +1149,40 @@ fn a_client_that_misses_nothing_asks_for_nothing() {
 
     assert_eq!((decoded, summary.frames_lost), (3, 0));
     assert_eq!(said, []);
+}
+
+#[test]
+fn a_decoder_that_is_a_frame_late_is_no_reason_to_ask_for_a_keyframe() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    for message in [greeting(), video(0, true), video(1, false), video(2, false)] {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+    host.sender.close().unwrap();
+
+    let client = in_background(move || {
+        let late = Late {
+            inner: RawDecoder,
+            held: None,
+        };
+        ClientPipeline::new(client, vec![Box::new(late)], Box::new(NullRenderer))
+            .run(&StopSignal::new())
+    });
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    let summary = client.finished().unwrap();
+
+    // The pictures of the first two frames. That of the last one is still
+    // with the decoder.
+    assert_eq!(summary.frames_presented + summary.frames_skipped, 2);
+    assert_eq!(summary.frames_lost, 0);
+    // Whatever became of the connection, the client said nothing on it.
+    let said = host.receiver.recv(Duration::ZERO);
+    assert!(
+        !matches!(said, Ok(Received::Message(_))),
+        "the client said {said:?}"
+    );
 }
 
 #[test]
