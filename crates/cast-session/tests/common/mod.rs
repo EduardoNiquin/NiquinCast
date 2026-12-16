@@ -78,7 +78,7 @@ pub(crate) fn synthetic_capturer(frame_limit: Option<u64>) -> SyntheticCapturer 
 /// A host that streams the synthetic test pattern through the raw codec.
 pub(crate) fn synthetic_host(connection: Connection, frame_limit: Option<u64>) -> HostPipeline {
     let capturer = synthetic_capturer(frame_limit);
-    HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), connection)
+    HostPipeline::new(Box::new(capturer), vec![Box::new(RawEncoder)], connection)
 }
 
 /// The index of the synthetic frame each of `presented` shows, by its

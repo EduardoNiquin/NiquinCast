@@ -5,8 +5,12 @@ use std::time::Duration;
 /// Compression format of an [`EncodedFrame`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
-    /// Uncompressed pixels. Used by tests and pipeline diagnostics.
+    /// Uncompressed pixels, for trying everything else without a codec.
     Raw,
+    /// H.264, also called AVC.
+    H264,
+    /// H.265, also called HEVC.
+    Hevc,
 }
 
 /// One frame as produced by an encoder.

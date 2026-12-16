@@ -199,10 +199,14 @@ impl Reception {
     fn run(mut self, frames: &Latest<Frame>, stop: &StopSignal) -> Result<u64, SessionError> {
         let mut lost = 0;
 
-        let greeted = handshake::perform(&mut self.connection, handshake::PROTOCOL_LIMITS, stop)?;
+        let shown = [self.decoder.codec()];
+        let limits = handshake::PROTOCOL_LIMITS;
+        let greeted = handshake::perform(&mut self.connection, &shown, limits, stop)?;
         let ending = match greeted {
-            Outcome::Greeted => {
-                tracing::info!("client stream started");
+            Outcome::Greeted(offered) => {
+                // With one decoder there is one codec to agree on.
+                handshake::agreed(&offered, &shown)?;
+                tracing::info!(codec = ?shown[0], "client stream started");
                 self.receive(frames, stop, &mut lost)?
             }
             Outcome::Stopped => Ending::Stopped,
@@ -256,6 +260,11 @@ impl Reception {
     }
 
     fn decode(&mut self, packet: &VideoPacket) -> Result<Frame, SessionError> {
+        let agreed = self.decoder.codec();
+        let sent = packet.frame.codec;
+        if sent != agreed {
+            return Err(SessionError::AnotherCodec { agreed, sent });
+        }
         Ok(self.decoder.decode(&packet.frame)?)
     }
 }

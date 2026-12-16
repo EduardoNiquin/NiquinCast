@@ -111,7 +111,10 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(10);
 
     fn greeting() -> Message {
-        Message::Hello { version: 7 }
+        Message::Hello {
+            version: 7,
+            codecs: Vec::new(),
+        }
     }
 
     #[test]

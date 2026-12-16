@@ -156,7 +156,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
 
         // A stream that fails must not take the host down with it.
         let outcome = source.open().and_then(|capturer| {
-            let pipeline = HostPipeline::new(capturer, Box::new(RawEncoder), connection);
+            let pipeline = HostPipeline::new(capturer, vec![Box::new(RawEncoder)], connection);
             Ok(pipeline.run(&stop)?)
         });
         if let Err(error) = outcome {

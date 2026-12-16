@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use cast_capture::CaptureError;
 use cast_codec::CodecError;
+use cast_frame::Codec;
 use cast_proto::ProtoError;
 use cast_render::RenderError;
 use cast_transport::TransportError;
@@ -68,6 +69,23 @@ pub enum SessionError {
         /// The version the peer announced.
         theirs: u16,
     },
+    /// Host and client have no codec in common.
+    #[error("the host sends {host:?} and the client shows {client:?}: they share no codec")]
+    NoCommonCodec {
+        /// The codecs the host can send, most wanted first.
+        host: Vec<Codec>,
+        /// The codecs the client can show.
+        client: Vec<Codec>,
+    },
+    /// The host sent a frame of a codec other than the one the greetings
+    /// settled.
+    #[error("the host sent a frame of {sent:?} on a stream of {agreed:?}")]
+    AnotherCodec {
+        /// The codec of the stream.
+        agreed: Codec,
+        /// The codec of the frame.
+        sent: Codec,
+    },
     /// The peer sent a valid message at a point where it is not allowed.
     #[error("the peer sent an unexpected `{0}` message")]
     UnexpectedMessage(&'static str),
@@ -91,6 +109,8 @@ impl SessionError {
                 | Self::HandshakeTimedOut(_)
                 | Self::TooMuchBeforeHandshake(_)
                 | Self::IncompatibleVersion { .. }
+                | Self::NoCommonCodec { .. }
+                | Self::AnotherCodec { .. }
                 | Self::UnexpectedMessage(_)
         )
     }

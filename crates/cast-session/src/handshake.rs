@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use cast_frame::Codec;
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_transport::Connection;
 
@@ -24,20 +25,22 @@ pub(crate) const PROTOCOL_LIMITS: Limits = Limits {
 };
 
 /// How an exchange of greetings ended, when it did not fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// Both sides know each other: the stream can start.
-    Greeted,
+    /// Both sides know each other: the stream can start. With it, the
+    /// codecs the peer has.
+    Greeted(Vec<Codec>),
     /// A stop was requested before the peer greeted.
     Stopped,
 }
 
-/// Introduces this side to the peer and waits for the peer to do the same,
-/// within `limits`.
+/// Introduces this side and its `codecs` to the peer and waits for the peer
+/// to do the same, within `limits`.
 ///
 /// Both sides greet without waiting for the other, so neither blocks.
 pub(crate) fn perform(
     connection: &mut Connection,
+    codecs: &[Codec],
     limits: Limits,
     stop: &StopSignal,
 ) -> Result<Outcome, SessionError> {
@@ -45,6 +48,7 @@ pub(crate) fn perform(
         connection.sender.as_mut(),
         &Message::Hello {
             version: PROTOCOL_VERSION,
+            codecs: codecs.to_vec(),
         },
     )?;
 
@@ -60,8 +64,9 @@ pub(crate) fn perform(
         match message {
             Message::Hello {
                 version: PROTOCOL_VERSION,
-            } => return Ok(Outcome::Greeted),
-            Message::Hello { version } => {
+                codecs,
+            } => return Ok(Outcome::Greeted(codecs)),
+            Message::Hello { version, .. } => {
                 return Err(SessionError::IncompatibleVersion {
                     ours: PROTOCOL_VERSION,
                     theirs: version,
@@ -78,9 +83,23 @@ pub(crate) fn perform(
     }
 }
 
+/// The codec of a stream between a host that sends `host`, most wanted
+/// first, and a client that shows `client`: the one the host wants most
+/// among those the client shows. Returned as its place in `host`.
+///
+/// Both sides work it out from the two greetings, so neither has to tell
+/// the other.
+pub(crate) fn agreed(host: &[Codec], client: &[Codec]) -> Result<usize, SessionError> {
+    let shared = host.iter().position(|codec| client.contains(codec));
+    shared.ok_or_else(|| SessionError::NoCommonCodec {
+        host: host.to_vec(),
+        client: client.to_vec(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use cast_frame::{Codec, EncodedFrame};
+    use cast_frame::EncodedFrame;
     use cast_proto::VideoPacket;
     use cast_transport::Received;
 
@@ -100,9 +119,13 @@ mod tests {
         assert_eq!(PROTOCOL_LIMITS.early_messages, 64);
     }
 
+    /// The codecs of the peer in these tests.
+    const THEIRS: [Codec; 2] = [Codec::H264, Codec::Raw];
+
     fn greeting() -> Received {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION,
+            codecs: THEIRS.to_vec(),
         };
         Received::Message(hello.encode())
     }
@@ -122,12 +145,46 @@ mod tests {
         limits: Limits,
     ) -> Result<Outcome, SessionError> {
         let mut connection = ScriptedPeer::saying(script).connection();
-        perform(&mut connection, limits, &StopSignal::new())
+        perform(&mut connection, &[Codec::Raw], limits, &StopSignal::new())
     }
 
     #[test]
-    fn a_peer_that_greets_is_accepted() {
-        assert_eq!(outcome([greeting()], PATIENT).unwrap(), Outcome::Greeted);
+    fn a_peer_that_greets_is_accepted_and_its_codecs_are_known() {
+        assert_eq!(
+            outcome([greeting()], PATIENT).unwrap(),
+            Outcome::Greeted(THEIRS.to_vec())
+        );
+    }
+
+    #[test]
+    fn a_stream_uses_the_codec_its_host_wants_most_among_those_its_client_shows() {
+        use Codec::{H264, Hevc, Raw};
+
+        let codec = |host: &[Codec], client: &[Codec]| {
+            let place = agreed(host, client).ok()?;
+            host.get(place).copied()
+        };
+
+        assert_eq!(codec(&[Hevc, H264, Raw], &[Raw, H264]), Some(H264));
+        assert_eq!(codec(&[Hevc, H264, Raw], &[Raw, H264, Hevc]), Some(Hevc));
+        assert_eq!(codec(&[Raw], &[Hevc, Raw]), Some(Raw));
+        assert_eq!(codec(&[Hevc, H264], &[Raw]), None);
+        assert_eq!(codec(&[], &[Raw]), None);
+        assert_eq!(codec(&[Raw], &[]), None);
+    }
+
+    #[test]
+    fn sides_without_a_codec_in_common_are_told_what_each_has() {
+        let error = agreed(&[Codec::Hevc], &[Codec::Raw]).unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                SessionError::NoCommonCodec { host, client }
+                    if host == &[Codec::Hevc] && client == &[Codec::Raw]
+            ),
+            "the codecs were refused with {error:?}"
+        );
     }
 
     #[test]
@@ -154,7 +211,10 @@ mod tests {
     fn messages_that_overtake_the_greeting_are_discarded() {
         let script = [video(), video(), greeting()];
 
-        assert_eq!(outcome(script, PATIENT).unwrap(), Outcome::Greeted);
+        assert_eq!(
+            outcome(script, PATIENT).unwrap(),
+            Outcome::Greeted(THEIRS.to_vec())
+        );
     }
 
     #[test]
@@ -175,7 +235,7 @@ mod tests {
         let stop = StopSignal::new();
         stop.request();
 
-        let outcome = perform(&mut connection, PATIENT, &stop).unwrap();
+        let outcome = perform(&mut connection, &[Codec::Raw], PATIENT, &stop).unwrap();
 
         assert_eq!(outcome, Outcome::Stopped);
     }
