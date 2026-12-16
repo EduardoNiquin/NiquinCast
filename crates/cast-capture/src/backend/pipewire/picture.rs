@@ -13,6 +13,8 @@ use pipewire::spa::pod::{self, ChoiceValue, Object, Property, Value};
 use pipewire::spa::sys::SPA_PARAM_BUFFERS_dataType;
 use pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, Rectangle, SpaTypes};
 
+use crate::backend::SCREEN_FRAME_RATE;
+
 /// The pixel layouts a desktop is asked for, the most wanted first, with
 /// the name each has here. Both are what a desktop draws its screen in, so
 /// no pixel has to be converted on the way.
@@ -106,7 +108,10 @@ pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
         Choice,
         Range,
         Fraction,
-        Fraction { num: 60, denom: 1 },
+        Fraction {
+            num: SCREEN_FRAME_RATE.get(),
+            denom: 1
+        },
         Fraction { num: 0, denom: 1 },
         Fraction {
             num: 1000,

@@ -4,9 +4,14 @@
 pub mod pipewire;
 pub mod synthetic;
 
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use crate::{CaptureError, Capturer};
+
+/// Frames per second a screen is asked for. A screen that changes less
+/// often gives fewer.
+pub const SCREEN_FRAME_RATE: NonZeroU32 = NonZeroU32::new(60).unwrap();
 
 /// Opens a capturer of this machine's screen, with the backend this system
 /// has.
