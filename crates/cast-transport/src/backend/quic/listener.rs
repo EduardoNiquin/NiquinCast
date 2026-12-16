@@ -52,7 +52,7 @@ impl QuicListener {
         limits: ReceiveLimits,
         stall_timeout: Duration,
     ) -> Result<Self, TransportError> {
-        let config = tls::server(identity)?;
+        let config = tls::server(identity, limits)?;
         let endpoint = Endpoint::open(|| quinn::Endpoint::server(config, address))?;
         let local_address = endpoint.quic.local_addr().map_err(setup_error)?;
 

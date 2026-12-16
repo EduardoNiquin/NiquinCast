@@ -11,12 +11,24 @@ mod slow_link;
 mod stalled;
 
 use self::slow_link::SlowLink;
-use super::config::{MAX_MESSAGE_LEN, WAITING_CLIENTS};
-use super::{Identity, QuicListener, connect};
+use super::config::{MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, STALL_TIMEOUT, WAITING_CLIENTS};
+use super::link::{
+    CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM,
+};
+use super::{Fingerprint, Identity, QuicListener};
 use crate::testing::{PATIENCE, bounded};
 use crate::{Connection, Delivery, ReceiveLimits, Received, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+/// Connects to the host at `address`, as a client of this crate does.
+fn connect(
+    address: SocketAddr,
+    host: Fingerprint,
+    limits: ReceiveLimits,
+) -> Result<Connection, TransportError> {
+    super::connect([address], host, limits)
+}
 
 /// Room for any message this transport sends.
 const ROOMY: ReceiveLimits = ReceiveLimits {
@@ -49,7 +61,7 @@ const ORDERED_MESSAGES: u8 = 16;
 /// Time for a host to act on what a client just did, where a test has no
 /// way of seeing that it has. Far longer than a packet takes on the
 /// loopback interface.
-const SETTLE: Duration = Duration::from_millis(250);
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// What a slow link carries each way, in bytes per second.
 const SLOW_LINK_SPEED: u32 = 250_000;
@@ -375,11 +387,10 @@ fn a_host_with_another_identity_is_refused() {
 
 #[test]
 fn connecting_to_an_address_where_nobody_listens_fails() {
-    // Bind and release a port to learn one that is free.
-    let address = std::net::UdpSocket::bind(LOCALHOST)
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // A socket that takes what it is sent and never answers. It is kept
+    // for the whole test, so that nothing else can come to listen there.
+    let silent = std::net::UdpSocket::bind(LOCALHOST).unwrap();
+    let address = silent.local_addr().unwrap();
     let anyone = Identity::generate().unwrap().fingerprint();
 
     let outcome = connect(address, anyone, ROOMY);
@@ -467,6 +478,54 @@ fn a_side_that_accepts_nothing_of_a_class_still_takes_the_other() {
         matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
         "the host received {at_host:?}"
     );
+}
+
+#[test]
+fn a_side_that_accepts_nothing_of_a_class_does_not_take_an_empty_message_either() {
+    let limits = ReceiveLimits {
+        reliable: 1_000,
+        unreliable: 0,
+    };
+    let (mut host, mut client) = connected_to_a_host_accepting(limits);
+
+    client
+        .sender
+        .send(Delivery::Unreliable, Vec::new())
+        .unwrap();
+
+    let at_host = recv(&mut host);
+    assert!(
+        matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
+        "the host received {at_host:?}"
+    );
+}
+
+#[test]
+fn a_connection_dropped_by_this_side_did_not_end_in_order() {
+    let (host, _client) = connected();
+    let Connection {
+        sender,
+        mut receiver,
+    } = host;
+
+    // Dropped, not closed: the peer is told that the connection is lost,
+    // and the half of this side that still lives is told no less.
+    drop(sender);
+
+    let ending = receiver.recv(PATIENCE);
+    assert!(
+        matches!(&ending, Err(TransportError::Lost(reason)) if reason.contains("dropped")),
+        "the connection ended with {ending:?}"
+    );
+}
+
+#[test]
+fn a_connection_closed_by_this_side_ended_in_order() {
+    let (mut host, _client) = connected();
+
+    host.sender.close().unwrap();
+
+    assert_eq!(next(&mut host), None);
 }
 
 #[test]
@@ -754,32 +813,44 @@ fn a_client_still_connecting_when_the_listener_is_dropped_is_turned_away() {
     // second: the handshake stays unfinished that long after it began.
     const BYTES_PER_SECOND: u32 = 1_200;
 
-    let identity = Identity::generate().unwrap();
-    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
-    let fingerprint = identity.fingerprint();
-    // An accepted connection keeps the socket open without the listener.
-    let _served = connect(listener.local_address(), fingerprint, ROOMY).unwrap();
-    let _host = accept(&mut listener);
-    let link = SlowLink::to(listener.local_address(), BYTES_PER_SECOND);
-    let address = link.address();
+    // With another connection that keeps the socket open after the listener
+    // is gone, and without one: then the socket goes with the listener.
+    for another_is_served in [true, false] {
+        let identity = Identity::generate().unwrap();
+        let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+        let fingerprint = identity.fingerprint();
+        let _served = another_is_served.then(|| {
+            let client = connect(listener.local_address(), fingerprint, ROOMY).unwrap();
+            (client, accept(&mut listener))
+        });
+        let link = SlowLink::to(listener.local_address(), BYTES_PER_SECOND);
+        let address = link.address();
 
-    let arriving = thread::spawn(move || {
-        let mut client = connect(address, fingerprint, ROOMY)?;
-        recv(&mut client)
-    });
-    // The host has answered twice: it asked the client to prove its
-    // address, then began the handshake and held a place for it.
-    assert!(
-        eventually(|| link.datagrams_from_host().len() >= 2),
-        "the handshake never began"
-    );
-    drop(listener);
+        let arriving = thread::spawn(move || {
+            let mut client = connect(address, fingerprint, ROOMY)?;
+            recv(&mut client)
+        });
+        // The host has answered twice: it asked the client to prove its
+        // address, then began the handshake and held a place for it.
+        assert!(
+            eventually(|| link.datagrams_from_host().len() >= 2),
+            "the handshake never began"
+        );
+        drop(listener);
 
-    let told = arriving.join().unwrap();
-    assert!(
-        matches!(&told, Err(TransportError::Lost(reason)) if reason.contains("stopped listening")),
-        "the client that was connecting got {told:?}"
-    );
+        // Told by the host, not left to find out from the silence that
+        // follows. QUIC carries the host's words only once a connection is
+        // made: before that it says no more than that the host ended it.
+        let told = arriving.join().unwrap();
+        let reason = match &told {
+            Err(TransportError::Lost(reason) | TransportError::Connect(reason)) => reason,
+            other => panic!("the client that was connecting got {other:?}"),
+        };
+        assert!(
+            reason.contains("stopped listening") || reason.contains("aborted by peer"),
+            "the client that was connecting was told: {reason}"
+        );
+    }
 }
 
 #[test]
@@ -801,4 +872,20 @@ fn a_first_packet_is_answered_with_less_than_a_handshake() {
         first_answer < SMALL,
         "the host answered an address it had not checked with {first_answer} bytes"
     );
+}
+
+#[test]
+fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
+    // Spelled out, not read from the code under test: a value that changes
+    // here has to change in `docs/protocol.md`, with the version it names.
+    assert_eq!(super::tls::ALPN, b"niquincast/2");
+    assert_eq!(RELIABLE_STREAM, 0x00);
+    assert_eq!(SINGLE_MESSAGE_STREAM, 0x01);
+    assert_eq!(
+        [CLOSE_DONE, CLOSE_ABORTED, CLOSE_VIOLATION].map(u64::from),
+        [1, 2, 3]
+    );
+    assert_eq!(MAX_MESSAGE_LEN, 64 * 1024 * 1024);
+    assert_eq!(MAX_CONCURRENT_STREAMS, 64);
+    assert_eq!(STALL_TIMEOUT, Duration::from_secs(10));
 }

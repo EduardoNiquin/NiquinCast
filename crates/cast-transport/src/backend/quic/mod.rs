@@ -57,23 +57,58 @@ use crate::{Connection, ReceiveLimits, TransportError};
 /// carries no meaning.
 const SERVER_NAME: &str = "niquincast";
 
-/// Connects to the host listening on `address`, to accept from it messages
-/// within `limits`.
+/// Connects to the host that listens on one of `addresses`, to accept from
+/// it messages within `limits`.
 ///
-/// The connection is refused unless the host proves the identity whose
-/// fingerprint is `host`.
+/// The addresses are tried in turn and the first that answers is used: a
+/// name often resolves to several, and a host may listen on only one of
+/// them. The connection is refused unless the host proves the identity
+/// whose fingerprint is `host`.
 ///
 /// # Errors
 ///
-/// Returns [`TransportError::Connect`] when the host cannot be reached or is
-/// not the expected one, and [`TransportError::Setup`] when no local socket
-/// can be opened.
+/// Returns [`TransportError::Connect`] when the host cannot be reached at
+/// any of the addresses or is not the expected one, with what went wrong at
+/// each, and [`TransportError::Setup`] when no local socket can be opened.
 pub fn connect(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    host: Fingerprint,
+    limits: ReceiveLimits,
+) -> Result<Connection, TransportError> {
+    first_reachable(addresses, |address| {
+        tracing::info!(%address, "connecting to the host");
+        connect_to(address, host, limits)
+    })
+}
+
+/// Tries `connect` on each of `addresses` in turn and returns the first
+/// connection made, or what every one of them failed with.
+fn first_reachable<T>(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    mut connect: impl FnMut(SocketAddr) -> Result<T, TransportError>,
+) -> Result<T, TransportError> {
+    let mut failures = Vec::new();
+    for address in addresses {
+        match connect(address) {
+            Ok(connection) => return Ok(connection),
+            Err(TransportError::Connect(reason)) => failures.push(format!("{address}: {reason}")),
+            // Not about this address: the next one would fare no better.
+            Err(other) => return Err(other),
+        }
+    }
+
+    if failures.is_empty() {
+        failures.push("there is no address to connect to".to_owned());
+    }
+    Err(TransportError::Connect(failures.join("; ")))
+}
+
+fn connect_to(
     address: SocketAddr,
     host: Fingerprint,
     limits: ReceiveLimits,
 ) -> Result<Connection, TransportError> {
-    let (config, refused) = tls::client(host)?;
+    let (config, refused) = tls::client(host, limits)?;
     let local_address: SocketAddr = match address {
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
@@ -99,4 +134,80 @@ pub fn connect(
         limits,
         config::STALL_TIMEOUT,
     ))
+}
+
+#[cfg(test)]
+mod reaching {
+    use std::net::IpAddr;
+
+    use super::*;
+
+    const FIRST: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 1);
+    const SECOND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1);
+
+    fn nobody_home<T>() -> Result<T, TransportError> {
+        Err(TransportError::Connect("nobody home".to_owned()))
+    }
+
+    #[test]
+    fn the_first_address_that_answers_is_used() {
+        let mut tried = Vec::new();
+
+        let reached = first_reachable([FIRST, SECOND], |address| {
+            tried.push(address);
+            Ok(address)
+        });
+
+        assert_eq!(reached.unwrap(), FIRST);
+        assert_eq!(tried, [FIRST]);
+    }
+
+    #[test]
+    fn an_address_that_does_not_answer_is_skipped() {
+        let reached = first_reachable([FIRST, SECOND], |address| {
+            if address == FIRST {
+                nobody_home()
+            } else {
+                Ok(address)
+            }
+        });
+
+        assert_eq!(reached.unwrap(), SECOND);
+    }
+
+    #[test]
+    fn every_failure_is_reported_when_no_address_answers() {
+        let reached = first_reachable([FIRST, SECOND], |_| nobody_home::<()>());
+
+        let Err(TransportError::Connect(reasons)) = reached else {
+            panic!("connecting gave {reached:?}");
+        };
+        assert_eq!(
+            reasons,
+            format!("{FIRST}: nobody home; {SECOND}: nobody home")
+        );
+    }
+
+    #[test]
+    fn no_address_at_all_is_reported() {
+        let reached = first_reachable([], |_| Ok(()));
+
+        assert!(
+            matches!(&reached, Err(TransportError::Connect(reason)) if reason.contains("no address")),
+            "connecting gave {reached:?}"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_not_about_the_address_ends_the_search() {
+        let mut tried = 0;
+
+        let reached = first_reachable([FIRST, SECOND], |_| {
+            tried += 1;
+            Err::<(), _>(TransportError::Closed)
+        });
+
+        assert!(matches!(reached, Err(TransportError::Closed)));
+        assert_eq!(tried, 1);
+    }
 }

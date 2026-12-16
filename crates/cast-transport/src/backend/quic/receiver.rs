@@ -1,7 +1,7 @@
 //! The receiving half of a QUIC connection.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -9,7 +9,7 @@ use futures_util::stream::FuturesUnordered;
 use quinn::{ReadError, ReadExactError, ReadToEndError, RecvStream};
 use tokio::sync::mpsc;
 
-use super::link::{self, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation, is_orderly};
+use super::link::{Fate, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation};
 use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
 
 const OVERSIZED: Violation = "the peer sent a message over the size limit";
@@ -31,7 +31,9 @@ pub(super) struct QuicReceiver {
     /// Keeps the connection open while this half is alive.
     link: Arc<Link>,
     events: mpsc::Receiver<Event>,
-    ended: bool,
+    /// How the connection ended, once it has: in order, or lost for the
+    /// reason given. Every later call reports the same.
+    end: Option<Result<(), String>>,
 }
 
 impl QuicReceiver {
@@ -39,33 +41,47 @@ impl QuicReceiver {
         Self {
             link,
             events,
-            ended: false,
+            end: None,
         }
     }
 }
 
 impl MessageReceiver for QuicReceiver {
     fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
-        if self.ended {
-            return Ok(Received::Ended);
-        }
-
-        let Self { link, events, .. } = self;
-        // The timer has to be created inside the runtime that drives it. A
-        // message that is already waiting wins over a timeout that has run
-        // out: the queue is looked at first.
-        let waited = async { tokio::time::timeout(timeout, events.recv()).await };
-        match link.endpoint.runtime.block_on(waited) {
-            Ok(Some(Event::Message(message))) => Ok(Received::Message(message)),
-            Ok(Some(Event::Ended)) => {
-                self.ended = true;
-                Ok(Received::Ended)
+        let event = match &self.end {
+            Some(Ok(())) => return Ok(Received::Ended),
+            Some(Err(reason)) => return Err(TransportError::Lost(reason.clone())),
+            None if timeout.is_zero() => match self.events.try_recv() {
+                Ok(event) => Some(event),
+                // Answered from what is already here. A wait of no length
+                // through the runtime would still cost a tick of its clock
+                // and a trip to its thread, for every frame of a host.
+                Err(mpsc::error::TryRecvError::Empty) => return Ok(Received::TimedOut),
+                Err(mpsc::error::TryRecvError::Disconnected) => None,
+            },
+            None => {
+                let Self { link, events, .. } = self;
+                // The timer has to be created inside the runtime that drives
+                // it. A message that is already waiting wins over a timeout
+                // that has run out: the queue is looked at first.
+                let waited = async { tokio::time::timeout(timeout, events.recv()).await };
+                match link.endpoint.runtime.block_on(waited) {
+                    Ok(event) => event,
+                    Err(_) => return Ok(Received::TimedOut),
+                }
             }
-            Ok(Some(Event::Lost(reason))) => Err(TransportError::Lost(reason)),
-            Ok(None) => Err(TransportError::Lost(
-                "the connection is no longer being read".to_owned(),
-            )),
-            Err(_) => Ok(Received::TimedOut),
+        };
+
+        let end = match event {
+            Some(Event::Message(message)) => return Ok(Received::Message(message)),
+            Some(Event::Ended) => Ok(()),
+            Some(Event::Lost(reason)) => Err(reason),
+            None => Err("the connection is no longer being read".to_owned()),
+        };
+        self.end = Some(end.clone());
+        match end {
+            Ok(()) => Ok(Received::Ended),
+            Err(reason) => Err(TransportError::Lost(reason)),
         }
     }
 }
@@ -77,12 +93,12 @@ impl MessageReceiver for QuicReceiver {
 /// Messages that reach this machine in order are therefore delivered in
 /// order; a message only overtakes another that is still incomplete.
 ///
-/// A violation by the peer is also left in `violation`, for the sending half.
+/// A violation by the peer is also left in `fate`, for the sending half.
 pub(super) async fn run(
     connection: quinn::Connection,
     events: mpsc::Sender<Event>,
     limits: ReceiveLimits,
-    violation: Arc<OnceLock<Violation>>,
+    fate: Arc<Fate>,
 ) {
     let reliable = Arc::new(ReliableStream::default());
     let mut reads = FuturesUnordered::new();
@@ -98,7 +114,7 @@ pub(super) async fn run(
                         connection: connection.clone(),
                         events: events.clone(),
                         reliable: Arc::clone(&reliable),
-                        violation: Arc::clone(&violation),
+                        fate: Arc::clone(&fate),
                         limits,
                     };
                     reads.push(reader.read(stream));
@@ -114,11 +130,11 @@ pub(super) async fn run(
     // The frame that closes a connection travels once and may be lost. A
     // peer that finished its reliable stream was closing in an orderly way,
     // however the connection ended afterwards.
-    let orderly = is_orderly(&end) || reliable.finished.load(Ordering::Relaxed);
-    let event = match violation.get() {
-        Some(violation) => Event::Lost((*violation).to_owned()),
-        None if orderly => Event::Ended,
-        None => Event::Lost(end.to_string()),
+    let finished_in_order = reliable.finished.load(Ordering::Relaxed) && !fate.is_a_violation();
+    let event = match fate.of(&end) {
+        Ok(()) => Event::Ended,
+        Err(_) if finished_in_order => Event::Ended,
+        Err(reason) => Event::Lost(reason),
     };
     // Nobody is listening if the receiver is already gone.
     let _ = events.send(event).await;
@@ -138,7 +154,7 @@ struct Reader {
     connection: quinn::Connection,
     events: mpsc::Sender<Event>,
     reliable: Arc<ReliableStream>,
-    violation: Arc<OnceLock<Violation>>,
+    fate: Arc<Fate>,
     limits: ReceiveLimits,
 }
 
@@ -153,6 +169,9 @@ impl Reader {
         }
 
         let outcome = match kind[0] {
+            // A side that accepts none of a class does not wait for one to
+            // end, or keep a place for it.
+            SINGLE_MESSAGE_STREAM if self.limits.unreliable == 0 => Err(OVERSIZED),
             SINGLE_MESSAGE_STREAM => self.read_single(&mut stream).await,
             RELIABLE_STREAM if self.reliable.opened.swap(true, Ordering::Relaxed) => {
                 Err(DUPLICATED)
@@ -161,7 +180,7 @@ impl Reader {
             _ => Err(UNKNOWN_KIND),
         };
         if let Err(violation) = outcome {
-            link::disconnect(&self.connection, &self.violation, violation);
+            self.fate.disconnect(&self.connection, violation);
         }
     }
 

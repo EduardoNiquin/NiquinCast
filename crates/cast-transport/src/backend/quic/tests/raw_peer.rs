@@ -4,11 +4,13 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use quinn::{SendStream, TransportConfig, VarInt};
 use tokio::runtime::Runtime;
 
+use super::ROOMY;
 use crate::backend::quic::link::SINGLE_MESSAGE_STREAM;
 use crate::backend::quic::{Fingerprint, SERVER_NAME, tls};
 
@@ -27,7 +29,8 @@ impl RawPeer {
         host: Fingerprint,
         transport: Arc<TransportConfig>,
     ) -> Self {
-        let (mut config, _refused) = tls::client(host).unwrap();
+        // The limits only shape how QUIC runs, which `transport` replaces.
+        let (mut config, _refused) = tls::client(host, ROOMY).unwrap();
         config.transport_config(transport);
 
         // With a thread of its own, so that what the peer does keeps
@@ -79,6 +82,33 @@ impl RawPeer {
     pub(super) fn vanish(self) {
         self.connection.close(VarInt::from_u32(0), b"");
         self.runtime.block_on(self.endpoint.wait_idle());
+    }
+
+    /// Sends as much as the host lets it, on as many streams as the host
+    /// lets it open, for `duration`. Returns how many bytes the host let in.
+    pub(super) fn send_all_it_can(&self, duration: Duration) -> usize {
+        let let_in = Arc::new(AtomicUsize::new(0));
+        self.runtime.block_on(async {
+            let sending = tokio::spawn({
+                let connection = self.connection.clone();
+                let let_in = Arc::clone(&let_in);
+                async move {
+                    // One task for each stream: a stream that takes no more
+                    // must not keep the others from being tried.
+                    while let Ok(mut stream) = connection.open_uni().await {
+                        let let_in = Arc::clone(&let_in);
+                        tokio::spawn(async move {
+                            while let Ok(taken) = stream.write(&[0; 4096]).await {
+                                let_in.fetch_add(taken, Ordering::Relaxed);
+                            }
+                        });
+                    }
+                }
+            });
+            tokio::time::sleep(duration).await;
+            sending.abort();
+        });
+        let_in.load(Ordering::Relaxed)
     }
 
     /// Takes the next stream the host opens, `pace` bytes every `interval`,

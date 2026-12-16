@@ -49,7 +49,7 @@ impl Host {
     fn connect(&self) -> Connection {
         let address = self.listener.local_address();
         let fingerprint = self.identity.fingerprint();
-        quic::connect(address, fingerprint, ClientPipeline::RECEIVE_LIMITS).unwrap()
+        quic::connect([address], fingerprint, ClientPipeline::RECEIVE_LIMITS).unwrap()
     }
 
     /// Starts a client that presents this host's stream on `renderer` until
