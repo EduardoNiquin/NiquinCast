@@ -22,12 +22,15 @@ use cast_frame::{Codec, EncodedFrame, Frame};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
-use cast_session::{ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError};
+use cast_session::{
+    ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
+};
 use cast_transport::backend::loopback;
 use cast_transport::{Connection, Delivery, TransportError};
 
 use crate::common::{
-    RecordingRenderer, assert_presented, synthetic_capturer, synthetic_host, video_message,
+    RecordingRenderer, assert_presented, eventually, in_background, messages_until_the_close,
+    next_message, synthetic_capturer, synthetic_host, video_message,
 };
 
 const FRAME_COUNT: u64 = 5;
@@ -77,7 +80,7 @@ fn client_outcome_with(
 ) -> Result<ClientSummary, SessionError> {
     let (host, client) = loopback::pair(capacity_for(messages));
     let _host = script(host, messages, ending);
-    ClientPipeline::new(client, Box::new(RawDecoder), renderer).run()
+    ClientPipeline::new(client, Box::new(RawDecoder), renderer).run(&StopSignal::new())
 }
 
 fn client_outcome(messages: &[Vec<u8>]) -> Result<ClientSummary, SessionError> {
@@ -90,7 +93,7 @@ fn host_outcome(messages: &[Vec<u8>], ending: Ending) -> Result<HostSummary, Ses
     // Nobody reads what the host sends, so it all has to fit.
     let (host, client) = loopback::pair(ROOMY);
     let _client = script(client, messages, ending);
-    synthetic_host(host, Some(FRAME_COUNT)).run()
+    synthetic_host(host, Some(FRAME_COUNT)).run(&StopSignal::new())
 }
 
 fn hello(version: u16) -> Vec<u8> {
@@ -150,8 +153,9 @@ fn every_frame_reaches_the_renderer_intact_and_in_order() {
     let presented = Arc::clone(&renderer.presented);
     let client = ClientPipeline::new(client, Box::new(RawDecoder), Box::new(renderer));
 
-    let host = thread::spawn(move || synthetic_host(host, Some(FRAME_COUNT)).run());
-    let client_summary = client.run().unwrap();
+    let host =
+        thread::spawn(move || synthetic_host(host, Some(FRAME_COUNT)).run(&StopSignal::new()));
+    let client_summary = client.run(&StopSignal::new()).unwrap();
     let host_summary = host.join().unwrap().unwrap();
 
     assert_eq!(
@@ -166,13 +170,11 @@ fn every_frame_reaches_the_renderer_intact_and_in_order() {
 #[test]
 fn host_greets_then_sends_frames_numbered_from_zero_and_closes() {
     let (host, mut client) = loopback::pair(ROOMY);
-    let host = thread::spawn(move || synthetic_host(host, Some(FRAME_COUNT)).run());
+    let host =
+        thread::spawn(move || synthetic_host(host, Some(FRAME_COUNT)).run(&StopSignal::new()));
 
     client.sender.send(Delivery::Reliable, greeting()).unwrap();
-    let mut messages = Vec::new();
-    while let Some(bytes) = client.receiver.recv().unwrap() {
-        messages.push(Message::decode(&bytes).unwrap());
-    }
+    let messages = messages_until_the_close(&mut client);
     host.join().unwrap().unwrap();
 
     assert_eq!(
@@ -225,16 +227,13 @@ fn host_skips_frames_while_the_client_falls_behind() {
     let pipeline = HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), host);
 
     client.sender.send(Delivery::Reliable, greeting()).unwrap();
-    let host = thread::spawn(move || pipeline.run());
+    let host = thread::spawn(move || pipeline.run(&StopSignal::new()));
     // The client takes nothing until the host has gone through every frame.
     // A host that waits for room instead of skipping never gets there.
     source_ended
         .recv_timeout(Duration::from_secs(10))
         .expect("the host is stuck behind a client that reads nothing");
-    let mut messages = Vec::new();
-    while let Some(bytes) = client.receiver.recv().unwrap() {
-        messages.push(Message::decode(&bytes).unwrap());
-    }
+    let messages = messages_until_the_close(&mut client);
     let summary = host.join().unwrap().unwrap();
 
     // Two frames fit behind the greeting; the host never waited to send more.
@@ -250,14 +249,15 @@ fn host_skips_frames_while_the_client_falls_behind() {
 #[test]
 fn host_stops_when_the_client_disconnects_mid_stream() {
     let (host, mut client) = loopback::pair(CRAMPED);
-    let host = thread::spawn(move || synthetic_host(host, None).run());
+    let host = thread::spawn(move || synthetic_host(host, None).run(&StopSignal::new()));
 
     client.sender.send(Delivery::Reliable, greeting()).unwrap();
     // Once a frame has arrived the host is past the greeting and streaming.
-    let received =
-        |client: &mut Connection| Message::decode(&client.receiver.recv().unwrap().unwrap());
-    assert!(matches!(received(&mut client), Ok(Message::Hello { .. })));
-    assert!(matches!(received(&mut client), Ok(Message::Video(_))));
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    assert!(matches!(next_message(&mut client), Some(Message::Video(_))));
     drop(client);
 
     assert!(matches!(
@@ -367,4 +367,143 @@ fn client_reports_a_host_that_vanishes_as_a_lost_connection() {
         error,
         SessionError::Transport(TransportError::Lost(_))
     ));
+}
+
+#[test]
+fn a_stopped_host_ends_its_stream_with_an_orderly_close() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let stop = StopSignal::new();
+    let host = in_background({
+        let stop = stop.clone();
+        // A source without an end: only the stop can end this stream.
+        move || synthetic_host(host, None).run(&stop)
+    });
+
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    // Once a frame has arrived the host is past the greeting and streaming.
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    assert!(matches!(next_message(&mut client), Some(Message::Video(_))));
+    stop.request();
+    // The frames already on their way, then the close.
+    messages_until_the_close(&mut client);
+
+    let summary = host.finished().unwrap();
+    assert!(summary.frames_sent >= 1);
+}
+
+#[test]
+fn a_host_stopped_before_its_client_greets_closes_without_streaming() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let stop = StopSignal::new();
+    stop.request();
+
+    let summary = synthetic_host(host, None).run(&stop).unwrap();
+
+    assert_eq!((summary.frames_sent, summary.frames_skipped), (0, 0));
+    let messages = messages_until_the_close(&mut client);
+    assert!(
+        matches!(messages[..], [Message::Hello { .. }]),
+        "the client received {messages:?}"
+    );
+}
+
+#[test]
+fn a_stopped_client_leaves_with_an_orderly_close_while_nothing_arrives() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let renderer = RecordingRenderer::default();
+    let presented = Arc::clone(&renderer.presented);
+    let stop = StopSignal::new();
+    let client = in_background({
+        let stop = stop.clone();
+        move || ClientPipeline::new(client, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
+    });
+
+    for message in [greeting(), video_message(0)] {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+    // With the frame on screen the client is past the greeting, waiting for
+    // a host that sends nothing more and does not leave either.
+    assert!(
+        eventually(|| presented.lock().unwrap().len() == 1),
+        "the client never presented the frame"
+    );
+    stop.request();
+
+    let summary = client.finished().unwrap();
+    assert_eq!((summary.frames_presented, summary.frames_lost), (1, 0));
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    assert_eq!(next_message(&mut host), None, "the client did not close");
+}
+
+#[test]
+fn a_client_stopped_while_it_waits_for_the_greeting_leaves_too() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let stop = StopSignal::new();
+    let client = in_background({
+        let stop = stop.clone();
+        move || ClientPipeline::new(client, Box::new(RawDecoder), Box::new(NullRenderer)).run(&stop)
+    });
+
+    // The client has greeted and now waits for a host that never does.
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    stop.request();
+
+    let summary = client.finished().unwrap();
+    assert_eq!(summary.frames_presented, 0);
+    assert_eq!(next_message(&mut host), None, "the client did not close");
+}
+
+#[test]
+fn a_client_is_stopped_even_while_frames_keep_arriving() {
+    let (host, client) = loopback::pair(ROOMY);
+    let renderer = RecordingRenderer::default();
+    let presented = Arc::clone(&renderer.presented);
+    let stop = StopSignal::new();
+    let client = in_background({
+        let stop = stop.clone();
+        move || ClientPipeline::new(client, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
+    });
+    // A source without an end, which never leaves the client waiting long.
+    let host = in_background(move || synthetic_host(host, None).run(&StopSignal::new()));
+
+    assert!(
+        eventually(|| presented.lock().unwrap().len() >= 3),
+        "the stream never started"
+    );
+    stop.request();
+
+    let summary = client.finished().unwrap();
+    assert!(summary.frames_presented >= 3);
+    // The host ends as well, now that nobody takes its frames.
+    let _ = host.finished();
+}
+
+#[test]
+fn a_connection_that_is_idle_for_long_is_not_a_failure() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let client = in_background(move || {
+        ClientPipeline::new(client, Box::new(RawDecoder), Box::new(NullRenderer))
+            .run(&StopSignal::new())
+    });
+
+    host.sender.send(Delivery::Reliable, greeting()).unwrap();
+    // Several times longer than the client waits before it looks at its
+    // stop signal: running out of that time must not end the stream.
+    thread::sleep(Duration::from_millis(300));
+    host.sender
+        .send(Delivery::Reliable, video_message(0))
+        .unwrap();
+    host.sender.close().unwrap();
+
+    let summary = client.finished().unwrap();
+    assert_eq!((summary.frames_presented, summary.frames_lost), (1, 0));
 }

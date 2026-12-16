@@ -3,15 +3,24 @@
 //! This is the only crate that knows about every layer. The pipelines receive
 //! their capturer, codec, connection and renderer already built, so they work
 //! the same with hardware backends and with the synthetic ones.
+//!
+//! A pipeline blocks the thread that runs it. It ends when its stream does,
+//! or when the [`StopSignal`] it runs with is raised from another thread.
 
 mod client;
 mod handshake;
 mod host;
 mod messaging;
 mod progress;
+mod stop;
+#[cfg(test)]
+mod testing;
+
+use std::time::Duration;
 
 pub use client::{ClientPipeline, ClientSummary};
 pub use host::{HostPipeline, HostSummary};
+pub use stop::StopSignal;
 
 use cast_capture::CaptureError;
 use cast_codec::CodecError;
@@ -40,6 +49,13 @@ pub enum SessionError {
     /// The connection ended before the peer introduced itself.
     #[error("the peer closed the connection before the handshake")]
     ClosedBeforeHandshake,
+    /// The peer did not introduce itself in the time the protocol allows.
+    #[error("the peer did not greet within {0:?}")]
+    HandshakeTimedOut(Duration),
+    /// The peer sent more messages ahead of its greeting than the protocol
+    /// allows to be discarded.
+    #[error("the peer sent more than {0} messages before greeting")]
+    TooMuchBeforeHandshake(u32),
     /// The peer speaks a different protocol version.
     #[error("the peer speaks protocol version {theirs} but this build speaks {ours}")]
     IncompatibleVersion {

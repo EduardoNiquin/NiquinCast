@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use quinn::{SendStream, VarInt};
 use tokio::runtime::Runtime;
 
-use super::LOCALHOST;
+use super::{LOCALHOST, accept, message, next, recv};
 use crate::backend::quic::link::{RELIABLE_STREAM, SINGLE_MESSAGE_STREAM};
 use crate::backend::quic::{Identity, QuicListener, SERVER_NAME, tls};
 use crate::{Connection, TransportError};
@@ -78,7 +78,7 @@ fn host_and_raw_peer() -> (Connection, RawPeer) {
         connection,
         endpoint,
     };
-    (listener.accept().unwrap(), peer)
+    (accept(&mut listener), peer)
 }
 
 /// A stream carrying one unreliable message.
@@ -88,7 +88,7 @@ fn single(message: &[u8]) -> Vec<u8> {
 
 /// Checks that the host drops the peer and names `violation` on both halves.
 fn assert_disconnected_for(host: &mut Connection, violation: &str) {
-    let received = host.receiver.recv();
+    let received = recv(host);
     assert!(
         matches!(&received, Err(TransportError::Lost(reason)) if reason.contains(violation)),
         "receiving gave {received:?}"
@@ -137,7 +137,7 @@ fn an_abandoned_reliable_stream_disconnects_the_peer() {
     let stream = peer.open(&one_whole_message);
     // Once the message is out, the host is inside the stream, waiting for
     // the next one. A stream given up before that would just be ignored.
-    assert_eq!(host.receiver.recv().unwrap().unwrap(), [42]);
+    assert_eq!(message(&mut host), [42]);
     peer.abandon(stream);
 
     assert_disconnected_for(&mut host, "abandoned its reliable stream");
@@ -153,7 +153,7 @@ fn unreliable_messages_that_never_complete_are_ignored() {
     peer.abandon(peer.open(&single(b"half of a mess")));
     peer.stream(&single(b"whole"));
 
-    assert_eq!(host.receiver.recv().unwrap().unwrap(), b"whole");
+    assert_eq!(message(&mut host), b"whole");
 }
 
 #[test]
@@ -164,8 +164,8 @@ fn a_peer_that_leaves_without_a_word_is_lost() {
     // What QUIC itself sends for a connection that is simply dropped.
     peer.vanish();
 
-    assert_eq!(host.receiver.recv().unwrap().unwrap(), b"last words");
-    let ending = host.receiver.recv();
+    assert_eq!(message(&mut host), b"last words");
+    let ending = recv(&mut host);
     assert!(
         matches!(ending, Err(TransportError::Lost(_))),
         "the connection ended with {ending:?}"
@@ -181,6 +181,6 @@ fn a_peer_that_ended_its_reliable_stream_left_in_an_orderly_way() {
     // As when the frame that closes the connection is lost on the way.
     peer.vanish();
 
-    assert_eq!(host.receiver.recv().unwrap().unwrap(), b"last words");
-    assert_eq!(host.receiver.recv().unwrap(), None);
+    assert_eq!(message(&mut host), b"last words");
+    assert_eq!(next(&mut host), None);
 }

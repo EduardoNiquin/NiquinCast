@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 
@@ -64,26 +65,37 @@ impl QuicListener {
         self.local_address
     }
 
-    /// Blocks until a client is connected and returns the connection.
+    /// Waits up to `timeout` for a client and returns the connection to it,
+    /// or `None` when no client arrived in that time.
     ///
     /// # Errors
     ///
     /// Returns [`TransportError::Closed`] when the listener can accept no more
     /// connections.
-    pub fn accept(&mut self) -> Result<Connection, TransportError> {
-        loop {
-            let connection = self
-                .admitted
-                .blocking_recv()
-                .ok_or(TransportError::Closed)?;
-            // A client that left while it waited is not worth a session.
-            if connection.close_reason().is_none() {
-                return Ok(link::establish(
-                    &self.endpoint,
-                    connection,
-                    self.max_message_len,
-                ));
+    pub fn accept(&mut self, timeout: Duration) -> Result<Option<Connection>, TransportError> {
+        let Self {
+            endpoint, admitted, ..
+        } = self;
+        let next_client = async {
+            loop {
+                let connection = admitted.recv().await?;
+                // A client that left while it waited is not worth a session.
+                if connection.close_reason().is_none() {
+                    return Some(connection);
+                }
             }
+        };
+
+        // The timer has to be created inside the runtime that drives it.
+        let waited = async { tokio::time::timeout(timeout, next_client).await };
+        match endpoint.runtime.block_on(waited) {
+            Ok(Some(connection)) => Ok(Some(link::establish(
+                endpoint,
+                connection,
+                self.max_message_len,
+            ))),
+            Ok(None) => Err(TransportError::Closed),
+            Err(_) => Ok(None),
         }
     }
 }

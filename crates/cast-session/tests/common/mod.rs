@@ -3,8 +3,9 @@
 #![allow(dead_code, reason = "each test file uses only part of these helpers")]
 
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig, test_pattern};
 use cast_codec::Encoder;
@@ -13,11 +14,14 @@ use cast_frame::{Frame, FrameBuffer, PixelFormat, Size};
 use cast_proto::{Message, VideoPacket};
 use cast_render::{RenderError, Renderer};
 use cast_session::HostPipeline;
-use cast_transport::Connection;
+use cast_transport::{Connection, Received};
 
 pub(crate) const SIZE: Size = Size::new(16, 9);
 /// High enough to keep the paced tests fast; one frame per millisecond.
 pub(crate) const FRAME_RATE: NonZeroU32 = NonZeroU32::new(1000).unwrap();
+
+/// Longer than anything a test waits for: one that waits it out has failed.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the renderer was asked to present, copied out of the frame.
 pub(crate) struct Presented {
@@ -102,4 +106,62 @@ pub(crate) fn assert_presented(presented: &[Presented], indices: &[u64]) {
             "frame {index} was altered"
         );
     }
+}
+
+/// The next message `connection` receives, or `None` at its orderly end.
+pub(crate) fn next_message(connection: &mut Connection) -> Option<Message> {
+    match connection.receiver.recv(PATIENCE).unwrap() {
+        Received::Message(bytes) => Some(Message::decode(&bytes).unwrap()),
+        Received::Ended => None,
+        Received::TimedOut => panic!("nothing arrived in {PATIENCE:?}"),
+    }
+}
+
+/// Every message `connection` receives until its orderly end, which must
+/// come: a peer that never closes fails the test instead of hanging it.
+pub(crate) fn messages_until_the_close(connection: &mut Connection) -> Vec<Message> {
+    let deadline = Instant::now() + PATIENCE;
+    let mut messages = Vec::new();
+    while let Some(message) = next_message(connection) {
+        assert!(Instant::now() < deadline, "the peer never closed");
+        messages.push(message);
+    }
+    messages
+}
+
+/// Work running on another thread, which a test can give up waiting for.
+pub(crate) struct Background<T>(mpsc::Receiver<T>);
+
+/// Runs `work` on another thread.
+pub(crate) fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Background<T> {
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || {
+        // Nobody is waiting if the test has already failed.
+        let _ = done.send(work());
+    });
+    Background(result)
+}
+
+impl<T> Background<T> {
+    /// The result of the work, which must come: a pipeline that does not end
+    /// fails its test instead of hanging it.
+    pub(crate) fn finished(self) -> T {
+        self.0
+            .recv_timeout(PATIENCE)
+            .expect("the work did not end, or it panicked")
+    }
+}
+
+/// Waits for something that happens in the background, within reason.
+pub(crate) fn eventually(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    false
 }

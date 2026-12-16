@@ -3,6 +3,12 @@
 Low-latency screen streaming (host and client) for Linux and Windows, in Rust.
 Read `docs/architecture.md` and `docs/conventions.md` before changing code.
 
+## Roadmap
+
+- `docs/roadmap.md` is the plan and the checklist. Work on its first unticked
+  step, and tick the step in the pull request that finishes it.
+- Work left for later goes into that file, not into a comment or a memory.
+
 ## Verifying work
 
 - `cargo xtask ci` is the single source of truth. Run it before reporting any

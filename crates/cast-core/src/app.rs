@@ -5,6 +5,10 @@ use std::process::ExitCode;
 
 use crate::logging::{self, LogConfig, LogError};
 
+/// Exit code of a process told twice to stop: the one shells give to a
+/// program ended by an interrupt.
+const INTERRUPTED: i32 = 130;
+
 /// Starts logging, runs `body` and turns its outcome into an exit code.
 ///
 /// An error returned by `body` is logged with all of its causes before the
@@ -38,6 +42,36 @@ where
     }
 }
 
+/// Runs `stop` when the process is asked to stop: Ctrl-C in its terminal, or
+/// a request from the system to end.
+///
+/// `stop` should start an orderly end and return at once; it runs on a
+/// thread of its own. If the process is asked again, it ends immediately,
+/// so one that cannot finish in an orderly way can still be stopped.
+///
+/// # Errors
+///
+/// Returns an [`InterruptError`] when the requests cannot be watched for,
+/// or already are.
+pub fn on_interrupt(stop: impl FnOnce() + Send + 'static) -> Result<(), InterruptError> {
+    let react = first_then(
+        || {
+            tracing::info!("asked to stop; ask again to stop at once");
+            stop();
+        },
+        || {
+            tracing::warn!("asked to stop again: stopping at once");
+            std::process::exit(INTERRUPTED)
+        },
+    );
+    ctrlc::set_handler(react).map_err(InterruptError)
+}
+
+/// The process could not be set up to react to a request to stop.
+#[derive(Debug, thiserror::Error)]
+#[error("could not watch for requests to stop")]
+pub struct InterruptError(#[source] ctrlc::Error);
+
 /// Describes `error` followed by each of its causes, outermost first.
 #[must_use]
 pub fn chain(error: &(dyn Error + 'static)) -> String {
@@ -55,6 +89,16 @@ fn start_logging(app_name: &str) -> Result<logging::LogGuard, LogError> {
     logging::init(&LogConfig::for_app(app_name)?)
 }
 
+/// Returns a reaction that runs `first` the first time it is called and
+/// `after` every time after that.
+fn first_then(first: impl FnOnce(), mut after: impl FnMut()) -> impl FnMut() {
+    let mut first = Some(first);
+    move || match first.take() {
+        Some(first) => first(),
+        None => after(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +110,21 @@ mod tests {
     #[derive(Debug, thiserror::Error)]
     #[error("the transport failed")]
     struct Middle(#[source] std::io::Error);
+
+    #[test]
+    fn the_second_request_to_stop_is_treated_differently_from_the_first() {
+        let reactions = std::cell::RefCell::new(Vec::new());
+        let mut react = first_then(
+            || reactions.borrow_mut().push("orderly"),
+            || reactions.borrow_mut().push("at once"),
+        );
+
+        react();
+        assert_eq!(*reactions.borrow(), ["orderly"]);
+        react();
+        react();
+        assert_eq!(*reactions.borrow(), ["orderly", "at once", "at once"]);
+    }
 
     #[test]
     fn chain_lists_every_cause_outermost_first() {

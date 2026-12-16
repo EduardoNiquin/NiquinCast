@@ -1,4 +1,4 @@
-//! End-to-end check: host and client pipelines connected over QUIC on the
+//! End-to-end checks: host and client pipelines connected over QUIC on the
 //! loopback interface.
 
 #![allow(
@@ -10,34 +10,69 @@ mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::thread;
 
 use cast_codec::backend::raw::RawDecoder;
-use cast_session::ClientPipeline;
+use cast_proto::{Message, PROTOCOL_VERSION};
+use cast_render::Renderer;
+use cast_session::{ClientPipeline, ClientSummary, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, Identity, QuicListener};
+use cast_transport::{Connection, Delivery};
 
-use crate::common::{RecordingRenderer, assert_presented, frame_indices, synthetic_host};
+use crate::common::{
+    Background, PATIENCE, RecordingRenderer, assert_presented, eventually, frame_indices,
+    in_background, next_message, synthetic_host,
+};
 
 const FRAME_COUNT: u64 = 30;
 
+/// A host waiting for clients on a port the system chose.
+struct Host {
+    listener: QuicListener,
+    identity: Identity,
+}
+
+impl Host {
+    fn listening() -> Self {
+        let identity = Identity::generate().unwrap();
+        let any_port = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let listener = QuicListener::bind(any_port, &identity).unwrap();
+        Self { listener, identity }
+    }
+
+    /// Waits for a client, which must arrive.
+    fn accept(&mut self) -> Connection {
+        let accepted = self.listener.accept(PATIENCE).unwrap();
+        accepted.expect("no client arrived")
+    }
+
+    /// Starts a client that presents this host's stream on `renderer` until
+    /// the stream ends or `stop` is requested.
+    fn client(
+        &self,
+        renderer: impl Renderer + 'static,
+        stop: &StopSignal,
+    ) -> Background<Result<ClientSummary, SessionError>> {
+        let address = self.listener.local_address();
+        let fingerprint = self.identity.fingerprint();
+        let stop = stop.clone();
+        in_background(move || {
+            let connection = quic::connect(address, fingerprint).unwrap();
+            ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
+        })
+    }
+}
+
 #[test]
 fn every_frame_crosses_a_real_network_connection_intact() {
-    let identity = Identity::generate().unwrap();
-    let any_port = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    let mut listener = QuicListener::bind(any_port, &identity).unwrap();
-    let address = listener.local_address();
-    let fingerprint = identity.fingerprint();
-
+    let mut host = Host::listening();
     let renderer = RecordingRenderer::default();
     let presented = Arc::clone(&renderer.presented);
-    let client = thread::spawn(move || {
-        let connection = quic::connect(address, fingerprint).unwrap();
-        ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(renderer)).run()
-    });
-    let host_summary = synthetic_host(listener.accept().unwrap(), Some(FRAME_COUNT))
-        .run()
+    let client = host.client(renderer, &StopSignal::new());
+
+    let host_summary = synthetic_host(host.accept(), Some(FRAME_COUNT))
+        .run(&StopSignal::new())
         .unwrap();
-    let client_summary = client.join().unwrap().unwrap();
+    let client_summary = client.finished().unwrap();
 
     // A machine busy enough to stall the test may make the host skip a
     // frame, so what is checked is that every frame it did send arrived.
@@ -56,4 +91,55 @@ fn every_frame_crosses_a_real_network_connection_intact() {
         "out of order: {indices:?}"
     );
     assert_presented(&presented, &indices);
+}
+
+#[test]
+fn a_stopped_host_ends_the_stream_of_its_client_in_an_orderly_way() {
+    let mut host = Host::listening();
+    let renderer = RecordingRenderer::default();
+    let presented = Arc::clone(&renderer.presented);
+    let client = host.client(renderer, &StopSignal::new());
+    let stop = StopSignal::new();
+    let stream = in_background({
+        let connection = host.accept();
+        let stop = stop.clone();
+        // A source without an end: only the stop can end this stream.
+        move || synthetic_host(connection, None).run(&stop)
+    });
+
+    assert!(
+        eventually(|| presented.lock().unwrap().len() >= 3),
+        "the stream never started"
+    );
+    stop.request();
+
+    let host_summary = stream.finished().unwrap();
+    // An error here would mean the client saw the connection as lost.
+    let client_summary = client.finished().unwrap();
+    assert_eq!(
+        (client_summary.frames_presented, client_summary.frames_lost),
+        (host_summary.frames_sent, 0)
+    );
+}
+
+#[test]
+fn a_stopped_client_tells_its_host_that_it_left() {
+    let mut host = Host::listening();
+    let stop = StopSignal::new();
+    let client = host.client(RecordingRenderer::default(), &stop);
+    let mut connection = host.accept();
+    let greeting = Message::Hello {
+        version: PROTOCOL_VERSION,
+    };
+
+    connection
+        .sender
+        .send(Delivery::Reliable, greeting.encode())
+        .unwrap();
+    assert_eq!(next_message(&mut connection), Some(greeting));
+    stop.request();
+
+    client.finished().unwrap();
+    // The end of the connection, not its loss: receiving would fail.
+    assert_eq!(next_message(&mut connection), None);
 }

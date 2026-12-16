@@ -1,6 +1,6 @@
 # 0002. Synchronous layer traits and injected backends
 
-- Status: accepted
+- Status: accepted; refined by 0007 (bounded waits and the stop signal)
 - Date: 2026-12-15
 
 ## Context

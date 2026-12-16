@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **2**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **3**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -67,10 +67,13 @@ One encoded frame, sent by the host.
 
 1. Both sides send Hello as soon as the connection exists, without waiting for
    the other.
-2. Each side waits for the other's Hello. A Video message that arrives first
-   has overtaken the greeting; it is discarded.
+2. Each side waits for the other's Hello, for at most 5 seconds. A Video
+   message that arrives first has overtaken the greeting; it is discarded,
+   and at most 64 are. A side whose wait runs out, or that receives one more
+   such message, ends the connection.
 3. The host sends Video messages until the stream ends, then closes the
-   connection in an orderly way.
+   connection in an orderly way. A client that leaves earlier closes the
+   connection in an orderly way too.
 
 A second Hello after the first is an error.
 
