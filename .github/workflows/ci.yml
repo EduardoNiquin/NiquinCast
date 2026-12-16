@@ -32,6 +32,11 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+      # What the native backends link against. Windows needs nothing here:
+      # there the build compiles those libraries from source.
+      - name: Install the native libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libsdl3-dev
       - name: Run every quality gate
         run: cargo xtask ci
       - name: Upload the xtask report
@@ -68,6 +73,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
+      - name: Install the native libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libsdl3-dev
       - name: Build the release binaries
         run: cargo build --release --locked -p cast-host -p cast-client
       - name: Upload the binaries

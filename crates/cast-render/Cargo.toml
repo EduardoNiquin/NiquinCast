@@ -11,6 +11,18 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A window, drawn with SDL3.
+sdl3 = ["dep:sdl3", "dep:tracing"]
+
 [dependencies]
 cast-frame.workspace = true
+sdl3 = { workspace = true, optional = true }
 thiserror.workspace = true
+tracing = { workspace = true, optional = true }
+
+# Where SDL3 comes from depends on the system. Windows has no place for
+# shared libraries, so it is built from source and becomes part of the
+# program. Elsewhere it is the library the system provides.
+[target.'cfg(windows)'.dependencies]
+sdl3 = { workspace = true, optional = true, features = ["build-from-source-static"] }

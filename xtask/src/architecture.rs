@@ -67,8 +67,16 @@ impl fmt::Display for Role {
 struct Package {
     name: String,
     role: Role,
-    /// Names of the packages it depends on outside of tests.
-    dependencies: Vec<String>,
+    /// What it depends on outside of tests.
+    dependencies: Vec<Dependency>,
+}
+
+/// One dependency of a package.
+#[derive(Debug)]
+struct Dependency {
+    name: String,
+    /// The features of the dependency that the package turns on.
+    features: Vec<String>,
 }
 
 /// Returns one line per broken rule in the workspace at `root`.
@@ -97,13 +105,23 @@ fn violations(packages: &[Package]) -> Vec<String> {
     let mut violations = Vec::new();
     for package in packages {
         let is_binary = matches!(package.role, Role::App | Role::Tool);
-        for name in &package.dependencies {
+        for Dependency { name, features } in &package.dependencies {
             if let Some(dependency) = find(name) {
                 if !allows(package, dependency) {
                     violations.push(format!(
                         "`{}` ({}) must not depend on `{}` ({})",
                         package.name, package.role, dependency.name, dependency.role
                     ));
+                }
+                // The features of a layer are its backends, and choosing
+                // backends is what apps are for.
+                if dependency.role == Role::Layer && package.role != Role::App {
+                    for feature in features {
+                        violations.push(format!(
+                            "`{}` ({}) must not turn on `{feature}` of `{}`: only apps choose backends",
+                            package.name, package.role, dependency.name
+                        ));
+                    }
                 }
             } else if !is_binary && BINARY_ONLY_CRATES.contains(&name.as_str()) {
                 violations.push(format!(
@@ -139,7 +157,10 @@ fn packages(root: &Path, metadata: Metadata) -> anyhow::Result<Vec<Package>> {
                 .dependencies
                 .into_iter()
                 .filter(|dependency| dependency.kind.as_deref() != Some(DEVELOPMENT_KIND))
-                .map(|dependency| dependency.name)
+                .map(|dependency| Dependency {
+                    name: dependency.name,
+                    features: dependency.features,
+                })
                 .collect();
             Ok(Package {
                 name: package.name,
@@ -198,6 +219,7 @@ struct MetadataDependency {
     name: String,
     /// `None` for normal dependencies, otherwise `dev` or `build`.
     kind: Option<String>,
+    features: Vec<String>,
 }
 
 #[cfg(test)]
@@ -205,12 +227,28 @@ mod tests {
     use super::*;
 
     fn package(name: &str, role: Role, dependencies: &[&str]) -> Package {
-        let dependencies = dependencies.iter().map(ToString::to_string).collect();
+        let dependencies = dependencies
+            .iter()
+            .map(|name| Dependency {
+                name: (*name).to_owned(),
+                features: Vec::new(),
+            })
+            .collect();
         Package {
             name: name.to_owned(),
             role,
             dependencies,
         }
+    }
+
+    /// Makes `package` turn on `feature` of its dependency `on`.
+    fn with_feature(mut package: Package, on: &str, feature: &str) -> Package {
+        for dependency in &mut package.dependencies {
+            if dependency.name == on {
+                dependency.features.push(feature.to_owned());
+            }
+        }
+        package
     }
 
     fn workspace(extra: Package) -> Vec<Package> {
@@ -280,6 +318,27 @@ mod tests {
         let packages = workspace(package("cast-render", Role::Layer, &["cast-session"]));
 
         assert_eq!(violations(&packages).len(), 1);
+    }
+
+    #[test]
+    fn only_apps_turn_on_the_backends_of_a_layer() {
+        let client = package("cast-client", Role::App, &["cast-codec", "cast-session"]);
+        let mut packages = workspace(with_feature(client, "cast-codec", "ffmpeg"));
+        assert_eq!(violations(&packages), Vec::<String>::new());
+
+        let session = package(
+            "cast-session",
+            Role::Assembler,
+            &["cast-core", "cast-codec"],
+        );
+        packages[4] = with_feature(session, "cast-codec", "ffmpeg");
+        assert_eq!(
+            violations(&packages),
+            [
+                "`cast-session` (assembler crate) must not turn on `ffmpeg` of `cast-codec`: \
+              only apps choose backends"
+            ]
+        );
     }
 
     #[test]
