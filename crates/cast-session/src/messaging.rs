@@ -92,7 +92,7 @@ pub(crate) fn recv(
 /// The delivery class of each message, as specified in `docs/protocol.md`.
 const fn delivery_of(message: &Message) -> Delivery {
     match message {
-        Message::Hello { .. } => Delivery::Reliable,
+        Message::Hello { .. } | Message::KeyframeRequest => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }

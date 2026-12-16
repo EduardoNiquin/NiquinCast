@@ -1,12 +1,15 @@
 //! NiquinCast client: receives, decodes and presents a host's stream.
 //!
 //! The stream is shown in a window, which belongs to the first thread of
-//! the program: that is where the pipeline runs.
+//! the program: that is where the pipeline runs. It comes in the codec the
+//! host wants most among those this machine decodes, and uncompressed when
+//! they share no other.
 
 use std::net::ToSocketAddrs;
 use std::process::ExitCode;
 
 use anyhow::Context;
+use cast_codec::Decoder;
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::app;
 use cast_render::Renderer;
@@ -67,8 +70,22 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
             .context("could not open a window; `--no-window` runs without one")?;
         Box::new(window)
     };
-    ClientPipeline::new(connection, Box::new(RawDecoder), renderer).run(&stop)?;
+    ClientPipeline::new(connection, decoders(), renderer).run(&stop)?;
     Ok(())
+}
+
+/// The decoders this client has. The last one needs nothing of the system,
+/// and no codec on the host either.
+fn decoders() -> Vec<Box<dyn Decoder>> {
+    let mut decoders = cast_codec::backend::decoders();
+    let codecs: Vec<_> = decoders.iter().map(|decoder| decoder.codec()).collect();
+    if codecs.is_empty() {
+        tracing::warn!("this system decodes no video codec: the stream comes uncompressed");
+    } else {
+        tracing::info!(?codecs, "decoders found");
+    }
+    decoders.push(Box::new(RawDecoder));
+    decoders
 }
 
 #[cfg(test)]

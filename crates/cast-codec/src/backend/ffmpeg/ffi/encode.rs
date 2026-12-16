@@ -1,18 +1,11 @@
-//! The calls into FFmpeg, behind types that keep its rules.
-//!
-//! Everything FFmpeg hands out is owned by one of the types here and freed
-//! when it is dropped. Nothing outside this file is unsafe.
+//! Encoding: pictures in, encoded frames out.
 
-#![allow(
-    unsafe_code,
-    reason = "every function in this file is a call into FFmpeg's C interface"
-)]
-
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::fmt;
-use std::ptr::{self, NonNull};
+use std::ffi::{CStr, c_int, c_void};
+use std::ptr;
 
 use ffmpeg_sys_next as av;
+
+use super::{Error, OwnedContext, OwnedFrame, OwnedPacket, check, fitting, silence};
 
 /// Bytes of a pixel in every [`Layout`].
 const PIXEL_LEN: usize = 4;
@@ -25,7 +18,7 @@ const TIME_BASE: av::AVRational = av::AVRational {
 
 /// How the pixels of a [`Picture`] lie in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Layout {
+pub(crate) enum Layout {
     /// Blue, green, red and a byte that means nothing.
     Bgrx,
     /// Blue, green, red and alpha.
@@ -43,89 +36,29 @@ impl Layout {
 
 /// What an [`Encoder`] is opened for.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Config<'a> {
+pub(crate) struct Config<'a> {
     /// FFmpeg's name for the encoder.
-    pub(super) name: &'a CStr,
+    pub(crate) name: &'a CStr,
     /// Width of the pictures, in pixels.
-    pub(super) width: u32,
+    pub(crate) width: u32,
     /// Height of the pictures, in pixels.
-    pub(super) height: u32,
+    pub(crate) height: u32,
     /// How their pixels lie in memory.
-    pub(super) layout: Layout,
+    pub(crate) layout: Layout,
     /// Pictures per second the encoder should count on.
-    pub(super) frame_rate: u32,
+    pub(crate) frame_rate: u32,
     /// Bits per second its output may take.
-    pub(super) bitrate: u32,
+    pub(crate) bitrate: u32,
     /// Bits it may spend ahead of that rate: the size of the buffer a
     /// decoder is assumed to have.
-    pub(super) buffer: u32,
+    pub(crate) buffer: u32,
     /// The encoder's own options, by name.
-    pub(super) options: &'a [(&'a CStr, &'a CStr)],
-}
-
-/// A call into FFmpeg that failed.
-#[derive(Debug)]
-pub(super) struct Error {
-    /// What was being done.
-    doing: &'static str,
-    /// FFmpeg's code for what went wrong.
-    code: c_int,
-}
-
-impl Error {
-    /// What FFmpeg has to say about the code.
-    fn reason(&self) -> String {
-        let mut text: [c_char; av::AV_ERROR_MAX_STRING_SIZE] = [0; av::AV_ERROR_MAX_STRING_SIZE];
-        // SAFETY: the buffer is writable for the length given with it, and
-        // FFmpeg ends what it writes there with a zero.
-        let described = unsafe { av::av_strerror(self.code, text.as_mut_ptr(), text.len()) };
-        if described < 0 {
-            return format!("error {}", self.code);
-        }
-        // SAFETY: `av_strerror` succeeded, so the buffer holds a string that
-        // ends within it.
-        let text = unsafe { CStr::from_ptr(text.as_ptr()) };
-        text.to_string_lossy().into_owned()
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} failed: {}", self.doing, self.reason())
-    }
-}
-
-impl std::error::Error for Error {}
-
-/// Turns a return value of FFmpeg's into a result.
-fn check(doing: &'static str, code: c_int) -> Result<c_int, Error> {
-    if code < 0 {
-        Err(Error { doing, code })
-    } else {
-        Ok(code)
-    }
-}
-
-/// What FFmpeg returns when it has no memory left for what it was asked.
-fn out_of_memory<T>(doing: &'static str, made: *mut T) -> Result<NonNull<T>, Error> {
-    NonNull::new(made).ok_or(Error {
-        doing,
-        code: av::AVERROR(av::ENOMEM),
-    })
-}
-
-/// Converts a number to the type FFmpeg wants it in. One that does not fit
-/// is one FFmpeg could not work with either.
-fn fitting<T: TryFrom<u32>>(doing: &'static str, value: u32) -> Result<T, Error> {
-    T::try_from(value).map_err(|_| Error {
-        doing,
-        code: av::AVERROR(av::EINVAL),
-    })
+    pub(crate) options: &'a [(&'a CStr, &'a CStr)],
 }
 
 /// An encoder of FFmpeg's, open and ready for pictures.
-pub(super) struct Encoder {
-    context: NonNull<av::AVCodecContext>,
+pub(crate) struct Encoder {
+    context: OwnedContext,
 }
 
 // SAFETY: FFmpeg ties a codec context to no thread. It asks that one be
@@ -134,11 +67,8 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     /// Opens the encoder that `config` names, for pictures as it describes.
-    pub(super) fn open(config: &Config<'_>) -> Result<Self, Error> {
-        // FFmpeg writes what it has to say on the terminal of the process,
-        // past its log. What matters of it comes back as an error.
-        // SAFETY: sets a number that FFmpeg reads, and nothing else.
-        unsafe { av::av_log_set_level(av::AV_LOG_QUIET) };
+    pub(crate) fn open(config: &Config<'_>) -> Result<Self, Error> {
+        silence();
 
         // SAFETY: the name is a string that ends with a zero.
         let codec = unsafe { av::avcodec_find_encoder_by_name(config.name.as_ptr()) };
@@ -148,11 +78,9 @@ impl Encoder {
                 code: av::AVERROR_ENCODER_NOT_FOUND,
             });
         }
-        // SAFETY: `codec` is an encoder FFmpeg knows, checked above.
-        let context = unsafe { av::avcodec_alloc_context3(codec) };
         // Owned from here on: whatever fails below, the context is freed.
         let mut encoder = Self {
-            context: out_of_memory("allocating the encoder", context)?,
+            context: OwnedContext::for_codec("allocating the encoder", codec)?,
         };
         encoder.describe(config)?;
         for (name, value) in config.options {
@@ -160,7 +88,8 @@ impl Encoder {
         }
         // SAFETY: the context was allocated for this codec and is not open
         // yet. No dictionary of options is passed.
-        let opened = unsafe { av::avcodec_open2(encoder.context.as_ptr(), codec, ptr::null_mut()) };
+        let opened =
+            unsafe { av::avcodec_open2(encoder.context.0.as_ptr(), codec, ptr::null_mut()) };
         check("opening the encoder", opened)?;
         Ok(encoder)
     }
@@ -174,7 +103,7 @@ impl Encoder {
         };
         // SAFETY: the context is allocated, not shared, and not open yet,
         // which is when its fields are the caller's to set.
-        let context = unsafe { self.context.as_mut() };
+        let context = unsafe { self.context.0.as_mut() };
         context.width = fitting(doing, config.width)?;
         context.height = fitting(doing, config.height)?;
         context.pix_fmt = config.layout.format();
@@ -196,7 +125,7 @@ impl Encoder {
 
     /// Sets the option `name` of the encoder to `value`.
     fn set(&mut self, name: &CStr, value: &CStr) -> Result<(), Error> {
-        let context: *mut c_void = self.context.as_ptr().cast();
+        let context: *mut c_void = self.context.0.as_ptr().cast();
         // SAFETY: the context is allocated and both strings end with a
         // zero. The search goes on into the encoder's own options.
         let set = unsafe {
@@ -213,16 +142,18 @@ impl Encoder {
     /// Gives `picture` to the encoder and takes what it makes of it into
     /// `packet`. Returns whether it made anything: an encoder may keep a
     /// picture back.
-    pub(super) fn encode(&mut self, picture: &Picture, packet: &mut Packet) -> Result<bool, Error> {
+    pub(crate) fn encode(&mut self, picture: &Picture, packet: &mut Packet) -> Result<bool, Error> {
         packet.clear();
         // SAFETY: the context is open and the frame is allocated with its
         // buffer. FFmpeg takes its own reference to the pixels.
-        let sent = unsafe { av::avcodec_send_frame(self.context.as_ptr(), picture.frame.as_ptr()) };
+        let sent =
+            unsafe { av::avcodec_send_frame(self.context.0.as_ptr(), picture.frame.0.as_ptr()) };
         check("giving a picture to the encoder", sent)?;
         // SAFETY: the context is open and the packet is allocated and
         // empty, as it was just cleared.
-        let received =
-            unsafe { av::avcodec_receive_packet(self.context.as_ptr(), packet.packet.as_ptr()) };
+        let received = unsafe {
+            av::avcodec_receive_packet(self.context.0.as_ptr(), packet.packet.0.as_ptr())
+        };
         if received == av::AVERROR(av::EAGAIN) {
             return Ok(false);
         }
@@ -231,18 +162,9 @@ impl Encoder {
     }
 }
 
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        let mut context = self.context.as_ptr();
-        // SAFETY: the context was allocated by FFmpeg and nothing else
-        // holds it. Freeing it closes the encoder.
-        unsafe { av::avcodec_free_context(&raw mut context) };
-    }
-}
-
 /// A picture for an [`Encoder`], with memory of its own for the pixels.
-pub(super) struct Picture {
-    frame: NonNull<av::AVFrame>,
+pub(crate) struct Picture {
+    frame: OwnedFrame,
     /// Bytes of a row that are pixels.
     row_len: usize,
     /// Number of rows.
@@ -255,24 +177,22 @@ unsafe impl Send for Picture {}
 
 impl Picture {
     /// Makes a picture of `width` by `height` pixels.
-    pub(super) fn new(layout: Layout, width: u32, height: u32) -> Result<Self, Error> {
+    pub(crate) fn new(layout: Layout, width: u32, height: u32) -> Result<Self, Error> {
         let doing = "allocating a picture";
-        // SAFETY: allocates, and returns null when it cannot.
-        let frame = unsafe { av::av_frame_alloc() };
         // Owned from here on: whatever fails below, the frame is freed.
         let mut picture = Self {
-            frame: out_of_memory(doing, frame)?,
+            frame: OwnedFrame::new(doing)?,
             row_len: fitting::<usize>(doing, width)?.saturating_mul(PIXEL_LEN),
             rows: fitting(doing, height)?,
         };
         // SAFETY: the frame is allocated and not shared.
-        let raw = unsafe { picture.frame.as_mut() };
+        let raw = unsafe { picture.frame.0.as_mut() };
         raw.width = fitting(doing, width)?;
         raw.height = fitting(doing, height)?;
         raw.format = layout.format() as c_int;
         // SAFETY: the frame says what it is to hold and has no buffer yet.
         // Zero lets FFmpeg choose the alignment.
-        let allocated = unsafe { av::av_frame_get_buffer(picture.frame.as_ptr(), 0) };
+        let allocated = unsafe { av::av_frame_get_buffer(picture.frame.0.as_ptr(), 0) };
         check(doing, allocated)?;
         Ok(picture)
     }
@@ -281,7 +201,7 @@ impl Picture {
     /// shown `pts_micros` into the stream and as a keyframe or not.
     ///
     /// Rows beyond the picture's, and bytes beyond a row's, are left out.
-    pub(super) fn fill<'a>(
+    pub(crate) fn fill<'a>(
         &mut self,
         rows: impl Iterator<Item = &'a [u8]>,
         pts_micros: i64,
@@ -290,11 +210,11 @@ impl Picture {
         // An encoder may still hold the pixels of the last picture. Then
         // this gives the frame memory of its own again.
         // SAFETY: the frame is allocated and has a buffer.
-        let writable = unsafe { av::av_frame_make_writable(self.frame.as_ptr()) };
+        let writable = unsafe { av::av_frame_make_writable(self.frame.0.as_ptr()) };
         check("preparing a picture", writable)?;
 
         // SAFETY: the frame is allocated and not shared.
-        let raw = unsafe { self.frame.as_mut() };
+        let raw = unsafe { self.frame.0.as_mut() };
         raw.pts = pts_micros;
         raw.pict_type = if keyframe {
             av::AVPictureType::AV_PICTURE_TYPE_I
@@ -330,7 +250,7 @@ impl Picture {
     #[cfg(test)]
     fn row(&self, index: usize) -> (&[u8], &[u8]) {
         // SAFETY: the frame is allocated and not shared.
-        let raw = unsafe { self.frame.as_ref() };
+        let raw = unsafe { self.frame.0.as_ref() };
         let stride = usize::try_from(raw.linesize[0]).unwrap();
         // SAFETY: as in `fill`, read instead of written.
         let plane = unsafe { std::slice::from_raw_parts(raw.data[0], stride * self.rows) };
@@ -339,18 +259,9 @@ impl Picture {
     }
 }
 
-impl Drop for Picture {
-    fn drop(&mut self) {
-        let mut frame = self.frame.as_ptr();
-        // SAFETY: the frame was allocated by FFmpeg. Freeing it gives up
-        // this reference to its pixels, and the pixels with the last one.
-        unsafe { av::av_frame_free(&raw mut frame) };
-    }
-}
-
 /// What an [`Encoder`] made of one picture.
-pub(super) struct Packet {
-    packet: NonNull<av::AVPacket>,
+pub(crate) struct Packet {
+    packet: OwnedPacket,
 }
 
 // SAFETY: FFmpeg ties a packet to no thread, and this one is reached only
@@ -359,19 +270,17 @@ unsafe impl Send for Packet {}
 
 impl Packet {
     /// Makes a packet that holds nothing yet.
-    pub(super) fn new() -> Result<Self, Error> {
-        // SAFETY: allocates, and returns null when it cannot.
-        let packet = unsafe { av::av_packet_alloc() };
+    pub(crate) fn new() -> Result<Self, Error> {
         Ok(Self {
-            packet: out_of_memory("allocating a packet", packet)?,
+            packet: OwnedPacket::new("allocating a packet")?,
         })
     }
 
     /// The bytes of the encoded frame. None before an encoder has filled
     /// the packet.
-    pub(super) fn data(&self) -> &[u8] {
+    pub(crate) fn data(&self) -> &[u8] {
         // SAFETY: the packet is allocated and not shared.
-        let raw = unsafe { self.packet.as_ref() };
+        let raw = unsafe { self.packet.0.as_ref() };
         let data: *const u8 = raw.data;
         let Ok(len) = usize::try_from(raw.size) else {
             return &[];
@@ -385,9 +294,9 @@ impl Packet {
     }
 
     /// Whether the frame can be decoded without any frame before it.
-    pub(super) fn is_keyframe(&self) -> bool {
+    pub(crate) fn is_keyframe(&self) -> bool {
         // SAFETY: the packet is allocated and not shared.
-        let raw = unsafe { self.packet.as_ref() };
+        let raw = unsafe { self.packet.0.as_ref() };
         raw.flags & av::AV_PKT_FLAG_KEY != 0
     }
 
@@ -395,16 +304,7 @@ impl Packet {
     fn clear(&mut self) {
         // SAFETY: the packet is allocated, and `&mut self` shows that
         // nobody is reading its bytes.
-        unsafe { av::av_packet_unref(self.packet.as_ptr()) };
-    }
-}
-
-impl Drop for Packet {
-    fn drop(&mut self) {
-        let mut packet = self.packet.as_ptr();
-        // SAFETY: the packet was allocated by FFmpeg and nothing else
-        // holds it.
-        unsafe { av::av_packet_free(&raw mut packet) };
+        unsafe { av::av_packet_unref(self.packet.0.as_ptr()) };
     }
 }
 

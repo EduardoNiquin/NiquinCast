@@ -4,24 +4,26 @@ Low-latency screen streaming for Linux and Windows, host and client on both.
 
 The project is in an early stage. Host and client connect over the network
 with an encrypted QUIC transport, in which the client verifies the host. The
-host streams the screen of a Linux desktop and the client shows it in a
-window. The host can encode in HEVC and H.264 on an NVIDIA card; until the
-client decodes them, which comes next, the stream is sent uncompressed.
+host streams the screen of a Linux desktop, encoded in HEVC or H.264 on an
+NVIDIA card, and the client decodes it and shows it in a window. Without
+such a card, or a codec both sides have, the stream is sent uncompressed.
 
 ## Requirements
 
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
 - The libraries of the native backends: SDL3 for the client's window and,
-  on Linux, PipeWire for capturing the screen and FFmpeg for encoding it.
+  on Linux, PipeWire for capturing the screen, and FFmpeg for the codecs.
   - Linux: the development packages of the distribution, and `clang`:
     `sudo dnf install SDL3-devel pipewire-devel libavcodec-free-devel
     libavutil-free-devel clang` or
     `sudo apt install libsdl3-dev libpipewire-0.3-dev libavcodec-dev
     libavutil-dev clang`.
-  - Windows: nothing to install but [CMake](https://cmake.org) and the C++
-    build tools of Visual Studio. The first build compiles SDL3, which takes
-    a few minutes.
+  - Windows: [CMake](https://cmake.org), the C++ build tools of Visual
+    Studio and [vcpkg](https://vcpkg.io), with `VCPKG_ROOT` set to where it
+    is. The first build compiles SDL3, which takes a few minutes. FFmpeg is
+    built once, beforehand, which takes longer:
+    `vcpkg install "ffmpeg[core,avcodec]:x64-windows-static-md"`.
 - Optional: [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) for the
   dependency audit. The gate is skipped locally when it is missing and always
   runs in CI.
@@ -61,8 +63,9 @@ cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint
 ```
 
 When it starts, the host says which codecs the hardware of the machine
-encodes. `--bitrate` sets how many megabits per second such a stream may
-take, 20 by default.
+encodes, and the client which ones its system decodes. The stream uses the
+first of the host's that the client has. `--bitrate` sets how many megabits
+per second an encoded stream may take, 20 by default.
 
 The client shows the stream in a window. Both sides report frames per second
 and bitrate once per second. When the link cannot carry every frame, the

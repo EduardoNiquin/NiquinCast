@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **5**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **6**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -20,6 +20,7 @@ provides:
 |---|---|---|
 | Hello | Reliable | The connection cannot start without it |
 | Video | Unreliable | A frame that arrives late is worthless: a newer one replaces it |
+| Keyframe request | Reliable | The stream cannot go on without its answer |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -40,6 +41,7 @@ it receives a larger one:
 |---|---|
 | `0x01` | Hello |
 | `0x02` | Video |
+| `0x03` | Keyframe request |
 
 Any other tag is an error.
 
@@ -84,7 +86,11 @@ One encoded frame, sent by the host.
 
 A keyframe can be decoded without any frame before it. In H.264 and HEVC it
 carries the parameter sets it needs, so a stream can be picked up at any
-keyframe.
+keyframe. Every other frame depends on frames before it, and on none after.
+
+H.264 and HEVC carry pictures of 8 bits a sample, with colour at half the
+size in each direction (4:2:0), in the colours of BT.601 and in limited
+range. The stream says so itself.
 
 ### Raw payload
 
@@ -121,8 +127,10 @@ call for is an error.
    closes the connection in an orderly way too, which ends the stream. A
    client ends the connection when it receives a frame of another codec.
 
-A second Hello after the first is an error. A client sends nothing after its
-Hello: a host ends the connection when it receives anything else from it.
+A second Hello after the first is an error. After its Hello a client sends
+requests for a keyframe and nothing else: a host ends the connection when it
+receives anything else from it, and a client when its host asks for a
+keyframe.
 
 ## Sending video
 
@@ -131,18 +139,32 @@ reports that the connection is congested: a frame that would wait behind
 earlier ones is worth less than the next one. `sequence` counts the frames
 that are sent, so a frame left out is not a gap.
 
-The first frame of a stream is a keyframe, and the host sends another at
-least every 2 seconds. A frame that goes missing takes with it every frame
-that depends on it, and a client has no way of asking for a keyframe.
+The first frame of a stream is a keyframe. After it the host sends one when
+its client asks, in the next frame it sends, and no more often than every
+250 ms: a client that asks more often is given fewer than it asks for.
 
 ## Receiving video
 
 Unreliable delivery means frames can go missing or arrive out of order. The
 client keeps the sequence number it expects next and, for each frame:
 
-- **Lower than expected:** discards it. A newer frame was already presented.
-- **Equal or higher:** presents it. The frames skipped in between count as
-  lost.
+- **Lower than expected:** discards it. A newer frame arrived before it.
+- **Equal or higher:** the frames skipped in between count as lost. If any
+  was skipped and the frame is no keyframe, it depends on a frame that is
+  missing.
+
+A frame that depends on a missing one cannot be decoded, and neither can
+those after it, until a keyframe. The same holds from a frame that is no
+keyframe and fails to decode. The client discards such frames and asks its
+host for a keyframe, again every 500 ms until one arrives. A stream starts
+the same way: nothing is decoded before its first keyframe.
+
+A keyframe that cannot be decoded is an error, and ends the connection.
+
+## Keyframe request
+
+Sent by a client that cannot decode what it receives. It has no body; extra
+bytes are an error.
 
 ## End of a connection
 

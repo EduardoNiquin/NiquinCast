@@ -97,6 +97,8 @@ An error that only one type returns lives in the file of that type.
 - Tests must pass without a GPU, a display or a network. Hardware paths are
   covered through the synthetic backends. Sockets on the loopback interface
   are allowed, bound to port 0 so that the system picks a free one.
+- Data a test reads is kept beside it, in a `testdata` module that says what
+  it is and how it is made again.
 - A bug fix comes with a test that fails without it.
 - A test must fail, not hang, when the behavior is wrong. If it waits on a
   thread or a channel, close the other end first.

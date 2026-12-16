@@ -12,15 +12,18 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The encoders of this machine's hardware, through FFmpeg.
+# The codecs of FFmpeg: the encoders of this machine's hardware, and
+# decoders.
 ffmpeg = ["dep:ffmpeg-sys-next", "dep:tracing"]
 
 [dependencies]
 cast-frame.workspace = true
-thiserror.workspace = true
-
-# FFmpeg is the system's own library on Linux. Where it comes from on
-# Windows is settled by the first backend that needs it there.
-[target.'cfg(target_os = "linux")'.dependencies]
 ffmpeg-sys-next = { workspace = true, optional = true }
+thiserror.workspace = true
 tracing = { workspace = true, optional = true }
+
+# Where FFmpeg comes from depends on the system. Windows has no place for
+# shared libraries, so the one vcpkg builds from source becomes part of the
+# program. Elsewhere it is the library the system provides.
+[target.'cfg(target_os = "windows")'.dependencies]
+ffmpeg-sys-next = { workspace = true, optional = true, features = ["static"] }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use cast_codec::Decoder;
 use cast_core::metrics;
-use cast_frame::Frame;
+use cast_frame::{Codec, Frame};
 use cast_proto::{Message, VideoPacket};
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits};
@@ -26,10 +26,14 @@ use crate::{SessionError, StopSignal};
 /// enough for a window to answer its user without a delay that is felt.
 const ATTEND_INTERVAL: Duration = Duration::from_millis(10);
 
+/// How long a client waits for the keyframe it asked for before it asks
+/// again. A request, like the keyframe that answers it, can be late.
+const KEYFRAME_PATIENCE: Duration = Duration::from_millis(500);
+
 /// Presents the stream of one host.
 pub struct ClientPipeline {
     connection: Connection,
-    decoder: Box<dyn Decoder>,
+    decoders: Vec<Box<dyn Decoder>>,
     renderer: Box<dyn Renderer>,
 }
 
@@ -41,8 +45,8 @@ pub struct ClientSummary {
     /// Number of frames that arrived but were replaced by a newer one
     /// before the renderer was free to show them.
     pub frames_skipped: u64,
-    /// Number of frames the host sent that never arrived, or arrived after
-    /// a newer frame.
+    /// Number of frames the host sent that never arrived, arrived after a
+    /// newer frame, or could not be decoded for want of an earlier one.
     pub frames_lost: u64,
     /// Time the pipeline ran, from the handshake to the end of the stream.
     pub duration: Duration,
@@ -57,12 +61,12 @@ impl ClientPipeline {
     #[must_use]
     pub fn new(
         connection: Connection,
-        decoder: Box<dyn Decoder>,
+        decoders: Vec<Box<dyn Decoder>>,
         renderer: Box<dyn Renderer>,
     ) -> Self {
         Self {
             connection,
-            decoder,
+            decoders,
             renderer,
         }
     }
@@ -87,12 +91,12 @@ impl ClientPipeline {
         let started = Instant::now();
         let Self {
             connection,
-            decoder,
+            decoders,
             mut renderer,
         } = self;
         let reception = Reception {
             connection,
-            decoder,
+            decoders,
         };
         let frames = Latest::new();
         // Raised by the thread that presents when the other one has to end:
@@ -189,7 +193,7 @@ fn present(
 /// decodes it.
 struct Reception {
     connection: Connection,
-    decoder: Box<dyn Decoder>,
+    decoders: Vec<Box<dyn Decoder>>,
 }
 
 impl Reception {
@@ -197,19 +201,20 @@ impl Reception {
     /// until the host closes the connection or `stop` is requested. Returns
     /// how many frames were lost on the way.
     fn run(mut self, frames: &Latest<Frame>, stop: &StopSignal) -> Result<u64, SessionError> {
-        let mut lost = 0;
-
-        let shown = [self.decoder.codec()];
+        let shown: Vec<Codec> = self
+            .decoders
+            .iter()
+            .map(|decoder| decoder.codec())
+            .collect();
         let limits = handshake::PROTOCOL_LIMITS;
         let greeted = handshake::perform(&mut self.connection, &shown, limits, stop)?;
-        let ending = match greeted {
+        let (ending, lost) = match greeted {
             Outcome::Greeted(offered) => {
-                // With one decoder there is one codec to agree on.
-                handshake::agreed(&offered, &shown)?;
-                tracing::info!(codec = ?shown[0], "client stream started");
-                self.receive(frames, stop, &mut lost)?
+                let mut decoder = self.decoder_for(&offered)?;
+                tracing::info!(codec = ?decoder.codec(), "client stream started");
+                self.receive(decoder.as_mut(), frames, stop)?
             }
-            Outcome::Stopped => Ending::Stopped,
+            Outcome::Stopped => (Ending::Stopped, 0),
         };
         if ending == Ending::Stopped {
             self.connection.sender.close()?;
@@ -217,55 +222,192 @@ impl Reception {
         Ok(lost)
     }
 
-    /// Leaves the frames that arrive in `frames` until the stream ends, and
-    /// says how it ended.
+    /// Takes the decoder of the stream from a host that sends `offered`,
+    /// most wanted first: the one for the first of those codecs that this
+    /// client has a decoder of.
+    fn decoder_for(&mut self, offered: &[Codec]) -> Result<Box<dyn Decoder>, SessionError> {
+        let codecs = || self.decoders.iter().map(|decoder| decoder.codec());
+        let place_of = |wanted: &Codec| codecs().position(|codec| codec == *wanted);
+        let Some(place) = offered.iter().find_map(place_of) else {
+            return Err(SessionError::NoCommonCodec {
+                host: offered.to_vec(),
+                client: codecs().collect(),
+            });
+        };
+        let decoder = self.decoders.swap_remove(place);
+        // The others would hold what they need to decode for nothing.
+        self.decoders.clear();
+        Ok(decoder)
+    }
+
+    /// Leaves the frames that arrive in `frames`, decoded by `decoder`,
+    /// until the stream ends. Says how it ended and how many frames were
+    /// lost on the way.
     fn receive(
         &mut self,
+        decoder: &mut dyn Decoder,
         frames: &Latest<Frame>,
         stop: &StopSignal,
-        lost: &mut u64,
-    ) -> Result<Ending, SessionError> {
+    ) -> Result<(Ending, u64), SessionError> {
         let mut progress = Progress::starting_at(Instant::now());
-        // Sequence number of the oldest frame still worth presenting.
-        let mut next_sequence = 0;
+        let mut stream = Continuity::starting();
+        // When the host was last asked for a keyframe that has not come.
+        let mut asked = None;
 
         loop {
             let (message, len) =
                 match messaging::recv(self.connection.receiver.as_mut(), None, stop)? {
                     Incoming::Message(message, len) => (message, len),
-                    Incoming::Ended => return Ok(Ending::ClosedByHost),
-                    Incoming::Stopped => return Ok(Ending::Stopped),
+                    Incoming::Ended => return Ok((Ending::ClosedByHost, stream.lost)),
+                    Incoming::Stopped => return Ok((Ending::Stopped, stream.lost)),
                     // Without a deadline there is none to pass.
                     Incoming::TimedOut => continue,
                 };
             let packet = match message {
                 Message::Video(packet) => packet,
-                message @ Message::Hello { .. } => {
+                message @ (Message::Hello { .. } | Message::KeyframeRequest) => {
                     return Err(SessionError::UnexpectedMessage(message.kind()));
                 }
             };
-            // A frame older than one already decoded would move the picture
-            // backwards. It was counted as lost when it was skipped.
-            if packet.sequence < next_sequence {
+            let keyframe = packet.frame.keyframe;
+            let frame = match stream.arrival(packet.sequence, keyframe) {
+                // A frame older than one already decoded would move the
+                // picture backwards. It was counted as lost when it was
+                // found missing.
+                Standing::Late => continue,
+                Standing::Undecodable => None,
+                Standing::Decodable => match decode(decoder, &packet) {
+                    // A decoder that is a frame late has nothing yet.
+                    // Nothing is wrong with the stream.
+                    Ok(None) => continue,
+                    Ok(Some(frame)) => Some(frame),
+                    Err(Undecodable::ForGood(failure)) => return Err(failure),
+                    Err(Undecodable::UntilAKeyframe(failure)) => {
+                        tracing::debug!(%failure, "a frame could not be decoded");
+                        stream.broke();
+                        None
+                    }
+                },
+            };
+            let Some(frame) = frame else {
+                self.ask_for_a_keyframe(&mut asked)?;
                 continue;
+            };
+            if keyframe {
+                asked = None;
             }
-            *lost += packet.sequence - next_sequence;
-            next_sequence = packet.sequence.saturating_add(1);
-
-            frames.put(self.decode(&packet)?);
+            frames.put(frame);
             if let Some(rates) = progress.frame(len, Instant::now()) {
                 rates.record("client");
             }
         }
     }
 
-    fn decode(&mut self, packet: &VideoPacket) -> Result<Frame, SessionError> {
-        let agreed = self.decoder.codec();
-        let sent = packet.frame.codec;
-        if sent != agreed {
-            return Err(SessionError::AnotherCodec { agreed, sent });
+    /// Asks the host for a keyframe, unless it was asked less than
+    /// [`KEYFRAME_PATIENCE`] ago and may still be about to answer.
+    fn ask_for_a_keyframe(&mut self, asked: &mut Option<Instant>) -> Result<(), SessionError> {
+        let now = Instant::now();
+        let waiting = |at: Instant| now.saturating_duration_since(at) < KEYFRAME_PATIENCE;
+        if asked.is_some_and(waiting) {
+            return Ok(());
         }
-        Ok(self.decoder.decode(&packet.frame)?)
+        messaging::send(self.connection.sender.as_mut(), &Message::KeyframeRequest)?;
+        *asked = Some(now);
+        Ok(())
+    }
+}
+
+/// Why a frame was not decoded.
+enum Undecodable {
+    /// The stream cannot go on: the host does not keep to the protocol, or
+    /// sent a keyframe that cannot be decoded. A keyframe depends on
+    /// nothing, so another one would not put that right.
+    ForGood(SessionError),
+    /// The frame depends on one that is not there. The stream goes on from
+    /// the next keyframe.
+    UntilAKeyframe(SessionError),
+}
+
+/// Decodes the frame of `packet`, which has to be of the decoder's codec,
+/// and returns the picture the decoder has ready.
+fn decode(decoder: &mut dyn Decoder, packet: &VideoPacket) -> Result<Option<Frame>, Undecodable> {
+    let agreed = decoder.codec();
+    let sent = packet.frame.codec;
+    if sent != agreed {
+        return Err(Undecodable::ForGood(SessionError::AnotherCodec {
+            agreed,
+            sent,
+        }));
+    }
+    decoder.decode(&packet.frame).map_err(|failure| {
+        if packet.frame.keyframe {
+            Undecodable::ForGood(failure.into())
+        } else {
+            Undecodable::UntilAKeyframe(failure.into())
+        }
+    })
+}
+
+/// Follows the frames of a stream by their numbers, and knows whether the
+/// one that arrives can be decoded.
+#[derive(Debug)]
+struct Continuity {
+    /// Number of the oldest frame still worth decoding.
+    next: u64,
+    /// Whether a frame that later ones depend on is missing: nothing can
+    /// be decoded until a keyframe comes.
+    broken: bool,
+    /// Frames that never arrived, arrived too late or could not be decoded.
+    lost: u64,
+}
+
+/// Where a frame that arrives stands in its stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// A newer frame arrived before it.
+    Late,
+    /// Every frame it depends on was decoded.
+    Decodable,
+    /// A frame it depends on is missing.
+    Undecodable,
+}
+
+impl Continuity {
+    /// A stream of which no frame has arrived. It has nothing to go on
+    /// from, so it starts where a broken one stands: at a keyframe.
+    const fn starting() -> Self {
+        Self {
+            next: 0,
+            broken: true,
+            lost: 0,
+        }
+    }
+
+    /// Takes note of the frame numbered `sequence`, and says where it
+    /// stands.
+    fn arrival(&mut self, sequence: u64, keyframe: bool) -> Standing {
+        if sequence < self.next {
+            return Standing::Late;
+        }
+        let missing = sequence - self.next;
+        self.lost += missing;
+        self.next = sequence.saturating_add(1);
+        // A keyframe depends on nothing: the stream goes on from it,
+        // whatever is missing before it.
+        self.broken = !keyframe && (self.broken || missing > 0);
+        if self.broken {
+            self.lost += 1;
+            Standing::Undecodable
+        } else {
+            Standing::Decodable
+        }
+    }
+
+    /// Takes note that the frame that just arrived could not be decoded
+    /// after all.
+    fn broke(&mut self) {
+        self.broken = true;
+        self.lost += 1;
     }
 }
 
@@ -296,4 +438,90 @@ enum Ending {
     ClosedByHost,
     /// A stop was requested on this side.
     Stopped,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a stream makes of frames that arrive as `arrivals` say: the
+    /// number of each and whether it is a keyframe.
+    fn standings(arrivals: &[(u64, bool)]) -> (Vec<Standing>, u64) {
+        let mut stream = Continuity::starting();
+        let standings = arrivals
+            .iter()
+            .map(|&(sequence, keyframe)| stream.arrival(sequence, keyframe))
+            .collect();
+        (standings, stream.lost)
+    }
+
+    const KEY: bool = true;
+    const DELTA: bool = false;
+
+    #[test]
+    fn frames_that_follow_each_other_can_all_be_decoded() {
+        let (standings, lost) = standings(&[(0, KEY), (1, DELTA), (2, DELTA)]);
+
+        assert_eq!(standings, [Standing::Decodable; 3]);
+        assert_eq!(lost, 0);
+    }
+
+    #[test]
+    fn after_a_missing_frame_nothing_can_be_decoded_until_a_keyframe() {
+        let arrivals = [(0, KEY), (2, DELTA), (3, DELTA), (4, KEY), (5, DELTA)];
+
+        let (standings, lost) = standings(&arrivals);
+
+        assert_eq!(
+            standings,
+            [
+                Standing::Decodable,
+                Standing::Undecodable,
+                Standing::Undecodable,
+                Standing::Decodable,
+                Standing::Decodable,
+            ]
+        );
+        // The one that never came, and the two that were of no use.
+        assert_eq!(lost, 3);
+    }
+
+    #[test]
+    fn a_keyframe_can_be_decoded_whatever_is_missing_before_it() {
+        let (standings, lost) = standings(&[(3, KEY), (4, DELTA)]);
+
+        assert_eq!(standings, [Standing::Decodable; 2]);
+        assert_eq!(lost, 3);
+    }
+
+    #[test]
+    fn a_stream_that_does_not_start_with_a_keyframe_waits_for_one() {
+        let (standings, _) = standings(&[(0, DELTA), (1, KEY)]);
+
+        assert_eq!(standings, [Standing::Undecodable, Standing::Decodable]);
+    }
+
+    #[test]
+    fn a_frame_that_arrives_after_a_newer_one_is_late_and_counted_once() {
+        let (standings, lost) = standings(&[(0, KEY), (2, KEY), (1, DELTA)]);
+
+        assert_eq!(
+            standings,
+            [Standing::Decodable, Standing::Decodable, Standing::Late]
+        );
+        assert_eq!(lost, 1);
+    }
+
+    #[test]
+    fn a_frame_that_fails_to_decode_breaks_the_stream_like_a_missing_one() {
+        let mut stream = Continuity::starting();
+        stream.arrival(0, KEY);
+        stream.arrival(1, DELTA);
+
+        stream.broke();
+
+        assert_eq!(stream.arrival(2, DELTA), Standing::Undecodable);
+        assert_eq!(stream.arrival(3, KEY), Standing::Decodable);
+        assert_eq!(stream.lost, 2);
+    }
 }

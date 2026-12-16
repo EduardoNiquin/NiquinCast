@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::Yuv420Buffer;
+
 /// Dimensions of a frame in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
@@ -52,7 +54,6 @@ impl PixelFormat {
 #[derive(Debug)]
 pub struct Frame {
     size: Size,
-    format: PixelFormat,
     pts: Duration,
     buffer: FrameBuffer,
 }
@@ -84,13 +85,13 @@ impl Frame {
         }
 
         let buffer = CpuBuffer {
+            format,
             stride,
             layout,
             data,
         };
         Ok(Self {
             size,
-            format,
             pts,
             buffer: FrameBuffer::Cpu(buffer),
         })
@@ -118,16 +119,43 @@ impl Frame {
         }
 
         let buffer = CpuBuffer {
+            format,
             stride: layout.row_bytes,
             layout,
             data,
         };
         Ok(Self {
             size,
-            format,
             pts,
             buffer: FrameBuffer::Cpu(buffer),
         })
+    }
+
+    /// Wraps a picture in the three planes a video codec decodes to, held
+    /// in system memory one after the other with no padding. See
+    /// [`Yuv420Buffer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FrameError`] when `size` is empty or `data` is not exactly
+    /// the length [`yuv420_len`](Self::yuv420_len) gives.
+    pub fn from_yuv420(size: Size, data: Vec<u8>, pts: Duration) -> Result<Self, FrameError> {
+        let buffer = Yuv420Buffer::new(size, data)?;
+        Ok(Self {
+            size,
+            pts,
+            buffer: FrameBuffer::Yuv420(buffer),
+        })
+    }
+
+    /// Bytes that [`from_yuv420`](Self::from_yuv420) needs for a picture of
+    /// `size`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FrameError`] when no picture can have this size.
+    pub fn yuv420_len(size: Size) -> Result<usize, FrameError> {
+        Yuv420Buffer::len_for(size)
     }
 
     /// Bytes that [`from_cpu`](Self::from_cpu) needs for a frame of this
@@ -161,12 +189,6 @@ impl Frame {
         self.size
     }
 
-    /// Memory layout of each pixel.
-    #[must_use]
-    pub const fn format(&self) -> PixelFormat {
-        self.format
-    }
-
     /// Presentation timestamp: time since the start of the stream.
     #[must_use]
     pub const fn pts(&self) -> Duration {
@@ -183,19 +205,29 @@ impl Frame {
 /// Storage holding the pixels of a [`Frame`].
 #[derive(Debug)]
 pub enum FrameBuffer {
-    /// Pixels in system memory.
+    /// Packed pixels in system memory: a screen as it is captured.
     Cpu(CpuBuffer),
+    /// A picture in three planes in system memory: what a video codec
+    /// decodes to.
+    Yuv420(Yuv420Buffer),
 }
 
 /// Pixels in system memory, stored row by row from top to bottom.
 #[derive(Debug)]
 pub struct CpuBuffer {
+    format: PixelFormat,
     stride: usize,
     layout: RowLayout,
     data: Vec<u8>,
 }
 
 impl CpuBuffer {
+    /// Memory layout of each pixel.
+    #[must_use]
+    pub const fn format(&self) -> PixelFormat {
+        self.format
+    }
+
     /// The whole buffer, including any padding between rows.
     #[must_use]
     pub fn data(&self) -> &[u8] {
@@ -339,7 +371,9 @@ mod tests {
 
         let frame = Frame::from_cpu(size, FORMAT, 8, data, PTS).unwrap();
 
-        let FrameBuffer::Cpu(buffer) = frame.buffer();
+        let FrameBuffer::Cpu(buffer) = frame.buffer() else {
+            panic!("packed pixels were wrapped as something else");
+        };
         let rows: Vec<&[u8]> = buffer.rows().collect();
         assert_eq!(rows, [[1, 2, 3, 4], [5, 6, 7, 8]]);
         assert_eq!(frame.size(), size);

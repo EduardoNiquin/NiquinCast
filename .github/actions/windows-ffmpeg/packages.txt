@@ -1,0 +1,1 @@
+ffmpeg[core,avcodec]:x64-windows-static-md-release

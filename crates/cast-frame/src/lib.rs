@@ -9,6 +9,8 @@
 
 mod encoded;
 mod frame;
+mod yuv;
 
 pub use encoded::{Codec, EncodedFrame};
 pub use frame::{CpuBuffer, Frame, FrameBuffer, FrameError, PixelFormat, Size};
+pub use yuv::Yuv420Buffer;

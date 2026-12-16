@@ -1,6 +1,7 @@
 //! Most of these need an NVIDIA card, and are run by hand on a machine
 //! that has one: `cargo test -p cast-codec --features ffmpeg -- --ignored`.
 
+use super::super::testdata;
 use super::*;
 
 const NEEDS_A_CARD: &str = "needs an NVIDIA card";
@@ -267,4 +268,97 @@ fn a_size_the_card_cannot_encode_is_an_error_and_the_encoder_goes_on_after_it() 
         "no hardware encoder could be opened for frames of 8192x16"
     );
     assert!(after.keyframe && starts_a_stream(&after));
+}
+
+/// A desktop: a flat background, a grid of thin lines and a block of
+/// strokes as thin as text.
+fn desktop(x: u32, y: u32, _index: u32) -> [u8; 4] {
+    let in_text = (100..700).contains(&x) && (100..500).contains(&y);
+    if x.is_multiple_of(64) || y.is_multiple_of(64) {
+        [200, 200, 200, 0]
+    } else if in_text && (x / 2 + y / 3).is_multiple_of(5) && y % 12 < 8 {
+        [20, 20, 20, 0]
+    } else {
+        [60, 90, 120, 0]
+    }
+}
+
+/// The brightness a video stream holds for a pixel of a screen: BT.601 in
+/// limited range.
+fn luma_of([blue, green, red, _]: [u8; 4]) -> u8 {
+    let weighted = 66 * u32::from(red) + 129 * u32::from(green) + 25 * u32::from(blue);
+    u8::try_from(((weighted + 128) >> 8) + 16).unwrap()
+}
+
+/// How close the brightness of `decoded` is to that of picture `index` of
+/// `pixel`, in decibels: the more, the closer. Above 40 the eye does not
+/// tell them apart.
+fn closeness(decoded: &Frame, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 4]) -> f64 {
+    let FrameBuffer::Yuv420(planes) = decoded.buffer() else {
+        panic!("a video codec decoded to something other than planes");
+    };
+    let size = decoded.size();
+    let positions = (0..size.height).flat_map(|y| (0..size.width).map(move |x| (x, y)));
+    let squared: u64 = positions
+        .zip(planes.luma())
+        .map(|((x, y), &decoded)| u64::from(decoded.abs_diff(luma_of(pixel(x, y, index)))).pow(2))
+        .sum();
+    let samples = u64::from(size.width) * u64::from(size.height);
+    // Counted in hundredths, which is as fine as this needs to tell.
+    let hundredths = u32::try_from(squared * 100 / samples).unwrap();
+    let mean = f64::from(hundredths.max(1)) / 100.0;
+    10.0 * (255.0_f64.powi(2) / mean).log10()
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
+    use super::super::software::SoftwareDecoder;
+
+    type Picture = fn(u32, u32, u32) -> [u8; 4];
+    let pictures: [(&str, Picture); 2] = [("a desktop", desktop), ("stripes that move", moving)];
+    // Only the codecs this machine also decodes can be looked at.
+    for mut decoder in SoftwareDecoder::every() {
+        let codec = crate::Decoder::codec(&decoder);
+        for (name, pixel) in pictures {
+            let mut encoder = encoder(codec, 20_000_000);
+
+            let decoded: Vec<Frame> = stream(&mut encoder, 30, pixel)
+                .iter()
+                .filter_map(|frame| crate::Decoder::decode(&mut decoder, frame).unwrap())
+                .collect();
+
+            // The last ones: by then the encoder has caught up with the
+            // picture, which its first frames may not run ahead to.
+            for frame in &decoded[20..] {
+                // A decoder keeps the time of a picture to the microsecond.
+                let shown_at = |index: &u32| pts_of(*index).as_micros() == frame.pts().as_micros();
+                let index = (0..30).find(shown_at).unwrap();
+                let closeness = closeness(frame, index, pixel);
+                assert!(
+                    closeness >= 45.0,
+                    "frame {index} of {name} in {codec:?} came back {closeness:.1} dB close"
+                );
+            }
+        }
+    }
+}
+
+/// Makes anew the streams that decoders are tested with where there is no
+/// card. To be run when what the card is asked for changes.
+#[test]
+#[ignore = "needs an NVIDIA card, and writes into the source tree"]
+fn the_streams_that_decoders_are_tested_with_are_made() {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/src/backend/ffmpeg/testdata");
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 2_000_000);
+
+        let frames: Vec<EncodedFrame> = (0..testdata::FRAMES)
+            .map(|index| encoder.encode(&testdata::picture(index)).unwrap())
+            .collect();
+
+        assert!(frames[0].keyframe && !frames[1].keyframe && !frames[2].keyframe);
+        let file = format!("{directory}/{}", testdata::file_of(codec));
+        std::fs::write(file, testdata::kept(&frames)).unwrap();
+    }
 }

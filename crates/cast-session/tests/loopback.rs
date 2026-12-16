@@ -177,7 +177,7 @@ impl Decoder for ReportsFrames {
         self.inner.codec()
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError> {
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
         let frame = self.inner.decode(frame)?;
         // Nobody is waiting if the test has already failed.
         let _ = self.decoded.send(());
@@ -302,6 +302,46 @@ impl Renderer for Panics {
     }
 }
 
+/// A decoder of `codec` that makes the same small picture of every frame,
+/// and tells the test about each.
+struct Blank {
+    codec: Codec,
+    decoded: mpsc::Sender<()>,
+}
+
+impl Decoder for Blank {
+    fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+        // Nobody is waiting if the test has already failed.
+        let _ = self.decoded.send(());
+        let pixels = vec![0; 4];
+        let size = cast_frame::Size::new(1, 1);
+        let frame = Frame::from_packed(size, cast_frame::PixelFormat::Bgrx8, pixels, frame.pts)?;
+        Ok(Some(frame))
+    }
+}
+
+/// A decoder that is a frame late: of each frame it makes the picture of
+/// the one before.
+struct Late {
+    inner: RawDecoder,
+    held: Option<Frame>,
+}
+
+impl Decoder for Late {
+    fn codec(&self) -> Codec {
+        self.inner.codec()
+    }
+
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+        let decoded = self.inner.decode(frame)?;
+        Ok(std::mem::replace(&mut self.held, decoded))
+    }
+}
+
 /// A decoder that breaks down in the middle of its work.
 struct PanickingDecoder;
 
@@ -310,7 +350,7 @@ impl Decoder for PanickingDecoder {
         Codec::Raw
     }
 
-    fn decode(&mut self, _frame: &EncodedFrame) -> Result<Frame, CodecError> {
+    fn decode(&mut self, _frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
         panic!("the decoder broke down");
     }
 }
@@ -375,9 +415,7 @@ fn frames(messages: &[Message]) -> Vec<&EncodedFrame> {
         .iter()
         .map(|message| match message {
             Message::Video(packet) => &packet.frame,
-            other @ Message::Hello { .. } => {
-                panic!("unexpected `{}` message in the stream", other.kind())
-            }
+            other => panic!("unexpected `{}` message in the stream", other.kind()),
         })
         .collect()
 }
@@ -423,9 +461,7 @@ fn video_sequences(messages: &[Message]) -> Vec<u64> {
         .iter()
         .map(|message| match message {
             Message::Video(packet) => packet.sequence,
-            other @ Message::Hello { .. } => {
-                panic!("unexpected `{}` message in the stream", other.kind())
-            }
+            other => panic!("unexpected `{}` message in the stream", other.kind()),
         })
         .collect()
 }
@@ -561,7 +597,8 @@ fn a_renderer_that_falls_behind_is_handed_the_newest_frame() {
             decoded: report,
         };
         let renderer = Slow { recording, go_on };
-        ClientPipeline::new(client, Box::new(decoder), Box::new(renderer)).run(&StopSignal::new())
+        ClientPipeline::new(client, vec![Box::new(decoder)], Box::new(renderer))
+            .run(&StopSignal::new())
     });
 
     // The renderer is still busy with the first frame when the others
@@ -688,6 +725,8 @@ fn host_serves_a_client_that_greets() {
 
 #[test]
 fn host_ends_the_session_of_a_client_that_speaks_after_its_greeting() {
+    // A request for a keyframe is the one thing a client may say, and is
+    // not among these.
     for (unexpected, kind) in [(greeting(), "hello"), (video_message(0), "video")] {
         let error = host_outcome(&[greeting(), unexpected], Ending::Stays).unwrap_err();
 
@@ -833,6 +872,48 @@ fn a_host_does_not_stream_to_a_client_that_shows_none_of_its_codecs() {
     assert!(error.is_the_peers_doing());
 }
 
+/// The frame a host sends next to the client played by the test.
+fn next_frame(client: &mut Connection) -> EncodedFrame {
+    match next_message(client) {
+        Some(Message::Video(packet)) => packet.frame,
+        other => panic!("the host sent {other:?} in place of a frame"),
+    }
+}
+
+#[test]
+fn a_host_sends_a_keyframe_to_a_client_that_asks_for_one_and_no_other() {
+    /// More frames than the host sends before the keyframe is due.
+    const MANY: usize = 10_000;
+    let (host, mut client) = loopback::pair(ROOMY);
+    let capturer = Box::new(synthetic_capturer(None));
+    let host = start_host(HostPipeline::new(
+        capturer,
+        vec![Labels::of(Codec::Raw)],
+        host,
+    ));
+
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    let before: Vec<bool> = (0..3).map(|_| next_frame(&mut client).keyframe).collect();
+    let request = Message::KeyframeRequest.encode();
+    client.sender.send(Delivery::Reliable, request).unwrap();
+    // The host makes it wait until the first keyframe is old enough.
+    let waited = (0..MANY)
+        .take_while(|_| !next_frame(&mut client).keyframe)
+        .count();
+    let after: Vec<bool> = (0..3).map(|_| next_frame(&mut client).keyframe).collect();
+    drop(client);
+
+    assert_eq!(before, [true, false, false]);
+    assert!(waited < MANY, "no keyframe followed the request");
+    assert_eq!(after, [false, false, false]);
+    // The host learns that its client is gone, one way or the other.
+    let _ = host.finished();
+}
+
 #[test]
 fn host_does_not_stream_to_a_client_that_never_greets() {
     let error = host_outcome(&[], Ending::Closes).unwrap_err();
@@ -963,6 +1044,188 @@ fn a_client_refuses_a_frame_of_a_codec_other_than_the_one_of_its_stream() {
     );
 }
 
+/// A video message with the pixels of the synthetic frame `sequence`,
+/// marked as a keyframe or not.
+fn video(sequence: u64, keyframe: bool) -> Vec<u8> {
+    let Ok(Message::Video(mut packet)) = Message::decode(&video_message(sequence)) else {
+        panic!("a video message did not decode as one");
+    };
+    packet.frame.keyframe = keyframe;
+    Message::Video(packet).encode()
+}
+
+/// A video message numbered `sequence` that no decoder accepts, and that is
+/// no keyframe.
+fn undecodable_delta(sequence: u64) -> Vec<u8> {
+    let Ok(Message::Video(mut packet)) = Message::decode(&undecodable_video()) else {
+        panic!("a video message did not decode as one");
+    };
+    packet.sequence = sequence;
+    packet.frame.keyframe = false;
+    Message::Video(packet).encode()
+}
+
+/// Runs a client against a host that sends `messages` and closes. Returns
+/// how the client ended, how many frames it decoded, and what it said to
+/// its host after its greeting.
+fn client_with_a_say(messages: &[Vec<u8>]) -> (ClientSummary, usize, Vec<Message>) {
+    let (mut host, client) = loopback::pair(capacity_for(messages));
+    let (report, frames_decoded) = mpsc::channel();
+    for message in messages {
+        host.sender
+            .send(Delivery::Reliable, message.clone())
+            .unwrap();
+    }
+    host.sender.close().unwrap();
+
+    let client = in_background(move || {
+        let decoder = ReportsFrames {
+            inner: RawDecoder,
+            decoded: report,
+        };
+        ClientPipeline::new(client, vec![Box::new(decoder)], Box::new(NullRenderer))
+            .run(&StopSignal::new())
+    });
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    let summary = client.finished().unwrap();
+    let mut said = Vec::new();
+    while let Ok(Received::Message(bytes)) = host.receiver.recv(Duration::ZERO) {
+        said.push(Message::decode(&bytes).unwrap());
+    }
+    (summary, frames_decoded.try_iter().count(), said)
+}
+
+#[test]
+fn a_client_that_misses_a_frame_asks_for_a_keyframe_and_decodes_nothing_until_it_comes() {
+    const KEY: bool = true;
+    const DELTA: bool = false;
+    // Frame 1 never arrives.
+    let stream = [
+        greeting(),
+        video(0, KEY),
+        video(2, DELTA),
+        video(3, DELTA),
+        video(4, KEY),
+        video(5, DELTA),
+    ];
+
+    let (summary, decoded, said) = client_with_a_say(&stream);
+
+    // Frames 0, 4 and 5.
+    assert_eq!(decoded, 3);
+    // The one that never came, and the two that were of no use without it.
+    assert_eq!(summary.frames_lost, 3);
+    // Asked once: the second frame it could not use came while the host
+    // may still have been about to answer.
+    assert_eq!(said, [Message::KeyframeRequest]);
+}
+
+#[test]
+fn a_frame_that_cannot_be_decoded_asks_for_a_keyframe_instead_of_ending_the_session() {
+    let stream = [
+        greeting(),
+        video(0, true),
+        undecodable_delta(1),
+        video(2, false),
+        video(3, true),
+    ];
+
+    let (summary, decoded, said) = client_with_a_say(&stream);
+
+    // Frames 0 and 3. The decoder was given frame 1 and failed on it.
+    assert_eq!(decoded, 2);
+    assert_eq!(summary.frames_lost, 2);
+    assert_eq!(said, [Message::KeyframeRequest]);
+}
+
+#[test]
+fn a_client_that_misses_nothing_asks_for_nothing() {
+    let stream = [greeting(), video(0, true), video(1, false), video(2, false)];
+
+    let (summary, decoded, said) = client_with_a_say(&stream);
+
+    assert_eq!((decoded, summary.frames_lost), (3, 0));
+    assert_eq!(said, []);
+}
+
+#[test]
+fn a_decoder_that_is_a_frame_late_is_no_reason_to_ask_for_a_keyframe() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    for message in [greeting(), video(0, true), video(1, false), video(2, false)] {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+    host.sender.close().unwrap();
+
+    let client = in_background(move || {
+        let late = Late {
+            inner: RawDecoder,
+            held: None,
+        };
+        ClientPipeline::new(client, vec![Box::new(late)], Box::new(NullRenderer))
+            .run(&StopSignal::new())
+    });
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    let summary = client.finished().unwrap();
+
+    // The pictures of the first two frames. That of the last one is still
+    // with the decoder.
+    assert_eq!(summary.frames_presented + summary.frames_skipped, 2);
+    assert_eq!(summary.frames_lost, 0);
+    // Whatever became of the connection, the client said nothing on it.
+    let said = host.receiver.recv(Duration::ZERO);
+    assert!(
+        !matches!(said, Ok(Received::Message(_))),
+        "the client said {said:?}"
+    );
+}
+
+#[test]
+fn a_client_decodes_with_the_decoder_of_the_codec_its_host_wants_most() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let (report, frames_decoded) = mpsc::channel();
+    let frame = EncodedFrame {
+        codec: Codec::H264,
+        keyframe: true,
+        pts: Duration::ZERO,
+        data: Vec::new(),
+    };
+    let stream = [
+        greeting_with(&[Codec::Hevc, Codec::H264, Codec::Raw]),
+        Message::Video(VideoPacket { sequence: 0, frame }).encode(),
+    ];
+    for message in stream {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+    host.sender.close().unwrap();
+
+    let client = in_background(move || {
+        // The raw decoder would refuse the frame; the one of H.264 does
+        // not look at it.
+        let decoders: Vec<Box<dyn Decoder>> = vec![
+            Box::new(RawDecoder),
+            Box::new(Blank {
+                codec: Codec::H264,
+                decoded: report,
+            }),
+        ];
+        ClientPipeline::new(client, decoders, Box::new(NullRenderer)).run(&StopSignal::new())
+    });
+    let greeting = next_message(&mut host);
+    client.finished().unwrap();
+
+    assert!(
+        matches!(&greeting, Some(Message::Hello { codecs, .. }) if codecs == &[Codec::Raw, Codec::H264]),
+        "the client greeted with {greeting:?}"
+    );
+    assert_eq!(frames_decoded.try_iter().count(), 1);
+}
+
 #[test]
 fn client_rejects_a_host_that_hangs_up_without_a_greeting() {
     let error = client_outcome(&[]).unwrap_err();
@@ -993,7 +1256,8 @@ fn client_rejects_bytes_that_are_not_a_message() {
 }
 
 #[test]
-fn client_stops_on_a_frame_it_cannot_decode() {
+fn client_stops_on_a_keyframe_it_cannot_decode() {
+    // A keyframe depends on nothing: asking for another would not help.
     let error = client_outcome(&[greeting(), undecodable_video()]).unwrap_err();
 
     assert!(matches!(error, SessionError::Codec(_)));
@@ -1008,7 +1272,8 @@ fn a_renderer_that_panics_takes_the_pipeline_down_instead_of_leaving_it_running(
 
     // The host goes on for ever: only the panic can end this pipeline.
     let panic = panic_of(move || {
-        ClientPipeline::new(client, Box::new(RawDecoder), Box::new(Panics)).run(&StopSignal::new())
+        ClientPipeline::new(client, vec![Box::new(RawDecoder)], Box::new(Panics))
+            .run(&StopSignal::new())
     });
 
     assert_eq!(panic.as_deref(), Some("the renderer broke down"));
@@ -1029,8 +1294,8 @@ fn a_decoder_that_panics_takes_the_pipeline_down_instead_of_leaving_it_running()
     }
 
     let panic = panic_of(move || {
-        let decoder = Box::new(PanickingDecoder);
-        ClientPipeline::new(client, decoder, Box::new(NullRenderer)).run(&StopSignal::new())
+        let decoders: Vec<Box<dyn Decoder>> = vec![Box::new(PanickingDecoder)];
+        ClientPipeline::new(client, decoders, Box::new(NullRenderer)).run(&StopSignal::new())
     });
 
     assert_eq!(panic.as_deref(), Some("the decoder broke down"));

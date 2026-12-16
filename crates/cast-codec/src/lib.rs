@@ -1,7 +1,9 @@
 //! Video encoding and decoding.
 //!
-//! Codecs are configured for zero frame delay: every call consumes one frame
-//! and produces one frame. Encoders must not reorder or buffer frames.
+//! Codecs are set up for the shortest delay. An encoder makes one frame of
+//! every frame it is given, and none depends on a later one. A decoder
+//! makes a picture of every frame as soon as it has it, where the library
+//! behind it can.
 
 pub mod backend;
 
@@ -29,12 +31,17 @@ pub trait Decoder: Send {
     /// The format of the frames this decoder takes.
     fn codec(&self) -> Codec;
 
-    /// Decodes `frame` back into pixels.
+    /// Decodes `frame` and returns the picture that is ready.
+    ///
+    /// That is the picture of this frame, with the time it is shown at.
+    /// Some decoders are a frame late: they have nothing for the first
+    /// frame they are given, and from then on the picture of the frame
+    /// before, with its own time.
     ///
     /// # Errors
     ///
     /// Returns a [`CodecError`] when the bitstream cannot be decoded.
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError>;
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError>;
 }
 
 /// Reasons why encoding or decoding can fail.
@@ -54,6 +61,9 @@ pub enum CodecError {
     /// The decoded pixels do not form a valid frame.
     #[error("the decoded frame is invalid")]
     Frame(#[from] FrameError),
+    /// The frame is of a kind this encoder does not take.
+    #[error("the frame cannot be encoded: {0}")]
+    UnsupportedFrame(&'static str),
     /// The codec backend reported a failure.
     #[error("the codec backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),

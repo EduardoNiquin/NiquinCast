@@ -174,7 +174,9 @@ mod tests {
 
         for index in 0..3 {
             let frame = frame(&mut capturer);
-            let FrameBuffer::Cpu(buffer) = frame.buffer();
+            let FrameBuffer::Cpu(buffer) = frame.buffer() else {
+                panic!("the test pattern is something other than packed pixels");
+            };
 
             assert_eq!(frame.size(), SIZE);
             assert_eq!(frame.pts(), Duration::from_millis(index));

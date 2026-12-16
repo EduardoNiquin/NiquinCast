@@ -12,7 +12,7 @@ use cast_frame::{Codec, EncodedFrame};
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,9 @@ pub enum Message {
     },
     /// One encoded video frame.
     Video(VideoPacket),
+    /// Sent by a client that cannot go on from the frames it has: asks its
+    /// host for a keyframe.
+    KeyframeRequest,
 }
 
 impl Message {
@@ -40,6 +43,7 @@ impl Message {
         match self {
             Self::Hello { .. } => "hello",
             Self::Video(_) => "video",
+            Self::KeyframeRequest => "keyframe request",
         }
     }
 

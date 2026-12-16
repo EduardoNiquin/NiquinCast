@@ -8,6 +8,7 @@ use crate::{Message, PROTOCOL_VERSION, ProtoError, VideoPacket};
 
 const TAG_HELLO: u8 = 0x01;
 const TAG_VIDEO: u8 = 0x02;
+const TAG_KEYFRAME_REQUEST: u8 = 0x03;
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 const MAGIC: [u8; 4] = *b"NQCT";
@@ -56,6 +57,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             bytes.extend_from_slice(&frame.data);
             bytes
         }
+        Message::KeyframeRequest => vec![TAG_KEYFRAME_REQUEST],
     }
 }
 
@@ -96,6 +98,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
                 data: reader.remaining.to_vec(),
             };
             Ok(Message::Video(VideoPacket { sequence, frame }))
+        }
+        TAG_KEYFRAME_REQUEST => {
+            if !reader.remaining.is_empty() {
+                return Err(ProtoError::TrailingBytes);
+            }
+            Ok(Message::KeyframeRequest)
         }
         tag => Err(ProtoError::UnknownMessage(tag)),
     }
@@ -171,6 +179,15 @@ mod tests {
     }
 
     #[test]
+    fn a_keyframe_request_is_its_tag_and_nothing_else() {
+        let bytes = encode(&Message::KeyframeRequest);
+
+        assert_eq!(bytes, [0x03]);
+        assert_eq!(decode(&bytes), Ok(Message::KeyframeRequest));
+        assert_eq!(decode(&[0x03, 0x00]), Err(ProtoError::TrailingBytes));
+    }
+
+    #[test]
     fn video_round_trips() {
         for message in [video(true, vec![9, 8, 7]), video(false, Vec::new())] {
             assert_eq!(decode(&encode(&message)), Ok(message));
@@ -181,7 +198,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 5);
+        assert_eq!(PROTOCOL_VERSION, 6);
     }
 
     #[test]
@@ -202,7 +219,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x05, 0x00, // version
+            0x06, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];

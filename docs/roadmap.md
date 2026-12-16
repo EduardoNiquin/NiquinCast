@@ -95,20 +95,17 @@ Next, in order:
       encoder is made for a target bitrate; the protocol negotiates the
       codec (protocol version 5)
       ([ADR 0013](adr/0013-hardware-encoding.md)) (#9)
-- [ ] **6. Decoding on the client.** Through FFmpeg, in software first, then
-      D3D11VA with D3D11 presentation on Windows. A decoding error asks for
-      a keyframe instead of ending the session. Left by step 5:
-  - where FFmpeg comes from on Windows, and under which licence it is
-    built;
-  - the client lists the codecs it decodes, and has a decoder for each;
-  - the first message from client to host, the request for a keyframe;
-    the host then stops sending one every two seconds;
-  - the colours of a stream are BT.601 in limited range, and the renderer
-    has to turn them back;
-  - the hardware encoder checked in the two programs, end to end, and its
-    quality floor and preset looked at;
-  - Fedora's FFmpeg has no HEVC decoder, and H.264 only through OpenH264:
-    a client on Linux needs another way.
+- [x] **6a. Decoding on the client, in software.** Through FFmpeg, which
+      vcpkg builds for Windows. A client lists the codecs it decodes, a
+      decoded picture stays in its planes up to the graphics hardware, and
+      a frame that is missing or cannot be decoded asks for a keyframe
+      instead of ending the session (protocol version 6)
+      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md)) (#10)
+- [ ] **6b. Decoding on the graphics card, on Windows.** D3D11VA, with the
+      picture shown by Direct3D 11 without coming back to memory. It needs
+      a Windows machine with a graphics card to be checked on, which CI
+      does not have. Before it, or with it:
+  - a stream watched on the Windows client, by hand: nobody has yet.
 - [ ] **7. Measured latency.** A timestamp per stage (capture, encode, send,
       receive, decode, present), the two clocks related to each other, and
       the result in the metrics and on screen.
@@ -141,6 +138,13 @@ Next, in order:
 - [ ] A congestion controller made for real-time video. Cubic collapses on
       every lost packet and BBR as shipped overdrives the link
       ([ADR 0006](adr/0006-real-time-flow.md))
+- [ ] A frame that arrives before the one it depends on waits for it a
+      little, instead of costing a keyframe
+      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md))
+- [ ] One more frame after a screen stops changing, so that a still picture
+      reaches full quality and a decoder that is a frame late shows the
+      last one. The floor on quality and the preset of the encoder, set
+      with measurements: 51 dB for a desktop says the floor can rise
 - [ ] Rate control: the encoder follows what the connection can carry, so
       frames get smaller instead of fewer. The encoder contract gains a way
       to change the bitrate of a stream that runs, and the encoder is told
@@ -188,6 +192,8 @@ it is in the way, or between steps.
       keeps only the reason for its code
       ([ADR 0013](adr/0013-hardware-encoding.md))
 - [ ] Hardware encoders of cards that are not NVIDIA's
+- [ ] A client on Linux that decodes HEVC, and H.264 without being a frame
+      late: Fedora's FFmpeg does neither
 - [ ] One suite of contract tests shared by every transport backend; today
       loopback and QUIC are tested separately and differ in small ways
 - [ ] Test files split by what they cover, with one home for the helpers
