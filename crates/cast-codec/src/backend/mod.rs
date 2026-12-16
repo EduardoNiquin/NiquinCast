@@ -1,6 +1,6 @@
 //! Codec implementations.
 
-#[cfg(all(feature = "ffmpeg", target_os = "linux"))]
+#[cfg(feature = "ffmpeg")]
 mod ffmpeg;
 pub mod raw;
 
@@ -29,13 +29,13 @@ impl Hardware {
     /// Finds out which codecs the hardware of this machine encodes, by
     /// trying each. That takes a moment, and is done once.
     ///
-    /// A build without a backend for this system, like a machine without
-    /// such hardware, finds none.
+    /// A build without a backend, like a machine without such hardware,
+    /// finds none.
     #[must_use]
     pub fn probe() -> Self {
-        #[cfg(all(feature = "ffmpeg", target_os = "linux"))]
+        #[cfg(feature = "ffmpeg")]
         let codecs = ffmpeg::usable();
-        #[cfg(not(all(feature = "ffmpeg", target_os = "linux")))]
+        #[cfg(not(feature = "ffmpeg"))]
         let codecs = Vec::new();
         Self { codecs }
     }
@@ -51,7 +51,7 @@ impl Hardware {
     /// it encodes.
     #[must_use]
     pub fn encoders(&self, target: Target) -> Vec<Box<dyn Encoder>> {
-        #[cfg(all(feature = "ffmpeg", target_os = "linux"))]
+        #[cfg(feature = "ffmpeg")]
         {
             let encoder = |codec: &Codec| {
                 let encoder = ffmpeg::NvencEncoder::of(*codec, target)?;
@@ -59,7 +59,7 @@ impl Hardware {
             };
             self.codecs.iter().filter_map(encoder).collect()
         }
-        #[cfg(not(all(feature = "ffmpeg", target_os = "linux")))]
+        #[cfg(not(feature = "ffmpeg"))]
         {
             let _ = target;
             Vec::new()

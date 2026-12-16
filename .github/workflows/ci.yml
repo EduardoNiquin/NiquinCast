@@ -17,12 +17,15 @@ env:
   CARGO_TERM_COLOR: always
   # A test that fails only here must say where.
   RUST_BACKTRACE: 1
+  # FFmpeg as it is built for Windows: its codecs alone, which leaves out
+  # everything under the GPL, as a library that becomes part of the program.
+  FFMPEG_ON_WINDOWS: "ffmpeg[core,avcodec]:x64-windows-static-md"
 
 jobs:
   quality:
     name: quality (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -32,11 +35,25 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # What the native backends link against. Windows needs nothing here:
-      # there the build compiles those libraries from source.
+      # What the native backends link against. On Windows the build
+      # compiles SDL3 itself, and FFmpeg is built from source by vcpkg: once,
+      # and kept from one run to the next.
       - name: Install the native libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libpipewire-0.3-dev libsdl3-dev
+      - name: Restore FFmpeg
+        if: runner.os == 'Windows'
+        id: ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: C:\vcpkg\installed
+          key: ffmpeg-windows-${{ env.FFMPEG_ON_WINDOWS }}
+      - name: Build FFmpeg
+        if: runner.os == 'Windows' && steps.ffmpeg.outputs.cache-hit != 'true'
+        run: vcpkg install "${{ env.FFMPEG_ON_WINDOWS }}"
+      - name: Tell the build where FFmpeg is
+        if: runner.os == 'Windows'
+        run: echo "VCPKG_ROOT=C:\vcpkg" >> $env:GITHUB_ENV
       - name: Run every quality gate
         run: cargo xtask ci
       - name: Upload the xtask report
@@ -61,7 +78,7 @@ jobs:
     name: package (${{ matrix.os }})
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -76,6 +93,19 @@ jobs:
       - name: Install the native libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libpipewire-0.3-dev libsdl3-dev
+      - name: Restore FFmpeg
+        if: runner.os == 'Windows'
+        id: ffmpeg
+        uses: actions/cache@v6
+        with:
+          path: C:\vcpkg\installed
+          key: ffmpeg-windows-${{ env.FFMPEG_ON_WINDOWS }}
+      - name: Build FFmpeg
+        if: runner.os == 'Windows' && steps.ffmpeg.outputs.cache-hit != 'true'
+        run: vcpkg install "${{ env.FFMPEG_ON_WINDOWS }}"
+      - name: Tell the build where FFmpeg is
+        if: runner.os == 'Windows'
+        run: echo "VCPKG_ROOT=C:\vcpkg" >> $env:GITHUB_ENV
       - name: Build the release binaries
         run: cargo build --release --locked -p cast-host -p cast-client
       - name: Upload the binaries
