@@ -11,8 +11,10 @@ Input and audio travel over the same transport: input from client to host,
 audio from host to client.
 
 Today host and client run as separate programs connected over QUIC. The host
-captures the screen on Linux, or generates a test pattern anywhere, and sends
-it uncompressed; the client shows it in a window. Real backends replace the
+captures the screen on Linux, or generates a test pattern anywhere. It can
+encode the stream on an NVIDIA card, in HEVC or H.264, for a client that
+shows one of them. No client does yet, so the stream is still sent
+uncompressed, and the client shows it in a window. Real backends replace the
 rest one layer at a time.
 
 ## Workspace layout
@@ -34,7 +36,7 @@ Crates are created when their first real code is written.
 | `cast-frame` | Raw and encoded frame types exchanged between layers | exists: CPU buffers |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) |
-| `cast-codec` | Video encoding and decoding | exists: raw |
+| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through FFmpeg, encoding only (Linux) |
 | `cast-transport` | Message transport | exists: loopback, QUIC |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
@@ -137,10 +139,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   behind it, for as long as it keeps that up. See
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
-- **Protocol:** no negotiation of codec or capabilities, and nothing flows
-  from client to host after the greeting.
-- **Codec:** strictly one frame in, one frame out. An encoder cannot be asked
-  for a keyframe or a new bitrate, and any decode error ends the session.
+- **Protocol:** nothing flows from client to host after the greeting, so a
+  client cannot ask for a keyframe: the host sends one every two seconds.
+- **Codec:** strictly one frame in, one frame out. The bitrate of an encoder
+  is set when it is made, and any decode error ends the session. Hardware
+  encodes on NVIDIA cards, on Linux, and nothing decodes what it makes yet:
+  the client has the raw codec alone. A frame is copied twice on its way to
+  the card. See [ADR 0013](adr/0013-hardware-encoding.md).
 - **Frame:** holds only packed pixels in system memory. GPU handles and planar
   formats such as NV12 are not representable yet.
 - **Window:** opens at a fixed size and has no full-screen mode. A frame is

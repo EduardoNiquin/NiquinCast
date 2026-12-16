@@ -1,7 +1,7 @@
 # 0003. Hand-written binary wire format over a message transport
 
-- Status: accepted; refined by 0004 (delivery classes) and 0012 (what a
-  version covers)
+- Status: accepted; refined by 0004 (delivery classes), 0012 (what a
+  version covers) and 0013 (the codecs in a greeting)
 - Date: 2026-12-15
 
 ## Context

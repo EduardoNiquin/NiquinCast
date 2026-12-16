@@ -4,18 +4,21 @@ Low-latency screen streaming for Linux and Windows, host and client on both.
 
 The project is in an early stage. Host and client connect over the network
 with an encrypted QUIC transport, in which the client verifies the host. The
-host streams the screen of a Linux desktop, uncompressed, and the client
-shows it in a window; real codecs come next.
+host streams the screen of a Linux desktop and the client shows it in a
+window. The host can encode in HEVC and H.264 on an NVIDIA card; until the
+client decodes them, which comes next, the stream is sent uncompressed.
 
 ## Requirements
 
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
 - The libraries of the native backends: SDL3 for the client's window and,
-  on Linux, PipeWire for capturing the screen.
+  on Linux, PipeWire for capturing the screen and FFmpeg for encoding it.
   - Linux: the development packages of the distribution, and `clang`:
-    `sudo dnf install SDL3-devel pipewire-devel clang` or
-    `sudo apt install libsdl3-dev libpipewire-0.3-dev clang`.
+    `sudo dnf install SDL3-devel pipewire-devel libavcodec-free-devel
+    libavutil-free-devel clang` or
+    `sudo apt install libsdl3-dev libpipewire-0.3-dev libavcodec-dev
+    libavutil-dev clang`.
   - Windows: nothing to install but [CMake](https://cmake.org) and the C++
     build tools of Visual Studio. The first build compiles SDL3, which takes
     a few minutes.
@@ -56,6 +59,10 @@ Connect a client, giving it the host's fingerprint:
 ```bash
 cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint>
 ```
+
+When it starts, the host says which codecs the hardware of the machine
+encodes. `--bitrate` sets how many megabits per second such a stream may
+take, 20 by default.
 
 The client shows the stream in a window. Both sides report frames per second
 and bitrate once per second. When the link cannot carry every frame, the

@@ -1,7 +1,8 @@
 # 0001. Technology stack
 
 - Status: accepted; refined by 0004 (video on streams, not datagrams), 0009
-  (native backends) and 0011 (screen capture on Linux)
+  (native backends), 0011 (screen capture on Linux) and 0013 (hardware
+  encoding)
 - Date: 2026-12-15
 
 ## Context
