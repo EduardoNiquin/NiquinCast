@@ -1,6 +1,7 @@
 # 0007. Bounded waits and stopping a pipeline
 
-- Status: accepted
+- Status: accepted; refined by 0008 (the waits left unbounded here, and a
+  deadline that has passed)
 - Date: 2026-12-15
 - Refines: 0002 (synchronous layer traits), 0004 (transport contract)
 

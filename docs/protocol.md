@@ -111,11 +111,12 @@ client keeps the sequence number it expects next and, for each frame:
 
 ## QUIC mapping
 
-Version: **1**. Implemented by the `quic` backend of `cast-transport`; its
-tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md) and
-[ADR 0006](adr/0006-real-time-flow.md).
+Version: **2**. Implemented by the `quic` backend of `cast-transport`; its
+tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
+[ADR 0006](adr/0006-real-time-flow.md) and
+[ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 
-The connection uses TLS 1.3 with the ALPN name `niquincast/1`, where the
+The connection uses TLS 1.3 with the ALPN name `niquincast/2`, where the
 number is the version of this mapping. The host proves an identity that the
 client recognizes by its fingerprint
 ([ADR 0005](adr/0005-host-identity.md)).
@@ -135,10 +136,13 @@ byte of a stream says what it carries:
 - No message is larger than 64 MiB. Below that, each side accepts what the
   protocol allows it to receive (see [Delivery](#delivery)).
 - At most 64 streams may be open towards a side at once.
+- A side keeps taking and acknowledging what it is sent. It has stalled
+  when, for 10 seconds, it lets no stream open or takes nothing of a message
+  that waits for it, or acknowledges nothing of what it was sent.
 
-A side that receives anything else closes the connection: an unknown first
-byte, a second reliable stream, a reliable stream that is reset or ends
-inside a message, or a message over the limit.
+A side closes the connection when its peer does anything else: an unknown
+first byte, a second reliable stream, a reliable stream that is reset or
+ends inside a message, a message over the limit, or a stall.
 
 | Close code | Meaning |
 |---|---|
@@ -146,7 +150,12 @@ inside a message, or a message over the limit.
 | 1 | Orderly close, after delivering every message |
 | 2 | The connection was dropped without being closed |
 | 3 | The peer broke the rules above |
-| 4 | The host has no room for another client |
+
+A host answers the first packet from an address with a QUIC Retry, and goes
+on only with a client that proves it receives there. It lets a few clients
+wait to be served and refuses the others before the handshake, as QUIC
+refuses a connection. A host that stops listening closes the clients that
+still wait with code 2.
 
 The connection ended in an orderly way when the peer finished its reliable
 stream or closed with code 1. Any other end means the connection was lost.
