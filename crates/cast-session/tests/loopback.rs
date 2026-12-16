@@ -418,6 +418,20 @@ fn undecodable_video() -> Vec<u8> {
 }
 
 #[test]
+fn each_side_accepts_what_the_protocol_document_says_it_does() {
+    // Spelled out: a number that changes here changes the protocol.
+    const KIB: usize = 1024;
+    let host = HostPipeline::RECEIVE_LIMITS;
+    let client = ClientPipeline::RECEIVE_LIMITS;
+
+    assert_eq!((host.reliable, host.unreliable), (64 * KIB, 0));
+    assert_eq!(
+        (client.reliable, client.unreliable),
+        (64 * KIB, 64 * KIB * KIB)
+    );
+}
+
+#[test]
 fn a_stream_reaches_the_renderer_intact_and_in_order() {
     let (host, client) = loopback::pair(ROOMY);
     let renderer = RecordingRenderer::default();
