@@ -85,7 +85,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     );
 
     while !stop.is_requested() {
-        let Some(connection) = listener.accept(STOP_CHECK_INTERVAL)? else {
+        let Some(connection) = listener.accept(STOP_CHECK_INTERVAL) else {
             continue;
         };
         let capturer = SyntheticCapturer::new(source)?;

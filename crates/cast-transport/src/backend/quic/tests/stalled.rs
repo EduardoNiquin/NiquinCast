@@ -103,11 +103,13 @@ fn a_peer_that_takes_a_message_slowly_is_waited_for() {
     let sending = std::thread::spawn(move || {
         let started = Instant::now();
         let sent = host.sender.send(Delivery::Unreliable, vec![1; MESSAGE_LEN]);
-        (sent, started.elapsed())
+        // The host goes back with the result: dropping it here would cut
+        // off what the peer has not taken yet.
+        (sent, started.elapsed(), host)
     });
     let taken = bounded(move || peer.take_a_stream_slowly(PACE, INTERVAL));
 
-    let (sent, waited) = sending.join().unwrap();
+    let (sent, waited, _host) = sending.join().unwrap();
     assert!(sent.is_ok(), "sending gave {sent:?}");
     // The message and the byte that says what the stream carries.
     assert_eq!(taken, MESSAGE_LEN + 1);

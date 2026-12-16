@@ -42,7 +42,7 @@ impl Host {
 
     /// Waits for a client, which must arrive.
     fn accept(&mut self) -> Connection {
-        let accepted = self.listener.accept(PATIENCE).unwrap();
+        let accepted = self.listener.accept(PATIENCE);
         accepted.expect("no client arrived")
     }
 

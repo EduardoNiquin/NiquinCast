@@ -26,8 +26,6 @@ pub(super) const CLOSE_DONE: VarInt = VarInt::from_u32(1);
 pub(super) const CLOSE_ABORTED: VarInt = VarInt::from_u32(2);
 /// The peer broke the rules of this transport.
 pub(super) const CLOSE_VIOLATION: VarInt = VarInt::from_u32(3);
-/// The host has no room for another client.
-pub(super) const CLOSE_BUSY: VarInt = VarInt::from_u32(4);
 
 /// A way in which a peer broke the rules of this transport.
 pub(super) type Violation = &'static str;

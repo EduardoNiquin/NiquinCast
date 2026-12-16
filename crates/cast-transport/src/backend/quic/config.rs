@@ -15,7 +15,8 @@ pub(super) const MAX_MESSAGE_LEN: usize = 64 * 1024 * 1024;
 /// Messages that may wait for the receiver before the peer is slowed down.
 pub(super) const RECEIVE_QUEUE_CAPACITY: usize = 8;
 
-/// Connected clients that may wait to be accepted at once.
+/// Clients that may wait to be accepted at once, counting those that are
+/// still connecting.
 pub(super) const WAITING_CLIENTS: usize = 4;
 
 /// How long a peer may go without taking or acknowledging data that waits

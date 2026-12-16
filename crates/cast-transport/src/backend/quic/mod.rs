@@ -41,6 +41,7 @@ mod listener;
 mod receiver;
 mod sender;
 mod tls;
+mod waiting_room;
 
 #[cfg(test)]
 mod tests;

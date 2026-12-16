@@ -46,6 +46,11 @@ fn connected_to_a_host_accepting(limits: ReceiveLimits) -> (Connection, Connecti
 /// Messages sent by the test of their order.
 const ORDERED_MESSAGES: u8 = 16;
 
+/// Time for a host to act on what a client just did, where a test has no
+/// way of seeing that it has. Far longer than a packet takes on the
+/// loopback interface.
+const SETTLE: Duration = Duration::from_millis(250);
+
 /// What a slow link carries each way, in bytes per second.
 const SLOW_LINK_SPEED: u32 = 250_000;
 
@@ -98,7 +103,7 @@ fn eventually(mut condition: impl FnMut() -> bool) -> bool {
 
 /// Waits for a client of `listener`, which must arrive.
 fn accept(listener: &mut QuicListener) -> Connection {
-    let accepted = listener.accept(PATIENCE).unwrap();
+    let accepted = listener.accept(PATIENCE);
     accepted.expect("no client arrived")
 }
 
@@ -238,7 +243,7 @@ fn a_wait_for_a_client_ends_when_its_time_is_up() {
         (nobody, started.elapsed(), listener)
     });
 
-    assert!(nobody.unwrap().is_none(), "a client arrived from nowhere");
+    assert!(nobody.is_none(), "a client arrived from nowhere");
     assert!(waited >= TIMEOUT, "the wait ended after {waited:?}");
     // The listener is as good as before.
     let _client = connect(listener.local_address(), identity.fingerprint(), ROOMY).unwrap();
@@ -469,13 +474,17 @@ fn a_client_that_left_while_it_waited_is_not_accepted() {
     let identity = Identity::generate().unwrap();
     let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let address = listener.local_address();
-
-    drop(connect(address, identity.fingerprint(), ROOMY).unwrap());
+    let leaving = connect(address, identity.fingerprint(), ROOMY).unwrap();
     let mut patient = connect(address, identity.fingerprint(), ROOMY).unwrap();
     patient
         .sender
         .send(Delivery::Reliable, b"still here".to_vec())
         .unwrap();
+
+    // Nobody arrives after the first client leaves: it is still in the
+    // queue, ahead of the other, when the host accepts.
+    drop(leaving);
+    thread::sleep(SETTLE);
 
     let mut host = accept(&mut listener);
     assert_eq!(message(&mut host), b"still here");
@@ -614,24 +623,29 @@ fn a_sender_that_heeds_congestion_keeps_a_slow_link_current() {
     );
 }
 
+/// Checks that `outcome` is what a client gets when the host has no place
+/// for it.
+fn assert_refused(outcome: &Result<Connection, TransportError>) {
+    assert!(
+        matches!(outcome, Err(TransportError::Connect(reason)) if reason.contains("refused")),
+        "connecting gave {outcome:?}"
+    );
+}
+
 #[test]
-fn clients_wait_their_turn_and_the_excess_is_turned_away() {
+fn clients_wait_their_turn_and_the_excess_is_refused() {
     let identity = Identity::generate().unwrap();
     let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let address = listener.local_address();
     let fingerprint = identity.fingerprint();
 
     // Nobody accepts yet: the clients connect anyway and wait.
-    let mut clients: Vec<Connection> = (0..=WAITING_CLIENTS)
+    let mut clients: Vec<Connection> = (0..WAITING_CLIENTS)
         .map(|_| connect(address, fingerprint, ROOMY).unwrap())
         .collect();
 
-    // One more than can wait: the last one finds its connection closed.
-    let turned_away = recv(&mut clients.pop().unwrap());
-    assert!(
-        matches!(&turned_away, Err(TransportError::Lost(reason)) if reason.contains("waiting")),
-        "the extra client received {turned_away:?}"
-    );
+    // One more than can wait is refused before it gets a connection.
+    assert_refused(&connect(address, fingerprint, ROOMY));
 
     // The others are served in the order they arrived.
     for (number, client) in (0u8..).zip(&mut clients) {
@@ -644,4 +658,147 @@ fn clients_wait_their_turn_and_the_excess_is_turned_away() {
         let mut host = accept(&mut listener);
         assert_eq!(next(&mut host), Some(vec![number]));
     }
+}
+
+#[test]
+fn clients_that_arrive_together_get_no_more_places_than_there_are() {
+    let identity = Identity::generate().unwrap();
+    let listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let address = listener.local_address();
+    let fingerprint = identity.fingerprint();
+
+    // A place is taken from the moment a client starts to connect, not from
+    // the moment it has connected: these all start before any has finished.
+    let arriving: Vec<_> = (0..2 * WAITING_CLIENTS)
+        .map(|_| thread::spawn(move || connect(address, fingerprint, ROOMY)))
+        .collect();
+    let outcomes: Vec<_> = arriving
+        .into_iter()
+        .map(|client| client.join().unwrap())
+        .collect();
+
+    let connected = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+    assert_eq!(connected, WAITING_CLIENTS);
+    for outcome in outcomes.iter().filter(|outcome| outcome.is_err()) {
+        assert_refused(outcome);
+    }
+}
+
+#[test]
+fn a_client_that_left_frees_its_place_for_another() {
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let address = listener.local_address();
+    let fingerprint = identity.fingerprint();
+    let mut clients: Vec<Connection> = (0..WAITING_CLIENTS)
+        .map(|_| connect(address, fingerprint, ROOMY).unwrap())
+        .collect();
+
+    // The first to arrive leaves; the host learns of it a moment later.
+    drop(clients.remove(0));
+    let mut newcomer = None;
+    assert!(
+        eventually(|| {
+            newcomer = connect(address, fingerprint, ROOMY).ok();
+            newcomer.is_some()
+        }),
+        "the place was never freed"
+    );
+    clients.extend(newcomer);
+
+    // Those still here are served in the order they arrived.
+    for (number, client) in (0u8..).zip(&mut clients) {
+        client
+            .sender
+            .send(Delivery::Reliable, vec![number])
+            .unwrap();
+    }
+    for number in (0u8..).take(WAITING_CLIENTS) {
+        let mut host = accept(&mut listener);
+        assert_eq!(next(&mut host), Some(vec![number]));
+    }
+}
+
+#[test]
+fn a_listener_that_is_dropped_turns_away_who_waits_and_who_arrives() {
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let address = listener.local_address();
+    let fingerprint = identity.fingerprint();
+    let mut served = connect(address, fingerprint, ROOMY).unwrap();
+    let mut host = accept(&mut listener);
+    let mut waiting = connect(address, fingerprint, ROOMY).unwrap();
+
+    // A client has connected a moment before its host has: without the
+    // pause this client could still be connecting, which is another test.
+    thread::sleep(SETTLE);
+    drop(listener);
+
+    let told = recv(&mut waiting);
+    assert!(
+        matches!(&told, Err(TransportError::Lost(reason)) if reason.contains("stopped listening")),
+        "the client that waited received {told:?}"
+    );
+    assert_refused(&connect(address, fingerprint, ROOMY));
+
+    // The connection that was accepted is as good as before.
+    host.sender.send(Delivery::Reliable, vec![1]).unwrap();
+    assert_eq!(message(&mut served), [1]);
+    served.sender.send(Delivery::Reliable, vec![2]).unwrap();
+    assert_eq!(message(&mut host), [2]);
+}
+
+#[test]
+fn a_client_still_connecting_when_the_listener_is_dropped_is_turned_away() {
+    // So slow that each of the client's packets holds the link for a
+    // second: the handshake stays unfinished that long after it began.
+    const BYTES_PER_SECOND: u32 = 1_200;
+
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let fingerprint = identity.fingerprint();
+    // An accepted connection keeps the socket open without the listener.
+    let _served = connect(listener.local_address(), fingerprint, ROOMY).unwrap();
+    let _host = accept(&mut listener);
+    let link = SlowLink::to(listener.local_address(), BYTES_PER_SECOND);
+    let address = link.address();
+
+    let arriving = thread::spawn(move || {
+        let mut client = connect(address, fingerprint, ROOMY)?;
+        recv(&mut client)
+    });
+    // The host has answered twice: it asked the client to prove its
+    // address, then began the handshake and held a place for it.
+    assert!(
+        eventually(|| link.datagrams_from_host().len() >= 2),
+        "the handshake never began"
+    );
+    drop(listener);
+
+    let told = arriving.join().unwrap();
+    assert!(
+        matches!(&told, Err(TransportError::Lost(reason)) if reason.contains("stopped listening")),
+        "the client that was connecting got {told:?}"
+    );
+}
+
+#[test]
+fn a_first_packet_is_answered_with_less_than_a_handshake() {
+    // A first packet of QUIC is 1200 bytes or more. One that asks the
+    // sender to prove its address is a fraction of that.
+    const SMALL: usize = 300;
+
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    // Fast: this link is here to see what crosses it, not to be slow.
+    let link = SlowLink::to(listener.local_address(), 10_000_000);
+
+    let _client = connect(link.address(), identity.fingerprint(), ROOMY).unwrap();
+    accept(&mut listener);
+
+    let first_answer = link.datagrams_from_host()[0];
+    assert!(
+        first_answer < SMALL,
+        "the host answered an address it had not checked with {first_answer} bytes"
+    );
 }
