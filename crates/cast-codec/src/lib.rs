@@ -5,10 +5,17 @@
 
 pub mod backend;
 
-use cast_frame::{EncodedFrame, Frame, FrameError};
+use cast_frame::{Codec, EncodedFrame, Frame, FrameError};
 
 /// Compresses raw frames.
 pub trait Encoder: Send {
+    /// The format of the frames this encoder produces.
+    fn codec(&self) -> Codec;
+
+    /// Makes the next frame a keyframe: one that can be decoded without any
+    /// frame before it.
+    fn request_keyframe(&mut self);
+
     /// Encodes `frame` and returns its bitstream.
     ///
     /// # Errors
@@ -19,6 +26,9 @@ pub trait Encoder: Send {
 
 /// Decompresses encoded frames.
 pub trait Decoder: Send {
+    /// The format of the frames this decoder takes.
+    fn codec(&self) -> Codec;
+
     /// Decodes `frame` back into pixels.
     ///
     /// # Errors
@@ -33,7 +43,18 @@ pub enum CodecError {
     /// The bitstream does not follow the codec's format.
     #[error("malformed bitstream: {0}")]
     MalformedBitstream(&'static str),
+    /// The frame is of a codec this decoder does not take.
+    #[error("a decoder of {expected:?} was given a frame of {given:?}")]
+    AnotherCodec {
+        /// The codec the decoder takes.
+        expected: Codec,
+        /// The codec of the frame.
+        given: Codec,
+    },
     /// The decoded pixels do not form a valid frame.
     #[error("the decoded frame is invalid")]
     Frame(#[from] FrameError),
+    /// The codec backend reported a failure.
+    #[error("the codec backend failed")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

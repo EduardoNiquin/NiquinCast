@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics::{self, Unit};
+use cast_frame::Codec;
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, ReceiveLimits, TransportError};
 
@@ -25,10 +26,16 @@ const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 /// peer that takes nothing, and a frame that is skipped asks nothing of it.
 const SKIPPING_PATIENCE: Duration = Duration::from_secs(2);
 
+/// The longest a stream goes without a keyframe.
+///
+/// A frame that is lost takes with it every frame that depends on it, up to
+/// the next keyframe, and a client has no way of asking for one.
+const KEYFRAME_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Streams a capture source to one client.
 pub struct HostPipeline {
     capturer: Box<dyn Capturer>,
-    encoder: Box<dyn Encoder>,
+    encoders: Vec<Box<dyn Encoder>>,
     connection: Connection,
 }
 
@@ -51,15 +58,18 @@ impl HostPipeline {
     pub const RECEIVE_LIMITS: ReceiveLimits = messaging::HOST_RECEIVES;
 
     /// Assembles a pipeline from its stages and the connection to the client.
+    ///
+    /// `encoders` are the ones this host has, most wanted first. The stream
+    /// uses the first whose codec the client can show.
     #[must_use]
     pub fn new(
         capturer: Box<dyn Capturer>,
-        encoder: Box<dyn Encoder>,
+        encoders: Vec<Box<dyn Encoder>>,
         connection: Connection,
     ) -> Self {
         Self {
             capturer,
-            encoder,
+            encoders,
             connection,
         }
     }
@@ -78,8 +88,9 @@ impl HostPipeline {
     ///
     /// # Errors
     ///
-    /// Returns a [`SessionError`] as soon as the handshake is rejected or any
-    /// stage fails. A client that vanishes surfaces as a transport error, and
+    /// Returns a [`SessionError`] as soon as the handshake is rejected, when
+    /// the client can show none of this host's codecs, or when any stage
+    /// fails. A client that vanishes surfaces as a transport error, and
     /// one that says anything after its greeting as an unexpected message.
     /// The client then sees the connection as lost. A client that takes no
     /// data for long surfaces as a transport error too.
@@ -87,11 +98,23 @@ impl HostPipeline {
         let started = Instant::now();
         let mut tally = Tally::default();
 
-        let greeted = handshake::perform(&mut self.connection, handshake::PROTOCOL_LIMITS, stop)?;
+        let offered: Vec<Codec> = self
+            .encoders
+            .iter()
+            .map(|encoder| encoder.codec())
+            .collect();
+        let limits = handshake::PROTOCOL_LIMITS;
+        let greeted = handshake::perform(&mut self.connection, &offered, limits, stop)?;
         let mut ending = match greeted {
-            Outcome::Greeted => {
-                tracing::info!("host stream started");
-                self.stream(stop, &mut tally)?
+            Outcome::Greeted(shown) => {
+                let place = handshake::agreed(&offered, &shown)?;
+                // In range: `offered` lists these encoders, in their order.
+                let mut encoder = self.encoders.swap_remove(place);
+                // The others would hold what they need to encode for
+                // nothing.
+                self.encoders.clear();
+                tracing::info!(codec = ?encoder.codec(), "host stream started");
+                self.stream(encoder.as_mut(), stop, &mut tally)?
             }
             Outcome::Stopped => Ending::Finished,
         };
@@ -118,11 +141,17 @@ impl HostPipeline {
         Ok(summary)
     }
 
-    /// Captures and sends frames until the stream ends, and says how it
-    /// ended.
-    fn stream(&mut self, stop: &StopSignal, tally: &mut Tally) -> Result<Ending, SessionError> {
+    /// Captures frames and sends them through `encoder` until the stream
+    /// ends, and says how it ended.
+    fn stream(
+        &mut self,
+        encoder: &mut dyn Encoder,
+        stop: &StopSignal,
+        tally: &mut Tally,
+    ) -> Result<Ending, SessionError> {
         let mut progress = Progress::starting_at(Instant::now());
         let mut last_sent = Instant::now();
+        let mut keyframes = Keyframes::default();
         loop {
             // A source may have nothing new for long: a screen that does
             // not change. The wait is cut short so that the stop signal and
@@ -149,7 +178,13 @@ impl HostPipeline {
                 tally.skipped += 1;
                 progress.skipped(Instant::now())
             } else {
-                let frame = self.encoder.encode(&frame)?;
+                if keyframes.is_one_due(Instant::now()) {
+                    encoder.request_keyframe();
+                }
+                let frame = encoder.encode(&frame)?;
+                if frame.keyframe {
+                    keyframes.sent(Instant::now());
+                }
                 let message = Message::Video(VideoPacket {
                     sequence: tally.sent,
                     frame,
@@ -220,6 +255,28 @@ enum Ending {
     ClientLeft,
 }
 
+/// Says when a stream needs a keyframe.
+#[derive(Debug, Default)]
+struct Keyframes {
+    /// When the last one was sent, if any was.
+    last: Option<Instant>,
+}
+
+impl Keyframes {
+    /// Whether the frame encoded at `now` has to be a keyframe: the first
+    /// frame of a stream, whatever its encoder did before, and one every
+    /// [`KEYFRAME_INTERVAL`] after that.
+    fn is_one_due(&self, now: Instant) -> bool {
+        self.last
+            .is_none_or(|last| now.saturating_duration_since(last) >= KEYFRAME_INTERVAL)
+    }
+
+    /// Takes note of a keyframe sent at `now`.
+    fn sent(&mut self, now: Instant) {
+        self.last = Some(now);
+    }
+}
+
 /// What became of the frames of a stream.
 #[derive(Debug, Default)]
 struct Tally {
@@ -230,4 +287,30 @@ struct Tally {
 fn report(rates: PerSecond) {
     rates.record("host");
     metrics::record("host.skipped", rates.skipped, Unit::FramesPerSecond);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_starts_with_a_keyframe_and_gets_another_every_interval() {
+        let start = Instant::now();
+        let mut keyframes = Keyframes::default();
+        assert!(keyframes.is_one_due(start), "none was due at the start");
+
+        keyframes.sent(start);
+        let almost = KEYFRAME_INTERVAL.saturating_sub(Duration::from_millis(1));
+        assert!(!keyframes.is_one_due(start));
+        assert!(!keyframes.is_one_due(start + almost));
+        assert!(keyframes.is_one_due(start + KEYFRAME_INTERVAL));
+
+        keyframes.sent(start + KEYFRAME_INTERVAL);
+        assert!(!keyframes.is_one_due(start + KEYFRAME_INTERVAL));
+    }
+
+    #[test]
+    fn the_interval_between_keyframes_is_the_one_the_protocol_document_gives() {
+        assert_eq!(KEYFRAME_INTERVAL, Duration::from_secs(2));
+    }
 }

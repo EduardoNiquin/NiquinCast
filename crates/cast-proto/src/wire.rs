@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame};
 
-use crate::{Message, ProtoError, VideoPacket};
+use crate::{Message, PROTOCOL_VERSION, ProtoError, VideoPacket};
 
 const TAG_HELLO: u8 = 0x01;
 const TAG_VIDEO: u8 = 0x02;
@@ -15,16 +15,30 @@ const MAGIC: [u8; 4] = *b"NQCT";
 const FLAG_KEYFRAME: u8 = 0b0000_0001;
 
 const CODEC_RAW: u8 = 0x00;
+const CODEC_H264: u8 = 0x01;
+const CODEC_HEVC: u8 = 0x02;
 
 /// Bytes before the payload: tag, sequence, timestamp, flags and codec.
 const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 1 + 1;
 
 pub(crate) fn encode(message: &Message) -> Vec<u8> {
     match message {
-        Message::Hello { version } => {
+        Message::Hello { version, codecs } => {
+            // The count is one byte. There are fewer codecs than it can
+            // tell, and one named twice says nothing new: what does not
+            // fit is left out rather than refused.
+            let count = u8::try_from(codecs.len()).unwrap_or(u8::MAX);
+
             let mut bytes = vec![TAG_HELLO];
             bytes.extend_from_slice(&MAGIC);
             bytes.extend_from_slice(&version.to_le_bytes());
+            bytes.push(count);
+            bytes.extend(
+                codecs
+                    .iter()
+                    .take(usize::from(count))
+                    .map(|&codec| codec_id(codec)),
+            );
             bytes
         }
         Message::Video(VideoPacket { sequence, frame }) => {
@@ -54,10 +68,21 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
                 return Err(ProtoError::BadMagic);
             }
             let version = u16::from_le_bytes(reader.array()?);
+            // What follows the version belongs to that version. Read by
+            // the rules of another, it would be an error that hides the
+            // real one: the versions differ.
+            if version != PROTOCOL_VERSION {
+                let codecs = Vec::new();
+                return Ok(Message::Hello { version, codecs });
+            }
+            let count = reader.u8()?;
+            let codecs = (0..count)
+                .map(|_| codec_from_id(reader.u8()?))
+                .collect::<Result<_, _>>()?;
             if !reader.remaining.is_empty() {
                 return Err(ProtoError::TrailingBytes);
             }
-            Ok(Message::Hello { version })
+            Ok(Message::Hello { version, codecs })
         }
         TAG_VIDEO => {
             let sequence = u64::from_le_bytes(reader.array()?);
@@ -79,12 +104,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
 const fn codec_id(codec: Codec) -> u8 {
     match codec {
         Codec::Raw => CODEC_RAW,
+        Codec::H264 => CODEC_H264,
+        Codec::Hevc => CODEC_HEVC,
     }
 }
 
 const fn codec_from_id(id: u8) -> Result<Codec, ProtoError> {
     match id {
         CODEC_RAW => Ok(Codec::Raw),
+        CODEC_H264 => Ok(Codec::H264),
+        CODEC_HEVC => Ok(Codec::Hevc),
         _ => Err(ProtoError::UnknownCodec(id)),
     }
 }
@@ -127,11 +156,18 @@ mod tests {
         })
     }
 
+    fn hello(codecs: &[Codec]) -> Message {
+        Message::Hello {
+            version: PROTOCOL_VERSION,
+            codecs: codecs.to_vec(),
+        }
+    }
+
     #[test]
     fn hello_round_trips() {
-        let message = Message::Hello { version: 0x1234 };
-
-        assert_eq!(decode(&encode(&message)), Ok(message));
+        for message in [hello(&[Codec::Hevc, Codec::H264, Codec::Raw]), hello(&[])] {
+            assert_eq!(decode(&encode(&message)), Ok(message));
+        }
     }
 
     #[test]
@@ -145,7 +181,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(crate::PROTOCOL_VERSION, 4);
+        assert_eq!(PROTOCOL_VERSION, 5);
     }
 
     #[test]
@@ -161,9 +197,43 @@ mod tests {
 
     #[test]
     fn hello_has_the_documented_layout() {
-        let bytes = encode(&Message::Hello { version: 0x1234 });
+        let bytes = encode(&hello(&[Codec::Hevc, Codec::H264, Codec::Raw]));
 
-        assert_eq!(bytes, [0x01, b'N', b'Q', b'C', b'T', 0x34, 0x12]);
+        let expected = [
+            0x01, // tag
+            b'N', b'Q', b'C', b'T', // magic
+            0x05, 0x00, // version
+            0x03, // number of codecs
+            0x02, 0x01, 0x00, // HEVC, H.264, raw
+        ];
+        assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn a_greeting_of_another_version_is_read_no_further_than_its_version() {
+        let other = [0x01, b'N', b'Q', b'C', b'T', 0x34, 0x12];
+        let expected = Message::Hello {
+            version: 0x1234,
+            codecs: Vec::new(),
+        };
+
+        // Whatever that version puts after its number, or nothing at all:
+        // read by the rules of this one it would be an error, and the
+        // error would hide that the versions differ.
+        for rest in [&[][..], &[0x09, 0xFF, 0xFF][..]] {
+            let bytes = [&other[..], rest].concat();
+
+            assert_eq!(decode(&bytes), Ok(expected.clone()));
+        }
+    }
+
+    #[test]
+    fn more_codecs_than_the_count_can_tell_are_left_out() {
+        let many = vec![Codec::Raw; usize::from(u8::MAX) + 1];
+
+        let bytes = encode(&hello(&many));
+
+        assert_eq!(decode(&bytes), Ok(hello(&many[..usize::from(u8::MAX)])));
     }
 
     #[test]
@@ -180,6 +250,14 @@ mod tests {
         ];
         assert_eq!(bytes, expected);
         assert_eq!(VIDEO_HEADER_LEN, expected.len() - 2);
+    }
+
+    #[test]
+    fn every_codec_has_its_documented_identifier() {
+        for (codec, identifier) in [(Codec::Raw, 0x00), (Codec::H264, 0x01), (Codec::Hevc, 0x02)] {
+            assert_eq!(codec_id(codec), identifier);
+            assert_eq!(codec_from_id(identifier), Ok(codec));
+        }
     }
 
     #[test]
@@ -201,7 +279,7 @@ mod tests {
 
     #[test]
     fn invalid_messages_are_rejected() {
-        let hello = encode(&Message::Hello { version: 1 });
+        let hello = encode(&hello(&[Codec::Raw]));
         let video = encode(&video(true, Vec::new()));
 
         assert_eq!(decode(&[]), Err(ProtoError::Truncated));
@@ -223,8 +301,9 @@ mod tests {
         wrong_magic[1] = b'X';
         assert_eq!(decode(&wrong_magic), Err(ProtoError::BadMagic));
 
-        let mut wrong_codec = video.clone();
-        *wrong_codec.last_mut().unwrap() = 0xFF;
-        assert_eq!(decode(&wrong_codec), Err(ProtoError::UnknownCodec(0xFF)));
+        for mut wrong_codec in [video, hello] {
+            *wrong_codec.last_mut().unwrap() = 0xFF;
+            assert_eq!(decode(&wrong_codec), Err(ProtoError::UnknownCodec(0xFF)));
+        }
     }
 }

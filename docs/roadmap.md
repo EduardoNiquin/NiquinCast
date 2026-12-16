@@ -90,12 +90,25 @@ Next, in order:
       Capturing gets a time limit, so that a stop does not wait for a screen
       that does not change
       ([ADR 0011](adr/0011-screen-capture-on-linux.md)) (#7)
-- [ ] **5. Hardware encoding.** FFmpeg with NVENC, HEVC first and H.264 as
-      fallback. The encoder contract gains a keyframe request and a target
-      bitrate; the protocol negotiates the codec (new protocol version).
+- [x] **5. Hardware encoding.** FFmpeg with NVENC, HEVC first and H.264 as
+      fallback. The encoder contract gains a keyframe request, and an
+      encoder is made for a target bitrate; the protocol negotiates the
+      codec (protocol version 5)
+      ([ADR 0013](adr/0013-hardware-encoding.md)) (#9)
 - [ ] **6. Decoding on the client.** Through FFmpeg, in software first, then
       D3D11VA with D3D11 presentation on Windows. A decoding error asks for
-      a keyframe instead of ending the session.
+      a keyframe instead of ending the session. Left by step 5:
+  - where FFmpeg comes from on Windows, and under which licence it is
+    built;
+  - the client lists the codecs it decodes, and has a decoder for each;
+  - the first message from client to host, the request for a keyframe;
+    the host then stops sending one every two seconds;
+  - the colours of a stream are BT.601 in limited range, and the renderer
+    has to turn them back;
+  - the hardware encoder checked in the two programs, end to end, and its
+    quality floor and preset looked at;
+  - Fedora's FFmpeg has no HEVC decoder, and H.264 only through OpenH264:
+    a client on Linux needs another way.
 - [ ] **7. Measured latency.** A timestamp per stage (capture, encode, send,
       receive, decode, present), the two clocks related to each other, and
       the result in the metrics and on screen.
@@ -129,7 +142,9 @@ Next, in order:
       every lost packet and BBR as shipped overdrives the link
       ([ADR 0006](adr/0006-real-time-flow.md))
 - [ ] Rate control: the encoder follows what the connection can carry, so
-      frames get smaller instead of fewer
+      frames get smaller instead of fewer. The encoder contract gains a way
+      to change the bitrate of a stream that runs, and the encoder is told
+      the rate its source really has
 - [ ] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
@@ -169,6 +184,10 @@ Next, in order:
 Small things found along the way that no milestone needs yet. Take one when
 it is in the way, or between steps.
 
+- [ ] What FFmpeg has to say, in the log. It is silenced, and a failure
+      keeps only the reason for its code
+      ([ADR 0013](adr/0013-hardware-encoding.md))
+- [ ] Hardware encoders of cards that are not NVIDIA's
 - [ ] One suite of contract tests shared by every transport backend; today
       loopback and QUIC are tested separately and differ in small ways
 - [ ] Test files split by what they cover, with one home for the helpers

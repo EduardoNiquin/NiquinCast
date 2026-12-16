@@ -19,7 +19,7 @@ use std::time::Duration;
 use cast_capture::backend::synthetic::SyntheticCapturer;
 use cast_capture::{CaptureError, Captured, Capturer};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
-use cast_codec::{CodecError, Decoder};
+use cast_codec::{CodecError, Decoder, Encoder};
 use cast_frame::{Codec, EncodedFrame, Frame};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
 use cast_render::backend::null::NullRenderer;
@@ -173,6 +173,10 @@ struct ReportsFrames {
 }
 
 impl Decoder for ReportsFrames {
+    fn codec(&self) -> Codec {
+        self.inner.codec()
+    }
+
     fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError> {
         let frame = self.inner.decode(frame)?;
         // Nobody is waiting if the test has already failed.
@@ -302,6 +306,10 @@ impl Renderer for Panics {
 struct PanickingDecoder;
 
 impl Decoder for PanickingDecoder {
+    fn codec(&self) -> Codec {
+        Codec::Raw
+    }
+
     fn decode(&mut self, _frame: &EncodedFrame) -> Result<Frame, CodecError> {
         panic!("the decoder broke down");
     }
@@ -342,12 +350,71 @@ fn host_outcome(messages: &[Vec<u8>], ending: Ending) -> Result<HostSummary, Ses
     start_host(synthetic_host(host, Some(FRAME_COUNT))).finished()
 }
 
+/// The greeting of a peer that speaks `version` and has the raw codec.
 fn hello(version: u16) -> Vec<u8> {
-    Message::Hello { version }.encode()
+    let codecs = vec![Codec::Raw];
+    Message::Hello { version, codecs }.encode()
 }
 
 fn greeting() -> Vec<u8> {
     hello(PROTOCOL_VERSION)
+}
+
+/// The greeting of a peer that has `codecs`.
+fn greeting_with(codecs: &[Codec]) -> Vec<u8> {
+    Message::Hello {
+        version: PROTOCOL_VERSION,
+        codecs: codecs.to_vec(),
+    }
+    .encode()
+}
+
+/// The frames of `messages`, which must all be video.
+fn frames(messages: &[Message]) -> Vec<&EncodedFrame> {
+    messages
+        .iter()
+        .map(|message| match message {
+            Message::Video(packet) => &packet.frame,
+            other @ Message::Hello { .. } => {
+                panic!("unexpected `{}` message in the stream", other.kind())
+            }
+        })
+        .collect()
+}
+
+/// An encoder that only puts a name on its frames: they are of `codec`, and
+/// a keyframe is one that was asked for.
+struct Labels {
+    codec: Codec,
+    keyframe_asked: bool,
+}
+
+impl Labels {
+    fn of(codec: Codec) -> Box<dyn Encoder> {
+        Box::new(Self {
+            codec,
+            keyframe_asked: false,
+        })
+    }
+}
+
+impl Encoder for Labels {
+    fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    fn request_keyframe(&mut self) {
+        self.keyframe_asked = true;
+    }
+
+    fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
+        Ok(EncodedFrame {
+            codec: self.codec,
+            keyframe: std::mem::take(&mut self.keyframe_asked),
+            pts: frame.pts(),
+            data: Vec::new(),
+        })
+    }
 }
 
 /// The sequence numbers of `messages`, which must all be video.
@@ -602,7 +669,8 @@ fn host_greets_then_sends_frames_numbered_from_zero_and_closes() {
     assert_eq!(
         messages[0],
         Message::Hello {
-            version: PROTOCOL_VERSION
+            version: PROTOCOL_VERSION,
+            codecs: vec![Codec::Raw],
         }
     );
     assert_eq!(
@@ -700,6 +768,72 @@ fn host_rejects_a_client_with_another_protocol_version() {
 }
 
 #[test]
+fn a_host_streams_in_the_codec_it_wants_most_among_those_its_client_shows() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let encoders = vec![
+        Labels::of(Codec::Hevc),
+        Labels::of(Codec::H264),
+        Box::new(RawEncoder),
+    ];
+    let capturer = synthetic_capturer(Some(FRAME_COUNT));
+    let host = start_host(HostPipeline::new(Box::new(capturer), encoders, host));
+
+    let shown = greeting_with(&[Codec::Raw, Codec::H264]);
+    client.sender.send(Delivery::Reliable, shown).unwrap();
+    let messages = messages_until_the_close(&mut client);
+    host.finished().unwrap();
+
+    let offered = vec![Codec::Hevc, Codec::H264, Codec::Raw];
+    assert!(
+        matches!(&messages[0], Message::Hello { codecs, .. } if codecs == &offered),
+        "the host greeted with {:?}",
+        messages[0]
+    );
+    let codecs: Vec<Codec> = frames(&messages[1..])
+        .iter()
+        .map(|frame| frame.codec)
+        .collect();
+    assert_eq!(u64::try_from(codecs.len()).unwrap(), FRAME_COUNT);
+    assert!(
+        codecs.iter().all(|&codec| codec == Codec::H264),
+        "the stream had frames of {codecs:?}"
+    );
+}
+
+#[test]
+fn the_first_frame_of_a_stream_is_a_keyframe_and_the_next_ones_are_not() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let capturer = synthetic_capturer(Some(FRAME_COUNT));
+    let encoders = vec![Labels::of(Codec::Raw)];
+    let host = start_host(HostPipeline::new(Box::new(capturer), encoders, host));
+
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    let messages = messages_until_the_close(&mut client);
+    host.finished().unwrap();
+
+    let keyframes: Vec<bool> = frames(&messages[1..])
+        .iter()
+        .map(|frame| frame.keyframe)
+        .collect();
+    assert_eq!(keyframes, [true, false, false, false, false]);
+}
+
+#[test]
+fn a_host_does_not_stream_to_a_client_that_shows_none_of_its_codecs() {
+    let error = host_outcome(&[greeting_with(&[Codec::Hevc])], Ending::Closes).unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            SessionError::NoCommonCodec { host, client }
+                if host == &[Codec::Raw] && client == &[Codec::Hevc]
+        ),
+        "the host ended with {error:?}"
+    );
+    assert!(error.is_the_peers_doing());
+}
+
+#[test]
 fn host_does_not_stream_to_a_client_that_never_greets() {
     let error = host_outcome(&[], Ending::Closes).unwrap_err();
 
@@ -715,7 +849,7 @@ fn host_skips_frames_while_the_client_falls_behind() {
         inner: synthetic_capturer(Some(CAPTURED)),
         ended,
     };
-    let pipeline = HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), host);
+    let pipeline = HostPipeline::new(Box::new(capturer), vec![Box::new(RawEncoder)], host);
 
     client.sender.send(Delivery::Reliable, greeting()).unwrap();
     let host = start_host(pipeline);
@@ -771,6 +905,62 @@ fn client_rejects_a_host_with_another_protocol_version() {
         error,
         SessionError::IncompatibleVersion { ours: PROTOCOL_VERSION, theirs: version } if version == theirs
     ));
+}
+
+#[test]
+fn a_client_tells_its_host_the_codec_it_shows() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let client = start_client(client, RecordingRenderer::default());
+
+    let greeting = next_message(&mut host);
+    host.sender
+        .send(Delivery::Reliable, self::greeting())
+        .unwrap();
+    host.sender.close().unwrap();
+    client.finished().unwrap();
+
+    assert!(
+        matches!(&greeting, Some(Message::Hello { codecs, .. }) if codecs == &[Codec::Raw]),
+        "the client greeted with {greeting:?}"
+    );
+}
+
+#[test]
+fn a_client_does_not_take_a_stream_in_a_codec_it_does_not_show() {
+    let error = client_outcome(&[greeting_with(&[Codec::Hevc, Codec::H264])]).unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            SessionError::NoCommonCodec { host, client }
+                if host == &[Codec::Hevc, Codec::H264] && client == &[Codec::Raw]
+        ),
+        "the client ended with {error:?}"
+    );
+}
+
+#[test]
+fn a_client_refuses_a_frame_of_a_codec_other_than_the_one_of_its_stream() {
+    let frame = EncodedFrame {
+        codec: Codec::H264,
+        keyframe: true,
+        pts: Duration::ZERO,
+        data: Vec::new(),
+    };
+    let video = Message::Video(VideoPacket { sequence: 0, frame }).encode();
+
+    let error = client_outcome(&[greeting(), video]).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            SessionError::AnotherCodec {
+                agreed: Codec::Raw,
+                sent: Codec::H264
+            }
+        ),
+        "the client ended with {error:?}"
+    );
 }
 
 #[test]
@@ -975,7 +1165,7 @@ fn a_frame_captured_while_a_stop_was_requested_is_not_sent() {
         inner: synthetic_capturer(None),
         stop: stop.clone(),
     };
-    let pipeline = HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), connection);
+    let pipeline = HostPipeline::new(Box::new(capturer), vec![Box::new(RawEncoder)], connection);
 
     let summary = in_background(move || pipeline.run(&stop))
         .finished()
@@ -1019,7 +1209,7 @@ fn host_of_a_still_screen(
     let (host, mut client) = loopback::pair(ROOMY);
     let stop = stop.clone();
     let host = in_background(move || {
-        HostPipeline::new(Box::new(Still::screen()), Box::new(RawEncoder), host).run(&stop)
+        HostPipeline::new(Box::new(Still::screen()), vec![Box::new(RawEncoder)], host).run(&stop)
     });
 
     client.sender.send(Delivery::Reliable, greeting()).unwrap();

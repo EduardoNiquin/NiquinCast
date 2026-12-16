@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **4**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **5**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -51,9 +51,18 @@ The first message each side sends.
 |---|---|---|
 | magic | 4 bytes | ASCII `NQCT` |
 | version | `u16` | Protocol version of the sender |
+| count | `u8` | Number of codecs that follow |
+| codecs | `count` × `u8` | Codec identifiers, see [Video](#video) |
 
-A side ends the connection if the magic or the version differs from its own, or
-if the message has extra bytes. Versions must match exactly.
+A host lists the codecs it can send, the one it wants most first. A client
+lists the codecs it can show.
+
+A side ends the connection if the magic or the version differs from its own.
+Versions must match exactly. What follows the version belongs to that
+version: a side that reads another version reads no further, so that the
+difference in versions is what it reports. Between sides of the same version,
+a codec identifier that is not in the table and extra bytes are errors. A
+codec listed twice counts once.
 
 ## Video
 
@@ -67,9 +76,15 @@ One encoded frame, sent by the host.
 | codec | `u8` | Codec identifier |
 | payload | bytes | The codec's bitstream; runs to the end of the message |
 
-| Codec | Identifier |
-|---|---|
-| Raw | `0x00` |
+| Codec | Identifier | Payload |
+|---|---|---|
+| Raw | `0x00` | See [Raw payload](#raw-payload) |
+| H.264 | `0x01` | One access unit, as an Annex B byte stream |
+| HEVC | `0x02` | One access unit, as an Annex B byte stream |
+
+A keyframe can be decoded without any frame before it. In H.264 and HEVC it
+carries the parameter sets it needs, so a stream can be picked up at any
+keyframe.
 
 ### Raw payload
 
@@ -98,9 +113,13 @@ call for is an error.
    message that arrives first has overtaken the greeting; it is discarded,
    and at most 64 are. A side whose wait runs out, or that receives one more
    such message, ends the connection.
-3. The host sends Video messages until the stream ends, then closes the
-   connection in an orderly way. A client that leaves earlier closes the
-   connection in an orderly way too, which ends the stream.
+3. The two greetings settle the codec of the stream: the first of the host's
+   codecs that the client lists too. Each side works it out for itself. If
+   there is none, both end the connection.
+4. The host sends Video messages in that codec until the stream ends, then
+   closes the connection in an orderly way. A client that leaves earlier
+   closes the connection in an orderly way too, which ends the stream. A
+   client ends the connection when it receives a frame of another codec.
 
 A second Hello after the first is an error. A client sends nothing after its
 Hello: a host ends the connection when it receives anything else from it.
@@ -111,6 +130,10 @@ The host leaves out a captured frame, before encoding it, while the transport
 reports that the connection is congested: a frame that would wait behind
 earlier ones is worth less than the next one. `sequence` counts the frames
 that are sent, so a frame left out is not a gap.
+
+The first frame of a stream is a keyframe, and the host sends another at
+least every 2 seconds. A frame that goes missing takes with it every frame
+that depends on it, and a client has no way of asking for a keyframe.
 
 ## Receiving video
 

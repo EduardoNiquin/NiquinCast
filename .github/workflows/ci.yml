@@ -36,7 +36,7 @@ jobs:
       # there the build compiles those libraries from source.
       - name: Install the native libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libpipewire-0.3-dev libsdl3-dev
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libpipewire-0.3-dev libsdl3-dev
       - name: Run every quality gate
         run: cargo xtask ci
       - name: Upload the xtask report
@@ -75,7 +75,7 @@ jobs:
           key: release
       - name: Install the native libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libpipewire-0.3-dev libsdl3-dev
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libpipewire-0.3-dev libsdl3-dev
       - name: Build the release binaries
         run: cargo build --release --locked -p cast-host -p cast-client
       - name: Upload the binaries

@@ -1,2 +1,2 @@
 allow-unwrap-in-tests = true
-doc-valid-idents = ["NiquinCast", "PipeWire", ".."]
+doc-valid-idents = ["NiquinCast", "FFmpeg", "PipeWire", ".."]

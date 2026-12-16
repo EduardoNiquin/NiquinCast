@@ -24,6 +24,13 @@ const FORMAT_TAG_BGRX8: u8 = 1;
 pub struct RawEncoder;
 
 impl Encoder for RawEncoder {
+    fn codec(&self) -> Codec {
+        Codec::Raw
+    }
+
+    /// Every frame of this codec is a keyframe already.
+    fn request_keyframe(&mut self) {}
+
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
         let FrameBuffer::Cpu(buffer) = frame.buffer();
         let size = frame.size();
@@ -48,11 +55,16 @@ impl Encoder for RawEncoder {
 pub struct RawDecoder;
 
 impl Decoder for RawDecoder {
+    fn codec(&self) -> Codec {
+        Codec::Raw
+    }
+
     fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError> {
-        // Exhaustive on purpose: adding a codec must fail to compile here
-        // until this decoder rejects it explicitly.
-        match frame.codec {
-            Codec::Raw => {}
+        if frame.codec != Codec::Raw {
+            return Err(CodecError::AnotherCodec {
+                expected: Codec::Raw,
+                given: frame.codec,
+            });
         }
 
         let truncated = CodecError::MalformedBitstream("the header is truncated");
@@ -141,6 +153,27 @@ mod tests {
             let FrameBuffer::Cpu(buffer) = decoded.buffer();
             assert_eq!(buffer.data(), [1, 2, 3, 4, 5, 6, 7, 8]);
         }
+    }
+
+    #[test]
+    fn a_frame_of_another_codec_is_refused() {
+        let frame = EncodedFrame {
+            codec: Codec::Hevc,
+            ..encoded(vec![0; HEADER_LEN])
+        };
+
+        let error = RawDecoder.decode(&frame).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                CodecError::AnotherCodec {
+                    expected: Codec::Raw,
+                    given: Codec::Hevc
+                }
+            ),
+            "the frame was refused with {error:?}"
+        );
     }
 
     #[test]

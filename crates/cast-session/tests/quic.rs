@@ -11,6 +11,7 @@ mod common;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use cast_frame::Codec;
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
@@ -137,6 +138,7 @@ fn a_stopped_client_tells_its_host_that_it_left() {
     let mut connection = host.accept();
     let greeting = Message::Hello {
         version: PROTOCOL_VERSION,
+        codecs: vec![Codec::Raw],
     };
 
     connection
@@ -179,6 +181,7 @@ fn a_host_takes_no_video_from_its_client() {
     let stream = start_host(synthetic_host(host.accept(), None));
     let greeting = Message::Hello {
         version: PROTOCOL_VERSION,
+        codecs: vec![Codec::Raw],
     };
 
     client

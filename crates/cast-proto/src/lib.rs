@@ -6,21 +6,28 @@
 
 mod wire;
 
-use cast_frame::EncodedFrame;
+use cast_frame::{Codec, EncodedFrame};
 
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    /// First message each side sends: announces its protocol version.
+    /// First message each side sends: announces its protocol version and
+    /// the codecs it has.
     Hello {
         /// The sender's [`PROTOCOL_VERSION`].
         version: u16,
+        /// The codecs a host can send, most wanted first, or the ones a
+        /// client can show.
+        ///
+        /// Empty when `version` is not this build's: what follows the
+        /// version belongs to that version, and is not read.
+        codecs: Vec<Codec>,
     },
     /// One encoded video frame.
     Video(VideoPacket),

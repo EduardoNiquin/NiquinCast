@@ -1,6 +1,7 @@
 //! NiquinCast host: captures, encodes and streams this machine's display.
 //!
-//! The stream is sent uncompressed for now.
+//! A stream is encoded by this machine's hardware when it has an encoder
+//! for a codec the client can show, and sent uncompressed otherwise.
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
@@ -9,8 +10,11 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use cast_capture::Capturer;
+use cast_capture::backend::SCREEN_FRAME_RATE;
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
+use cast_codec::Encoder;
 use cast_codec::backend::raw::RawEncoder;
+use cast_codec::backend::{Hardware, Target};
 use cast_core::{app, paths};
 use cast_frame::Size;
 use cast_session::{HostPipeline, SessionError, StopSignal};
@@ -54,6 +58,20 @@ struct Cli {
     /// default a stream lasts until the client leaves.
     #[arg(long, requires = "test_pattern")]
     frames: Option<u64>,
+
+    /// Megabits per second a stream may take when this machine's hardware
+    /// encodes it.
+    #[arg(long, default_value = "20", value_name = "MBIT", value_parser = megabits)]
+    bitrate: NonZeroU32,
+}
+
+/// Reads a number of megabits per second, as bits per second.
+fn megabits(text: &str) -> Result<NonZeroU32, String> {
+    const BITS_IN_ONE: NonZeroU32 = NonZeroU32::new(1_000_000).unwrap();
+    let megabits: NonZeroU32 = text.parse().map_err(|_| "not a number above zero")?;
+    megabits
+        .checked_mul(BITS_IN_ONE)
+        .ok_or_else(|| "more than any encoder takes".to_owned())
 }
 
 /// What a host streams.
@@ -77,6 +95,14 @@ impl Source {
         Ok(Self::Screen(paths::data_dir()?.join(SCREEN_MEMORY)))
     }
 
+    /// Frames per second the source gives at most.
+    fn frame_rate(&self) -> NonZeroU32 {
+        match self {
+            Self::Screen(_) => SCREEN_FRAME_RATE,
+            Self::TestPattern(config) => config.frame_rate,
+        }
+    }
+
     /// Opens the source for one stream.
     fn open(&self) -> anyhow::Result<Box<dyn Capturer>> {
         match self {
@@ -89,6 +115,34 @@ impl Source {
                 Ok(Box::new(capturer))
             }
         }
+    }
+}
+
+/// The encoders this host has for its streams.
+struct Encoders {
+    hardware: Hardware,
+    target: Target,
+}
+
+impl Encoders {
+    /// Finds the encoders of this machine's hardware, for streams of
+    /// `target`.
+    fn found_for(target: Target) -> Self {
+        let hardware = Hardware::probe();
+        if hardware.codecs().is_empty() {
+            tracing::warn!("no hardware encoder was found: streams are sent uncompressed");
+        } else {
+            tracing::info!(codecs = ?hardware.codecs(), "hardware encoders found");
+        }
+        Self { hardware, target }
+    }
+
+    /// The encoders for one stream, most wanted first. The last one needs
+    /// no hardware, and no codec on the client either.
+    fn for_a_stream(&self) -> Vec<Box<dyn Encoder>> {
+        let mut encoders = self.hardware.encoders(self.target);
+        encoders.push(Box::new(RawEncoder));
+        encoders
     }
 }
 
@@ -125,6 +179,10 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     // the user of this machine is asked for the screen, while they are
     // there to answer.
     drop(source.open()?);
+    let encoders = Encoders::found_for(Target {
+        bitrate: cli.bitrate,
+        frame_rate: source.frame_rate(),
+    });
 
     let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
     let identity = Identity::load_or_generate(&identity_directory)
@@ -156,7 +214,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
 
         // A stream that fails must not take the host down with it.
         let outcome = source.open().and_then(|capturer| {
-            let pipeline = HostPipeline::new(capturer, Box::new(RawEncoder), connection);
+            let pipeline = HostPipeline::new(capturer, encoders.for_a_stream(), connection);
             Ok(pipeline.run(&stop)?)
         });
         if let Err(error) = outcome {
