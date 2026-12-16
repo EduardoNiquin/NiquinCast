@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use super::config::{DRAIN_TIMEOUT, RECEIVE_QUEUE_CAPACITY};
 use super::receiver::{self, QuicReceiver};
 use super::sender::QuicSender;
-use crate::{Connection, TransportError};
+use crate::{Connection, ReceiveLimits, TransportError};
 
 /// First byte of the stream that carries every reliable message.
 pub(super) const RELIABLE_STREAM: u8 = 0x00;
@@ -113,18 +113,18 @@ impl Drop for Link {
 }
 
 /// Wraps an established QUIC connection in the two halves of a
-/// [`Connection`].
+/// [`Connection`] that accepts messages within `limits`.
 pub(super) fn establish(
     endpoint: &Arc<Endpoint>,
     connection: quinn::Connection,
-    max_message_len: usize,
+    limits: ReceiveLimits,
 ) -> Connection {
     let violation = Arc::new(OnceLock::new());
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     endpoint.runtime.spawn(receiver::run(
         connection.clone(),
         events,
-        max_message_len,
+        limits,
         Arc::clone(&violation),
     ));
 
@@ -134,7 +134,7 @@ pub(super) fn establish(
         endpoint: Arc::clone(endpoint),
     });
     Connection {
-        sender: Box::new(QuicSender::new(Arc::clone(&link), max_message_len)),
+        sender: Box::new(QuicSender::new(Arc::clone(&link))),
         receiver: Box::new(QuicReceiver::new(link, queue)),
     }
 }

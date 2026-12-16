@@ -21,6 +21,14 @@ provides:
 | Hello | Reliable | The connection cannot start without it |
 | Video | Unreliable | A frame that arrives late is worthless: a newer one replaces it |
 
+The class of a message also limits its size. A side ends the connection when
+it receives a larger one:
+
+| Class | Largest message | Accepted by |
+|---|---|---|
+| Reliable | 64 KiB | Both sides |
+| Unreliable | 64 MiB | The client; a host accepts none |
+
 ## Message
 
 | Field | Type | Meaning |
@@ -124,7 +132,8 @@ byte of a stream says what it carries:
   closes the connection, and at no other time.
 - A stream that ends before its first byte, or a single-message stream that
   is reset, carries nothing and is ignored.
-- A message is at most 64 MiB.
+- No message is larger than 64 MiB. Below that, each side accepts what the
+  protocol allows it to receive (see [Delivery](#delivery)).
 - At most 64 streams may be open towards a side at once.
 
 A side that receives anything else closes the connection: an unknown first

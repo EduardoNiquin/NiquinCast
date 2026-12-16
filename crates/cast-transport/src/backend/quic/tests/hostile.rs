@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use quinn::{SendStream, VarInt};
 use tokio::runtime::Runtime;
 
-use super::{LOCALHOST, accept, message, next, recv};
+use super::{LOCALHOST, ROOMY, accept, message, next, recv};
 use crate::backend::quic::link::{RELIABLE_STREAM, SINGLE_MESSAGE_STREAM};
 use crate::backend::quic::{Identity, QuicListener, SERVER_NAME, tls};
 use crate::{Connection, TransportError};
@@ -55,7 +55,7 @@ impl RawPeer {
 /// A host and a raw peer connected to it.
 fn host_and_raw_peer() -> (Connection, RawPeer) {
     let identity = Identity::generate().unwrap();
-    let mut listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let (config, _refused) = tls::client(identity.fingerprint()).unwrap();
 
     // With a thread of its own, so that what the peer does keeps travelling

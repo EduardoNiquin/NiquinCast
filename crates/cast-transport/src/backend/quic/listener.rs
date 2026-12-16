@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use super::config::{MAX_MESSAGE_LEN, WAITING_CLIENTS};
+use super::config::WAITING_CLIENTS;
 use super::identity::Identity;
 use super::link::{self, CLOSE_BUSY, Endpoint, setup_error};
 use super::tls;
-use crate::{Connection, TransportError};
+use crate::{Connection, ReceiveLimits, TransportError};
 
 /// Accepts connections from clients.
 ///
@@ -22,26 +22,21 @@ pub struct QuicListener {
     endpoint: Arc<Endpoint>,
     local_address: SocketAddr,
     admitted: mpsc::Receiver<quinn::Connection>,
-    max_message_len: usize,
+    limits: ReceiveLimits,
 }
 
 impl QuicListener {
-    /// Starts listening on the UDP `address` and proving `identity`.
+    /// Starts listening on the UDP `address` and proving `identity`. Its
+    /// connections accept from their clients messages within `limits`.
     ///
     /// # Errors
     ///
     /// Returns [`TransportError::Setup`] when the identity is unusable or the
     /// address cannot be bound.
-    pub fn bind(address: SocketAddr, identity: &Identity) -> Result<Self, TransportError> {
-        Self::bind_with_limit(address, identity, MAX_MESSAGE_LEN)
-    }
-
-    /// Like [`bind`](Self::bind), with another limit on the size of a
-    /// message. Tests use it to reach the limit with small messages.
-    pub(super) fn bind_with_limit(
+    pub fn bind(
         address: SocketAddr,
         identity: &Identity,
-        max_message_len: usize,
+        limits: ReceiveLimits,
     ) -> Result<Self, TransportError> {
         let config = tls::server(identity)?;
         let endpoint = Endpoint::open(|| quinn::Endpoint::server(config, address))?;
@@ -55,7 +50,7 @@ impl QuicListener {
             endpoint,
             local_address,
             admitted,
-            max_message_len,
+            limits,
         })
     }
 
@@ -89,11 +84,7 @@ impl QuicListener {
         // The timer has to be created inside the runtime that drives it.
         let waited = async { tokio::time::timeout(timeout, next_client).await };
         match endpoint.runtime.block_on(waited) {
-            Ok(Some(connection)) => Ok(Some(link::establish(
-                endpoint,
-                connection,
-                self.max_message_len,
-            ))),
+            Ok(Some(connection)) => Ok(Some(link::establish(endpoint, connection, self.limits))),
             Ok(None) => Err(TransportError::Closed),
             Err(_) => Ok(None),
         }

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use quinn::{IdleTimeout, TransportConfig, VarInt};
 
-/// Largest message this transport sends or accepts.
+/// Largest message this transport sends. What it accepts is for each
+/// connection to say.
 pub(super) const MAX_MESSAGE_LEN: usize = 64 * 1024 * 1024;
 
 /// Messages that may wait for the receiver before the peer is slowed down.

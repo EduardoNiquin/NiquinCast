@@ -3,13 +3,32 @@
 use std::time::{Duration, Instant};
 
 use cast_proto::Message;
-use cast_transport::{Delivery, MessageReceiver, MessageSender, Received, TransportError};
+use cast_transport::{
+    Delivery, MessageReceiver, MessageSender, ReceiveLimits, Received, TransportError,
+};
 
 use crate::{SessionError, StopSignal};
 
 /// The longest a pipeline waits for its peer before it looks at its stop
 /// signal again.
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Largest message of each delivery class, as specified in
+/// `docs/protocol.md`.
+const MAX_RELIABLE_LEN: usize = 64 * 1024;
+const MAX_UNRELIABLE_LEN: usize = 64 * 1024 * 1024;
+
+/// What a host accepts from a client, which sends it no video.
+pub(crate) const HOST_RECEIVES: ReceiveLimits = ReceiveLimits {
+    reliable: MAX_RELIABLE_LEN,
+    unreliable: 0,
+};
+
+/// What a client accepts from a host.
+pub(crate) const CLIENT_RECEIVES: ReceiveLimits = ReceiveLimits {
+    reliable: MAX_RELIABLE_LEN,
+    unreliable: MAX_UNRELIABLE_LEN,
+};
 
 /// How a wait for a message ended.
 #[derive(Debug, PartialEq, Eq)]

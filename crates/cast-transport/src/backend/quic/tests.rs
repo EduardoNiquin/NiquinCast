@@ -12,25 +12,31 @@ use self::slow_link::SlowLink;
 use super::config::{MAX_MESSAGE_LEN, WAITING_CLIENTS};
 use super::{Identity, QuicListener, connect};
 use crate::testing::{PATIENCE, bounded};
-use crate::{Connection, Delivery, Received, TransportError};
+use crate::{Connection, Delivery, ReceiveLimits, Received, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
+/// Room for any message this transport sends.
+const ROOMY: ReceiveLimits = ReceiveLimits {
+    reliable: MAX_MESSAGE_LEN,
+    unreliable: MAX_MESSAGE_LEN,
+};
+
 /// A host and a client connected to each other, in that order.
 fn connected() -> (Connection, Connection) {
-    connected_with_host_limit(MAX_MESSAGE_LEN)
+    connected_to_a_host_accepting(ROOMY)
 }
 
-fn connected_with_host_limit(max_message_len: usize) -> (Connection, Connection) {
+/// Like [`connected`], with a host that accepts messages within `limits`.
+fn connected_to_a_host_accepting(limits: ReceiveLimits) -> (Connection, Connection) {
     let identity = Identity::generate().unwrap();
-    let mut listener =
-        QuicListener::bind_with_limit(LOCALHOST, &identity, max_message_len).unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, limits).unwrap();
     let address = listener.local_address();
     let fingerprint = identity.fingerprint();
 
     // Clients are admitted in the background, so connecting first is fine,
     // and a connection that fails does not leave `accept` waiting forever.
-    let client = connect(address, fingerprint).unwrap();
+    let client = connect(address, fingerprint, ROOMY).unwrap();
     let host = accept(&mut listener);
     (host, client)
 }
@@ -44,10 +50,10 @@ const SLOW_LINK_SPEED: u32 = 250_000;
 /// A host and a client connected through a link far slower than either.
 fn connected_through_a_slow_link() -> (Connection, Connection, SlowLink) {
     let identity = Identity::generate().unwrap();
-    let mut listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let link = SlowLink::to(listener.local_address(), SLOW_LINK_SPEED);
 
-    let client = connect(link.address(), identity.fingerprint()).unwrap();
+    let client = connect(link.address(), identity.fingerprint(), ROOMY).unwrap();
     let host = accept(&mut listener);
     (host, client, link)
 }
@@ -221,7 +227,7 @@ fn a_message_that_is_waiting_is_taken_without_any_time_to_wait() {
 fn a_wait_for_a_client_ends_when_its_time_is_up() {
     const TIMEOUT: Duration = Duration::from_millis(50);
     let identity = Identity::generate().unwrap();
-    let listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+    let listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
 
     let (nobody, waited, mut listener) = bounded(move || {
         let mut listener = listener;
@@ -233,7 +239,7 @@ fn a_wait_for_a_client_ends_when_its_time_is_up() {
     assert!(nobody.unwrap().is_none(), "a client arrived from nowhere");
     assert!(waited >= TIMEOUT, "the wait ended after {waited:?}");
     // The listener is as good as before.
-    let _client = connect(listener.local_address(), identity.fingerprint()).unwrap();
+    let _client = connect(listener.local_address(), identity.fingerprint(), ROOMY).unwrap();
     accept(&mut listener);
 }
 
@@ -344,10 +350,10 @@ fn a_peer_dropped_without_closing_is_reported_as_lost() {
 #[test]
 fn a_host_with_another_identity_is_refused() {
     let actual = Identity::generate().unwrap();
-    let listener = QuicListener::bind(LOCALHOST, &actual).unwrap();
+    let listener = QuicListener::bind(LOCALHOST, &actual, ROOMY).unwrap();
     let expected = Identity::generate().unwrap().fingerprint();
 
-    let outcome = connect(listener.local_address(), expected);
+    let outcome = connect(listener.local_address(), expected, ROOMY);
 
     // The failure names both identities, so the user can tell what happened.
     let Err(TransportError::Connect(reason)) = outcome else {
@@ -369,7 +375,7 @@ fn connecting_to_an_address_where_nobody_listens_fails() {
         .unwrap();
     let anyone = Identity::generate().unwrap().fingerprint();
 
-    let outcome = connect(address, anyone);
+    let outcome = connect(address, anyone, ROOMY);
 
     assert!(
         matches!(outcome, Err(TransportError::Connect(_))),
@@ -378,30 +384,51 @@ fn connecting_to_an_address_where_nobody_listens_fails() {
 }
 
 #[test]
-fn a_message_over_the_limit_is_refused_by_the_sender() {
-    let (mut host, _client) = connected_with_host_limit(1_000);
+fn a_message_larger_than_this_transport_sends_is_refused_by_the_sender() {
+    let (mut host, _client) = connected();
 
     for delivery in [Delivery::Reliable, Delivery::Unreliable] {
-        let outcome = host.sender.send(delivery, vec![0; 1_001]);
+        let outcome = host.sender.send(delivery, vec![0; MAX_MESSAGE_LEN + 1]);
 
-        assert!(matches!(
-            outcome,
-            Err(TransportError::MessageTooLarge {
-                len: 1_001,
-                limit: 1_000
-            })
-        ));
+        assert!(
+            matches!(
+                outcome,
+                Err(TransportError::MessageTooLarge { len, limit: MAX_MESSAGE_LEN })
+                    if len == MAX_MESSAGE_LEN + 1
+            ),
+            "sending gave {outcome:?}"
+        );
     }
     assert!(host.sender.send(Delivery::Reliable, vec![0; 1_000]).is_ok());
 }
 
 #[test]
-fn a_peer_that_sends_a_message_over_the_limit_is_disconnected() {
-    for delivery in [Delivery::Reliable, Delivery::Unreliable] {
-        // Only the host has the low limit, so the client sends without objection.
-        let (mut host, mut client) = connected_with_host_limit(1_000);
+fn a_message_within_the_limit_of_its_class_is_accepted() {
+    let limits = ReceiveLimits {
+        reliable: 1_000,
+        unreliable: 2_000,
+    };
+    let (mut host, mut client) = connected_to_a_host_accepting(limits);
 
-        client.sender.send(delivery, vec![0; 1_001]).unwrap();
+    for (delivery, len) in [(Delivery::Reliable, 1_000), (Delivery::Unreliable, 2_000)] {
+        client.sender.send(delivery, vec![7; len]).unwrap();
+
+        assert_eq!(message(&mut host), vec![7; len]);
+    }
+}
+
+#[test]
+fn a_peer_that_sends_a_message_over_the_limit_of_its_class_is_disconnected() {
+    let limits = ReceiveLimits {
+        reliable: 1_000,
+        unreliable: 2_000,
+    };
+    for (delivery, len) in [(Delivery::Reliable, 1_001), (Delivery::Unreliable, 2_001)] {
+        // Only the host has the low limits, so the client sends without
+        // objection.
+        let (mut host, mut client) = connected_to_a_host_accepting(limits);
+
+        client.sender.send(delivery, vec![0; len]).unwrap();
 
         let at_host = recv(&mut host);
         assert!(
@@ -417,13 +444,32 @@ fn a_peer_that_sends_a_message_over_the_limit_is_disconnected() {
 }
 
 #[test]
+fn a_side_that_accepts_nothing_of_a_class_still_takes_the_other() {
+    let limits = ReceiveLimits {
+        reliable: 1_000,
+        unreliable: 0,
+    };
+    let (mut host, mut client) = connected_to_a_host_accepting(limits);
+
+    client.sender.send(Delivery::Reliable, vec![7]).unwrap();
+    assert_eq!(message(&mut host), [7]);
+    client.sender.send(Delivery::Unreliable, vec![7]).unwrap();
+
+    let at_host = recv(&mut host);
+    assert!(
+        matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
+        "the host received {at_host:?}"
+    );
+}
+
+#[test]
 fn a_client_that_left_while_it_waited_is_not_accepted() {
     let identity = Identity::generate().unwrap();
-    let mut listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let address = listener.local_address();
 
-    drop(connect(address, identity.fingerprint()).unwrap());
-    let mut patient = connect(address, identity.fingerprint()).unwrap();
+    drop(connect(address, identity.fingerprint(), ROOMY).unwrap());
+    let mut patient = connect(address, identity.fingerprint(), ROOMY).unwrap();
     patient
         .sender
         .send(Delivery::Reliable, b"still here".to_vec())
@@ -569,13 +615,13 @@ fn a_sender_that_heeds_congestion_keeps_a_slow_link_current() {
 #[test]
 fn clients_wait_their_turn_and_the_excess_is_turned_away() {
     let identity = Identity::generate().unwrap();
-    let mut listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let address = listener.local_address();
     let fingerprint = identity.fingerprint();
 
     // Nobody accepts yet: the clients connect anyway and wait.
     let mut clients: Vec<Connection> = (0..=WAITING_CLIENTS)
-        .map(|_| connect(address, fingerprint).unwrap())
+        .map(|_| connect(address, fingerprint, ROOMY).unwrap())
         .collect();
 
     // One more than can wait: the last one finds its connection closed.

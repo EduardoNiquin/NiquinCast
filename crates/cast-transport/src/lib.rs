@@ -90,6 +90,21 @@ pub enum Received {
     Ended,
 }
 
+/// The largest message of each [`Delivery`] class that a side accepts from
+/// its peer.
+///
+/// A peer that sends a larger one has broken the rules of the connection,
+/// which ends as lost. What a peer can make this side hold in memory grows
+/// with these limits, so they should be no larger than the messages that
+/// are expected from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiveLimits {
+    /// Largest reliable message, in bytes.
+    pub reliable: usize,
+    /// Largest unreliable message, in bytes.
+    pub unreliable: usize,
+}
+
 /// Both halves of a connection to one peer.
 pub struct Connection {
     /// Sends messages to the peer.

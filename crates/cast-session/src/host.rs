@@ -6,7 +6,7 @@ use cast_capture::Capturer;
 use cast_codec::Encoder;
 use cast_core::metrics::{self, Unit};
 use cast_proto::{Message, VideoPacket};
-use cast_transport::{Connection, TransportError};
+use cast_transport::{Connection, ReceiveLimits, TransportError};
 
 use crate::handshake::{self, Outcome};
 use crate::messaging::{self, Incoming};
@@ -37,6 +37,11 @@ pub struct HostSummary {
 }
 
 impl HostPipeline {
+    /// What the connection to a client should accept from it: the messages
+    /// a client may send and nothing larger. A connection made with other
+    /// limits lets a client make the host hold more than it has to.
+    pub const RECEIVE_LIMITS: ReceiveLimits = messaging::HOST_RECEIVES;
+
     /// Assembles a pipeline from its stages and the connection to the client.
     #[must_use]
     pub fn new(

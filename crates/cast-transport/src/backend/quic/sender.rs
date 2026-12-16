@@ -7,6 +7,7 @@ use bytes::Bytes;
 use futures_util::FutureExt;
 use quinn::{SendStream, WriteError};
 
+use super::config::MAX_MESSAGE_LEN;
 use super::in_flight::{InFlight, PathState};
 use super::link::{
     CLOSE_ABORTED, CLOSE_DONE, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, is_orderly,
@@ -15,7 +16,6 @@ use crate::{Delivery, MessageSender, TransportError};
 
 pub(super) struct QuicSender {
     link: Arc<Link>,
-    max_message_len: usize,
     /// The stream of reliable messages, opened by the first of them.
     reliable: Option<SendStream>,
     /// A stream opened ahead of the unreliable message that will use it.
@@ -25,10 +25,9 @@ pub(super) struct QuicSender {
 }
 
 impl QuicSender {
-    pub(super) fn new(link: Arc<Link>, max_message_len: usize) -> Self {
+    pub(super) fn new(link: Arc<Link>) -> Self {
         Self {
             link,
-            max_message_len,
             reliable: None,
             spare: None,
             in_flight: InFlight::default(),
@@ -39,7 +38,7 @@ impl QuicSender {
     fn send_reliable(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
         let too_large = || TransportError::MessageTooLarge {
             len: message.len(),
-            limit: self.max_message_len,
+            limit: MAX_MESSAGE_LEN,
         };
         let length = u32::try_from(message.len()).map_err(|_| too_large())?;
         let mut chunks = [
@@ -103,10 +102,10 @@ impl MessageSender for QuicSender {
         if self.closed {
             return Err(TransportError::Closed);
         }
-        if message.len() > self.max_message_len {
+        if message.len() > MAX_MESSAGE_LEN {
             return Err(TransportError::MessageTooLarge {
                 len: message.len(),
-                limit: self.max_message_len,
+                limit: MAX_MESSAGE_LEN,
             });
         }
         match delivery {

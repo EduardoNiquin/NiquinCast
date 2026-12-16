@@ -41,7 +41,7 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
         .with_context(|| format!("`{}` is not a valid host address", cli.host))?;
     let connection = first_reachable(addresses, |address| {
         tracing::info!(%address, "connecting to the host");
-        quic::connect(address, cli.fingerprint)
+        quic::connect(address, cli.fingerprint, ClientPipeline::RECEIVE_LIMITS)
     })
     .with_context(|| format!("could not reach `{}`", cli.host))?;
 

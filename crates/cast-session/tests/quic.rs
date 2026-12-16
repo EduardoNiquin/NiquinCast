@@ -14,13 +14,13 @@ use std::sync::Arc;
 use cast_codec::backend::raw::RawDecoder;
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
-use cast_session::{ClientPipeline, ClientSummary, SessionError, StopSignal};
+use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, Identity, QuicListener};
-use cast_transport::{Connection, Delivery};
+use cast_transport::{Connection, Delivery, TransportError};
 
 use crate::common::{
     Background, PATIENCE, RecordingRenderer, assert_presented, eventually, frame_indices,
-    in_background, next_message, start_host, synthetic_host,
+    in_background, next_message, start_host, synthetic_host, video_message,
 };
 
 const FRAME_COUNT: u64 = 30;
@@ -35,7 +35,8 @@ impl Host {
     fn listening() -> Self {
         let identity = Identity::generate().unwrap();
         let any_port = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let listener = QuicListener::bind(any_port, &identity).unwrap();
+        let listener =
+            QuicListener::bind(any_port, &identity, HostPipeline::RECEIVE_LIMITS).unwrap();
         Self { listener, identity }
     }
 
@@ -45,6 +46,13 @@ impl Host {
         accepted.expect("no client arrived")
     }
 
+    /// Connects to this host as a client does.
+    fn connect(&self) -> Connection {
+        let address = self.listener.local_address();
+        let fingerprint = self.identity.fingerprint();
+        quic::connect(address, fingerprint, ClientPipeline::RECEIVE_LIMITS).unwrap()
+    }
+
     /// Starts a client that presents this host's stream on `renderer` until
     /// the stream ends or `stop` is requested.
     fn client(
@@ -52,11 +60,9 @@ impl Host {
         renderer: impl Renderer + 'static,
         stop: &StopSignal,
     ) -> Background<Result<ClientSummary, SessionError>> {
-        let address = self.listener.local_address();
-        let fingerprint = self.identity.fingerprint();
+        let connection = self.connect();
         let stop = stop.clone();
         in_background(move || {
-            let connection = quic::connect(address, fingerprint).unwrap();
             ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
         })
     }
@@ -163,4 +169,34 @@ fn a_client_that_leaves_ends_the_stream_of_its_host_without_an_error() {
     client.finished().unwrap();
     let summary = stream.finished().unwrap();
     assert!(summary.frames_sent >= 3);
+}
+
+#[test]
+fn a_host_takes_no_video_from_its_client() {
+    let mut host = Host::listening();
+    let mut client = host.connect();
+    let stream = start_host(synthetic_host(host.accept(), None));
+    let greeting = Message::Hello {
+        version: PROTOCOL_VERSION,
+    };
+
+    client
+        .sender
+        .send(Delivery::Reliable, greeting.encode())
+        .unwrap();
+    client
+        .sender
+        .send(Delivery::Unreliable, video_message(0))
+        .unwrap();
+
+    // Refused by the connection itself, before the host has to hold it.
+    let outcome = stream.finished();
+    assert!(
+        matches!(
+            &outcome,
+            Err(SessionError::Transport(TransportError::Lost(reason)))
+                if reason.contains("size limit")
+        ),
+        "the stream ended with {outcome:?}"
+    );
 }
