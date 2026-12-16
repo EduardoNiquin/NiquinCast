@@ -7,6 +7,10 @@
 //!
 //! Both filters use the [`EnvFilter`] directive syntax, e.g. `info,cast_core=trace`.
 //!
+//! Metrics are events too ([`crate::metrics`]). They are many and made for
+//! programs to read, so unless `CAST_LOG` asks for them they go to the file
+//! alone.
+//!
 //! Panics are logged as `ERROR` events before the usual panic report is
 //! printed, so a crash on any thread leaves a trace in the log file.
 
@@ -25,7 +29,7 @@ const CONSOLE_FILTER_ENV: &str = "CAST_LOG";
 /// Environment variable holding the log file filter directives.
 const FILE_FILTER_ENV: &str = "CAST_LOG_FILE";
 
-const DEFAULT_CONSOLE_FILTER: &str = "info";
+const DEFAULT_CONSOLE_FILTER: &str = "info,cast::metrics=off";
 const DEFAULT_FILE_FILTER: &str = "debug";
 const LOG_FILE_SUFFIX: &str = "jsonl";
 const MAX_LOG_FILES: usize = 14;
@@ -183,6 +187,8 @@ fn parse_filter(directives: &str) -> Result<EnvFilter, LogError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
 
     #[test]
@@ -191,6 +197,51 @@ mod tests {
         assert_eq!(filter_or(Some(String::new()), "info"), "info");
         assert_eq!(filter_or(Some("  ".to_owned()), "info"), "info");
         assert_eq!(filter_or(Some("debug".to_owned()), "info"), "debug");
+    }
+
+    /// Keeps what a console would show.
+    struct Console(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Console {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What a console filtered by `directives` shows of an event and of a
+    /// metric.
+    fn shown_with(directives: &str) -> String {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let console = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer({
+                let written = Arc::clone(&written);
+                move || Console(Arc::clone(&written))
+            })
+            .with_filter(parse_filter(directives).unwrap());
+
+        tracing::subscriber::with_default(Registry::default().with(console), || {
+            tracing::info!("the stream started");
+            crate::metrics::count("frames_shown", 3);
+        });
+        let written = written.lock().unwrap().clone();
+        String::from_utf8(written).unwrap()
+    }
+
+    #[test]
+    fn the_console_leaves_metrics_out_unless_it_is_asked_for_them() {
+        let by_default = shown_with(DEFAULT_CONSOLE_FILTER);
+        assert!(by_default.contains("the stream started"), "{by_default}");
+        assert!(!by_default.contains("frames_shown"), "{by_default}");
+
+        let asked = shown_with("info");
+        assert!(asked.contains("the stream started"), "{asked}");
+        assert!(asked.contains("frames_shown"), "{asked}");
     }
 
     #[test]
