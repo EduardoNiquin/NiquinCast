@@ -1,13 +1,15 @@
 //! NiquinCast host: captures, encodes and streams this machine's display.
 //!
-//! For now the stream is a synthetic test pattern, sent uncompressed.
+//! The stream is sent uncompressed for now.
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::Context;
+use cast_capture::Capturer;
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
 use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
@@ -19,6 +21,10 @@ use clap::Parser;
 /// Directory, inside the application's data directory, that holds the
 /// identity this host proves to its clients.
 const IDENTITY_DIRECTORY: &str = "identity";
+
+/// File, inside the application's data directory, in which the screen is
+/// remembered that the user of this machine agreed to share.
+const SCREEN_MEMORY: &str = "shared-screen";
 
 /// How long the host waits for a client before it looks again at whether it
 /// was asked to stop.
@@ -33,6 +39,10 @@ struct Cli {
     #[arg(long, default_value = "127.0.0.1:47800")]
     listen: SocketAddr,
 
+    /// Stream a moving test pattern instead of the screen.
+    #[arg(long)]
+    test_pattern: bool,
+
     /// Width of the test pattern, in pixels.
     #[arg(long, default_value_t = 160)]
     width: u32,
@@ -41,14 +51,50 @@ struct Cli {
     #[arg(long, default_value_t = 90)]
     height: u32,
 
-    /// Frames sent per second.
+    /// Frames of the test pattern sent per second.
     #[arg(long, default_value = "60")]
     fps: NonZeroU32,
 
-    /// End each stream after this many frames. By default a stream lasts
-    /// until the client leaves.
+    /// End each stream of the test pattern after this many frames. By
+    /// default a stream lasts until the client leaves.
     #[arg(long)]
     frames: Option<u64>,
+}
+
+/// What a host streams.
+#[derive(Debug)]
+enum Source {
+    /// The screen of this machine. What its user agreed to share is
+    /// remembered in the file.
+    Screen(PathBuf),
+    TestPattern(SyntheticConfig),
+}
+
+impl Source {
+    fn chosen_by(cli: &Cli) -> anyhow::Result<Self> {
+        if cli.test_pattern {
+            return Ok(Self::TestPattern(SyntheticConfig {
+                size: Size::new(cli.width, cli.height),
+                frame_rate: cli.fps,
+                frame_limit: cli.frames,
+            }));
+        }
+        Ok(Self::Screen(paths::data_dir()?.join(SCREEN_MEMORY)))
+    }
+
+    /// Opens the source for one stream.
+    fn open(&self) -> anyhow::Result<Box<dyn Capturer>> {
+        match self {
+            Self::Screen(memory) => cast_capture::backend::screen(memory).context(
+                "the screen cannot be captured; `--test-pattern` streams a test pattern instead",
+            ),
+            Self::TestPattern(config) => {
+                let capturer = SyntheticCapturer::new(*config)
+                    .context("the test pattern cannot be generated")?;
+                Ok(Box::new(capturer))
+            }
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -58,14 +104,12 @@ fn main() -> ExitCode {
 
 /// Serves clients one after another until the process is asked to stop.
 fn serve(cli: &Cli) -> anyhow::Result<()> {
-    let source = SyntheticConfig {
-        size: Size::new(cli.width, cli.height),
-        frame_rate: cli.fps,
-        frame_limit: cli.frames,
-    };
-    // Checked before listening: a host that cannot stream must say so when it
-    // starts, not when its first client arrives.
-    SyntheticCapturer::new(source).context("the test pattern cannot be generated")?;
+    let source = Source::chosen_by(cli)?;
+    // Opened once before listening: a host that cannot stream must say so
+    // when it starts, not when its first client arrives. It is also when
+    // the user of this machine is asked for the screen, while they are
+    // there to answer.
+    drop(source.open()?);
 
     let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
     let identity = Identity::load_or_generate(&identity_directory)
@@ -88,12 +132,17 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
         let Some(connection) = listener.accept(STOP_CHECK_INTERVAL) else {
             continue;
         };
-        let capturer = SyntheticCapturer::new(source)?;
-        let pipeline = HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), connection);
 
         // A stream that fails must not take the host down with it.
-        if let Err(error) = pipeline.run(&stop) {
-            tracing::warn!(error = app::chain(&error), "the stream ended with an error");
+        let outcome = source.open().and_then(|capturer| {
+            let pipeline = HostPipeline::new(capturer, Box::new(RawEncoder), connection);
+            Ok(pipeline.run(&stop)?)
+        });
+        if let Err(error) = outcome {
+            tracing::warn!(
+                error = app::chain(error.as_ref()),
+                "the stream ended with an error"
+            );
         }
         if !stop.is_requested() {
             tracing::info!("waiting for a client");
