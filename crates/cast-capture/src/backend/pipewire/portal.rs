@@ -60,9 +60,12 @@ impl Shared {
             .build()
             .map_err(|error| CaptureError::Backend(Box::new(error)))?;
 
-        let (session, source) = runtime.block_on(negotiate(memory)).map_err(refusal)?;
+        // Dropped without a word if the negotiation fails, which ends the
+        // session as giving it up does.
         let (give_up, leaving) = oneshot::channel();
-        let watching = runtime.spawn(watch(session, leaving, frames));
+        let (watching, source) = runtime
+            .block_on(negotiate(memory, leaving, frames))
+            .map_err(refusal)?;
         let shared = Self {
             runtime,
             give_up: Some(give_up),
@@ -89,7 +92,14 @@ impl Drop for Shared {
 }
 
 /// Goes through the steps of the portal that end with a shared screen.
-async fn negotiate(memory: &Path) -> Result<(Session<Screencast>, Source), ashpd::Error> {
+///
+/// Returns the task that holds the session, which `leaving` ends, and where
+/// the screen is offered.
+async fn negotiate(
+    memory: &Path,
+    leaving: oneshot::Receiver<()>,
+    frames: Arc<Frames>,
+) -> Result<(JoinHandle<()>, Source), ashpd::Error> {
     // A connection of its own, made on the runtime of this capturer. The
     // one the bindings would share between all their users belongs to the
     // runtime that first asked for it, and stops answering when that
@@ -99,6 +109,14 @@ async fn negotiate(memory: &Path) -> Result<(Session<Screencast>, Source), ashpd
     let session = portal
         .create_session(CreateSessionOptions::default())
         .await?;
+    let session = Arc::new(session);
+
+    // The session is watched from before it starts, so that its end is
+    // never missed, however soon it comes.
+    let (watched, watching_began) = oneshot::channel();
+    let watching = tokio::spawn(watch(Arc::clone(&session), watched, leaving, frames));
+    // The task says so, or is gone: either way there is nothing to wait for.
+    let _ = watching_began.await;
 
     let remembered = remembered_in(memory);
     let wanted = SelectSourcesOptions::default()
@@ -109,11 +127,11 @@ async fn negotiate(memory: &Path) -> Result<(Session<Screencast>, Source), ashpd
         .set_cursor_mode(CursorMode::EMBEDDED)
         .set_restore_token(remembered.as_deref())
         .set_persist_mode(PersistMode::ExplicitlyRevoked);
-    portal.select_sources(&session, wanted).await?.response()?;
+    portal.select_sources(&*session, wanted).await?.response()?;
 
     tracing::info!("asking the desktop for a screen; it may ask its user");
     let shared = portal
-        .start(&session, None, StartCastOptions::default())
+        .start(&*session, None, StartCastOptions::default())
         .await?
         .response()?;
     // A token is good for one use: each answer brings the next one.
@@ -124,20 +142,29 @@ async fn negotiate(memory: &Path) -> Result<(Session<Screencast>, Source), ashpd
     let node = screen.pipe_wire_node_id();
 
     let remote = portal
-        .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
+        .open_pipe_wire_remote(&*session, OpenPipeWireRemoteOptions::default())
         .await?;
     let source = Source {
         remote: Some(remote),
         node,
     };
-    Ok((session, source))
+    Ok((watching, source))
 }
 
 /// Holds `session` until the desktop ends it, which ends the stream of
-/// `frames`, or until this side gives it up, which ends the session.
-async fn watch(session: Session<Screencast>, leaving: oneshot::Receiver<()>, frames: Arc<Frames>) {
+/// `frames`, or until this side gives it up, which ends the session. Says
+/// through `watched` when it has begun to listen for the first.
+async fn watch(
+    session: Arc<Session<Screencast>>,
+    watched: oneshot::Sender<()>,
+    leaving: oneshot::Receiver<()>,
+    frames: Arc<Frames>,
+) {
+    let closed = session.receive_closed().await;
+    // Nobody waits if the negotiation has already failed.
+    let _ = watched.send(());
     let ended_by_the_desktop = async {
-        match session.receive_closed().await {
+        match closed {
             Ok(closed) => {
                 std::pin::pin!(closed).next().await;
             }

@@ -9,13 +9,14 @@ use std::time::Instant;
 use pipewire::context::ContextRc;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::properties::properties;
+use pipewire::spa::buffer::ChunkFlags;
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 use pipewire::spa::utils::Direction;
 use pipewire::stream::{Stream, StreamFlags, StreamListener, StreamRc, StreamState};
 
 use super::frames::Frames;
-use super::picture::{self, Chunk, Layout};
+use super::picture::{self, Chunk, Layout, Unusable};
 use crate::CaptureError;
 
 /// A stream of PipeWire that shows a screen.
@@ -64,7 +65,7 @@ impl Following {
         // how that went.
         match starting.recv() {
             Ok(Ok(())) => Ok(following),
-            Ok(Err(refused)) => Err(backend(refused)),
+            Ok(Err(refused)) => Err(refused),
             Err(_) => Err(CaptureError::Backend(
                 "the thread that follows the screen ended before it began".into(),
             )),
@@ -98,7 +99,7 @@ fn follow(
     source: Source,
     frames: &Arc<Frames>,
     stops: pipewire::channel::Receiver<Stop>,
-    started: &mpsc::Sender<Result<(), pipewire::Error>>,
+    started: &mpsc::Sender<Result<(), CaptureError>>,
 ) {
     let connected = match connect(source, frames) {
         Ok(connected) => connected,
@@ -118,19 +119,25 @@ fn follow(
 }
 
 /// What has to stay alive while a stream is followed.
+///
+/// Its fields are declared in the order they have to go. A listener takes
+/// itself off the list its stream keeps, so it must go while the stream is
+/// still there: afterwards it would write into memory that was freed. The
+/// stream in turn needs the loop it runs on.
 struct Connected {
-    main_loop: MainLoopRc,
-    _stream: StreamRc,
     _listener: StreamListener<Watcher>,
+    _stream: StreamRc,
+    main_loop: MainLoopRc,
 }
 
-fn connect(source: Source, frames: &Arc<Frames>) -> Result<Connected, pipewire::Error> {
-    let main_loop = MainLoopRc::new(None)?;
-    let context = ContextRc::new(&main_loop, None)?;
+fn connect(source: Source, frames: &Arc<Frames>) -> Result<Connected, CaptureError> {
+    let main_loop = MainLoopRc::new(None).map_err(backend)?;
+    let context = ContextRc::new(&main_loop, None).map_err(backend)?;
     let core = match source.remote {
-        Some(remote) => context.connect_fd_rc(remote, None)?,
-        None => context.connect_rc(None)?,
-    };
+        Some(remote) => context.connect_fd_rc(remote, None),
+        None => context.connect_rc(None),
+    }
+    .map_err(backend)?;
 
     let stream = StreamRc::new(
         core,
@@ -140,29 +147,41 @@ fn connect(source: Source, frames: &Arc<Frames>) -> Result<Connected, pipewire::
             *pipewire::keys::MEDIA_CATEGORY => "Capture",
             *pipewire::keys::MEDIA_ROLE => "Screen",
         },
-    )?;
+    )
+    .map_err(backend)?;
     let listener = stream
         .add_local_listener_with_user_data(Watcher::leaving_frames_in(frames))
         .state_changed(|_, watcher, _, state| watcher.state_changed(state))
-        .param_changed(|_, watcher, id, param| watcher.param_changed(id, param))
+        .param_changed(|stream, watcher, id, param| watcher.param_changed(stream, id, param))
         .process(|stream, watcher| watcher.process(stream))
-        .register()?;
+        .register()
+        .map_err(backend)?;
 
-    let offer = picture::offer().map_err(|_| pipewire::Error::CreationFailed)?;
-    let offer = Pod::from_bytes(&offer).ok_or(pipewire::Error::CreationFailed)?;
-    stream.connect(
-        Direction::Input,
-        Some(source.node),
-        // PipeWire maps the memory of each buffer, so its pictures can be
-        // read as they are.
-        StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
-        &mut [offer],
-    )?;
+    let offer = picture::offer().map_err(backend)?;
+    stream
+        .connect(
+            Direction::Input,
+            Some(source.node),
+            // PipeWire maps the memory of each buffer, so its pictures can
+            // be read as they are.
+            StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
+            &mut [description(&offer)?],
+        )
+        .map_err(backend)?;
 
     Ok(Connected {
-        main_loop,
-        _stream: stream,
         _listener: listener,
+        _stream: stream,
+        main_loop,
+    })
+}
+
+/// The description that PipeWire reads from `bytes`.
+fn description(bytes: &[u8]) -> Result<&Pod, CaptureError> {
+    Pod::from_bytes(bytes).ok_or_else(|| {
+        backend(Unusable::Unwritable(
+            "it came out shorter than it says".to_owned(),
+        ))
     })
 }
 
@@ -173,6 +192,8 @@ struct Watcher {
     layout: Option<Layout>,
     /// When the first picture arrived: the start of the stream's time.
     first_picture: Option<Instant>,
+    /// Set once the stream has been joined to the screen.
+    connected: bool,
 }
 
 impl Watcher {
@@ -181,22 +202,28 @@ impl Watcher {
             frames: Arc::clone(frames),
             layout: None,
             first_picture: None,
+            connected: false,
         }
     }
 
     fn state_changed(&mut self, state: StreamState) {
         tracing::debug!(?state, "the screen stream changed state");
-        if let StreamState::Error(reason) = state {
-            self.frames.fail(reason);
+        match state {
+            StreamState::Error(reason) => self.frames.fail(reason),
+            StreamState::Paused | StreamState::Streaming => self.connected = true,
+            // What the stream was joined to is gone: the screen is no
+            // longer shared, or the connection to PipeWire broke.
+            StreamState::Unconnected if self.connected => self.frames.end(),
+            StreamState::Unconnected | StreamState::Connecting => {}
         }
     }
 
-    fn param_changed(&mut self, id: u32, param: Option<&Pod>) {
+    fn param_changed(&mut self, stream: &Stream, id: u32, param: Option<&Pod>) {
         let Some(format) = param.filter(|_| id == ParamType::Format.as_raw()) else {
             return;
         };
 
-        match picture::layout_of(format) {
+        match settle(stream, format) {
             Ok(layout) => {
                 tracing::info!(
                     width = layout.size.width,
@@ -206,7 +233,7 @@ impl Watcher {
                 );
                 self.layout = Some(layout);
             }
-            Err(reason) => self.frames.fail(reason),
+            Err(unusable) => self.frames.fail(unusable),
         }
     }
 
@@ -216,6 +243,10 @@ impl Watcher {
         let mut newest = None;
         while let Some(buffer) = stream.dequeue_buffer() {
             newest = Some(buffer);
+        }
+        // Nothing follows the end of a stream, so nothing is copied for it.
+        if self.frames.is_over() {
+            return;
         }
         let (Some(mut buffer), Some(layout)) = (newest, self.layout) else {
             return;
@@ -229,9 +260,15 @@ impl Watcher {
             size: data.chunk().size(),
             stride: data.chunk().stride(),
         };
-        // A buffer without a picture only carries news about the pointer.
-        // One that is not mapped is of a kind that was not asked for.
-        let Some(memory) = data.data().filter(|_| chunk.size > 0) else {
+        // A buffer without a picture only carries news about the pointer,
+        // and one the desktop marks as spoiled holds no picture worth
+        // showing.
+        if chunk.size == 0 || data.chunk().flags().contains(ChunkFlags::CORRUPTED) {
+            return;
+        }
+        // Only memory that can be read was asked for.
+        let Some(memory) = data.data() else {
+            self.frames.fail(Unusable::NotMapped);
             return;
         };
 
@@ -239,9 +276,20 @@ impl Watcher {
         let pts = now.duration_since(*self.first_picture.get_or_insert(now));
         match picture::frame(layout, chunk, memory, pts) {
             Ok(frame) => self.frames.put(frame),
-            Err(unusable) => self.frames.fail(unusable.to_string()),
+            Err(unusable) => self.frames.fail(unusable),
         }
     }
+}
+
+/// Reads the `format` the desktop settled on, and answers with the kinds of
+/// buffer this side can read.
+fn settle(stream: &Stream, format: &Pod) -> Result<Layout, CaptureError> {
+    let layout = picture::layout_of(format).map_err(backend)?;
+    let readable = picture::readable_buffers().map_err(backend)?;
+    stream
+        .update_params(&mut [description(&readable)?])
+        .map_err(backend)?;
+    Ok(layout)
 }
 
 fn backend(error: impl std::error::Error + Send + Sync + 'static) -> CaptureError {
