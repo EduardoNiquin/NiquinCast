@@ -42,4 +42,13 @@ pub enum CaptureError {
     /// The captured pixels do not form a valid frame.
     #[error("the captured frame is invalid")]
     Frame(#[from] FrameError),
+    /// This build has no way of capturing the screen of this system.
+    #[error("this build cannot capture the screen of this system")]
+    Unavailable,
+    /// The user did not allow the screen to be captured.
+    #[error("the screen was not shared: its user said no")]
+    Refused,
+    /// The capture backend reported a failure.
+    #[error("the capture backend failed")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

@@ -11,6 +11,22 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The screen, through the desktop portal and PipeWire.
+pipewire = ["dep:ashpd", "dep:futures-util", "dep:pipewire", "dep:tokio", "dep:tracing"]
+
 [dependencies]
 cast-frame.workspace = true
 thiserror.workspace = true
+
+# PipeWire is how a Linux desktop hands out its screen, and it exists
+# nowhere else. Its library is the one the system provides.
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+pipewire = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile.workspace = true
