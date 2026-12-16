@@ -67,7 +67,9 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
     let renderer: Box<dyn Renderer> = if cli.no_window {
         Box::new(NullRenderer)
     } else {
-        Box::new(Sdl3Renderer::open(WINDOW_TITLE).context("could not open a window")?)
+        let window = Sdl3Renderer::open(WINDOW_TITLE)
+            .context("could not open a window; `--no-window` runs without one")?;
+        Box::new(window)
     };
     ClientPipeline::new(connection, Box::new(RawDecoder), renderer).run(&stop)?;
     Ok(())
