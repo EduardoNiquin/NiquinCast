@@ -25,6 +25,7 @@ cast-transport = { path = "crates/cast-transport" }
 anyhow = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
 directories = "6"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
