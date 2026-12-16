@@ -88,7 +88,7 @@ Next, in order:
       formats it delivers; a backend-failure variant joins `CaptureError`.
       Capturing gets a time limit, so that a stop does not wait for a screen
       that does not change
-      ([ADR 0011](adr/0011-screen-capture-on-linux.md)).
+      ([ADR 0011](adr/0011-screen-capture-on-linux.md)) (#7)
 - [ ] **5. Hardware encoding.** FFmpeg with NVENC, HEVC first and H.264 as
       fallback. The encoder contract gains a keyframe request and a target
       bitrate; the protocol negotiates the codec (new protocol version).
