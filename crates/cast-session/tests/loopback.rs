@@ -524,6 +524,55 @@ impl Capturer for Still {
     }
 }
 
+/// A source that gives a few frames and then has nothing more to show, like
+/// a screen that changed and now stands still.
+struct ThenStill {
+    frames: SyntheticCapturer,
+    still: Still,
+}
+
+impl Capturer for ThenStill {
+    fn epoch(&self) -> Instant {
+        self.frames.epoch()
+    }
+
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        match self.frames.next_frame(timeout)? {
+            Captured::Ended => self.still.next_frame(timeout),
+            captured => Ok(captured),
+        }
+    }
+}
+
+#[test]
+fn the_last_frame_before_a_screen_stands_still_goes_once_the_connection_has_room() {
+    let (host, mut client) = loopback::pair(CRAMPED);
+    let capturer = ThenStill {
+        frames: synthetic_capturer(Some(3)),
+        still: Still::screen(),
+    };
+    let encoders: Vec<Box<dyn Encoder>> = vec![Box::new(RawEncoder)];
+    let host = start_host(HostPipeline::new(Box::new(capturer), encoders, host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+
+    // The client takes nothing while the screen changes: the connection
+    // has room for the greeting and two frames, and the third has to wait.
+    thread::sleep(Duration::from_millis(100));
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    let frames: Vec<_> = (0..3).map(|_| next_message(&mut client)).collect();
+    client.sender.close().unwrap();
+
+    let summary = host.finished().unwrap();
+    assert_eq!(
+        video_sequences(&frames.into_iter().flatten().collect::<Vec<_>>()),
+        [0, 1, 2]
+    );
+    assert_eq!((summary.frames_sent, summary.frames_skipped), (3, 0));
+}
+
 /// A video message whose payload no decoder accepts.
 fn undecodable_video() -> Vec<u8> {
     let pts = Duration::ZERO;

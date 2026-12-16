@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_frame::Codec;
+use cast_frame::{Codec, Frame};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, ReceiveLimits, TransportError};
 
@@ -26,13 +26,18 @@ use crate::{SessionError, StopSignal};
 /// it has failed.
 const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 
-/// How long the host goes on skipping every frame before it sends one
-/// anyway.
+/// How long the host sends nothing to a congested connection before it
+/// sends a frame anyway.
 ///
 /// A connection that stays congested may belong to a client that stopped
 /// taking data. Only a send finds that out: the transport gives up on a
-/// peer that takes nothing, and a frame that is skipped asks nothing of it.
+/// peer that takes nothing, and a frame that is held back asks nothing of
+/// it.
 const SKIPPING_PATIENCE: Duration = Duration::from_secs(2);
+
+/// How long the host waits before it looks again at a connection that was
+/// congested when a frame was ready to go.
+const RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
 /// The least time between two keyframes of a stream.
 ///
@@ -86,8 +91,9 @@ impl HostPipeline {
     /// is requested or the client leaves. Unless the client has already
     /// ended the connection, closes it in an orderly way.
     ///
-    /// A frame captured while the connection is falling behind is skipped:
-    /// the client is better served by the next frame arriving on time than
+    /// A frame captured while the connection is falling behind is held
+    /// back, and left out when a newer one comes before there is room: the
+    /// client is better served by the newest frame arriving on time than
     /// by every frame arriving late.
     ///
     /// A requested stop, and a client that left, take effect before the next
@@ -174,11 +180,21 @@ impl HostPipeline {
         let mut window = Window::starting_at(Instant::now());
         let mut last_sent = Instant::now();
         let mut keyframes = Keyframes::default();
+        // The newest frame, while the connection has no room for it. It
+        // goes as soon as there is room, unless a newer one comes first: a
+        // screen that then stands still would otherwise be left showing an
+        // older picture for as long as it does.
+        let mut held: Option<Frame> = None;
         loop {
             // A source may have nothing new for long: a screen that does
             // not change. The wait is cut short so that the stop signal and
-            // the client are looked at meanwhile.
-            let captured = self.capturer.next_frame(StopSignal::CHECK_INTERVAL)?;
+            // the client are looked at meanwhile, and shorter still while a
+            // frame waits for the connection.
+            let wait = match held {
+                Some(_) => RETRY_INTERVAL,
+                None => StopSignal::CHECK_INTERVAL,
+            };
+            let captured = self.capturer.next_frame(wait)?;
             let taken = Instant::now();
             // Looked at after the wait, so that a frame captured while a
             // stop was requested is not sent.
@@ -200,50 +216,62 @@ impl HostPipeline {
                     }
                 }
             }
-            let frame = match captured {
-                Captured::Frame(frame) => frame,
-                Captured::TimedOut => continue,
+            match captured {
+                Captured::Frame(frame) => {
+                    // A frame that was still held is left out for good: the
+                    // newer one says more.
+                    if held.replace(frame).is_some() {
+                        tally.skipped += 1;
+                        if let Some(report) = window.skipped(taken) {
+                            report.publish();
+                        }
+                    }
+                }
+                Captured::TimedOut => {}
                 Captured::Ended => break,
-            };
+            }
+            let Some(frame) = held.take() else { continue };
 
             // Decided before encoding: later frames may depend on a
             // compressed frame, so it can no longer be left out.
-            let skipped_for_long = last_sent.elapsed() >= SKIPPING_PATIENCE;
-            let report = if self.connection.sender.is_congested() && !skipped_for_long {
-                tally.skipped += 1;
-                window.skipped(Instant::now())
-            } else {
-                if keyframes.is_one_due(Instant::now()) {
-                    encoder.request_keyframe();
-                }
-                let captured = frame.pts();
-                let frame = encoder.encode(&frame)?;
-                let encoded_at = Instant::now();
-                if frame.keyframe {
-                    keyframes.sent(encoded_at);
-                }
-                let message = Message::Video(VideoPacket {
-                    sequence: tally.sent,
-                    sent: clock.at(encoded_at),
-                    frame,
-                });
-                let bytes = match messaging::send(self.connection.sender.as_mut(), &message) {
-                    Ok(bytes) => bytes,
-                    Err(failure) => return self.after(failure),
-                };
-                tally.sent += 1;
-                last_sent = Instant::now();
-                let stages = Stages {
-                    capture: clock.at(taken).saturating_sub(captured),
-                    encode: encoded_at.saturating_duration_since(taken),
-                    send: last_sent.saturating_duration_since(encoded_at),
-                };
-                window.frame(bytes, stages, last_sent)
+            let waited_for_long = last_sent.elapsed() >= SKIPPING_PATIENCE;
+            if self.connection.sender.is_congested() && !waited_for_long {
+                held = Some(frame);
+                continue;
+            }
+
+            if keyframes.is_one_due(Instant::now()) {
+                encoder.request_keyframe();
+            }
+            let captured = frame.pts();
+            let frame = encoder.encode(&frame)?;
+            let encoded_at = Instant::now();
+            if frame.keyframe {
+                keyframes.sent(encoded_at);
+            }
+            let message = Message::Video(VideoPacket {
+                sequence: tally.sent,
+                sent: clock.at(encoded_at),
+                frame,
+            });
+            let bytes = match messaging::send(self.connection.sender.as_mut(), &message) {
+                Ok(bytes) => bytes,
+                Err(failure) => return self.after(failure),
             };
-            if let Some(report) = report {
+            tally.sent += 1;
+            last_sent = Instant::now();
+            let stages = Stages {
+                // For a frame that was held, the time it waited as well.
+                capture: clock.at(taken).saturating_sub(captured),
+                encode: encoded_at.saturating_duration_since(taken),
+                send: last_sent.saturating_duration_since(encoded_at),
+            };
+            if let Some(report) = window.frame(bytes, stages, last_sent) {
                 report.publish();
             }
         }
+        // A frame that was still held when the stream ended never went.
+        tally.skipped += u64::from(held.is_some());
         Ok(Ending::Finished)
     }
 
