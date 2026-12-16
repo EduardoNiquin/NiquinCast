@@ -266,9 +266,12 @@ mod tests {
         let frame = frame(TWO_BY_TWO, CHUNK, &memory(), PTS).unwrap();
 
         assert_eq!(frame.size(), TWO_BY_TWO.size);
-        assert_eq!(frame.format(), PixelFormat::Bgrx8);
+
         assert_eq!(frame.pts(), PTS);
-        let FrameBuffer::Cpu(pixels) = frame.buffer();
+        let FrameBuffer::Cpu(pixels) = frame.buffer() else {
+            panic!("a screen was captured as something other than packed pixels");
+        };
+        assert_eq!(pixels.format(), PixelFormat::Bgrx8);
         let rows: Vec<&[u8]> = pixels.rows().collect();
         assert_eq!(
             rows,

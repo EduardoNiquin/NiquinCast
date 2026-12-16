@@ -32,13 +32,17 @@ impl Encoder for RawEncoder {
     fn request_keyframe(&mut self) {}
 
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
-        let FrameBuffer::Cpu(buffer) = frame.buffer();
+        let FrameBuffer::Cpu(buffer) = frame.buffer() else {
+            return Err(CodecError::UnsupportedFrame(
+                "the raw codec carries packed pixels and no others",
+            ));
+        };
         let size = frame.size();
 
         let mut data = Vec::with_capacity(HEADER_LEN + buffer.data().len());
         data.extend_from_slice(&size.width.to_le_bytes());
         data.extend_from_slice(&size.height.to_le_bytes());
-        data.push(format_tag(frame.format()));
+        data.push(format_tag(buffer.format()));
         buffer.rows().for_each(|row| data.extend_from_slice(row));
 
         Ok(EncodedFrame {
@@ -148,11 +152,25 @@ mod tests {
 
             assert!(encoded.keyframe);
             assert_eq!(decoded.size(), size);
-            assert_eq!(decoded.format(), format);
             assert_eq!(decoded.pts(), PTS);
-            let FrameBuffer::Cpu(buffer) = decoded.buffer();
+            let FrameBuffer::Cpu(buffer) = decoded.buffer() else {
+                panic!("the raw codec decoded to something other than packed pixels");
+            };
+            assert_eq!(buffer.format(), format);
             assert_eq!(buffer.data(), [1, 2, 3, 4, 5, 6, 7, 8]);
         }
+    }
+
+    #[test]
+    fn a_picture_in_planes_is_not_encoded() {
+        let planes = Frame::from_yuv420(Size::new(2, 2), vec![0; 6], PTS).unwrap();
+
+        let error = RawEncoder.encode(&planes).unwrap_err();
+
+        assert!(
+            matches!(error, CodecError::UnsupportedFrame(_)),
+            "the frame was refused with {error:?}"
+        );
     }
 
     #[test]

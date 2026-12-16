@@ -10,7 +10,7 @@
 use std::error::Error;
 use std::fmt;
 
-use cast_frame::{Frame, FrameBuffer, PixelFormat, Size};
+use cast_frame::{Frame, FrameBuffer, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::pixels::Color;
@@ -43,7 +43,16 @@ struct Picture {
     /// Made by the canvas of the renderer that holds this picture.
     texture: Texture,
     size: Size,
-    format: PixelFormat,
+    layout: Layout,
+}
+
+/// How the pixels of a picture lie in its texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// Packed: blue, green, red and a byte that is not shown.
+    Bgrx,
+    /// Three planes: brightness, and two of colour at half the size.
+    Yuv420,
 }
 
 impl Sdl3Renderer {
@@ -92,7 +101,7 @@ impl Sdl3Renderer {
     /// A picture that can hold `frame`, with nothing of it drawn yet.
     fn picture_for(&mut self, frame: &Frame) -> Result<Picture, RenderError> {
         let size = frame.size();
-        let format = frame.format();
+        let layout = Layout::of(frame.buffer());
         // From here on SDL scales what is drawn to the window, whatever
         // size either has, and keeps the shape of the picture. Done before
         // the texture is made, so that a failure leaves no texture behind.
@@ -101,12 +110,12 @@ impl Sdl3Renderer {
             .map_err(backend)?;
         let texture = self
             .canvas
-            .create_texture_streaming(sdl_format(format), size.width, size.height)
+            .create_texture_streaming(layout.texture_format(), size.width, size.height)
             .map_err(backend)?;
         Ok(Picture {
             texture,
             size,
-            format,
+            layout,
         })
     }
 
@@ -129,8 +138,6 @@ impl Sdl3Renderer {
 
 impl Renderer for Sdl3Renderer {
     fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
-        let FrameBuffer::Cpu(pixels) = frame.buffer();
-
         let picture = match self.picture.take() {
             Some(picture) if picture.holds(frame) => picture,
             // The stream changed size, or this is its first frame.
@@ -142,12 +149,31 @@ impl Renderer for Sdl3Renderer {
             }
         };
         let picture = self.picture.insert(picture);
-        // A frame holds every row of its picture at this distance from the
-        // one before, so SDL reads nothing beyond the buffer.
-        picture
-            .texture
-            .update(None, pixels.data(), pixels.stride())
-            .map_err(backend)?;
+        match frame.buffer() {
+            // A frame holds every row of its picture at this distance from
+            // the one before, so SDL reads nothing beyond the buffer.
+            FrameBuffer::Cpu(pixels) => picture
+                .texture
+                .update(None, pixels.data(), pixels.stride())
+                .map_err(backend)?,
+            // Each plane holds its rows one after the other, so a row is
+            // as long as the plane is wide.
+            FrameBuffer::Yuv420(planes) => {
+                let chroma = columns(planes.chroma_size());
+                picture
+                    .texture
+                    .update_yuv(
+                        None,
+                        planes.luma(),
+                        columns(frame.size()),
+                        planes.chroma_blue(),
+                        chroma,
+                        planes.chroma_red(),
+                        chroma,
+                    )
+                    .map_err(backend)?;
+            }
+        }
 
         self.draw()
     }
@@ -194,7 +220,7 @@ impl fmt::Debug for Sdl3Renderer {
 impl Picture {
     /// Whether `frame` can be drawn into this picture as it is.
     fn holds(&self, frame: &Frame) -> bool {
-        self.size == frame.size() && self.format == frame.format()
+        self.size == frame.size() && self.layout == Layout::of(frame.buffer())
     }
 }
 
@@ -214,11 +240,32 @@ fn free(texture: Texture, _maker: &WindowCanvas) {
 }
 
 /// The name SDL gives to a pixel layout.
-fn sdl_format(format: PixelFormat) -> sdl3::pixels::PixelFormat {
-    match format {
-        // The fourth byte is ignored: a frame is opaque, whatever it holds.
-        PixelFormat::Bgra8 | PixelFormat::Bgrx8 => sdl3::pixels::PixelFormat::BGRX32,
+impl Layout {
+    fn of(buffer: &FrameBuffer) -> Self {
+        match buffer {
+            // The fourth byte is ignored: a frame is opaque, whatever it
+            // holds.
+            FrameBuffer::Cpu(_) => Self::Bgrx,
+            FrameBuffer::Yuv420(_) => Self::Yuv420,
+        }
     }
+
+    /// The texture that holds such a picture.
+    ///
+    /// SDL takes the colours of a texture in planes to be BT.601 in
+    /// limited range, which is what the planes of a frame hold.
+    const fn texture_format(self) -> sdl3::pixels::PixelFormat {
+        match self {
+            Self::Bgrx => sdl3::pixels::PixelFormat::BGRX32,
+            Self::Yuv420 => sdl3::pixels::PixelFormat::IYUV,
+        }
+    }
+}
+
+/// The number of columns of `size`, as a length in memory.
+fn columns(size: Size) -> usize {
+    // A size that a frame has fits: its pixels are in memory.
+    usize::try_from(size.width).unwrap_or(usize::MAX)
 }
 
 fn backend(error: impl Error + Send + Sync + 'static) -> RenderError {
@@ -229,6 +276,8 @@ fn backend(error: impl Error + Send + Sync + 'static) -> RenderError {
 mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
+
+    use cast_frame::PixelFormat;
 
     use super::*;
 
@@ -305,6 +354,41 @@ mod tests {
         Frame::from_cpu(size, format, stride, data, Duration::ZERO).unwrap()
     }
 
+    /// A colour as a video stream holds it: brightness, then the blue and
+    /// the red difference of chroma, in BT.601 and limited range.
+    type Yuv = [u8; 3];
+
+    const YUV_BLACK: Yuv = [16, 128, 128];
+    const YUV_BLUE: Yuv = [41, 240, 110];
+    const YUV_GREEN: Yuv = [145, 54, 34];
+    const YUV_RED: Yuv = [81, 90, 240];
+    const YUV_WHITE: Yuv = [235, 128, 128];
+
+    /// A picture in planes of `size`, whose sides are even, with one colour
+    /// in each quarter, as [`quarters`] has them.
+    fn quarters_in_planes(size: Size, colors: [Yuv; 4]) -> Frame {
+        let plane = |sample: usize, columns: u32, rows: u32| {
+            let quarter = move |x: u32, y: u32| {
+                usize::from(y >= rows / 2) * 2 + usize::from(x >= columns / 2)
+            };
+            (0..rows).flat_map(move |y| (0..columns).map(move |x| colors[quarter(x, y)][sample]))
+        };
+        let data = plane(0, size.width, size.height)
+            .chain(plane(1, size.width / 2, size.height / 2))
+            .chain(plane(2, size.width / 2, size.height / 2))
+            .collect();
+        Frame::from_yuv420(size, data, Duration::ZERO).unwrap()
+    }
+
+    /// Whether two colours are the same to the eye. Turning the colours of
+    /// a video stream into those of a screen rounds.
+    fn close(shown: Bgr, expected: Bgr) -> bool {
+        shown
+            .iter()
+            .zip(expected)
+            .all(|(&shown, expected)| shown.abs_diff(expected) <= 3)
+    }
+
     /// What a window shows.
     struct Shown {
         width: usize,
@@ -366,6 +450,52 @@ mod tests {
         assert_eq!(shown.at(56, 4), GREEN);
         assert_eq!(shown.at(8, 30), RED);
         assert_eq!(shown.at(56, 30), WHITE);
+    }
+
+    #[test]
+    fn a_picture_in_planes_is_shown_in_the_colours_its_numbers_stand_for() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let colors = [YUV_BLUE, YUV_GREEN, YUV_RED, YUV_WHITE];
+        let frame = quarters_in_planes(Size::new(16, 8), colors);
+
+        renderer.present(&frame).unwrap();
+
+        // Read as full range, white would be grey; read as BT.709, red
+        // would have green in it.
+        let shown = renderer.shown();
+        let quarters = [(8, 4, BLUE), (56, 4, GREEN), (8, 30, RED), (56, 30, WHITE)];
+        for (x, y, expected) in quarters {
+            let shown = shown.at(x, y);
+            assert!(
+                close(shown, expected),
+                "{shown:?} is shown for {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn black_in_planes_is_black() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let frame = quarters_in_planes(Size::new(16, 8), [YUV_BLACK; 4]);
+
+        renderer.present(&frame).unwrap();
+
+        let shown = renderer.shown().at(32, 18);
+        assert!(close(shown, BLACK), "{shown:?} is shown for black");
+    }
+
+    #[test]
+    fn a_stream_that_changes_from_packed_pixels_to_planes_is_shown_as_each() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let packed = quarters(Size::new(16, 8), [RED; 4], 0);
+        let planes = quarters_in_planes(Size::new(16, 8), [YUV_BLUE; 4]);
+
+        renderer.present(&packed).unwrap();
+        assert_eq!(renderer.shown().at(32, 18), RED);
+        renderer.present(&planes).unwrap();
+
+        let shown = renderer.shown().at(32, 18);
+        assert!(close(shown, BLUE), "{shown:?} is shown for blue");
     }
 
     #[test]

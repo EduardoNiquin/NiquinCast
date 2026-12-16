@@ -9,7 +9,7 @@ use std::ffi::CStr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
+use cast_frame::{Codec, CpuBuffer, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
 
 use super::ffi;
 use crate::backend::Target;
@@ -131,11 +131,20 @@ impl Encoder for NvencEncoder {
     }
 
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
+        let FrameBuffer::Cpu(pixels) = frame.buffer() else {
+            return Err(CodecError::UnsupportedFrame(
+                "the hardware encoder takes packed pixels and no others",
+            ));
+        };
         let codec = self.codec;
         let keyframe = std::mem::take(&mut self.keyframe_wanted);
-        let session = self.session_for(Shape::of(frame))?;
+        let shape = Shape {
+            size: frame.size(),
+            layout: layout_of(pixels.format()),
+        };
+        let session = self.session_for(shape)?;
 
-        let encoded = session.encode(frame, keyframe);
+        let encoded = session.encode(pixels, frame.pts(), keyframe);
         if encoded.is_err() {
             // An encoder that failed is in no state to go on from.
             self.session = None;
@@ -157,16 +166,11 @@ struct Shape {
     layout: ffi::Layout,
 }
 
-impl Shape {
-    fn of(frame: &Frame) -> Self {
-        let layout = match frame.format() {
-            PixelFormat::Bgrx8 => ffi::Layout::Bgrx,
-            PixelFormat::Bgra8 => ffi::Layout::Bgra,
-        };
-        Self {
-            size: frame.size(),
-            layout,
-        }
+/// How FFmpeg calls the layout of packed pixels.
+const fn layout_of(format: PixelFormat) -> ffi::Layout {
+    match format {
+        PixelFormat::Bgrx8 => ffi::Layout::Bgrx,
+        PixelFormat::Bgra8 => ffi::Layout::Bgra,
     }
 }
 
@@ -207,12 +211,17 @@ impl Session {
         })
     }
 
-    /// Encodes `frame`, as a keyframe if `keyframe` says so. Returns the
-    /// bytes of the encoded frame and whether it is a keyframe.
-    fn encode(&mut self, frame: &Frame, keyframe: bool) -> Result<(Vec<u8>, bool), Failure> {
-        let FrameBuffer::Cpu(pixels) = frame.buffer();
+    /// Encodes `pixels`, shown `pts` into the stream, as a keyframe if
+    /// `keyframe` says so. Returns the bytes of the encoded frame and
+    /// whether it is a keyframe.
+    fn encode(
+        &mut self,
+        pixels: &CpuBuffer,
+        pts: Duration,
+        keyframe: bool,
+    ) -> Result<(Vec<u8>, bool), Failure> {
         self.picture
-            .fill(pixels.rows(), micros(frame.pts()), keyframe)
+            .fill(pixels.rows(), micros(pts), keyframe)
             .map_err(Failure::Encode)?;
 
         let made = self

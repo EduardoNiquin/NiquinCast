@@ -44,8 +44,10 @@ pub(crate) struct RecordingRenderer {
 
 impl Renderer for RecordingRenderer {
     fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
-        let FrameBuffer::Cpu(buffer) = frame.buffer();
-        let pixels = buffer.rows().flatten().copied().collect();
+        let pixels = match frame.buffer() {
+            FrameBuffer::Cpu(buffer) => buffer.rows().flatten().copied().collect(),
+            FrameBuffer::Yuv420(planes) => planes.luma().to_vec(),
+        };
         let presented = Presented {
             size: frame.size(),
             pts: frame.pts(),
