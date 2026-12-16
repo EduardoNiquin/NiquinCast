@@ -142,6 +142,24 @@ mod tests {
     }
 
     #[test]
+    fn the_version_is_the_one_the_protocol_document_names() {
+        // Spelled out: a new version is a decision, and the document has
+        // to say what changed.
+        assert_eq!(crate::PROTOCOL_VERSION, 4);
+    }
+
+    #[test]
+    fn flag_bits_that_mean_nothing_yet_are_ignored() {
+        let flags_at = VIDEO_HEADER_LEN - 2;
+        for (flags, keyframe) in [(0xFE, false), (0xFF, true)] {
+            let mut bytes = encode(&video(false, vec![1]));
+            bytes[flags_at] = flags;
+
+            assert_eq!(decode(&bytes), Ok(video(keyframe, vec![1])));
+        }
+    }
+
+    #[test]
     fn hello_has_the_documented_layout() {
         let bytes = encode(&Message::Hello { version: 0x1234 });
 
