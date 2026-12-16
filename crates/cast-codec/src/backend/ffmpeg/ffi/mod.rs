@@ -20,9 +20,9 @@ use ffmpeg_sys_next as av;
 pub(super) use self::decode::{Decoded, Decoder, Stream};
 pub(super) use self::encode::{Config, Encoder, Layout, Packet, Picture};
 
-/// What FFmpeg needs of Windows and, linked into the program as it is
-/// there, does not ask for itself: the names of the Media Foundation
-/// interfaces that its encoders for that system are written against.
+// What FFmpeg needs of Windows and, linked into the program as it is
+// there, does not ask for itself: the names of the Media Foundation
+// interfaces that its encoders for that system are written against.
 #[cfg(target_os = "windows")]
 #[link(name = "mfuuid")]
 #[link(name = "strmiids")]
