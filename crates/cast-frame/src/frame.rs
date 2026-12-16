@@ -187,6 +187,13 @@ impl CpuBuffer {
         &self.data
     }
 
+    /// Bytes from the start of one row to the start of the next. The buffer
+    /// holds every row at this distance, the last one without its padding.
+    #[must_use]
+    pub fn stride(&self) -> usize {
+        self.stride
+    }
+
     /// The visible bytes of each row, top to bottom, without padding.
     pub fn rows(&self) -> impl Iterator<Item = &[u8]> {
         self.data

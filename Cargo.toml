@@ -31,6 +31,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
+sdl3 = { version = "0.23", features = ["unsafe_textures"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

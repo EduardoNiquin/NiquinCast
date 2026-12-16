@@ -1,0 +1,461 @@
+//! A window that shows the stream, drawn with SDL3.
+//!
+//! The picture keeps its shape: it is scaled to the largest size that fits
+//! in the window and centered, with black around it.
+//!
+//! A frame is shown as soon as it is presented, without waiting for the
+//! display to refresh. Waiting would add up to one refresh of delay to every
+//! frame.
+
+use std::error::Error;
+use std::fmt;
+
+use cast_frame::{Frame, FrameBuffer, PixelFormat, Size};
+use sdl3::EventPump;
+use sdl3::event::{Event, WindowEvent};
+use sdl3::pixels::Color;
+use sdl3::render::{Texture, WindowCanvas};
+use sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
+
+use crate::{RenderError, Renderer, SurfaceState};
+
+/// Size of the window when it opens, in the units of the desktop.
+const INITIAL_SIZE: Size = Size::new(1280, 720);
+
+/// What surrounds a picture that does not fill the window.
+const SURROUND: Color = Color::RGB(0, 0, 0);
+
+/// Shows frames in a window of the desktop.
+///
+/// The window is black until the first frame arrives, and closes when the
+/// renderer is dropped.
+pub struct Sdl3Renderer {
+    /// What the window shows, once a frame has arrived.
+    picture: Option<Picture>,
+    canvas: WindowCanvas,
+    events: EventPump,
+    /// Set once the user has asked for the window to close.
+    closed: bool,
+}
+
+/// A frame as the graphics hardware holds it.
+struct Picture {
+    /// Made by the canvas of the renderer that holds this picture.
+    texture: Texture,
+    size: Size,
+    format: PixelFormat,
+}
+
+impl Sdl3Renderer {
+    /// Opens a window with `title` in its title bar.
+    ///
+    /// Must be called on the first thread of the program, which is where
+    /// systems expect their windows to live.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RenderError`] when there is no display to open a window
+    /// on, or SDL cannot draw on it.
+    pub fn open(title: &str) -> Result<Self, RenderError> {
+        Self::open_with_size(title, INITIAL_SIZE)
+    }
+
+    fn open_with_size(title: &str, size: Size) -> Result<Self, RenderError> {
+        // What an interrupt does is for the program to decide. SDL would
+        // turn it into a request to close the window instead.
+        sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
+
+        let sdl = sdl3::init().map_err(backend)?;
+        let video = sdl.video().map_err(backend)?;
+        let window = video
+            .window(title, size.width, size.height)
+            .resizable()
+            // One pixel of the picture per pixel of the screen, also where
+            // the desktop is scaled.
+            .high_pixel_density()
+            .build()
+            .map_err(backend)?;
+        let canvas = sdl3::render::create_renderer(window, None).map_err(backend)?;
+        let events = sdl.event_pump().map_err(backend)?;
+        tracing::info!(driver = video.current_video_driver(), "window opened");
+
+        let mut renderer = Self {
+            picture: None,
+            canvas,
+            events,
+            closed: false,
+        };
+        renderer.draw()?;
+        Ok(renderer)
+    }
+
+    /// A picture that can hold `frame`, with nothing of it drawn yet.
+    fn picture_for(&mut self, frame: &Frame) -> Result<Picture, RenderError> {
+        let size = frame.size();
+        let format = frame.format();
+        let texture = self
+            .canvas
+            .create_texture_streaming(sdl_format(format), size.width, size.height)
+            .map_err(backend)?;
+        // From here on SDL scales what is drawn to the window, whatever
+        // size either has, and keeps the shape of the picture.
+        self.canvas
+            .set_logical_size(size.width, size.height, SDL_LOGICAL_PRESENTATION_LETTERBOX)
+            .map_err(backend)?;
+        Ok(Picture {
+            texture,
+            size,
+            format,
+        })
+    }
+
+    /// Paints the window: the picture, if there is one, surrounded by black.
+    fn draw(&mut self) -> Result<(), RenderError> {
+        self.canvas.set_draw_color(SURROUND);
+        self.canvas.clear();
+        if let Some(picture) = &self.picture {
+            self.canvas
+                .copy(&picture.texture, None, None)
+                .map_err(backend)?;
+        }
+        if self.canvas.present() {
+            Ok(())
+        } else {
+            Err(backend(sdl3::get_error()))
+        }
+    }
+}
+
+impl Renderer for Sdl3Renderer {
+    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        let FrameBuffer::Cpu(pixels) = frame.buffer();
+
+        let picture = match self.picture.take() {
+            Some(picture) if picture.holds(frame) => picture,
+            // The stream changed size, or this is its first frame.
+            stale => {
+                if let Some(stale) = stale {
+                    free(stale.texture, &self.canvas);
+                }
+                self.picture_for(frame)?
+            }
+        };
+        let picture = self.picture.insert(picture);
+        // A frame holds every row of its picture at this distance from the
+        // one before, so SDL reads nothing beyond the buffer.
+        picture
+            .texture
+            .update(None, pixels.data(), pixels.stride())
+            .map_err(backend)?;
+
+        self.draw()
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        let mut stale = false;
+        for event in self.events.poll_iter() {
+            match event {
+                Event::Quit { .. }
+                | Event::Window {
+                    win_event: WindowEvent::CloseRequested,
+                    ..
+                } => self.closed = true,
+                // The system lost what the window showed, or the window
+                // changed size: either way it has to be painted again.
+                Event::Window {
+                    win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
+                    ..
+                } => stale = true,
+                _ => {}
+            }
+        }
+        if stale {
+            self.draw()?;
+        }
+
+        Ok(if self.closed {
+            SurfaceState::Closed
+        } else {
+            SurfaceState::Open
+        })
+    }
+}
+
+impl fmt::Debug for Sdl3Renderer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Sdl3Renderer")
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Picture {
+    /// Whether `frame` can be drawn into this picture as it is.
+    fn holds(&self, frame: &Frame) -> bool {
+        self.size == frame.size() && self.format == frame.format()
+    }
+}
+
+/// Frees `texture`, which the canvas `maker` made.
+///
+/// The bindings free a texture together with its renderer. A stream that
+/// changes size again and again would pile them up until the window closes.
+#[allow(
+    unsafe_code,
+    reason = "the bindings free a texture before its renderer only through an unsafe call"
+)]
+fn free(texture: Texture, _maker: &WindowCanvas) {
+    // SAFETY: destroying a texture requires its renderer to be alive, which
+    // the reference to its canvas shows. The texture is consumed here, so
+    // nothing uses it afterwards.
+    unsafe { texture.destroy() };
+}
+
+/// The name SDL gives to a pixel layout.
+fn sdl_format(format: PixelFormat) -> sdl3::pixels::PixelFormat {
+    match format {
+        // The fourth byte is ignored: a frame is opaque, whatever it holds.
+        PixelFormat::Bgra8 => sdl3::pixels::PixelFormat::BGRX32,
+    }
+}
+
+fn backend(error: impl Error + Send + Sync + 'static) -> RenderError {
+    RenderError::Backend(Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// One blue, green, red pixel.
+    type Bgr = [u8; 3];
+
+    const BLACK: Bgr = [0, 0, 0];
+    const BLUE: Bgr = [255, 0, 0];
+    const GREEN: Bgr = [0, 255, 0];
+    const RED: Bgr = [0, 0, 255];
+    const WHITE: Bgr = [255, 255, 255];
+
+    /// SDL belongs to one thread at a time, and each test runs on its own.
+    static SDL: Mutex<()> = Mutex::new(());
+
+    /// A renderer whose window exists in memory only.
+    struct InMemory {
+        renderer: Sdl3Renderer,
+        /// Keeps the other tests away from SDL. Declared after the renderer
+        /// so that SDL has shut down by the time the next test may start.
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl InMemory {
+        fn with_window(size: Size) -> Self {
+            let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
+            sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
+            sdl3::hint::set("SDL_RENDER_DRIVER", "software");
+            Self {
+                renderer: Sdl3Renderer::open_with_size("test", size).unwrap(),
+                _alone: alone,
+            }
+        }
+    }
+
+    impl std::ops::Deref for InMemory {
+        type Target = Sdl3Renderer;
+
+        fn deref(&self) -> &Sdl3Renderer {
+            &self.renderer
+        }
+    }
+
+    impl std::ops::DerefMut for InMemory {
+        fn deref_mut(&mut self) -> &mut Sdl3Renderer {
+            &mut self.renderer
+        }
+    }
+
+    /// A frame of `size` with one color in each quarter: top left, top
+    /// right, bottom left, bottom right. Its rows are `padding` bytes apart
+    /// beyond what their pixels need.
+    fn quarters(size: Size, colors: [Bgr; 4], padding: usize) -> Frame {
+        let width = usize::try_from(size.width).unwrap();
+        let height = usize::try_from(size.height).unwrap();
+        let stride = width * 4 + padding;
+
+        let mut data = Vec::with_capacity(stride * height);
+        for y in 0..height {
+            for x in 0..width {
+                let quarter = usize::from(y >= height / 2) * 2 + usize::from(x >= width / 2);
+                data.extend_from_slice(&colors[quarter]);
+                // Shown as opaque whatever this byte says.
+                data.push(0);
+            }
+            // Nothing a renderer should ever show.
+            data.extend(std::iter::repeat_n(0x77, padding));
+        }
+        Frame::from_cpu(size, PixelFormat::Bgra8, stride, data, Duration::ZERO).unwrap()
+    }
+
+    /// What a window shows.
+    struct Shown {
+        width: usize,
+        pitch: usize,
+        pixels: Vec<u8>,
+    }
+
+    impl Shown {
+        /// The color at `x`, `y`, counted from the top left of the window.
+        fn at(&self, x: usize, y: usize) -> Bgr {
+            assert!(x < self.width, "{x} is outside the window");
+            let start = y * self.pitch + x * 4;
+            [
+                self.pixels[start],
+                self.pixels[start + 1],
+                self.pixels[start + 2],
+            ]
+        }
+    }
+
+    impl Sdl3Renderer {
+        /// What the window shows right now.
+        ///
+        /// A renderer that draws in software draws on the surface of its
+        /// window, so the surface is what a screen would show.
+        fn shown(&self) -> Shown {
+            let surface = self.canvas.window().surface(&self.events).unwrap();
+            let surface = surface
+                .convert_format(sdl3::pixels::PixelFormat::BGRX32)
+                .unwrap();
+            Shown {
+                width: usize::try_from(surface.width()).unwrap(),
+                pitch: usize::try_from(surface.pitch()).unwrap(),
+                pixels: surface.with_lock(<[u8]>::to_vec),
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_without_a_frame_is_black() {
+        let renderer = InMemory::with_window(Size::new(64, 36));
+
+        let shown = renderer.shown();
+
+        assert_eq!(shown.at(0, 0), BLACK);
+        assert_eq!(shown.at(32, 18), BLACK);
+        assert_eq!(shown.at(63, 35), BLACK);
+    }
+
+    #[test]
+    fn a_frame_fills_a_window_of_its_shape() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let frame = quarters(Size::new(16, 9), [BLUE, GREEN, RED, WHITE], 0);
+
+        renderer.present(&frame).unwrap();
+
+        let shown = renderer.shown();
+        assert_eq!(shown.at(8, 4), BLUE);
+        assert_eq!(shown.at(56, 4), GREEN);
+        assert_eq!(shown.at(8, 30), RED);
+        assert_eq!(shown.at(56, 30), WHITE);
+    }
+
+    #[test]
+    fn a_frame_of_another_shape_is_centered_with_black_around_it() {
+        // A window twice as tall as the picture: a quarter of its height
+        // stays black above the picture and another below it.
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+        let frame = quarters(Size::new(16, 8), [BLUE, GREEN, RED, WHITE], 0);
+
+        renderer.present(&frame).unwrap();
+
+        let shown = renderer.shown();
+        assert_eq!(shown.at(32, 4), BLACK);
+        assert_eq!(shown.at(8, 20), BLUE);
+        assert_eq!(shown.at(56, 20), GREEN);
+        assert_eq!(shown.at(8, 44), RED);
+        assert_eq!(shown.at(56, 44), WHITE);
+        assert_eq!(shown.at(32, 60), BLACK);
+    }
+
+    #[test]
+    fn the_padding_between_rows_is_not_shown() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let frame = quarters(Size::new(16, 9), [BLUE, GREEN, RED, WHITE], 12);
+
+        renderer.present(&frame).unwrap();
+
+        let shown = renderer.shown();
+        assert_eq!(shown.at(8, 4), BLUE);
+        assert_eq!(shown.at(56, 4), GREEN);
+        assert_eq!(shown.at(8, 30), RED);
+        assert_eq!(shown.at(56, 30), WHITE);
+    }
+
+    #[test]
+    fn a_newer_frame_replaces_the_one_shown() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let size = Size::new(16, 9);
+
+        renderer
+            .present(&quarters(size, [BLUE, BLUE, BLUE, BLUE], 0))
+            .unwrap();
+        renderer
+            .present(&quarters(size, [RED, RED, RED, RED], 0))
+            .unwrap();
+
+        assert_eq!(renderer.shown().at(32, 18), RED);
+    }
+
+    #[test]
+    fn a_stream_that_changes_size_is_followed() {
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+
+        // First as wide as the window and half as tall, then the reverse.
+        renderer
+            .present(&quarters(Size::new(16, 8), [BLUE, BLUE, BLUE, BLUE], 0))
+            .unwrap();
+        renderer
+            .present(&quarters(Size::new(8, 16), [RED, RED, RED, RED], 0))
+            .unwrap();
+
+        let shown = renderer.shown();
+        assert_eq!(shown.at(4, 32), BLACK);
+        assert_eq!(shown.at(32, 4), RED);
+        assert_eq!(shown.at(32, 60), RED);
+        assert_eq!(shown.at(60, 32), BLACK);
+    }
+
+    #[test]
+    fn a_window_that_changes_size_is_painted_again() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let frame = quarters(Size::new(16, 9), [BLUE, GREEN, RED, WHITE], 0);
+        renderer.present(&frame).unwrap();
+
+        // Twice as tall: the picture now sits between two black bands.
+        renderer.canvas.window_mut().set_size(64, 72).unwrap();
+        renderer.attend().unwrap();
+
+        let shown = renderer.shown();
+        assert_eq!(shown.at(32, 4), BLACK);
+        assert_eq!(shown.at(8, 22), BLUE);
+        assert_eq!(shown.at(56, 50), WHITE);
+        assert_eq!(shown.at(32, 68), BLACK);
+    }
+
+    #[test]
+    fn a_window_stays_open_until_the_user_closes_it() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        // SDL is already running on this thread: this is one more handle to it.
+        let events = sdl3::init().unwrap().event().unwrap();
+        assert_eq!(renderer.attend().unwrap(), SurfaceState::Open);
+
+        events.push_event(Event::Quit { timestamp: 0 }).unwrap();
+
+        assert_eq!(renderer.attend().unwrap(), SurfaceState::Closed);
+        // And it stays closed, with nothing new to say.
+        assert_eq!(renderer.attend().unwrap(), SurfaceState::Closed);
+    }
+}

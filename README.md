@@ -3,14 +3,20 @@
 Low-latency screen streaming for Linux and Windows, host and client on both.
 
 The project is in an early stage. Host and client connect over the network
-with an encrypted QUIC transport, in which the client verifies the host, and
-stream a synthetic test pattern; real capture, codecs and a window on the
-client come next.
+with an encrypted QUIC transport, in which the client verifies the host. The
+host streams a synthetic test pattern and the client shows it in a window;
+real capture and codecs come next.
 
 ## Requirements
 
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
+- SDL3, for the client's window:
+  - Linux: the development package of the distribution, such as
+    `sudo dnf install SDL3-devel` or `sudo apt install libsdl3-dev`.
+  - Windows: nothing to install but [CMake](https://cmake.org) and the C++
+    build tools of Visual Studio. The first build compiles SDL3, which takes
+    a few minutes.
 - Optional: [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) for the
   dependency audit. The gate is skipped locally when it is missing and always
   runs in CI.
@@ -40,14 +46,16 @@ Connect a client, giving it the host's fingerprint:
 cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint>
 ```
 
-Both sides report frames per second and bitrate once per second. The client
-decodes and counts the frames; it does not show them yet. When the link
-cannot carry every frame, the host skips some instead of falling behind, and
-reports how many.
+The client shows the stream in a window. Both sides report frames per second
+and bitrate once per second. When the link cannot carry every frame, the
+host skips some instead of falling behind, and reports how many; the client
+does the same with frames that arrive faster than it can show them.
 
-Stop either program with Ctrl-C. It closes the connection, so the other one
-sees the stream end at once; a second Ctrl-C ends the program without
-waiting for that.
+Stop either program with Ctrl-C, or the client by closing its window. It
+closes the connection, so the other one sees the stream end at once; a
+second Ctrl-C ends the program without waiting for that. On a machine
+without a display, `--no-window` makes the client count the frames instead
+of showing them.
 
 To connect from another machine, start the host with
 `--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give

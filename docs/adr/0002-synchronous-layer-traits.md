@@ -1,6 +1,8 @@
 # 0002. Synchronous layer traits and injected backends
 
-- Status: accepted; refined by 0007 (bounded waits and the stop signal)
+- Status: accepted; refined by 0007 (bounded waits and the stop signal),
+  0009 (backends chosen by feature) and 0010 (the renderer stays on one
+  thread)
 - Date: 2026-12-15
 
 ## Context

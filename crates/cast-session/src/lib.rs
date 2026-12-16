@@ -6,10 +6,14 @@
 //!
 //! A pipeline blocks the thread that runs it. It ends when its stream does,
 //! or when the [`StopSignal`] it runs with is raised from another thread.
+//! How its stages are spread over threads is its own matter, with one
+//! exception a caller has to know: a client presents on the thread that
+//! runs it.
 
 mod client;
 mod handshake;
 mod host;
+mod latest;
 mod messaging;
 mod progress;
 mod stop;

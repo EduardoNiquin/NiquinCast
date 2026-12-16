@@ -36,6 +36,19 @@ narrowest scope and always with a reason, which Clippy requires:
 - Do not add a type, variant, parameter or public function until something
   uses it.
 
+## Native backends
+
+A backend that binds a native library follows
+[ADR 0009](adr/0009-native-backends.md):
+
+1. It is an optional dependency and a feature of its layer crate, named
+   after the library. The app that uses it turns the feature on.
+2. The manifest says where the library comes from on each platform, with a
+   comment that says why.
+3. Its tests need no hardware: they use whatever software mode the library
+   has. What cannot be tested that way stays as small as possible.
+4. CI installs the library, and the README lists it among the requirements.
+
 ## File layout
 
 A source file reads top to bottom, from what a caller needs to how it is done:
