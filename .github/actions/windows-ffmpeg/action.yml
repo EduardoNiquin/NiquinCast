@@ -1,0 +1,34 @@
+name: FFmpeg for Windows
+description: >-
+  Builds FFmpeg from source with vcpkg, keeps it from one run to the next, and
+  tells the build where it is.
+
+# What is built is in packages.txt: the codecs of FFmpeg alone, which leaves
+# out everything under the GPL, as a library that becomes part of the program.
+# Only the release variant: the other one doubles a build that takes long
+# enough.
+runs:
+  using: composite
+  steps:
+    - name: Restore FFmpeg
+      id: kept
+      uses: actions/cache/restore@v6
+      with:
+        path: C:\vcpkg\installed
+        key: ffmpeg-windows-${{ hashFiles('.github/actions/windows-ffmpeg/packages.txt') }}
+    - name: Build FFmpeg
+      if: steps.kept.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: vcpkg install "@.github/actions/windows-ffmpeg/packages.txt"
+    # Kept as soon as it is built, whatever becomes of the rest of the job.
+    - name: Keep FFmpeg
+      if: steps.kept.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: C:\vcpkg\installed
+        key: ffmpeg-windows-${{ hashFiles('.github/actions/windows-ffmpeg/packages.txt') }}
+    - name: Tell the build where FFmpeg is
+      shell: pwsh
+      run: |
+        echo "VCPKG_ROOT=C:\vcpkg" >> $env:GITHUB_ENV
+        echo "VCPKGRS_TRIPLET=x64-windows-static-md-release" >> $env:GITHUB_ENV
