@@ -5,8 +5,11 @@
 //! sender does choose, message by message, is a [`Delivery`] class.
 
 pub mod backend;
+#[cfg(test)]
+mod testing;
 
 use std::fmt;
+use std::time::Duration;
 
 /// How hard the transport tries to deliver a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,15 +63,31 @@ pub trait MessageSender: Send {
 
 /// The receiving half of a connection.
 pub trait MessageReceiver: Send {
-    /// Blocks until the next message arrives and returns it.
+    /// Waits up to `timeout` for the next message.
     ///
-    /// Returns `Ok(None)` once the connection has ended in an orderly way.
+    /// A message that is already waiting is returned whatever the timeout,
+    /// even zero. After [`Received::TimedOut`] the connection is still up and
+    /// the call can be repeated: no wait is unbounded, so the caller decides
+    /// how long a silent peer is worth waiting for.
     ///
     /// # Errors
     ///
-    /// Returns [`TransportError::Lost`] when the connection ends any other
-    /// way: the peer vanished, timed out or broke the transport's rules.
-    fn recv(&mut self) -> Result<Option<Vec<u8>>, TransportError>;
+    /// Returns [`TransportError::Lost`] when the connection ends any way but
+    /// an orderly one: the peer vanished, timed out or broke the transport's
+    /// rules.
+    fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError>;
+}
+
+/// What a receiver has for a caller that waited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Received {
+    /// The next message from the peer.
+    Message(Vec<u8>),
+    /// Nothing arrived in the time allowed.
+    TimedOut,
+    /// The connection has ended in an orderly way. Every later call reports
+    /// the same.
+    Ended,
 }
 
 /// Both halves of a connection to one peer.

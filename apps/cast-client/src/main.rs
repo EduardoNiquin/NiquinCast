@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::app;
 use cast_render::backend::null::NullRenderer;
-use cast_session::ClientPipeline;
+use cast_session::{ClientPipeline, StopSignal};
 use cast_transport::backend::quic::{self, Fingerprint};
 use clap::Parser;
 
@@ -32,7 +32,8 @@ fn main() -> ExitCode {
     app::run(env!("CARGO_PKG_NAME"), || watch(&cli))
 }
 
-/// Presents the host's stream until the host ends it.
+/// Presents the host's stream until the host ends it or the process is asked
+/// to stop.
 fn watch(cli: &Cli) -> anyhow::Result<()> {
     let addresses = cli
         .host
@@ -44,7 +45,14 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
     })
     .with_context(|| format!("could not reach `{}`", cli.host))?;
 
-    ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(NullRenderer)).run()?;
+    // Only now is there something to end in an orderly way: until here, a
+    // request to stop ends the process at once.
+    let stop = StopSignal::new();
+    app::on_interrupt({
+        let stop = stop.clone();
+        move || stop.request()
+    })?;
+    ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(NullRenderer)).run(&stop)?;
     Ok(())
 }
 

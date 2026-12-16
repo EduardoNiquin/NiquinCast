@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
@@ -11,7 +12,7 @@ use tokio::sync::mpsc;
 use super::link::{
     CLOSE_VIOLATION, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation, is_orderly,
 };
-use crate::{MessageReceiver, TransportError};
+use crate::{MessageReceiver, Received, TransportError};
 
 const OVERSIZED: Violation = "the peer sent a message over the size limit";
 const TRUNCATED: Violation = "the peer cut a reliable message short";
@@ -30,7 +31,7 @@ pub(super) enum Event {
 
 pub(super) struct QuicReceiver {
     /// Keeps the connection open while this half is alive.
-    _link: Arc<Link>,
+    link: Arc<Link>,
     events: mpsc::Receiver<Event>,
     ended: bool,
 }
@@ -38,7 +39,7 @@ pub(super) struct QuicReceiver {
 impl QuicReceiver {
     pub(super) fn new(link: Arc<Link>, events: mpsc::Receiver<Event>) -> Self {
         Self {
-            _link: link,
+            link,
             events,
             ended: false,
         }
@@ -46,20 +47,27 @@ impl QuicReceiver {
 }
 
 impl MessageReceiver for QuicReceiver {
-    fn recv(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
+    fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
         if self.ended {
-            return Ok(None);
+            return Ok(Received::Ended);
         }
-        match self.events.blocking_recv() {
-            Some(Event::Message(message)) => Ok(Some(message)),
-            Some(Event::Ended) => {
+
+        let Self { link, events, .. } = self;
+        // The timer has to be created inside the runtime that drives it. A
+        // message that is already waiting wins over a timeout that has run
+        // out: the queue is looked at first.
+        let waited = async { tokio::time::timeout(timeout, events.recv()).await };
+        match link.endpoint.runtime.block_on(waited) {
+            Ok(Some(Event::Message(message))) => Ok(Received::Message(message)),
+            Ok(Some(Event::Ended)) => {
                 self.ended = true;
-                Ok(None)
+                Ok(Received::Ended)
             }
-            Some(Event::Lost(reason)) => Err(TransportError::Lost(reason)),
-            None => Err(TransportError::Lost(
+            Ok(Some(Event::Lost(reason))) => Err(TransportError::Lost(reason)),
+            Ok(None) => Err(TransportError::Lost(
                 "the connection is no longer being read".to_owned(),
             )),
+            Err(_) => Ok(Received::TimedOut),
         }
     }
 }

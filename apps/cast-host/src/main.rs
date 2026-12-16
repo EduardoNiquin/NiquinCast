@@ -5,19 +5,24 @@
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::Context;
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
 use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::Size;
-use cast_session::HostPipeline;
+use cast_session::{HostPipeline, StopSignal};
 use cast_transport::backend::quic::{Identity, QuicListener};
 use clap::Parser;
 
 /// Directory, inside the application's data directory, that holds the
 /// identity this host proves to its clients.
 const IDENTITY_DIRECTORY: &str = "identity";
+
+/// How long the host waits for a client before it looks again at whether it
+/// was asked to stop.
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Streams this machine's display to NiquinCast clients.
 #[derive(Debug, Parser)]
@@ -51,7 +56,7 @@ fn main() -> ExitCode {
     app::run(env!("CARGO_PKG_NAME"), || serve(&cli))
 }
 
-/// Serves clients one after another until the process is stopped.
+/// Serves clients one after another until the process is asked to stop.
 fn serve(cli: &Cli) -> anyhow::Result<()> {
     let source = SyntheticConfig {
         size: Size::new(cli.width, cli.height),
@@ -67,23 +72,34 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
         .context("could not load the identity of this host")?;
     let mut listener = QuicListener::bind(cli.listen, &identity)
         .with_context(|| format!("could not listen on {}", cli.listen))?;
+
+    let stop = StopSignal::new();
+    app::on_interrupt({
+        let stop = stop.clone();
+        move || stop.request()
+    })?;
     tracing::info!(
         address = %listener.local_address(),
         fingerprint = %identity.fingerprint(),
         "waiting for a client"
     );
 
-    loop {
-        let connection = listener.accept()?;
+    while !stop.is_requested() {
+        let Some(connection) = listener.accept(STOP_CHECK_INTERVAL)? else {
+            continue;
+        };
         let capturer = SyntheticCapturer::new(source)?;
         let pipeline = HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), connection);
 
         // A stream that fails must not take the host down with it.
-        if let Err(error) = pipeline.run() {
+        if let Err(error) = pipeline.run(&stop) {
             tracing::warn!(error = app::chain(&error), "the stream ended with an error");
         }
-        tracing::info!("waiting for a client");
+        if !stop.is_requested() {
+            tracing::info!("waiting for a client");
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]

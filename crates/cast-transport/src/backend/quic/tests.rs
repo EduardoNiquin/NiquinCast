@@ -11,7 +11,8 @@ mod slow_link;
 use self::slow_link::SlowLink;
 use super::config::{MAX_MESSAGE_LEN, WAITING_CLIENTS};
 use super::{Identity, QuicListener, connect};
-use crate::{Connection, Delivery, TransportError};
+use crate::testing::{PATIENCE, bounded};
+use crate::{Connection, Delivery, Received, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
@@ -30,7 +31,7 @@ fn connected_with_host_limit(max_message_len: usize) -> (Connection, Connection)
     // Clients are admitted in the background, so connecting first is fine,
     // and a connection that fails does not leave `accept` waiting forever.
     let client = connect(address, fingerprint).unwrap();
-    let host = listener.accept().unwrap();
+    let host = accept(&mut listener);
     (host, client)
 }
 
@@ -47,7 +48,7 @@ fn connected_through_a_slow_link() -> (Connection, Connection, SlowLink) {
     let link = SlowLink::to(listener.local_address(), SLOW_LINK_SPEED);
 
     let client = connect(link.address(), identity.fingerprint()).unwrap();
-    let host = listener.accept().unwrap();
+    let host = accept(&mut listener);
     (host, client, link)
 }
 
@@ -87,12 +88,33 @@ fn eventually(mut condition: impl FnMut() -> bool) -> bool {
     false
 }
 
-fn receive_all(connection: &mut Connection) -> Vec<Vec<u8>> {
-    let mut messages = Vec::new();
-    while let Some(message) = connection.receiver.recv().unwrap() {
-        messages.push(message);
+/// Waits for a client of `listener`, which must arrive.
+fn accept(listener: &mut QuicListener) -> Connection {
+    let accepted = listener.accept(PATIENCE).unwrap();
+    accepted.expect("no client arrived")
+}
+
+/// Waits for what `connection` receives next.
+fn recv(connection: &mut Connection) -> Result<Received, TransportError> {
+    connection.receiver.recv(PATIENCE)
+}
+
+/// The next message `connection` receives, or `None` at its orderly end.
+fn next(connection: &mut Connection) -> Option<Vec<u8>> {
+    match recv(connection) {
+        Ok(Received::Message(message)) => Some(message),
+        Ok(Received::Ended) => None,
+        other => panic!("expected a message or an orderly end, got {other:?}"),
     }
-    messages
+}
+
+/// The next message `connection` receives, which must arrive.
+fn message(connection: &mut Connection) -> Vec<u8> {
+    next(connection).expect("the connection ended instead of delivering a message")
+}
+
+fn receive_all(connection: &mut Connection) -> Vec<Vec<u8>> {
+    std::iter::from_fn(|| next(connection)).collect()
 }
 
 #[test]
@@ -157,6 +179,65 @@ fn unreliable_messages_are_delivered_in_the_order_they_were_sent() {
 }
 
 #[test]
+fn a_wait_for_a_message_ends_when_its_time_is_up() {
+    const TIMEOUT: Duration = Duration::from_millis(50);
+    let (mut host, mut client) = connected();
+
+    let (outcome, waited, mut client) = bounded(move || {
+        let started = Instant::now();
+        let outcome = client.receiver.recv(TIMEOUT);
+        (outcome, started.elapsed(), client)
+    });
+
+    assert_eq!(outcome.unwrap(), Received::TimedOut);
+    assert!(waited >= TIMEOUT, "the wait ended after {waited:?}");
+    // The connection is as good as before.
+    host.sender.send(Delivery::Reliable, vec![7]).unwrap();
+    assert_eq!(message(&mut client), [7]);
+}
+
+#[test]
+fn a_message_that_is_waiting_is_taken_without_any_time_to_wait() {
+    let (mut host, mut client) = connected();
+
+    host.sender.send(Delivery::Reliable, vec![7]).unwrap();
+
+    // Asked again and again without ever waiting, until it has arrived.
+    let mut taken = None;
+    assert!(
+        eventually(|| {
+            taken = Some(client.receiver.recv(Duration::ZERO));
+            !matches!(taken, Some(Ok(Received::TimedOut)))
+        }),
+        "the message never arrived"
+    );
+    assert!(
+        matches!(&taken, Some(Ok(Received::Message(message))) if message == &[7]),
+        "receiving gave {taken:?}"
+    );
+}
+
+#[test]
+fn a_wait_for_a_client_ends_when_its_time_is_up() {
+    const TIMEOUT: Duration = Duration::from_millis(50);
+    let identity = Identity::generate().unwrap();
+    let listener = QuicListener::bind(LOCALHOST, &identity).unwrap();
+
+    let (nobody, waited, mut listener) = bounded(move || {
+        let mut listener = listener;
+        let started = Instant::now();
+        let nobody = listener.accept(TIMEOUT);
+        (nobody, started.elapsed(), listener)
+    });
+
+    assert!(nobody.unwrap().is_none(), "a client arrived from nowhere");
+    assert!(waited >= TIMEOUT, "the wait ended after {waited:?}");
+    // The listener is as good as before.
+    let _client = connect(listener.local_address(), identity.fingerprint()).unwrap();
+    accept(&mut listener);
+}
+
+#[test]
 fn messages_flow_in_both_directions() {
     let (mut host, mut client) = connected();
 
@@ -168,8 +249,8 @@ fn messages_flow_in_both_directions() {
         .send(Delivery::Reliable, b"from the host".to_vec())
         .unwrap();
 
-    assert_eq!(host.receiver.recv().unwrap().unwrap(), b"from the client");
-    assert_eq!(client.receiver.recv().unwrap().unwrap(), b"from the host");
+    assert_eq!(message(&mut host), b"from the client");
+    assert_eq!(message(&mut client), b"from the host");
 }
 
 #[test]
@@ -179,19 +260,19 @@ fn empty_and_large_messages_arrive_intact() {
 
     host.sender.send(Delivery::Reliable, Vec::new()).unwrap();
     host.sender.send(Delivery::Reliable, large.clone()).unwrap();
-    assert_eq!(client.receiver.recv().unwrap().unwrap(), Vec::<u8>::new());
+    assert_eq!(message(&mut client), Vec::<u8>::new());
     assert!(
-        client.receiver.recv().unwrap().unwrap() == large,
+        message(&mut client) == large,
         "the reliable message changed"
     );
 
     host.sender.send(Delivery::Unreliable, Vec::new()).unwrap();
-    assert_eq!(client.receiver.recv().unwrap().unwrap(), Vec::<u8>::new());
+    assert_eq!(message(&mut client), Vec::<u8>::new());
     host.sender
         .send(Delivery::Unreliable, large.clone())
         .unwrap();
     assert!(
-        client.receiver.recv().unwrap().unwrap() == large,
+        message(&mut client) == large,
         "the unreliable message changed"
     );
 }
@@ -202,8 +283,8 @@ fn an_orderly_close_is_seen_by_both_halves_of_the_peer() {
 
     host.sender.close().unwrap();
 
-    assert_eq!(client.receiver.recv().unwrap(), None);
-    assert_eq!(client.receiver.recv().unwrap(), None);
+    assert_eq!(next(&mut client), None);
+    assert_eq!(next(&mut client), None);
     let after = client.sender.send(Delivery::Reliable, vec![1]);
     assert!(
         matches!(after, Err(TransportError::Closed)),
@@ -234,7 +315,7 @@ fn dropping_the_sender_alone_ends_the_connection() {
     let (host, mut client) = connected();
     let Connection { sender, receiver } = host;
     let (report, at_client) = mpsc::channel();
-    thread::spawn(move || report.send(client.receiver.recv()));
+    thread::spawn(move || report.send(recv(&mut client)));
 
     drop(sender);
 
@@ -253,7 +334,7 @@ fn a_peer_dropped_without_closing_is_reported_as_lost() {
 
     drop(host);
 
-    let outcome = client.receiver.recv();
+    let outcome = recv(&mut client);
     assert!(
         matches!(outcome, Err(TransportError::Lost(_))),
         "receiving gave {outcome:?}"
@@ -322,12 +403,12 @@ fn a_peer_that_sends_a_message_over_the_limit_is_disconnected() {
 
         client.sender.send(delivery, vec![0; 1_001]).unwrap();
 
-        let at_host = host.receiver.recv();
+        let at_host = recv(&mut host);
         assert!(
             matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
             "the host received {at_host:?}"
         );
-        let at_client = client.receiver.recv();
+        let at_client = recv(&mut client);
         assert!(
             matches!(at_client, Err(TransportError::Lost(_))),
             "the client got {at_client:?}"
@@ -348,8 +429,8 @@ fn a_client_that_left_while_it_waited_is_not_accepted() {
         .send(Delivery::Reliable, b"still here".to_vec())
         .unwrap();
 
-    let mut host = listener.accept().unwrap();
-    assert_eq!(host.receiver.recv().unwrap().unwrap(), b"still here");
+    let mut host = accept(&mut listener);
+    assert_eq!(message(&mut host), b"still here");
 }
 
 #[test]
@@ -395,7 +476,7 @@ fn closing_towards_a_peer_that_vanished_fails() {
 
     drop(client);
     // Once the receiving half has noticed, the sending half knows too.
-    assert!(matches!(host.receiver.recv(), Err(TransportError::Lost(_))));
+    assert!(matches!(recv(&mut host), Err(TransportError::Lost(_))));
 
     let outcome = host.sender.close();
     assert!(
@@ -421,7 +502,7 @@ fn a_peer_that_stops_reading_congests_the_connection_until_it_catches_up() {
     }
 
     for _ in 0..sent {
-        client.receiver.recv().unwrap().unwrap();
+        message(&mut client);
     }
     assert!(
         eventually(|| !host.sender.is_congested()),
@@ -441,7 +522,7 @@ fn a_sender_that_heeds_congestion_keeps_a_slow_link_current() {
     // Each message says when it was sent, so the receiver can tell its age.
     let reader = thread::spawn(move || {
         let mut ages = Vec::new();
-        while let Some(message) = client.receiver.recv().unwrap() {
+        while let Some(message) = next(&mut client) {
             let sent_after = u64::from_le_bytes(*message.first_chunk().unwrap());
             ages.push(
                 started
@@ -498,7 +579,7 @@ fn clients_wait_their_turn_and_the_excess_is_turned_away() {
         .collect();
 
     // One more than can wait: the last one finds its connection closed.
-    let turned_away = clients.pop().unwrap().receiver.recv();
+    let turned_away = recv(&mut clients.pop().unwrap());
     assert!(
         matches!(&turned_away, Err(TransportError::Lost(reason)) if reason.contains("waiting")),
         "the extra client received {turned_away:?}"
@@ -512,7 +593,7 @@ fn clients_wait_their_turn_and_the_excess_is_turned_away() {
             .unwrap();
     }
     for number in (0u8..).take(WAITING_CLIENTS) {
-        let mut host = listener.accept().unwrap();
-        assert_eq!(host.receiver.recv().unwrap(), Some(vec![number]));
+        let mut host = accept(&mut listener);
+        assert_eq!(next(&mut host), Some(vec![number]));
     }
 }
