@@ -7,11 +7,8 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Frame, Size};
 
-use super::ffi;
+use super::{CODECS, ffi, micros};
 use crate::{CodecError, Decoder};
-
-/// The codecs FFmpeg may have a decoder for, most wanted first.
-const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 
 /// Decodes a video codec on the processor.
 pub(in crate::backend) struct SoftwareDecoder {
@@ -76,12 +73,6 @@ fn frame_of(picture: &ffi::Decoded<'_>) -> Result<Frame, CodecError> {
         plane.rows().for_each(|row| data.extend_from_slice(row));
     }
     Ok(Frame::from_yuv420(size, data, Duration::from_micros(pts))?)
-}
-
-/// A timestamp as FFmpeg counts it. One too far off to count cannot occur
-/// in practice (292,000 years); it saturates rather than fail.
-fn micros(pts: Duration) -> i64 {
-    i64::try_from(pts.as_micros()).unwrap_or(i64::MAX)
 }
 
 /// Why no picture came of a frame.

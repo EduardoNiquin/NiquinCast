@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use cast_frame::{Codec, CpuBuffer, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
 
-use super::ffi;
+use super::{CODECS, ffi, micros};
 use crate::backend::Target;
 use crate::{CodecError, Encoder};
 
@@ -47,9 +47,6 @@ const TRIAL_TARGET: Target = Target {
     bitrate: NonZeroU32::new(10_000_000).unwrap(),
     frame_rate: NonZeroU32::new(60).unwrap(),
 };
-
-/// The codecs NVENC has an encoder for, most wanted first.
-const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 
 /// The codecs the card of this machine encodes, most wanted first, found
 /// by opening an encoder of each.
@@ -240,12 +237,6 @@ impl Session {
 /// to come.
 fn buffer_of(target: Target) -> u32 {
     target.bitrate.get() / target.frame_rate
-}
-
-/// A timestamp as FFmpeg counts it. One too far off to count cannot occur
-/// in practice (292,000 years); it saturates rather than fail.
-fn micros(pts: Duration) -> i64 {
-    i64::try_from(pts.as_micros()).unwrap_or(i64::MAX)
 }
 
 /// Why the card did not encode.
