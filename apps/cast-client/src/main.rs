@@ -1,6 +1,7 @@
 //! NiquinCast client: receives, decodes and presents a host's stream.
 //!
-//! For now the frames are decoded and counted but not shown.
+//! The stream is shown in a window, which belongs to the first thread of
+//! the program: that is where the pipeline runs.
 
 use std::fmt::Display;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -9,10 +10,15 @@ use std::process::ExitCode;
 use anyhow::{Context, bail};
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::app;
+use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
+use cast_render::backend::sdl3::Sdl3Renderer;
 use cast_session::{ClientPipeline, StopSignal};
 use cast_transport::backend::quic::{self, Fingerprint};
 use clap::Parser;
+
+/// What the title bar of the window says.
+const WINDOW_TITLE: &str = "NiquinCast";
 
 /// Connects to a NiquinCast host and displays its stream.
 #[derive(Debug, Parser)]
@@ -25,6 +31,11 @@ struct Cli {
     /// connection is refused if the host proves any other identity.
     #[arg(long)]
     fingerprint: Fingerprint,
+
+    /// Receive and count the frames without showing them, as a machine
+    /// without a display needs.
+    #[arg(long)]
+    no_window: bool,
 }
 
 fn main() -> ExitCode {
@@ -32,8 +43,8 @@ fn main() -> ExitCode {
     app::run(env!("CARGO_PKG_NAME"), || watch(&cli))
 }
 
-/// Presents the host's stream until the host ends it or the process is asked
-/// to stop.
+/// Presents the host's stream until the host ends it, the window is closed
+/// or the process is asked to stop.
 fn watch(cli: &Cli) -> anyhow::Result<()> {
     let addresses = cli
         .host
@@ -52,7 +63,13 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
         let stop = stop.clone();
         move || stop.request()
     })?;
-    ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(NullRenderer)).run(&stop)?;
+    // Opened last, so that a host that cannot be reached shows no window.
+    let renderer: Box<dyn Renderer> = if cli.no_window {
+        Box::new(NullRenderer)
+    } else {
+        Box::new(Sdl3Renderer::open(WINDOW_TITLE).context("could not open a window")?)
+    };
+    ClientPipeline::new(connection, Box::new(RawDecoder), renderer).run(&stop)?;
     Ok(())
 }
 
