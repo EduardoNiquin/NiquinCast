@@ -101,6 +101,31 @@ mod tests {
         assert!(!codecs.contains(&Codec::Raw), "found {codecs:?}");
     }
 
+    #[test]
+    fn a_machine_says_what_it_encodes_whether_or_not_it_has_a_card() {
+        let target = Target {
+            bitrate: NonZeroU32::new(2_000_000).unwrap(),
+            frame_rate: NonZeroU32::new(60).unwrap(),
+        };
+
+        // Where there is no card this is the way every start of a host
+        // goes: asking must fail quietly, encoder by encoder.
+        let hardware = Hardware::probe();
+
+        let known = [Codec::Hevc, Codec::H264];
+        let found = hardware.codecs();
+        assert!(
+            found.iter().all(|codec| known.contains(codec)),
+            "found {found:?}"
+        );
+        let made: Vec<Codec> = hardware
+            .encoders(target)
+            .iter()
+            .map(|encoder| encoder.codec())
+            .collect();
+        assert_eq!(made, found);
+    }
+
     /// On Windows FFmpeg is built for this program, so what it decodes is
     /// this project's to keep: both codecs a host may want.
     #[cfg(target_os = "windows")]
