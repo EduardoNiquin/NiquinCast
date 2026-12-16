@@ -42,13 +42,15 @@ impl Continuity {
             return Standing::Late;
         }
         let missing = sequence - self.next;
-        self.lost += missing;
+        // A host can number a frame as it likes: the count stops where
+        // its type does.
+        self.lost = self.lost.saturating_add(missing);
         self.next = sequence.saturating_add(1);
         // A keyframe depends on nothing: the stream goes on from it,
         // whatever is missing before it.
         self.broken = !keyframe && (self.broken || missing > 0);
         if self.broken {
-            self.lost += 1;
+            self.lost = self.lost.saturating_add(1);
             Standing::Undecodable
         } else {
             Standing::Decodable
@@ -59,7 +61,7 @@ impl Continuity {
     /// after all.
     pub(crate) fn broke(&mut self) {
         self.broken = true;
-        self.lost += 1;
+        self.lost = self.lost.saturating_add(1);
     }
 }
 
@@ -133,6 +135,21 @@ mod tests {
             [Standing::Decodable, Standing::Decodable, Standing::Late]
         );
         assert_eq!(lost, 1);
+    }
+
+    #[test]
+    fn a_host_that_numbers_a_frame_with_the_last_number_there_is_breaks_no_count() {
+        let mut stream = Continuity::starting();
+        stream.arrival(0, KEY);
+
+        // Every number in between counts as lost, and this frame with
+        // them: it depends on one that is missing.
+        assert_eq!(stream.arrival(u64::MAX, DELTA), Standing::Undecodable);
+        assert_eq!(stream.lost, u64::MAX);
+
+        stream.broke();
+        assert_eq!(stream.arrival(u64::MAX, DELTA), Standing::Undecodable);
+        assert_eq!(stream.lost, u64::MAX);
     }
 
     #[test]

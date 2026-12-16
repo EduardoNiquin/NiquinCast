@@ -1,7 +1,7 @@
 //! The sending half of a QUIC connection.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::FutureExt;
@@ -15,6 +15,10 @@ use crate::{Delivery, MessageSender, TransportError};
 const NOT_TAKING: Violation = "the peer stopped taking data";
 const NOT_ACKNOWLEDGING: Violation = "the peer stopped acknowledging data";
 
+/// How often the state of the path is written to the log, while somebody
+/// asks whether the connection is congested.
+const PATH_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
 pub(super) struct QuicSender {
     link: Arc<Link>,
     /// The stream of reliable messages, opened by the first of them.
@@ -23,6 +27,8 @@ pub(super) struct QuicSender {
     spare: Option<SendStream>,
     in_flight: InFlight,
     closed: bool,
+    /// When the state of the path was last written to the log.
+    path_logged: Instant,
 }
 
 impl QuicSender {
@@ -33,6 +39,7 @@ impl QuicSender {
             spare: None,
             in_flight: InFlight::default(),
             closed: false,
+            path_logged: Instant::now(),
         }
     }
 
@@ -127,12 +134,28 @@ impl MessageSender for QuicSender {
             }
         }
 
+        let now = Instant::now();
         let path = self.link.connection.stats().path;
-        let path = PathState {
+        let state = PathState {
             round_trip: path.rtt,
             congestion_window: path.cwnd,
         };
-        self.in_flight.is_backed_up(path, Instant::now())
+        let backed_up = self.in_flight.is_backed_up(state, now);
+        // What the path is like explains most of what a stream does on it,
+        // and it is the sending side that knows.
+        if now.saturating_duration_since(self.path_logged) >= PATH_LOG_INTERVAL {
+            self.path_logged = now;
+            tracing::debug!(
+                round_trip_ms = path.rtt.as_millis(),
+                congestion_window = path.cwnd,
+                in_flight = self.in_flight.bytes(),
+                backed_up,
+                lost_packets = path.lost_packets,
+                congestion_events = path.congestion_events,
+                "the path"
+            );
+        }
+        backed_up
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

@@ -149,10 +149,11 @@ the client is waiting on.
 
 ## Sending video
 
-The host leaves out a captured frame, before encoding it, while the transport
-reports that the connection is congested: a frame that would wait behind
-earlier ones is worth less than the next one. `sequence` counts the frames
-that are sent, so a frame left out is not a gap.
+While the transport reports that the connection is congested, the host holds
+its newest captured frame back, before encoding it, and leaves it out when a
+newer one comes first: a frame that would wait behind earlier ones is worth
+less than the next one. `sequence` counts the frames that are sent, so a
+frame left out is not a gap.
 
 The first frame of a stream is a keyframe. After it the host sends one when
 its client asks, in the next frame it sends, and no more often than every
@@ -171,8 +172,10 @@ client keeps the sequence number it expects next and, for each frame:
 A frame that depends on a missing one cannot be decoded, and neither can
 those after it, until a keyframe. The same holds from a frame that is no
 keyframe and fails to decode. The client discards such frames and asks its
-host for a keyframe, again every 500 ms until one arrives. A stream starts
-the same way: nothing is decoded before its first keyframe.
+host for a keyframe. It asks again when another such frame arrives, and no
+more often than every 500 ms: a request is delivered reliably, and the host
+remembers it. A stream starts the same way: nothing is decoded before its
+first keyframe.
 
 A keyframe that cannot be decoded is an error, and ends the connection.
 

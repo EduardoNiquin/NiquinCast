@@ -176,6 +176,7 @@ impl Reader {
             // end, or keep a place for it.
             SINGLE_MESSAGE_STREAM if self.limits.unreliable == 0 => Err(OVERSIZED),
             SINGLE_MESSAGE_STREAM => self.read_single(&mut stream).await,
+            RELIABLE_STREAM if self.limits.reliable == 0 => Err(OVERSIZED),
             RELIABLE_STREAM if self.reliable.opened.swap(true, Ordering::Relaxed) => {
                 Err(DUPLICATED)
             }

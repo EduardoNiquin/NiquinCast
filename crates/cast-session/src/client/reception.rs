@@ -167,7 +167,8 @@ impl Reception {
                         Ok(Some(frame)) => Some(frame),
                         Err(Undecodable::ForGood(failure)) => return Err(failure),
                         Err(Undecodable::UntilAKeyframe(failure)) => {
-                            tracing::debug!(%failure, "a frame could not be decoded");
+                            let failure = cast_core::app::chain(&failure);
+                            tracing::debug!(failure, "a frame could not be decoded");
                             stream.broke();
                             meter.lost(1);
                             None

@@ -72,7 +72,14 @@ pub(super) struct Chunk {
 }
 
 /// What this side tells the desktop it can take: raw video in one of
-/// [`LAYOUTS`], of any size and at any rate.
+/// [`LAYOUTS`], of any size, and no more than [`SCREEN_FRAME_RATE`] pictures
+/// a second.
+///
+/// A desktop sends a picture when its screen changes, and says so with a
+/// rate of nothing. How often at most is a property of its own, which the
+/// desktop keeps to: a screen that refreshes faster is otherwise followed
+/// at its own rate, and every picture beyond what the encoder was told of
+/// costs a copy and the bits of a frame.
 pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
     let [(preferred, _), ..] = LAYOUTS;
     let layouts = Choice(
@@ -118,6 +125,19 @@ pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
             denom: 1
         }
     );
+    let at_most = Fraction {
+        num: SCREEN_FRAME_RATE.get(),
+        denom: 1,
+    };
+    let no_faster = pod::property!(
+        FormatProperties::VideoMaxFramerate,
+        Choice,
+        Range,
+        Fraction,
+        at_most,
+        Fraction { num: 0, denom: 1 },
+        at_most
+    );
     let offer = pod::object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
@@ -129,6 +149,7 @@ pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
         ),
         any_size,
         any_rate,
+        no_faster,
     );
     written(offer)
 }
@@ -163,12 +184,13 @@ fn written(description: Object) -> Result<Vec<u8>, Unusable> {
     Ok(bytes.into_inner())
 }
 
-/// The layout that a stream announces with `format`.
+/// What a stream announces with `format`: the layout of its pictures, and
+/// how many of them it sends a second at most.
 ///
 /// # Errors
 ///
 /// Says why when the stream announces anything but one of [`LAYOUTS`].
-pub(super) fn layout_of(format: &pod::Pod) -> Result<Layout, Unusable> {
+pub(super) fn announced(format: &pod::Pod) -> Result<(Layout, Fraction), Unusable> {
     let (media, kind) =
         parse_format(format).map_err(|error| Unusable::Unreadable(error.to_string()))?;
     if media != MediaType::Video || kind != MediaSubtype::Raw {
@@ -179,7 +201,7 @@ pub(super) fn layout_of(format: &pod::Pod) -> Result<Layout, Unusable> {
     video
         .parse(format)
         .map_err(|error| Unusable::Unreadable(error.to_string()))?;
-    layout(video.format(), video.size())
+    Ok((layout(video.format(), video.size())?, video.max_framerate()))
 }
 
 fn layout(format: VideoFormat, size: Rectangle) -> Result<Layout, Unusable> {
@@ -383,6 +405,53 @@ mod tests {
         // video like the one format a stream then settles on.
         let (media, kind) = parse_format(described).unwrap();
         assert_eq!((media, kind), (MediaType::Video, MediaSubtype::Raw));
+    }
+
+    #[test]
+    fn the_offer_asks_for_no_more_pictures_than_the_encoder_is_told_of() {
+        let offer = offer().unwrap();
+
+        let rate = property(&offer, FormatProperties::VideoMaxFramerate.as_raw());
+
+        let Value::Choice(ChoiceValue::Fraction(Choice(
+            _,
+            ChoiceEnum::Range { default, min, max },
+        ))) = rate
+        else {
+            panic!("the most pictures a second are not offered as a range: {rate:?}");
+        };
+        let at_most = Fraction {
+            num: SCREEN_FRAME_RATE.get(),
+            denom: 1,
+        };
+        assert_eq!((default, max), (at_most, at_most));
+        // A desktop that names no rate at all still fits.
+        assert_eq!(min, Fraction { num: 0, denom: 1 });
+    }
+
+    #[test]
+    fn a_stream_says_how_many_pictures_a_second_it_sends_at_most() {
+        let size = Rectangle {
+            width: 64,
+            height: 36,
+        };
+        let rate = Fraction { num: 60, denom: 1 };
+        let format = pod::object!(
+            SpaTypes::ObjectParamFormat,
+            ParamType::Format,
+            pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
+            pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+            pod::property!(FormatProperties::VideoFormat, Id, VideoFormat::BGRx),
+            pod::property!(FormatProperties::VideoSize, Rectangle, size),
+            pod::property!(FormatProperties::VideoMaxFramerate, Fraction, rate),
+        );
+        let bytes = written(format).unwrap();
+
+        let (layout, at_most) = announced(Pod::from_bytes(&bytes).unwrap()).unwrap();
+
+        assert_eq!(layout.size, Size::new(64, 36));
+        assert_eq!(layout.format, PixelFormat::Bgrx8);
+        assert_eq!(at_most, rate);
     }
 
     #[test]

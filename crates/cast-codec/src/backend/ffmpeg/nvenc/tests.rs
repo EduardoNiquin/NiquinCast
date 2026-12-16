@@ -345,10 +345,21 @@ fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
 }
 
 /// Makes anew the streams that decoders are tested with where there is no
-/// card. To be run when what the card is asked for changes.
+/// card. To be run when what the card is asked for changes, and only then:
+///
+/// ```text
+/// CAST_REMAKE_TESTDATA=1 cargo test -p cast-codec --features ffmpeg -- --ignored the_streams
+/// ```
+///
+/// Without that variable it does nothing, so that running every ignored
+/// test does not replace what the decoders are held to with whatever the
+/// encoder makes that day.
 #[test]
 #[ignore = "needs an NVIDIA card, and writes into the source tree"]
 fn the_streams_that_decoders_are_tested_with_are_made() {
+    if std::env::var_os("CAST_REMAKE_TESTDATA").is_none() {
+        return;
+    }
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/src/backend/ffmpeg/testdata");
     for codec in CODECS {
         let mut encoder = encoder(codec, 2_000_000);

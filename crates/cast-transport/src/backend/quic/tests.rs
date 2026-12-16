@@ -502,22 +502,28 @@ fn a_side_that_accepts_nothing_of_a_class_still_takes_the_other() {
 
 #[test]
 fn a_side_that_accepts_nothing_of_a_class_does_not_take_an_empty_message_either() {
-    let limits = ReceiveLimits {
+    let no_unreliable = ReceiveLimits {
         reliable: 1_000,
         unreliable: 0,
     };
-    let (mut host, mut client) = connected_to_a_host_accepting(limits);
+    let no_reliable = ReceiveLimits {
+        reliable: 0,
+        unreliable: 1_000,
+    };
+    for (limits, refused) in [
+        (no_unreliable, Delivery::Unreliable),
+        (no_reliable, Delivery::Reliable),
+    ] {
+        let (mut host, mut client) = connected_to_a_host_accepting(limits);
 
-    client
-        .sender
-        .send(Delivery::Unreliable, Vec::new())
-        .unwrap();
+        client.sender.send(refused, Vec::new()).unwrap();
 
-    let at_host = recv(&mut host);
-    assert!(
-        matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
-        "the host received {at_host:?}"
-    );
+        let at_host = recv(&mut host);
+        assert!(
+            matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
+            "the host received {at_host:?} of a message sent as {refused:?}"
+        );
+    }
 }
 
 #[test]
