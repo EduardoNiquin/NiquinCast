@@ -64,6 +64,8 @@ Next, in order:
       not trust.
   - [ ] The host reads what the client sends after the greeting and ends the
         session on anything the protocol forbids.
+  - [ ] A client that leaves in an orderly way ends its stream without an
+        error. Today the host learns of it from a send that fails.
   - [ ] Separate limits for sending and receiving, and a small one for
         reliable messages. Today a client can make the host hold several
         messages of 64 MiB.
@@ -80,6 +82,8 @@ Next, in order:
 - [ ] **4. Screen capture on Linux.** xdg-desktop-portal ScreenCast with
       PipeWire, frames in system memory first. `cast-frame` learns the
       formats it delivers; a backend-failure variant joins `CaptureError`.
+      Capturing gets a time limit, so that a stop does not wait for a screen
+      that does not change ([ADR 0007](adr/0007-bounded-waits-and-stopping.md)).
 - [ ] **5. Hardware encoding.** FFmpeg with NVENC, HEVC first and H.264 as
       fallback. The encoder contract gains a keyframe request and a target
       bitrate; the protocol negotiates the codec (new protocol version).
@@ -150,10 +154,15 @@ it is in the way, or between steps.
       loopback and QUIC are tested separately and differ in small ways
 - [ ] A time limit per gate in `xtask`, so a hung test is reported on
       Windows too
+- [ ] A memory limit for the test gate. A test that allocated without end
+      took the whole machine down; on Linux, running the gates inside
+      `systemd-run --user --scope -p MemoryMax=8G` contains it meanwhile
 - [ ] A way to shorten the idle timeout in tests; one test waits the full
       five seconds
 - [ ] A client that tries several addresses waits five seconds on each one
       that does not answer
+- [ ] A test that runs the two programs and interrupts them. The path from
+      an interrupt to an orderly close is checked by hand, and on Linux only
 - [ ] `--print-fingerprint` on the host, so the value does not depend on the
       log level
 - [ ] `connect` binds to the loopback address when the host is on it, to

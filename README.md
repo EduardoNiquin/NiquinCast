@@ -45,6 +45,10 @@ decodes and counts the frames; it does not show them yet. When the link
 cannot carry every frame, the host skips some instead of falling behind, and
 reports how many.
 
+Stop either program with Ctrl-C. It closes the connection, so the other one
+sees the stream end at once; a second Ctrl-C ends the program without
+waiting for that.
+
 To connect from another machine, start the host with
 `--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give
 the client the host's network address. The host does not authenticate clients

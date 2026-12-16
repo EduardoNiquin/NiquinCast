@@ -84,6 +84,9 @@ and its error type; implementations live in their own modules.
 - A bug fix comes with a test that fails without it.
 - A test must fail, not hang, when the behavior is wrong. If it waits on a
   thread or a channel, close the other end first.
+- What a test or its doubles record must be bounded too. A loop that never
+  ends must run out of patience, not of memory: give a double a limit on how
+  often it may be called.
 - Prove that a new test can fail: break the code it covers once and watch it
   go red.
 

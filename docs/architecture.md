@@ -81,6 +81,11 @@ that need an async runtime keep it to themselves, as the QUIC transport does.
 See [ADR 0002](adr/0002-synchronous-layer-traits.md) and
 [ADR 0004](adr/0004-transport-contract.md).
 
+No call waits for a peer to speak without a time limit. A pipeline runs with
+a stop signal, which it looks at between two such calls; the programs raise
+it when they are interrupted, and the pipeline then closes its connection in
+an orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
+
 The host works in real time: before encoding a frame it asks the transport
 whether the connection is congested, and skips the frame if it is. See
 [ADR 0006](adr/0006-real-time-flow.md).
@@ -100,12 +105,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   congestion control keeps the rate far below what the path carries. Rate
   control and error correction come with real codecs; see
   [ADR 0006](adr/0006-real-time-flow.md).
-- **Stalled peers:** nothing has a deadline. A client that connects and stays
-  silent holds the host in the greeting, and one that stops acknowledging
-  data holds it in `send` or `close`, for as long as it keeps the connection
-  alive. The host also never reads what a client sends after the greeting, so
-  a client can make it hold several messages of the largest size. All of it
-  must be closed before the host accepts clients it does not trust.
+- **Stalled peers:** a client that stops acknowledging data holds the host
+  in `send` or `close` for as long as it keeps the connection alive, and a
+  request to stop waits behind it. The host also never reads what a client
+  sends after the greeting, so a client can make it hold several messages of
+  the largest size, and one that leaves in an orderly way is reported as a
+  failed stream. All of it must be closed before the host accepts clients it
+  does not trust.
 - **Protocol:** no negotiation of codec or capabilities, and nothing flows
   from client to host after the greeting.
 - **Codec:** strictly one frame in, one frame out. An encoder cannot be asked
@@ -114,9 +120,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   formats such as NV12 are not representable yet.
 - **Renderer:** driven only when a frame arrives, so it cannot process window
   events in between.
-- **Session:** a pipeline cannot be stopped from outside. Stopping a program
-  ends its connection without a close, which the peer reports as lost after
-  five seconds.
+- **Stopping:** a stop takes effect between two frames. Capturing has no
+  time limit, so a source that waits long for its next frame delays the
+  stop; the synthetic one never waits longer than a frame interval.
 - **Latency:** not measured yet. Comparing timestamps across machines needs
   their clocks to be related first.
 
