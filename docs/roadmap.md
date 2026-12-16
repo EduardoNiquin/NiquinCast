@@ -79,7 +79,7 @@ Next, in order:
       client owns the window and its events; a second thread hands it
       decoded frames through a slot that keeps only the latest. `Renderer`
       loses its `Send` bound
-      ([ADR 0010](adr/0010-client-threads.md)).
+      ([ADR 0010](adr/0010-client-threads.md)) (#6)
   - [x] Decide first how native backends are selected and built: a Cargo
         feature per backend, turned on by its app, and libraries installed
         in CI ([ADR 0009](adr/0009-native-backends.md)).
