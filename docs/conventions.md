@@ -129,4 +129,9 @@ and its error type; implementations live in their own modules.
 
 A decision that is not obvious from the code gets a short record in
 `docs/adr/`, copied from `0000-template.md` and numbered sequentially. Records
-are not edited after acceptance; a new record supersedes an old one.
+are not edited after acceptance; a new record supersedes or refines an old
+one, and the old one names it in its status line.
+
+A review of the whole project is written up in `docs/audits/`, numbered the
+same way: what was looked at and how, what was found, and what was left.
+What it decides goes into a record; what it leaves goes into the roadmap.

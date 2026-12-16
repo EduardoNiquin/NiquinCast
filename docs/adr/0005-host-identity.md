@@ -1,6 +1,6 @@
 # 0005. Host identity by pinned fingerprint
 
-- Status: accepted
+- Status: accepted; its condition for real capture is open, see 0012
 - Date: 2026-12-15
 
 ## Context
