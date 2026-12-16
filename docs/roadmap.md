@@ -75,12 +75,14 @@ Next, in order:
         is dropped, free the place of a client that left, refuse early when
         full, validate addresses, log failed attempts at `debug`; QUIC
         mapping v2.
-- [ ] **3. Client window.** An SDL3 renderer. The main thread owns the
-      window and its events; the pipeline hands it decoded frames through a
-      slot that keeps only the latest. `Renderer` loses its `Send` bound.
-  - [ ] Decide first how native backends are selected and built: Cargo
-        features per backend and libraries installed in CI, or gates that no
-        longer use `--all-features`.
+- [x] **3. Client window.** An SDL3 renderer. The thread that runs the
+      client owns the window and its events; a second thread hands it
+      decoded frames through a slot that keeps only the latest. `Renderer`
+      loses its `Send` bound
+      ([ADR 0010](adr/0010-client-threads.md)).
+  - [x] Decide first how native backends are selected and built: a Cargo
+        feature per backend, turned on by its app, and libraries installed
+        in CI ([ADR 0009](adr/0009-native-backends.md)).
 - [ ] **4. Screen capture on Linux.** xdg-desktop-portal ScreenCast with
       PipeWire, frames in system memory first. `cast-frame` learns the
       formats it delivers; a backend-failure variant joins `CaptureError`.
@@ -107,6 +109,7 @@ Next, in order:
 - [ ] Messages from client to host, on a reliable stream with priority over
       video and a receive queue of its own
 - [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`
+- [ ] A window that opens at the size of the stream, and a full-screen mode
 - [ ] Gamepads
 - [ ] Audio: Opus, captured with PipeWire, played with WASAPI
 - [ ] More than one client, or a clear refusal: a `Listener` contract, with
@@ -123,6 +126,9 @@ Next, in order:
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
 - [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
+- [ ] Presentation paced to the display. A frame is shown the moment it
+      arrives, which can tear
+      ([ADR 0010](adr/0010-client-threads.md))
 - [ ] A tool that adds loss and delay to a link, to test all of the above
 
 ## M4 Symmetry
@@ -172,8 +178,8 @@ it is in the way, or between steps.
       log level
 - [ ] `connect` binds to the loopback address when the host is on it, to
       avoid firewall prompts on Windows
-- [ ] `RenderError::Backend` and `Frame::from_cpu` have no user yet: confirm
-      or remove them with the first real renderer and capturer
+- [ ] `Frame::from_cpu` has no user outside tests yet: confirm or remove it
+      with the first real capturer
 - [ ] An unused-dependency gate, and `tracing-subscriber` without its
       default features
 - [ ] CI actions pinned by commit instead of by tag

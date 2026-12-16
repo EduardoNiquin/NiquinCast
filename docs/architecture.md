@@ -10,9 +10,9 @@ Client:  network ~~~ transport -> decode -> render
 Input and audio travel over the same transport: input from client to host,
 audio from host to client.
 
-Today host and client run as separate programs connected over QUIC. What they
-exchange is still hardware-free: a synthetic capturer, a raw codec and a null
-renderer. Real backends replace them one layer at a time.
+Today host and client run as separate programs connected over QUIC. The host
+still streams a synthetic test pattern through a raw codec; the client shows
+it in a window. Real backends replace the rest one layer at a time.
 
 ## Workspace layout
 
@@ -37,14 +37,14 @@ Crates are created when their first real code is written.
 | `cast-transport` | Message transport | exists: loopback, QUIC |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
-| `cast-render` | Presentation of decoded frames | exists: null |
+| `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 
 | App | Responsibility | Status |
 |---|---|---|
 | `cast-host` | Streams this machine's display | streams a test pattern |
-| `cast-client` | Displays a host's stream | receives and counts frames |
+| `cast-client` | Displays a host's stream | shows it in a window |
 | `cast-signal` | Signaling and pairing service | planned |
 
 ## Dependency rules
@@ -70,16 +70,24 @@ Development dependencies are exempt. Three consequences worth spelling out:
 The same gate reads the sources for what dependencies cannot show: a platform
 is named (`target_os`, `cfg(unix)`, `std::os::windows`...) only under a
 `backend/` directory, `cast-session` names no backend, and only binaries
-depend on `anyhow`.
+depend on `anyhow`. It reads the manifests too: only an app turns on a
+feature of a layer crate, because those features are its backends.
 
 ## Execution model
 
 Layer traits are synchronous: a call blocks until its frame or message is
-ready. A pipeline runs on the thread that calls `run`, and every stage is
-`Send`, so the session decides how stages are spread over threads. Backends
-that need an async runtime keep it to themselves, as the QUIC transport does.
-See [ADR 0002](adr/0002-synchronous-layer-traits.md) and
-[ADR 0004](adr/0004-transport-contract.md).
+ready. A pipeline runs on the thread that calls `run`, and every stage but
+the renderer is `Send`, so the session decides how stages are spread over
+threads. Backends that need an async runtime keep it to themselves, as the
+QUIC transport does. See [ADR 0002](adr/0002-synchronous-layer-traits.md)
+and [ADR 0004](adr/0004-transport-contract.md).
+
+A renderer stays on the thread that made it, because a window does. The
+client presents on the thread that calls `run`, which an app with a window
+makes its first, and attends to the renderer between frames. A second thread
+receives and decodes, and leaves each frame in a slot that holds only the
+newest: a renderer that falls behind is handed what is current. See
+[ADR 0010](adr/0010-client-threads.md).
 
 No call waits for a peer to speak without a time limit, and none waits for
 a peer that has stopped taking or acknowledging data. A pipeline runs with a
@@ -125,8 +133,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   for a keyframe or a new bitrate, and any decode error ends the session.
 - **Frame:** holds only packed pixels in system memory. GPU handles and planar
   formats such as NV12 are not representable yet.
-- **Renderer:** driven only when a frame arrives, so it cannot process window
-  events in between.
+- **Window:** opens at a fixed size and has no full-screen mode. A frame is
+  shown the moment it is presented, without waiting for the display, so a
+  screen may tear.
 - **Stopping:** a stop takes effect between two frames. Capturing has no
   time limit, so a source that waits long for its next frame delays the
   stop; the synthetic one never waits longer than a frame interval.
@@ -140,17 +149,21 @@ traits and error type at the root, its implementations under `backend/`
 (`cast-proto` has a single wire format and no backends):
 
 ```
-crates/cast-capture/src/
+crates/cast-render/src/
   lib.rs            Trait and error type.
   backend/
-    mod.rs          cfg-gated module list.
-    synthetic.rs    Always built; hardware-free, used by tests and CI.
-    pipewire.rs     #[cfg(target_os = "linux")]      (planned)
-    wgc.rs          #[cfg(target_os = "windows")]    (planned)
+    mod.rs          Module list, gated by feature and by platform.
+    null.rs         Always built; hardware-free, used by tests and CI.
+    sdl3.rs         #[cfg(feature = "sdl3")]
+    d3d11.rs        feature and #[cfg(target_os = "windows")]   (planned)
 ```
 
-- `#[cfg(target_os)]` decides which backends are compiled.
 - Each layer has one hardware-free backend, so the whole pipeline is testable
-  without a GPU, a display or a network.
+  without a GPU, a display or a network. It is always built.
+- A backend that binds a native library is a Cargo feature of its crate,
+  turned on by the app that uses it. Where the library comes from is set for
+  each platform in the crate's manifest. See
+  [ADR 0009](adr/0009-native-backends.md).
+- `#[cfg(target_os)]` keeps a backend to the platforms it exists on.
 - Run-time selection among compiled backends (`probe()`) is added to a layer
   when its second backend arrives.
