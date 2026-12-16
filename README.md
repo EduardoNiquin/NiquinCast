@@ -4,16 +4,18 @@ Low-latency screen streaming for Linux and Windows, host and client on both.
 
 The project is in an early stage. Host and client connect over the network
 with an encrypted QUIC transport, in which the client verifies the host. The
-host streams a synthetic test pattern and the client shows it in a window;
-real capture and codecs come next.
+host streams the screen of a Linux desktop, uncompressed, and the client
+shows it in a window; real codecs come next.
 
 ## Requirements
 
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
-- SDL3, for the client's window:
-  - Linux: the development package of the distribution, such as
-    `sudo dnf install SDL3-devel` or `sudo apt install libsdl3-dev`.
+- The libraries of the native backends: SDL3 for the client's window and,
+  on Linux, PipeWire for capturing the screen.
+  - Linux: the development packages of the distribution, and `clang`:
+    `sudo dnf install SDL3-devel pipewire-devel clang` or
+    `sudo apt install libsdl3-dev libpipewire-0.3-dev clang`.
   - Windows: nothing to install but [CMake](https://cmake.org) and the C++
     build tools of Visual Studio. The first build compiles SDL3, which takes
     a few minutes.
@@ -38,6 +40,15 @@ Start the host. It prints the address it listens on and its fingerprint:
 
 ```bash
 cargo run --release -p cast-host
+```
+
+On Linux the host streams the screen. The first time, the desktop asks which
+screen to share; the answer is remembered. Where there is no screen to
+capture yet, as on Windows, or just to try the connection, it can stream a
+moving test pattern instead:
+
+```bash
+cargo run --release -p cast-host -- --test-pattern
 ```
 
 Connect a client, giving it the host's fingerprint:

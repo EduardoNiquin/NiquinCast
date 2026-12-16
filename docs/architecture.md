@@ -11,8 +11,9 @@ Input and audio travel over the same transport: input from client to host,
 audio from host to client.
 
 Today host and client run as separate programs connected over QUIC. The host
-still streams a synthetic test pattern through a raw codec; the client shows
-it in a window. Real backends replace the rest one layer at a time.
+captures the screen on Linux, or generates a test pattern anywhere, and sends
+it uncompressed; the client shows it in a window. Real backends replace the
+rest one layer at a time.
 
 ## Workspace layout
 
@@ -32,7 +33,7 @@ Crates are created when their first real code is written.
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
 | `cast-frame` | Raw and encoded frame types exchanged between layers | exists: CPU buffers |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video |
-| `cast-capture` | Screen capture | exists: synthetic |
+| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) |
 | `cast-codec` | Video encoding and decoding | exists: raw |
 | `cast-transport` | Message transport | exists: loopback, QUIC |
 | `cast-input` | Input capture (client) and injection (host) | planned |
@@ -43,7 +44,7 @@ Crates are created when their first real code is written.
 
 | App | Responsibility | Status |
 |---|---|---|
-| `cast-host` | Streams this machine's display | streams a test pattern |
+| `cast-host` | Streams this machine's display | streams the screen on Linux, a test pattern anywhere |
 | `cast-client` | Displays a host's stream | shows it in a window |
 | `cast-signal` | Signaling and pairing service | planned |
 
@@ -89,8 +90,9 @@ receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
 
-No call waits for a peer to speak without a time limit, and none waits for
-a peer that has stopped taking or acknowledging data. A pipeline runs with a
+No call waits for a peer to speak without a time limit, none waits for a
+peer that has stopped taking or acknowledging data, and none waits without
+one for a frame: a screen that stands still sends nothing. A pipeline runs with a
 stop signal, which it looks at between two such calls; the programs raise it
 when they are interrupted, and the pipeline then closes its connection in an
 orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
@@ -136,9 +138,12 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Window:** opens at a fixed size and has no full-screen mode. A frame is
   shown the moment it is presented, without waiting for the display, so a
   screen may tear.
-- **Stopping:** a stop takes effect between two frames. Capturing has no
-  time limit, so a source that waits long for its next frame delays the
-  stop; the synthetic one never waits longer than a frame interval.
+- **Capture:** one screen, picked by the user of the host, on Linux only.
+  Every frame is copied once out of the memory PipeWire lends. See
+  [ADR 0011](adr/0011-screen-capture-on-linux.md).
+- **Stopping:** a stop takes effect between two frames, or within 50 ms
+  when there are none. A capturer that waits for the user's answer about
+  the screen does not look at the stop signal.
 - **Latency:** not measured yet. Comparing timestamps across machines needs
   their clocks to be related first.
 
@@ -165,5 +170,6 @@ crates/cast-render/src/
   each platform in the crate's manifest. See
   [ADR 0009](adr/0009-native-backends.md).
 - `#[cfg(target_os)]` keeps a backend to the platforms it exists on.
-- Run-time selection among compiled backends (`probe()`) is added to a layer
-  when its second backend arrives.
+- A layer whose backends differ by platform offers one function that opens
+  the one this system has, as `cast_capture::backend::screen` does, so that
+  an app chooses a backend without naming a platform.
