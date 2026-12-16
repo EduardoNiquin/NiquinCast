@@ -9,9 +9,9 @@ use cast_transport::{
 
 use crate::{SessionError, StopSignal};
 
-/// The longest a pipeline waits for its peer before it looks at its stop
-/// signal again.
-const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// The longest a pipeline waits, for its peer or for its source, before it
+/// looks at its stop signal again.
+pub(crate) const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Largest message of each delivery class, as specified in
 /// `docs/protocol.md`.

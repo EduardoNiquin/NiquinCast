@@ -2,19 +2,35 @@
 
 pub mod backend;
 
+use std::time::Duration;
+
 use cast_frame::{Frame, FrameError};
 
 /// A source of raw frames.
 pub trait Capturer: Send {
-    /// Blocks until the next frame is available and returns it.
+    /// Waits up to `timeout` for the next frame.
     ///
-    /// Returns `Ok(None)` once the source has ended; it will produce no more
-    /// frames.
+    /// A source that follows a screen has nothing to give while the screen
+    /// does not change, so a wait can be long. After [`Captured::TimedOut`]
+    /// the source is still running and the call can be repeated: no wait is
+    /// unbounded, so the caller decides how long a frame is worth waiting
+    /// for.
     ///
     /// # Errors
     ///
     /// Returns a [`CaptureError`] when the frame cannot be captured.
-    fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError>;
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError>;
+}
+
+/// What a capturer has for a caller that waited.
+#[derive(Debug)]
+pub enum Captured {
+    /// The next frame of the source.
+    Frame(Frame),
+    /// The source had no new frame in the time allowed.
+    TimedOut,
+    /// The source has ended. Every later call reports the same.
+    Ended,
 }
 
 /// Reasons why capture can fail.

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use cast_capture::Capturer;
+use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics::{self, Unit};
 use cast_proto::{Message, VideoPacket};
@@ -65,7 +65,8 @@ impl HostPipeline {
     /// by every frame arriving late.
     ///
     /// A requested stop, and a client that left, take effect before the next
-    /// frame is sent.
+    /// frame is sent, and soon after they happen even if the source has no
+    /// frame to give.
     ///
     /// # Errors
     ///
@@ -112,12 +113,19 @@ impl HostPipeline {
     /// ended.
     fn stream(&mut self, stop: &StopSignal, tally: &mut Tally) -> Result<Ending, SessionError> {
         let mut progress = Progress::starting_at(Instant::now());
-        while !stop.is_requested()
-            && let Some(frame) = self.capturer.next_frame()?
-        {
+        while !stop.is_requested() {
+            // A source may have nothing new for long: a screen that does
+            // not change. The wait is cut short so that the stop signal and
+            // the client are looked at meanwhile.
+            let captured = self.capturer.next_frame(messaging::STOP_CHECK_INTERVAL)?;
             if self.client_left(Instant::now(), stop)? {
                 return Ok(Ending::ClientLeft);
             }
+            let frame = match captured {
+                Captured::Frame(frame) => frame,
+                Captured::TimedOut => continue,
+                Captured::Ended => break,
+            };
 
             // Decided before encoding: later frames may depend on a
             // compressed frame, so it can no longer be left out.
