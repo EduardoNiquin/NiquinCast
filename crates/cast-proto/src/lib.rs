@@ -3,8 +3,13 @@
 //! A [`Message`] is the unit host and client exchange. This crate defines the
 //! messages and their binary encoding; moving the bytes is the transport's job.
 //! The encoding is specified in `docs/protocol.md`.
+//!
+//! Times travel in microseconds. Those of a host are readings of its stream
+//! clock, which counts from a moment the host fixes for the stream.
 
 mod wire;
+
+use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame};
 
@@ -12,7 +17,7 @@ use cast_frame::{Codec, EncodedFrame};
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +39,23 @@ pub enum Message {
     /// Sent by a client that cannot go on from the frames it has: asks its
     /// host for a keyframe.
     KeyframeRequest,
+    /// Sent by a client to learn how far its host is and what its host's
+    /// clock reads: the host answers with a [`Pong`](Self::Pong).
+    Ping {
+        /// What the client's own clock read when it asked. It means nothing
+        /// to the host, which sends it back.
+        asked: Duration,
+    },
+    /// The answer of a host to a [`Ping`](Self::Ping).
+    Pong {
+        /// The `asked` of the ping it answers.
+        asked: Duration,
+        /// What the stream clock of the host read when the ping arrived.
+        heard: Duration,
+        /// What it read when the host handed this answer to the transport.
+        /// The time between the two is the host's, and no part of the way.
+        answered: Duration,
+    },
 }
 
 impl Message {
@@ -44,6 +66,8 @@ impl Message {
             Self::Hello { .. } => "hello",
             Self::Video(_) => "video",
             Self::KeyframeRequest => "keyframe request",
+            Self::Ping { .. } => "ping",
+            Self::Pong { .. } => "pong",
         }
     }
 
@@ -69,7 +93,11 @@ pub struct VideoPacket {
     /// Counts frames from zero. The receiver uses it to notice lost frames and
     /// to discard the ones that arrive after a newer frame.
     pub sequence: u64,
-    /// The frame itself. Its timestamp travels with microsecond precision.
+    /// What the stream clock of the host read when it handed the frame to
+    /// the transport.
+    pub sent: Duration,
+    /// The frame itself. Its timestamp is what the stream clock of the host
+    /// read when the frame was captured.
     pub frame: EncodedFrame,
 }
 

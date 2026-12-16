@@ -1,17 +1,25 @@
 //! The sending side: capture, encode, send.
+//!
+//! A host stamps what it sends with readings of its stream clock, which
+//! counts from the epoch of its capture source, and tells a client that
+//! asks what that clock reads. Once a second it says how the stream went:
+//! in the metrics and in a line of the log.
+
+mod report;
 
 use std::time::{Duration, Instant};
 
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
-use cast_core::metrics::{self, Unit};
+use cast_core::metrics;
 use cast_frame::Codec;
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, ReceiveLimits, TransportError};
 
+use self::report::{Stages, Window};
+use crate::clock::StreamClock;
 use crate::handshake::{self, Outcome};
 use crate::messaging::{self, Incoming};
-use crate::progress::{PerSecond, Progress};
 use crate::{SessionError, StopSignal};
 
 /// How long the host waits to learn how a connection ended, once sending on
@@ -92,7 +100,7 @@ impl HostPipeline {
     /// the client can show none of this host's codecs, or when any stage
     /// fails. A client that vanishes surfaces as a transport error, and
     /// one that says anything after its greeting but a request for a
-    /// keyframe as an unexpected message.
+    /// keyframe or a ping as an unexpected message.
     /// The client then sees the connection as lost. A client that takes no
     /// data for long surfaces as a transport error too.
     pub fn run(mut self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
@@ -162,7 +170,8 @@ impl HostPipeline {
         stop: &StopSignal,
         tally: &mut Tally,
     ) -> Result<Ending, SessionError> {
-        let mut progress = Progress::starting_at(Instant::now());
+        let clock = StreamClock::counting_from(self.capturer.epoch());
+        let mut window = Window::starting_at(Instant::now());
         let mut last_sent = Instant::now();
         let mut keyframes = Keyframes::default();
         loop {
@@ -170,15 +179,26 @@ impl HostPipeline {
             // not change. The wait is cut short so that the stop signal and
             // the client are looked at meanwhile.
             let captured = self.capturer.next_frame(StopSignal::CHECK_INTERVAL)?;
+            let taken = Instant::now();
             // Looked at after the wait, so that a frame captured while a
             // stop was requested is not sent.
             if stop.is_requested() {
                 break;
             }
-            match self.hear_client(Instant::now())? {
+            match self.hear_client(taken)? {
                 Heard::Nothing => {}
                 Heard::Left => return Ok(Ending::ClientLeft),
                 Heard::KeyframeRequest => keyframes.ask(),
+                Heard::Ping { asked, arrived } => {
+                    let pong = Message::Pong {
+                        asked,
+                        heard: clock.at(arrived),
+                        answered: clock.at(Instant::now()),
+                    };
+                    if let Err(failure) = messaging::send(self.connection.sender.as_mut(), &pong) {
+                        return self.after(failure);
+                    }
+                }
             }
             let frame = match captured {
                 Captured::Frame(frame) => frame,
@@ -189,19 +209,22 @@ impl HostPipeline {
             // Decided before encoding: later frames may depend on a
             // compressed frame, so it can no longer be left out.
             let skipped_for_long = last_sent.elapsed() >= SKIPPING_PATIENCE;
-            let rates = if self.connection.sender.is_congested() && !skipped_for_long {
+            let report = if self.connection.sender.is_congested() && !skipped_for_long {
                 tally.skipped += 1;
-                progress.skipped(Instant::now())
+                window.skipped(Instant::now())
             } else {
                 if keyframes.is_one_due(Instant::now()) {
                     encoder.request_keyframe();
                 }
+                let captured = frame.pts();
                 let frame = encoder.encode(&frame)?;
+                let encoded_at = Instant::now();
                 if frame.keyframe {
-                    keyframes.sent(Instant::now());
+                    keyframes.sent(encoded_at);
                 }
                 let message = Message::Video(VideoPacket {
                     sequence: tally.sent,
+                    sent: clock.at(encoded_at),
                     frame,
                 });
                 let bytes = match messaging::send(self.connection.sender.as_mut(), &message) {
@@ -210,10 +233,15 @@ impl HostPipeline {
                 };
                 tally.sent += 1;
                 last_sent = Instant::now();
-                progress.frame(bytes, last_sent)
+                let stages = Stages {
+                    capture: clock.at(taken).saturating_sub(captured),
+                    encode: encoded_at.saturating_duration_since(taken),
+                    send: last_sent.saturating_duration_since(encoded_at),
+                };
+                window.frame(bytes, stages, last_sent)
             };
-            if let Some(rates) = rates {
-                report(rates);
+            if let Some(report) = report {
+                report.publish();
             }
         }
         Ok(Ending::Finished)
@@ -221,9 +249,10 @@ impl HostPipeline {
 
     /// What the client says next, if it says anything until `deadline`.
     ///
-    /// After its greeting a client may ask for a keyframe and nothing else,
-    /// so anything else it sends is an error. Taking what it says off the
-    /// connection is also what keeps a client from making the host hold it.
+    /// After its greeting a client may ask for a keyframe or for what the
+    /// clock reads and nothing else, so anything else it sends is an error.
+    /// Taking what it says off the connection is also what keeps a client
+    /// from making the host hold it.
     fn hear_client(&mut self, deadline: Instant) -> Result<Heard, SessionError> {
         // The wait is short and settles how the stream stands: no request
         // to stop cuts it short.
@@ -231,8 +260,11 @@ impl HostPipeline {
         let receiver = self.connection.receiver.as_mut();
         match messaging::recv(receiver, Some(deadline), &unstoppable)? {
             Incoming::Ended => Ok(Heard::Left),
-            Incoming::Message(Message::KeyframeRequest, _) => Ok(Heard::KeyframeRequest),
-            Incoming::Message(message, _) => Err(SessionError::UnexpectedMessage(message.kind())),
+            Incoming::Message(Message::KeyframeRequest, ..) => Ok(Heard::KeyframeRequest),
+            Incoming::Message(Message::Ping { asked }, _, arrived) => {
+                Ok(Heard::Ping { asked, arrived })
+            }
+            Incoming::Message(message, ..) => Err(SessionError::UnexpectedMessage(message.kind())),
             Incoming::TimedOut | Incoming::Stopped => Ok(Heard::Nothing),
         }
     }
@@ -244,8 +276,10 @@ impl HostPipeline {
                 Ok(Heard::Left) => return true,
                 // Whatever it asks for, the stream is over. A client that
                 // goes on asking does not stretch the wait.
-                Ok(Heard::KeyframeRequest) if Instant::now() < deadline => {}
-                Ok(Heard::KeyframeRequest | Heard::Nothing) | Err(_) => return false,
+                Ok(Heard::KeyframeRequest | Heard::Ping { .. }) if Instant::now() < deadline => {}
+                Ok(Heard::KeyframeRequest | Heard::Ping { .. } | Heard::Nothing) | Err(_) => {
+                    return false;
+                }
             }
         }
     }
@@ -292,6 +326,13 @@ enum Heard {
     Left,
     /// That it cannot go on without a keyframe.
     KeyframeRequest,
+    /// That it wants to know what the stream clock reads.
+    Ping {
+        /// What the client's own clock read when it asked.
+        asked: Duration,
+        /// When its question arrived.
+        arrived: Instant,
+    },
 }
 
 /// Says when a stream needs a keyframe.
@@ -332,11 +373,6 @@ impl Keyframes {
 struct Tally {
     sent: u64,
     skipped: u64,
-}
-
-fn report(rates: PerSecond) {
-    rates.record("host");
-    metrics::record("host.skipped", rates.skipped, Unit::FramesPerSecond);
 }
 
 #[cfg(test)]

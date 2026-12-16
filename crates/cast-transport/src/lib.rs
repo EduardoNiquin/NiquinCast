@@ -9,7 +9,7 @@ pub mod backend;
 mod testing;
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How hard the transport tries to deliver a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +84,12 @@ pub trait MessageReceiver: Send {
 /// What a receiver has for a caller that waited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Received {
-    /// The next message from the peer.
-    Message(Vec<u8>),
+    /// The next message from the peer, and the moment it had arrived whole
+    /// on this side.
+    ///
+    /// The moment is the transport's own: a caller that was busy while the
+    /// message arrived still learns when that was.
+    Message(Vec<u8>, Instant),
     /// Nothing arrived in the time allowed.
     TimedOut,
     /// The connection has ended in an orderly way. Every later call reports

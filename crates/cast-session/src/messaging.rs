@@ -30,8 +30,8 @@ pub(crate) const CLIENT_RECEIVES: ReceiveLimits = ReceiveLimits {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Incoming {
     /// A message arrived. With it, the number of bytes it took on the
-    /// transport.
-    Message(Message, usize),
+    /// transport and the moment the transport had all of them.
+    Message(Message, usize, Instant),
     /// The peer closed the connection in an orderly way.
     Ended,
     /// The deadline passed first.
@@ -74,8 +74,9 @@ pub(crate) fn recv(
         });
 
         match receiver.recv(timeout)? {
-            Received::Message(bytes) => {
-                return Ok(Incoming::Message(Message::decode(&bytes)?, bytes.len()));
+            Received::Message(bytes, arrived) => {
+                let message = Message::decode(&bytes)?;
+                return Ok(Incoming::Message(message, bytes.len(), arrived));
             }
             Received::Ended => return Ok(Incoming::Ended),
             // Decided by the clock, not by the wait that just ended: a
@@ -92,7 +93,10 @@ pub(crate) fn recv(
 /// The delivery class of each message, as specified in `docs/protocol.md`.
 const fn delivery_of(message: &Message) -> Delivery {
     match message {
-        Message::Hello { .. } | Message::KeyframeRequest => Delivery::Reliable,
+        Message::Hello { .. }
+        | Message::KeyframeRequest
+        | Message::Ping { .. }
+        | Message::Pong { .. } => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }
@@ -118,19 +122,21 @@ mod tests {
     }
 
     #[test]
-    fn a_message_comes_decoded_with_the_size_it_had_on_the_transport() {
+    fn a_message_comes_decoded_with_its_size_and_the_moment_it_arrived() {
         let bytes = greeting().encode();
         let len = bytes.len();
-        let mut peer = ScriptedPeer::saying([Received::Message(bytes)]);
+        let arrived = Instant::now();
+        let mut peer = ScriptedPeer::saying([Received::Message(bytes, arrived)]);
 
         let incoming = recv(&mut peer, None, &StopSignal::new()).unwrap();
 
-        assert_eq!(incoming, Incoming::Message(greeting(), len));
+        assert_eq!(incoming, Incoming::Message(greeting(), len, arrived));
     }
 
     #[test]
     fn a_message_that_is_waiting_is_taken_although_the_deadline_has_passed() {
-        let mut peer = ScriptedPeer::saying([Received::Message(greeting().encode())]);
+        let mut peer =
+            ScriptedPeer::saying([Received::Message(greeting().encode(), Instant::now())]);
 
         let incoming = recv(&mut peer, Some(Instant::now()), &StopSignal::new()).unwrap();
 
@@ -189,7 +195,8 @@ mod tests {
 
     #[test]
     fn a_requested_stop_is_noticed_before_a_message_that_is_waiting() {
-        let mut peer = ScriptedPeer::saying([Received::Message(greeting().encode())]);
+        let mut peer =
+            ScriptedPeer::saying([Received::Message(greeting().encode(), Instant::now())]);
         let stop = StopSignal::new();
         stop.request();
 

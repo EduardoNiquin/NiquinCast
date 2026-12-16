@@ -2,12 +2,20 @@
 
 pub mod backend;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, FrameError};
 
 /// A source of raw frames.
+///
+/// The timestamp of a frame is the time from the source's
+/// [`epoch`](Self::epoch) to the moment the frame was captured, so whoever
+/// has the source can tell how old any of its frames is.
 pub trait Capturer: Send {
+    /// The moment the timestamps of this source's frames count from. It
+    /// stays the same for as long as the source lives.
+    fn epoch(&self) -> Instant;
+
     /// Waits up to `timeout` for the next frame.
     ///
     /// A source that follows a screen has nothing to give while the screen

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
@@ -20,7 +20,8 @@ const UNKNOWN_KIND: Violation = "the peer opened a stream of an unknown kind";
 
 /// What the background task reports to the receiver.
 pub(super) enum Event {
-    Message(Vec<u8>),
+    /// A message, and when the last of it was read off the connection.
+    Message(Vec<u8>, Instant),
     /// The connection ended in an orderly way.
     Ended,
     /// The connection ended any other way, for the reason given.
@@ -73,7 +74,9 @@ impl MessageReceiver for QuicReceiver {
         };
 
         let end = match event {
-            Some(Event::Message(message)) => return Ok(Received::Message(message)),
+            Some(Event::Message(message, arrived)) => {
+                return Ok(Received::Message(message, arrived));
+            }
             Some(Event::Ended) => Ok(()),
             Some(Event::Lost(reason)) => Err(reason),
             None => Err("the connection is no longer being read".to_owned()),
@@ -193,7 +196,7 @@ impl Reader {
 
         match stream.read_to_end(self.limits.unreliable).await {
             Ok(message) => {
-                place.send(Event::Message(message));
+                place.send(Event::Message(message, Instant::now()));
                 Ok(())
             }
             Err(ReadToEndError::TooLong) => Err(OVERSIZED),
@@ -224,7 +227,8 @@ impl Reader {
             if let Err(error) = stream.read_exact(&mut message).await {
                 return reliable_failure(&error);
             }
-            if self.events.send(Event::Message(message)).await.is_err() {
+            let event = Event::Message(message, Instant::now());
+            if self.events.send(event).await.is_err() {
                 return Ok(());
             }
         }

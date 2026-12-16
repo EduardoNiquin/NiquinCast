@@ -56,7 +56,7 @@ pub(crate) fn perform(
     let mut early_messages = 0;
     loop {
         let message = match messaging::recv(connection.receiver.as_mut(), Some(deadline), stop)? {
-            Incoming::Message(message, _) => message,
+            Incoming::Message(message, _, _) => message,
             Incoming::Ended => return Err(SessionError::ClosedBeforeHandshake),
             Incoming::TimedOut => return Err(SessionError::HandshakeTimedOut(limits.patience)),
             Incoming::Stopped => return Ok(Outcome::Stopped),
@@ -81,7 +81,7 @@ pub(crate) fn perform(
             }
             // Sent in order with the greeting, so it cannot have overtaken
             // it: the peer left its greeting out.
-            message @ Message::KeyframeRequest => {
+            message @ (Message::KeyframeRequest | Message::Ping { .. } | Message::Pong { .. }) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }
         }
@@ -118,7 +118,7 @@ mod tests {
             version: PROTOCOL_VERSION,
             codecs: THEIRS.to_vec(),
         };
-        Received::Message(hello.encode())
+        Received::Message(hello.encode(), Instant::now())
     }
 
     fn video() -> Received {
@@ -128,7 +128,12 @@ mod tests {
             pts: Duration::ZERO,
             data: Vec::new(),
         };
-        Received::Message(Message::Video(VideoPacket { sequence: 0, frame }).encode())
+        let packet = VideoPacket {
+            sequence: 0,
+            sent: Duration::ZERO,
+            frame,
+        };
+        Received::Message(Message::Video(packet).encode(), Instant::now())
     }
 
     fn outcome(
@@ -191,14 +196,26 @@ mod tests {
 
     #[test]
     fn a_peer_that_says_anything_else_in_place_of_its_greeting_is_refused() {
-        let request = Received::Message(Message::KeyframeRequest.encode());
+        let time = Duration::ZERO;
+        let pong = Message::Pong {
+            asked: time,
+            heard: time,
+            answered: time,
+        };
+        for said in [
+            Message::KeyframeRequest,
+            Message::Ping { asked: time },
+            pong,
+        ] {
+            let early = Received::Message(said.encode(), Instant::now());
 
-        let error = outcome([request, greeting()], PATIENT).unwrap_err();
+            let error = outcome([early, greeting()], PATIENT).unwrap_err();
 
-        assert!(
-            matches!(error, SessionError::UnexpectedMessage("keyframe request")),
-            "the greeting failed with {error:?}"
-        );
+            assert!(
+                matches!(error, SessionError::UnexpectedMessage(kind) if kind == said.kind()),
+                "the greeting failed with {error:?}"
+            );
+        }
     }
 
     #[test]
