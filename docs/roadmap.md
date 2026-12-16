@@ -54,12 +54,12 @@ Done:
 
 Next, in order:
 
-- [ ] **1. Receiving with a deadline, and stopping a pipeline.** The
-      transport contract offers only a blocking `recv`, which nothing can
-      interrupt. Decide in an ADR between a timed receive and a handle that
-      wakes it, then use it for: a deadline on the greeting, a limit on
-      video discarded before the greeting, and a stop signal for both
-      pipelines (promised in ADR 0002).
+- [x] **1. Receiving with a deadline, and stopping a pipeline.** `recv` and
+      `accept` take a time limit
+      ([ADR 0007](adr/0007-bounded-waits-and-stopping.md)); the greeting has
+      a deadline and a limit on what is discarded before it; both pipelines
+      run with a stop signal, which the programs raise when they are
+      interrupted; protocol v3 (#4)
 - [ ] **2. Host hardening.** Needed before the host accepts clients it does
       not trust.
   - [ ] The host reads what the client sends after the greeting and ends the
