@@ -1,7 +1,9 @@
 //! Capture implementations.
 
+// Reached through `screen` alone: an app that named it would build on one
+// system only.
 #[cfg(all(feature = "pipewire", target_os = "linux"))]
-pub mod pipewire;
+mod pipewire;
 pub mod synthetic;
 
 use std::num::NonZeroU32;
@@ -9,8 +11,8 @@ use std::path::Path;
 
 use crate::{CaptureError, Capturer};
 
-/// Frames per second a screen is asked for. A screen that changes less
-/// often gives fewer.
+/// The most frames per second a screen is asked for. A screen that changes
+/// less often gives fewer.
 pub const SCREEN_FRAME_RATE: NonZeroU32 = NonZeroU32::new(60).unwrap();
 
 /// Opens a capturer of this machine's screen, with the backend this system

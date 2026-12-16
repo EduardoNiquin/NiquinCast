@@ -31,7 +31,7 @@ use crate::{CaptureError, Captured, Capturer};
 
 /// Captures a screen that the user of the desktop agreed to share.
 #[derive(Debug)]
-pub struct PipewireCapturer {
+pub(super) struct PipewireCapturer {
     frames: Arc<Frames>,
     /// What the timestamps of its frames count from.
     epoch: Instant,
@@ -52,7 +52,7 @@ impl PipewireCapturer {
     ///
     /// Returns [`CaptureError::Refused`] when the user says no, and another
     /// [`CaptureError`] when the portal or PipeWire cannot be reached.
-    pub fn open(memory: &Path) -> Result<Self, CaptureError> {
+    pub(super) fn open(memory: &Path) -> Result<Self, CaptureError> {
         let frames = Arc::new(Frames::new());
         let (shared, source) = Shared::ask(memory, Arc::clone(&frames))?;
         let epoch = Instant::now();

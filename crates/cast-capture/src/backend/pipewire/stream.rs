@@ -12,7 +12,7 @@ use pipewire::properties::properties;
 use pipewire::spa::buffer::ChunkFlags;
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
-use pipewire::spa::utils::Direction;
+use pipewire::spa::utils::{Direction, Fraction};
 use pipewire::stream::{Stream, StreamFlags, StreamListener, StreamRc, StreamState};
 
 use super::frames::Frames;
@@ -234,11 +234,12 @@ impl Watcher {
         };
 
         match settle(stream, format) {
-            Ok(layout) => {
+            Ok((layout, at_most)) => {
                 tracing::info!(
                     width = layout.size.width,
                     height = layout.size.height,
                     format = ?layout.format,
+                    at_most = %format_args!("{}/{} a second", at_most.num, at_most.denom),
                     "the desktop shares a screen"
                 );
                 self.layout = Some(layout);
@@ -292,13 +293,13 @@ impl Watcher {
 
 /// Reads the `format` the desktop settled on, and answers with the kinds of
 /// buffer this side can read.
-fn settle(stream: &Stream, format: &Pod) -> Result<Layout, CaptureError> {
-    let layout = picture::layout_of(format).map_err(backend)?;
+fn settle(stream: &Stream, format: &Pod) -> Result<(Layout, Fraction), CaptureError> {
+    let announced = picture::announced(format).map_err(backend)?;
     let readable = picture::readable_buffers().map_err(backend)?;
     stream
         .update_params(&mut [description(&readable)?])
         .map_err(backend)?;
-    Ok(layout)
+    Ok(announced)
 }
 
 fn backend(error: impl std::error::Error + Send + Sync + 'static) -> CaptureError {
