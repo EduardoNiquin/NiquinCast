@@ -93,6 +93,13 @@ mod tests {
         early_messages: 2,
     };
 
+    #[test]
+    fn the_limits_of_the_greeting_are_the_ones_the_protocol_document_gives() {
+        // Spelled out: a number that changes here changes the protocol.
+        assert_eq!(PROTOCOL_LIMITS.patience, Duration::from_secs(5));
+        assert_eq!(PROTOCOL_LIMITS.early_messages, 64);
+    }
+
     fn greeting() -> Received {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION,

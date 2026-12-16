@@ -5,6 +5,7 @@
 //! dependencies are exempt: they never reach a shipped binary. What the
 //! dependencies cannot show is checked in the sources themselves.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,8 @@ const FOUNDATION_CRATES: [&str; 2] = ["cast-core", "cast-frame"];
 const ASSEMBLER_CRATES: [&str; 1] = ["cast-session"];
 /// Crates only binaries may use: a library returns typed errors.
 const BINARY_ONLY_CRATES: [&str; 1] = ["anyhow"];
+/// The feature Cargo turns on without being asked.
+const DEFAULT_FEATURE: &str = "default";
 
 const LIBRARY_DIRECTORY: &str = "crates";
 const APP_DIRECTORY: &str = "apps";
@@ -69,6 +72,10 @@ struct Package {
     role: Role,
     /// What it depends on outside of tests.
     dependencies: Vec<Dependency>,
+    /// Its own features, each with what it turns on.
+    features: BTreeMap<String, Vec<String>>,
+    /// Whether its manifest takes the lints of the workspace.
+    inherits_lints: bool,
 }
 
 /// One dependency of a package.
@@ -104,6 +111,43 @@ fn violations(packages: &[Package]) -> Vec<String> {
 
     let mut violations = Vec::new();
     for package in packages {
+        if !package.inherits_lints {
+            violations.push(format!(
+                "`{}` ({}) must take the lints of the workspace: `[lints] workspace = true`",
+                package.name, package.role
+            ));
+        }
+        // A feature of a layer is a backend. One that is on by default was
+        // chosen by nobody.
+        if package.role == Role::Layer
+            && let Some(chosen) = package.features.get(DEFAULT_FEATURE)
+        {
+            for feature in chosen {
+                violations.push(format!(
+                    "`{}` ({}) must not turn on `{feature}` by default: only apps choose backends",
+                    package.name, package.role
+                ));
+            }
+        }
+        // Nor may a crate that is no app pass the choice on through a
+        // feature of its own.
+        if package.role != Role::App {
+            for (dependency, feature) in package
+                .features
+                .values()
+                .flatten()
+                .filter_map(|entry| forwarded(entry))
+            {
+                if find(dependency).is_some_and(|package| package.role == Role::Layer) {
+                    violations.push(format!(
+                        "`{}` ({}) must not turn on `{feature}` of `{dependency}`: \
+                         only apps choose backends",
+                        package.name, package.role
+                    ));
+                }
+            }
+        }
+
         let is_binary = matches!(package.role, Role::App | Role::Tool);
         for Dependency { name, features } in &package.dependencies {
             if let Some(dependency) = find(name) {
@@ -134,6 +178,23 @@ fn violations(packages: &[Package]) -> Vec<String> {
     violations
 }
 
+/// The dependency and the feature of it that `entry` turns on, if that is
+/// what the entry of a `[features]` table does: `dependency/feature`, or
+/// `dependency?/feature`.
+fn forwarded(entry: &str) -> Option<(&str, &str)> {
+    let (dependency, feature) = entry.split_once('/')?;
+    Some((dependency.trim_end_matches('?'), feature))
+}
+
+/// Whether the text of a manifest says `[lints] workspace = true`.
+fn inherits_lints(manifest: &str) -> bool {
+    let mut lines = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    lines.any(|line| line == "[lints]") && lines.next() == Some("workspace = true")
+}
+
 fn allows(package: &Package, dependency: &Package) -> bool {
     if !package.role.may_depend_on(dependency.role) {
         return false;
@@ -153,6 +214,8 @@ fn packages(root: &Path, metadata: Metadata) -> anyhow::Result<Vec<Package>> {
         .into_iter()
         .map(|package| {
             let role = role(root, &package)?;
+            let manifest = std::fs::read_to_string(&package.manifest_path)
+                .with_context(|| format!("could not read `{}`", package.manifest_path.display()))?;
             let dependencies = package
                 .dependencies
                 .into_iter()
@@ -166,6 +229,8 @@ fn packages(root: &Path, metadata: Metadata) -> anyhow::Result<Vec<Package>> {
                 name: package.name,
                 role,
                 dependencies,
+                features: package.features,
+                inherits_lints: inherits_lints(&manifest),
             })
         })
         .collect()
@@ -212,6 +277,7 @@ struct MetadataPackage {
     name: String,
     manifest_path: PathBuf,
     dependencies: Vec<MetadataDependency>,
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -238,7 +304,16 @@ mod tests {
             name: name.to_owned(),
             role,
             dependencies,
+            features: BTreeMap::new(),
+            inherits_lints: true,
         }
+    }
+
+    /// Gives `package` the feature `name`, which turns on `entries`.
+    fn with_own_feature(mut package: Package, name: &str, entries: &[&str]) -> Package {
+        let entries = entries.iter().map(ToString::to_string).collect();
+        package.features.insert(name.to_owned(), entries);
+        package
     }
 
     /// Makes `package` turn on `feature` of its dependency `on`.
@@ -337,6 +412,76 @@ mod tests {
             [
                 "`cast-session` (assembler crate) must not turn on `ffmpeg` of `cast-codec`: \
               only apps choose backends"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_layer_turns_on_no_backend_by_default() {
+        let codec = package("cast-render", Role::Layer, &["cast-frame"]);
+        let wanted = with_own_feature(codec, "sdl3", &["dep:sdl3"]);
+        assert_eq!(violations(&workspace(wanted)), Vec::<String>::new());
+
+        let codec = package("cast-render", Role::Layer, &["cast-frame"]);
+        let unasked = with_own_feature(codec, "default", &["sdl3"]);
+        assert_eq!(
+            violations(&workspace(unasked)),
+            [
+                "`cast-render` (layer crate) must not turn on `sdl3` by default: \
+              only apps choose backends"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_apps_pass_a_backend_on_through_a_feature_of_their_own() {
+        let client = package("cast-client", Role::App, &["cast-codec", "cast-session"]);
+        let mut packages = workspace(with_own_feature(client, "gpu", &["cast-codec/ffmpeg"]));
+        assert_eq!(violations(&packages), Vec::<String>::new());
+
+        let session = package(
+            "cast-session",
+            Role::Assembler,
+            &["cast-core", "cast-codec"],
+        );
+        // Written both ways Cargo allows, and next to an entry that is fine.
+        packages[4] = with_own_feature(
+            session,
+            "gpu",
+            &["cast-codec/ffmpeg", "cast-codec?/nvenc", "dep:tracing"],
+        );
+        assert_eq!(
+            violations(&packages),
+            [
+                "`cast-session` (assembler crate) must not turn on `ffmpeg` of `cast-codec`: \
+                 only apps choose backends",
+                "`cast-session` (assembler crate) must not turn on `nvenc` of `cast-codec`: \
+                 only apps choose backends",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_crate_takes_the_lints_of_the_workspace() {
+        assert!(inherits_lints(
+            "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n"
+        ));
+        assert!(inherits_lints(
+            "[lints]\n# shared\n\nworkspace = true\n[dependencies]\n"
+        ));
+        assert!(!inherits_lints("[package]\nname = \"x\"\n"));
+        assert!(!inherits_lints(
+            "[lints]\n[dependencies]\nworkspace = true\n"
+        ));
+        assert!(!inherits_lints("[lints.rust]\nunsafe_code = \"allow\"\n"));
+
+        let mut loose = package("cast-audio", Role::Layer, &[]);
+        loose.inherits_lints = false;
+        assert_eq!(
+            violations(&workspace(loose)),
+            [
+                "`cast-audio` (layer crate) must take the lints of the workspace: \
+              `[lints] workspace = true`"
             ]
         );
     }

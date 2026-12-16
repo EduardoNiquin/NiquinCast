@@ -10,9 +10,9 @@ use cast_frame::EncodedFrame;
 
 /// Version of the protocol this build speaks.
 ///
-/// Peers must agree on it exactly; it changes whenever the encoding or the
-/// connection flow does.
-pub const PROTOCOL_VERSION: u16 = 3;
+/// Peers must agree on it exactly; it changes whenever the encoding, the
+/// connection flow or what a codec's payload may hold does.
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]

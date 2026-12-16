@@ -21,7 +21,7 @@ rest one layer at a time.
 crates/   Libraries, one responsibility each.
 apps/     Thin binaries that assemble libraries. No logic of their own.
 xtask/    Workspace automation (quality gates).
-docs/     Architecture, conventions and decision records (adr/).
+docs/     Architecture, conventions, decision records (adr/) and audits (audits/).
 ```
 
 ## Crates
@@ -72,7 +72,9 @@ The same gate reads the sources for what dependencies cannot show: a platform
 is named (`target_os`, `cfg(unix)`, `std::os::windows`...) only under a
 `backend/` directory, `cast-session` names no backend, and only binaries
 depend on `anyhow`. It reads the manifests too: only an app turns on a
-feature of a layer crate, because those features are its backends.
+feature of a layer crate, because those features are its backends, whether
+it is turned on in a dependency, through a feature of the crate's own or by
+default; and every crate takes the lints of the workspace.
 
 ## Execution model
 
@@ -114,9 +116,14 @@ These gaps are deliberate and are closed by the step that first needs them.
 
 - **Security:** the host proves its identity but does not authenticate
   clients, so it listens on the loopback address by default. Whoever reaches
-  it can watch the stream and hold its only place for as long as they like.
-  See [ADR 0005](adr/0005-host-identity.md).
-- **Host:** serves one client at a time; others wait their turn.
+  it can watch the screen and hold its only place for as long as they like.
+  The private key of a host is readable by its owner alone on Linux; on
+  Windows it has the protection of the directory it is kept in. See
+  [ADR 0005](adr/0005-host-identity.md) and
+  [ADR 0012](adr/0012-first-audit.md).
+- **Host:** serves one client at a time. One that connects meanwhile is
+  kept waiting, and gives up after five seconds without a greeting: it is
+  only served if the stream before it ends in that time.
 - **Flow:** the host skips whole frames while the connection is congested, so
   a slow link lowers the frame rate instead of the quality. A frame that
   loses a packet waits for its retransmission and may arrive too late to be
@@ -128,7 +135,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   acknowledging data, not when it does so slowly. One that takes a little
   every few seconds holds a `send` or a `close`, and a request to stop
   behind it, for as long as it keeps that up. See
-  [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
+  [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
+  [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** no negotiation of codec or capabilities, and nothing flows
   from client to host after the greeting.
 - **Codec:** strictly one frame in, one frame out. An encoder cannot be asked
@@ -138,8 +146,11 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Window:** opens at a fixed size and has no full-screen mode. A frame is
   shown the moment it is presented, without waiting for the display, so a
   screen may tear.
-- **Capture:** one screen, picked by the user of the host, on Linux only.
-  Every frame is copied once out of the memory PipeWire lends. See
+- **Capture:** one screen, picked by the user of the host, on Linux only,
+  from a desktop that draws in BGRX or BGRA. Every frame is copied once out
+  of the memory PipeWire lends. If the remembered answer is lost, the
+  desktop asks its user again when a client connects, and that client gives
+  up after five seconds. See
   [ADR 0011](adr/0011-screen-capture-on-linux.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A capturer that waits for the user's answer about

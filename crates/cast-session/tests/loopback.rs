@@ -28,7 +28,9 @@ use cast_session::{
     ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
 };
 use cast_transport::backend::loopback;
-use cast_transport::{Connection, Delivery, TransportError};
+use cast_transport::{
+    Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError,
+};
 
 use crate::common::{
     Background, PATIENCE, Presented, RecordingRenderer, assert_presented, assert_shows_the_stream,
@@ -203,6 +205,121 @@ impl Renderer for Closable {
     }
 }
 
+/// The receiving half of a client that greets and then says nothing, or
+/// leaves as soon as it is waited for.
+struct QuietClient {
+    said: Option<Vec<u8>>,
+    /// Whether a wait of any length finds the connection ended in order.
+    leaves_when_waited_for: bool,
+    waits_left: u32,
+}
+
+impl QuietClient {
+    fn greeting_then(leaves_when_waited_for: bool) -> Self {
+        Self {
+            said: Some(greeting()),
+            leaves_when_waited_for,
+            // Far more than any test needs, so that a host that never stops
+            // asking fails its test instead of running for ever.
+            waits_left: 100_000,
+        }
+    }
+}
+
+impl MessageReceiver for QuietClient {
+    fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
+        if let Some(message) = self.said.take() {
+            return Ok(Received::Message(message));
+        }
+        self.waits_left = self
+            .waits_left
+            .checked_sub(1)
+            .expect("the host went on asking a client that says nothing");
+        if self.leaves_when_waited_for && !timeout.is_zero() {
+            return Ok(Received::Ended);
+        }
+        thread::sleep(timeout);
+        Ok(Received::TimedOut)
+    }
+}
+
+/// The sending half of a connection that takes the greeting and then does
+/// to every frame what the test says.
+struct ScriptedLink {
+    congested: bool,
+    /// What sending a frame fails with.
+    refusal: fn() -> TransportError,
+    frames_tried: Arc<AtomicU32>,
+}
+
+impl MessageSender for ScriptedLink {
+    fn send(&mut self, delivery: Delivery, _message: Vec<u8>) -> Result<(), TransportError> {
+        match delivery {
+            Delivery::Reliable => Ok(()),
+            Delivery::Unreliable => {
+                self.frames_tried.fetch_add(1, Ordering::Relaxed);
+                Err((self.refusal)())
+            }
+        }
+    }
+
+    fn is_congested(&mut self) -> bool {
+        self.congested
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+/// A source that asks for a stop while it captures its only frame.
+struct StopsWhileCapturing {
+    inner: SyntheticCapturer,
+    stop: StopSignal,
+}
+
+impl Capturer for StopsWhileCapturing {
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        self.stop.request();
+        self.inner.next_frame(timeout)
+    }
+}
+
+/// A renderer that breaks down in the middle of its work.
+struct Panics;
+
+impl Renderer for Panics {
+    fn present(&mut self, _frame: &Frame) -> Result<(), RenderError> {
+        panic!("the renderer broke down");
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        Ok(SurfaceState::Open)
+    }
+}
+
+/// A decoder that breaks down in the middle of its work.
+struct PanickingDecoder;
+
+impl Decoder for PanickingDecoder {
+    fn decode(&mut self, _frame: &EncodedFrame) -> Result<Frame, CodecError> {
+        panic!("the decoder broke down");
+    }
+}
+
+/// Runs `pipeline` on another thread and returns what it panicked with, if
+/// it did. A pipeline that neither ends nor panics fails the test.
+fn panic_of<T: Send + 'static>(pipeline: impl FnOnce() -> T + Send + 'static) -> Option<String> {
+    let outcome = in_background(move || {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pipeline));
+        caught.err().map(|panic| {
+            let said = panic.downcast_ref::<&str>().copied().unwrap_or("something");
+            said.to_owned()
+        })
+    });
+    outcome.finished()
+}
+
 /// A renderer that cannot show anything.
 struct Broken;
 
@@ -298,6 +415,20 @@ fn undecodable_video() -> Vec<u8> {
         data: vec![0xFF],
     };
     Message::Video(VideoPacket { sequence: 0, frame }).encode()
+}
+
+#[test]
+fn each_side_accepts_what_the_protocol_document_says_it_does() {
+    // Spelled out: a number that changes here changes the protocol.
+    const KIB: usize = 1024;
+    let host = HostPipeline::RECEIVE_LIMITS;
+    let client = ClientPipeline::RECEIVE_LIMITS;
+
+    assert_eq!((host.reliable, host.unreliable), (64 * KIB, 0));
+    assert_eq!(
+        (client.reliable, client.unreliable),
+        (64 * KIB, 64 * KIB * KIB)
+    );
 }
 
 #[test]
@@ -397,14 +528,16 @@ fn the_renderer_is_attended_while_no_frame_arrives() {
     let client = start_client(client, renderer);
 
     host.sender.send(Delivery::Reliable, greeting()).unwrap();
-    // Nothing to present in all this time, which is many times what a
-    // window can go unattended.
-    thread::sleep(Duration::from_millis(300));
+    // Nothing to present, for as long as it takes: a window is attended
+    // many times a second whether frames arrive or not.
+    assert!(
+        eventually(|| attended.load(Ordering::Relaxed) >= 10),
+        "the renderer was attended {} times",
+        attended.load(Ordering::Relaxed)
+    );
     host.sender.close().unwrap();
 
     client.finished().unwrap();
-    let attended = attended.load(Ordering::Relaxed);
-    assert!(attended >= 10, "the renderer was attended {attended} times");
 }
 
 #[test]
@@ -677,6 +810,43 @@ fn client_stops_on_a_frame_it_cannot_decode() {
 }
 
 #[test]
+fn a_renderer_that_panics_takes_the_pipeline_down_instead_of_leaving_it_running() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    for message in [greeting(), video_message(0)] {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+
+    // The host goes on for ever: only the panic can end this pipeline.
+    let panic = panic_of(move || {
+        ClientPipeline::new(client, Box::new(RawDecoder), Box::new(Panics)).run(&StopSignal::new())
+    });
+
+    assert_eq!(panic.as_deref(), Some("the renderer broke down"));
+    // The half that talks to the host was told to leave, and did so in
+    // order.
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    assert_eq!(next_message(&mut host), None, "the client did not close");
+}
+
+#[test]
+fn a_decoder_that_panics_takes_the_pipeline_down_instead_of_leaving_it_running() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    for message in [greeting(), video_message(0)] {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+
+    let panic = panic_of(move || {
+        let decoder = Box::new(PanickingDecoder);
+        ClientPipeline::new(client, decoder, Box::new(NullRenderer)).run(&StopSignal::new())
+    });
+
+    assert_eq!(panic.as_deref(), Some("the decoder broke down"));
+}
+
+#[test]
 fn client_counts_the_frames_that_never_arrive() {
     let mut watched = Watched::greeted();
 
@@ -753,6 +923,91 @@ fn a_host_stopped_before_its_client_greets_closes_without_streaming() {
     assert!(
         matches!(messages[..], [Message::Hello { .. }]),
         "the client received {messages:?}"
+    );
+}
+
+#[test]
+fn a_host_sends_a_frame_anyway_once_it_has_skipped_for_long() {
+    // A connection that stays congested may belong to a client that takes
+    // nothing any more, and only a send finds that out.
+    let frames_tried = Arc::new(AtomicU32::new(0));
+    let connection = Connection {
+        sender: Box::new(ScriptedLink {
+            congested: true,
+            refusal: || TransportError::Lost("the peer stopped taking data".to_owned()),
+            frames_tried: Arc::clone(&frames_tried),
+        }),
+        receiver: Box::new(QuietClient::greeting_then(false)),
+    };
+    let started = std::time::Instant::now();
+
+    let outcome = start_host(synthetic_host(connection, None)).finished();
+
+    assert!(
+        matches!(
+            outcome,
+            Err(SessionError::Transport(TransportError::Lost(_)))
+        ),
+        "the stream ended with {outcome:?}"
+    );
+    assert_eq!(frames_tried.load(Ordering::Relaxed), 1);
+    // It skipped first, for as long as a congested connection deserves.
+    let skipped_for = started.elapsed();
+    assert!(
+        skipped_for >= Duration::from_secs(1),
+        "a frame was sent after only {skipped_for:?}"
+    );
+}
+
+#[test]
+fn a_frame_captured_while_a_stop_was_requested_is_not_sent() {
+    let frames_tried = Arc::new(AtomicU32::new(0));
+    let connection = Connection {
+        sender: Box::new(ScriptedLink {
+            congested: false,
+            refusal: || TransportError::Closed,
+            frames_tried: Arc::clone(&frames_tried),
+        }),
+        receiver: Box::new(QuietClient::greeting_then(false)),
+    };
+    let stop = StopSignal::new();
+    let capturer = StopsWhileCapturing {
+        inner: synthetic_capturer(None),
+        stop: stop.clone(),
+    };
+    let pipeline = HostPipeline::new(Box::new(capturer), Box::new(RawEncoder), connection);
+
+    let summary = in_background(move || pipeline.run(&stop))
+        .finished()
+        .unwrap();
+
+    assert_eq!(summary.frames_sent, 0);
+    assert_eq!(frames_tried.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_frame_that_cannot_be_sent_is_not_taken_for_a_client_that_left() {
+    // The client leaves just then, as far as the receiving half can tell.
+    // It still is the frame that failed, and for a reason of its own.
+    let connection = Connection {
+        sender: Box::new(ScriptedLink {
+            congested: false,
+            refusal: || TransportError::MessageTooLarge { len: 2, limit: 1 },
+            frames_tried: Arc::default(),
+        }),
+        receiver: Box::new(QuietClient::greeting_then(true)),
+    };
+
+    let outcome = start_host(synthetic_host(connection, None)).finished();
+
+    assert!(
+        matches!(
+            outcome,
+            Err(SessionError::Transport(
+                TransportError::MessageTooLarge { .. }
+            ))
+        ),
+        "the stream ended with {outcome:?}"
     );
 }
 
@@ -861,8 +1116,8 @@ fn a_client_is_stopped_even_while_frames_keep_arriving() {
 
     let summary = client.finished().unwrap();
     assert!(summary.frames_presented >= 3);
-    // The host ends as well, now that nobody takes its frames.
-    let _ = host.finished();
+    // The host ends as well, and without an error: its client left in order.
+    host.finished().unwrap();
 }
 
 #[test]

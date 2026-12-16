@@ -13,16 +13,20 @@ use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 use super::config::transport;
 use super::identity::{Fingerprint, Identity};
 use super::link::setup_error;
-use crate::TransportError;
+use crate::{ReceiveLimits, TransportError};
 
 /// Application protocol both ends must name during the TLS handshake. The
 /// number is the version of the way messages are carried over QUIC, as
 /// `docs/protocol.md` specifies it; peers with different versions cannot
 /// connect.
-const ALPN: &[u8] = b"niquincast/2";
+pub(super) const ALPN: &[u8] = b"niquincast/2";
 
-/// Settings for the end that accepts connections and proves `identity`.
-pub(super) fn server(identity: &Identity) -> Result<quinn::ServerConfig, TransportError> {
+/// Settings for the end that accepts connections, proves `identity` and
+/// takes messages within `limits`.
+pub(super) fn server(
+    identity: &Identity,
+    limits: ReceiveLimits,
+) -> Result<quinn::ServerConfig, TransportError> {
     let certificate = CertificateDer::from(identity.certificate.clone());
     let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.private_key.clone()));
 
@@ -36,7 +40,7 @@ pub(super) fn server(identity: &Identity) -> Result<quinn::ServerConfig, Transpo
 
     let crypto = QuicServerConfig::try_from(tls).map_err(setup_error)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    config.transport_config(transport());
+    config.transport_config(transport(limits));
     Ok(config)
 }
 
@@ -44,10 +48,11 @@ pub(super) fn server(identity: &Identity) -> Result<quinn::ServerConfig, Transpo
 /// a host is refused for that reason.
 pub(super) type RefusedIdentity = Arc<OnceLock<Fingerprint>>;
 
-/// Settings for the end that connects and accepts only the host with the
-/// fingerprint `host`.
+/// Settings for the end that connects, accepts only the host with the
+/// fingerprint `host` and takes messages within `limits`.
 pub(super) fn client(
     host: Fingerprint,
+    limits: ReceiveLimits,
 ) -> Result<(quinn::ClientConfig, RefusedIdentity), TransportError> {
     let provider = provider();
     let refused = RefusedIdentity::default();
@@ -67,7 +72,7 @@ pub(super) fn client(
 
     let crypto = QuicClientConfig::try_from(tls).map_err(setup_error)?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-    config.transport_config(transport());
+    config.transport_config(transport(limits));
     Ok((config, refused))
 }
 

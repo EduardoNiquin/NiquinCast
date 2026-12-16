@@ -1,5 +1,6 @@
 //! One QUIC connection, the socket it runs on and the way it ends.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -60,6 +61,10 @@ impl Drop for Endpoint {
     /// Gives the packets that close its connections the time to leave before
     /// the runtime that sends them stops.
     fn drop(&mut self) {
+        // Every connection that was handed out is closed by now. What is
+        // still open belongs to a client that never got that far, and is
+        // told at once instead of being left to wait in vain.
+        self.quic.close(CLOSE_ABORTED, b"gone");
         let quic = self.quic.clone();
         self.runtime.block_on(async {
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, quic.wait_idle()).await;
@@ -71,9 +76,7 @@ impl Drop for Endpoint {
 #[derive(Debug)]
 pub(super) struct Link {
     pub(super) connection: quinn::Connection,
-    /// Set when this side closes the connection because the peer broke the
-    /// rules, so that both halves can say why it ended.
-    violation: Arc<OnceLock<Violation>>,
+    fate: Arc<Fate>,
     /// How long the peer may go without taking or acknowledging data that
     /// waits for it.
     pub(super) stall_timeout: Duration,
@@ -85,12 +88,9 @@ impl Link {
     /// The error a caller gets for an operation the end of the connection
     /// prevented.
     pub(super) fn error(&self, end: &ConnectionError) -> TransportError {
-        if let Some(violation) = self.violation.get() {
-            TransportError::Lost((*violation).to_owned())
-        } else if is_orderly(end) {
-            TransportError::Closed
-        } else {
-            TransportError::Lost(end.to_string())
+        match self.fate.of(end) {
+            Ok(()) => TransportError::Closed,
+            Err(reason) => TransportError::Lost(reason),
         }
     }
 
@@ -107,8 +107,17 @@ impl Link {
     /// Ends the connection because the peer broke the rules, and returns the
     /// error that says so.
     pub(super) fn give_up(&self, violation: Violation) -> TransportError {
-        let violation = disconnect(&self.connection, &self.violation, violation);
+        let violation = self.fate.disconnect(&self.connection, violation);
         TransportError::Lost(violation.to_owned())
+    }
+
+    /// Ends the connection in an orderly way, which tells the peer that
+    /// everything it was sent has arrived.
+    pub(super) fn close_in_order(&self) {
+        // Said before the connection closes, so that whoever sees it closed
+        // already knows how.
+        self.fate.closed_here.store(true, Ordering::Relaxed);
+        self.connection.close(CLOSE_DONE, b"done");
     }
 
     /// ACK frames received so far: a count that grows while the peer
@@ -137,17 +146,52 @@ impl Drop for Link {
     }
 }
 
-/// Closes `connection` because its peer broke the rules, and leaves why in
-/// `cause` for both halves. Returns the violation that counts, which is the
-/// first: it is the one that closed.
-pub(super) fn disconnect(
-    connection: &quinn::Connection,
-    cause: &OnceLock<Violation>,
-    violation: Violation,
-) -> Violation {
-    let first = *cause.get_or_init(|| violation);
-    connection.close(CLOSE_VIOLATION, first.as_bytes());
-    first
+/// What this side knows about how its connection ended, beyond what QUIC
+/// says. Both halves and the task that reads share it, so they all tell
+/// the same story.
+#[derive(Debug, Default)]
+pub(super) struct Fate {
+    /// Set when this side closes the connection because the peer broke the
+    /// rules.
+    violation: OnceLock<Violation>,
+    /// Set when this side closes the connection in an orderly way. QUIC
+    /// only says that this side closed it, which is also what it says of a
+    /// connection that was dropped.
+    closed_here: AtomicBool,
+}
+
+impl Fate {
+    /// Whether a connection that ended with `end` ended in an orderly way,
+    /// and why it was lost if it did not.
+    pub(super) fn of(&self, end: &ConnectionError) -> Result<(), String> {
+        if let Some(violation) = self.violation.get() {
+            return Err((*violation).to_owned());
+        }
+        match end {
+            ConnectionError::ApplicationClosed(close) if close.error_code == CLOSE_DONE => Ok(()),
+            ConnectionError::LocallyClosed if self.closed_here.load(Ordering::Relaxed) => Ok(()),
+            ConnectionError::LocallyClosed => Err("this side dropped the connection".to_owned()),
+            lost => Err(lost.to_string()),
+        }
+    }
+
+    /// Whether this side closed the connection because the peer broke the
+    /// rules.
+    pub(super) fn is_a_violation(&self) -> bool {
+        self.violation.get().is_some()
+    }
+
+    /// Closes `connection` because its peer broke the rules. Returns the
+    /// violation that counts, which is the first: it is the one that closed.
+    pub(super) fn disconnect(
+        &self,
+        connection: &quinn::Connection,
+        violation: Violation,
+    ) -> Violation {
+        let first = *self.violation.get_or_init(|| violation);
+        connection.close(CLOSE_VIOLATION, first.as_bytes());
+        first
+    }
 }
 
 /// Wraps an established QUIC connection in the two halves of a
@@ -159,35 +203,24 @@ pub(super) fn establish(
     limits: ReceiveLimits,
     stall_timeout: Duration,
 ) -> Connection {
-    let violation = Arc::new(OnceLock::new());
+    let fate = Arc::new(Fate::default());
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     endpoint.runtime.spawn(receiver::run(
         connection.clone(),
         events,
         limits,
-        Arc::clone(&violation),
+        Arc::clone(&fate),
     ));
 
     let link = Arc::new(Link {
         connection,
-        violation,
+        fate,
         stall_timeout,
         endpoint: Arc::clone(endpoint),
     });
     Connection {
         sender: Box::new(QuicSender::new(Arc::clone(&link))),
         receiver: Box::new(QuicReceiver::new(link, queue)),
-    }
-}
-
-/// Whether a connection ended the way [`MessageSender::close`] ends it.
-///
-/// [`MessageSender::close`]: crate::MessageSender::close
-pub(super) fn is_orderly(end: &ConnectionError) -> bool {
-    match end {
-        ConnectionError::LocallyClosed => true,
-        ConnectionError::ApplicationClosed(close) => close.error_code == CLOSE_DONE,
-        _ => false,
     }
 }
 

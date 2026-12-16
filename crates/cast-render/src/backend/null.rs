@@ -7,7 +7,7 @@ use cast_frame::Frame;
 use crate::{RenderError, Renderer, SurfaceState};
 
 /// Accepts frames and shows nothing.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct NullRenderer;
 
 impl Renderer for NullRenderer {

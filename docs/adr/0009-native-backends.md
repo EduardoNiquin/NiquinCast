@@ -1,6 +1,7 @@
 # 0009. Native backends: a feature each, and where their libraries come from
 
-- Status: accepted
+- Status: accepted; refined by 0011 (a backend of one platform, opened
+  without naming it)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0002 (injected backends)
 

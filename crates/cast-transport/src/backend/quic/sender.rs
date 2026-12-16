@@ -9,9 +9,7 @@ use quinn::{SendStream, WriteError};
 
 use super::config::MAX_MESSAGE_LEN;
 use super::in_flight::{InFlight, PathState};
-use super::link::{
-    CLOSE_ABORTED, CLOSE_DONE, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation,
-};
+use super::link::{CLOSE_ABORTED, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation};
 use crate::{Delivery, MessageSender, TransportError};
 
 const NOT_TAKING: Violation = "the peer stopped taking data";
@@ -174,9 +172,13 @@ impl MessageSender for QuicSender {
             acknowledged(link, delivery).await;
         });
 
-        let failure = link.failure();
-        link.connection.close(CLOSE_DONE, b"done");
-        failure.map_or(Ok(()), Err)
+        // A connection that was lost stays lost: closing it now would only
+        // hide how it ended.
+        if let Some(failure) = link.failure() {
+            return Err(failure);
+        }
+        link.close_in_order();
+        Ok(())
     }
 }
 

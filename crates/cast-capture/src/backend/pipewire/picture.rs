@@ -2,26 +2,53 @@
 
 use std::time::Duration;
 
-use cast_frame::{Frame, PixelFormat, Size};
+use cast_frame::{Frame, FrameError, PixelFormat, Size};
+use pipewire::spa::buffer::DataType;
 use pipewire::spa::param::ParamType;
 use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::format_utils::parse_format;
 use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pipewire::spa::pod::serialize::PodSerializer;
-use pipewire::spa::pod::{self, Value};
-use pipewire::spa::utils::{Fraction, Rectangle, SpaTypes};
-
-use crate::CaptureError;
+use pipewire::spa::pod::{self, ChoiceValue, Object, Property, Value};
+use pipewire::spa::sys::SPA_PARAM_BUFFERS_dataType;
+use pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, Rectangle, SpaTypes};
 
 /// The pixel layouts a desktop is asked for, the most wanted first, with
 /// the name each has here. Both are what a desktop draws its screen in, so
 /// no pixel has to be converted on the way.
-///
-/// [`offer`] has to name the same ones.
 const LAYOUTS: [(VideoFormat, PixelFormat); 2] = [
     (VideoFormat::BGRx, PixelFormat::Bgrx8),
     (VideoFormat::BGRA, PixelFormat::Bgra8),
 ];
+
+/// Why something a stream says or sends cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Unusable {
+    /// The stream described itself in a way that could not be read.
+    #[error("the stream describes its format in a way that cannot be read: {0}")]
+    Unreadable(String),
+    /// The stream carries something else than raw video.
+    #[error("the stream carries {0}, not raw video")]
+    NotRawVideo(String),
+    /// The desktop settled on a pixel layout that was not among the offer.
+    #[error("the desktop chose the pixel layout {0}, which was not offered")]
+    NotOffered(String),
+    /// A buffer says its picture lies outside the memory it came with.
+    #[error("a buffer holds less than the picture it announces")]
+    Outside,
+    /// A buffer stores its rows from the bottom up.
+    #[error("a buffer stores its rows upside down")]
+    UpsideDown,
+    /// A buffer came in memory this process cannot read.
+    #[error("a buffer came in memory that cannot be read")]
+    NotMapped,
+    /// What a buffer holds does not make a frame of the announced layout.
+    #[error("a buffer does not hold a picture of the announced layout")]
+    Frame(#[from] FrameError),
+    /// A description for the desktop could not be written.
+    #[error("a description for the desktop could not be written: {0}")]
+    Unwritable(String),
+}
 
 /// The size and pixel layout of the pictures of a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,12 +70,19 @@ pub(super) struct Chunk {
 }
 
 /// What this side tells the desktop it can take: raw video in one of
-/// [`LAYOUTS`], of any size and at any rate, in memory this process can
-/// read.
-///
-/// Nothing is said about buffers of the graphics card, which is how a
-/// desktop knows to hand out none.
-pub(super) fn offer() -> Result<Vec<u8>, CaptureError> {
+/// [`LAYOUTS`], of any size and at any rate.
+pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
+    let [(preferred, _), ..] = LAYOUTS;
+    let layouts = Choice(
+        ChoiceFlags::empty(),
+        ChoiceEnum::Enum {
+            default: Id(preferred.as_raw()),
+            alternatives: LAYOUTS
+                .iter()
+                .map(|(layout, _)| Id(layout.as_raw()))
+                .collect(),
+        },
+    );
     let any_size = pod::property!(
         FormatProperties::VideoSize,
         Choice,
@@ -84,24 +118,43 @@ pub(super) fn offer() -> Result<Vec<u8>, CaptureError> {
         ParamType::EnumFormat,
         pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
         pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
-        // The first one is the default, and is named again among the
-        // choices.
-        pod::property!(
-            FormatProperties::VideoFormat,
-            Choice,
-            Enum,
-            Id,
-            VideoFormat::BGRx,
-            VideoFormat::BGRx,
-            VideoFormat::BGRA
+        Property::new(
+            FormatProperties::VideoFormat.as_raw(),
+            Value::Choice(ChoiceValue::Id(layouts))
         ),
         any_size,
         any_rate,
     );
+    written(offer)
+}
 
+/// What this side tells the desktop about the buffers it can read: memory
+/// of this process or memory that can be mapped into it, and not buffers of
+/// the graphics card.
+pub(super) fn readable_buffers() -> Result<Vec<u8>, Unusable> {
+    let readable = (1 << DataType::MemPtr.as_raw()) | (1 << DataType::MemFd.as_raw());
+    let kinds = Choice(
+        ChoiceFlags::empty(),
+        ChoiceEnum::Flags {
+            default: readable,
+            flags: vec![readable],
+        },
+    );
+    written(Object {
+        type_: SpaTypes::ObjectParamBuffers.as_raw(),
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![Property::new(
+            SPA_PARAM_BUFFERS_dataType,
+            Value::Choice(ChoiceValue::Int(kinds)),
+        )],
+    })
+}
+
+/// The bytes PipeWire reads `description` from.
+fn written(description: Object) -> Result<Vec<u8>, Unusable> {
     let bytes = std::io::Cursor::new(Vec::new());
-    let (bytes, _) = PodSerializer::serialize(bytes, &Value::Object(offer))
-        .map_err(|error| CaptureError::Backend(error.to_string().into()))?;
+    let (bytes, _) = PodSerializer::serialize(bytes, &Value::Object(description))
+        .map_err(|error| Unusable::Unwritable(error.to_string()))?;
     Ok(bytes.into_inner())
 }
 
@@ -110,29 +163,25 @@ pub(super) fn offer() -> Result<Vec<u8>, CaptureError> {
 /// # Errors
 ///
 /// Says why when the stream announces anything but one of [`LAYOUTS`].
-pub(super) fn layout_of(format: &pod::Pod) -> Result<Layout, String> {
+pub(super) fn layout_of(format: &pod::Pod) -> Result<Layout, Unusable> {
     let (media, kind) =
-        parse_format(format).map_err(|error| format!("unreadable stream format: {error}"))?;
+        parse_format(format).map_err(|error| Unusable::Unreadable(error.to_string()))?;
     if media != MediaType::Video || kind != MediaSubtype::Raw {
-        return Err(format!(
-            "the stream carries {media:?} {kind:?}, not raw video"
-        ));
+        return Err(Unusable::NotRawVideo(format!("{media:?} {kind:?}")));
     }
 
     let mut video = VideoInfoRaw::new();
     video
         .parse(format)
-        .map_err(|error| format!("unreadable video format: {error}"))?;
+        .map_err(|error| Unusable::Unreadable(error.to_string()))?;
     layout(video.format(), video.size())
 }
 
-fn layout(format: VideoFormat, size: Rectangle) -> Result<Layout, String> {
+fn layout(format: VideoFormat, size: Rectangle) -> Result<Layout, Unusable> {
     let (_, format) = LAYOUTS
         .into_iter()
         .find(|(theirs, _)| *theirs == format)
-        .ok_or_else(|| {
-            format!("the desktop chose the pixel layout {format:?}, which was not offered")
-        })?;
+        .ok_or_else(|| Unusable::NotOffered(format!("{format:?}")))?;
     Ok(Layout {
         size: Size::new(size.width, size.height),
         format,
@@ -141,31 +190,33 @@ fn layout(format: VideoFormat, size: Rectangle) -> Result<Layout, String> {
 
 /// Copies the picture that `chunk` describes out of `memory`, which
 /// PipeWire lends only for a moment, into a frame laid out as `layout`
-/// says.
+/// says. Nothing is copied unless the whole picture is there.
 ///
 /// # Errors
 ///
-/// Returns a [`CaptureError`] when the chunk does not describe a picture of
-/// that layout inside the memory.
+/// Says why when the chunk does not describe a picture of that layout
+/// inside the memory.
 pub(super) fn frame(
     layout: Layout,
     chunk: Chunk,
     memory: &[u8],
     pts: Duration,
-) -> Result<Frame, CaptureError> {
-    let outside =
-        || CaptureError::Backend("a buffer holds less than the picture it announces".into());
-    let offset = usize::try_from(chunk.offset).map_err(|_| outside())?;
-    let size = usize::try_from(chunk.size).map_err(|_| outside())?;
+) -> Result<Frame, Unusable> {
+    let offset = usize::try_from(chunk.offset).map_err(|_| Unusable::Outside)?;
+    let size = usize::try_from(chunk.size).map_err(|_| Unusable::Outside)?;
     // A negative stride would mean rows stored from the bottom up, which no
     // desktop does with its screen.
-    let stride = usize::try_from(chunk.stride)
-        .map_err(|_| CaptureError::Backend("a buffer stores its rows upside down".into()))?;
+    let stride = usize::try_from(chunk.stride).map_err(|_| Unusable::UpsideDown)?;
 
-    let picture = memory
+    let chunk = memory
         .get(offset..)
         .and_then(|rest| rest.get(..size))
-        .ok_or_else(outside)?;
+        .ok_or(Unusable::Outside)?;
+    let needed = Frame::len_with_stride(layout.size, layout.format, stride)?;
+    let picture = chunk.get(..needed).ok_or(FrameError::BufferTooSmall {
+        actual: chunk.len(),
+        required: needed,
+    })?;
     Ok(Frame::from_cpu(
         layout.size,
         layout.format,
@@ -177,8 +228,9 @@ pub(super) fn frame(
 
 #[cfg(test)]
 mod tests {
-    use cast_frame::{FrameBuffer, FrameError};
+    use cast_frame::FrameBuffer;
     use pipewire::spa::pod::Pod;
+    use pipewire::spa::pod::deserialize::PodDeserializer;
 
     use super::*;
 
@@ -188,20 +240,20 @@ mod tests {
         format: PixelFormat::Bgrx8,
     };
 
-    /// Two rows of two pixels, ten bytes apart, after three bytes that are
-    /// not part of the picture and before two more.
+    /// Two rows of two pixels, twelve bytes apart, after three bytes that
+    /// are not part of the picture and before two more.
     fn memory() -> Vec<u8> {
         let mut memory = vec![0xAA; 3];
-        memory.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 0xEE, 0xEE]);
-        memory.extend_from_slice(&[9, 10, 11, 12, 13, 14, 15, 16, 0xEE, 0xEE]);
+        memory.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 0xEE, 0xEE, 0xEE, 0xEE]);
+        memory.extend_from_slice(&[9, 10, 11, 12, 13, 14, 15, 16, 0xEE, 0xEE, 0xEE, 0xEE]);
         memory.extend_from_slice(&[0xBB; 2]);
         memory
     }
 
     const CHUNK: Chunk = Chunk {
         offset: 3,
-        size: 20,
-        stride: 10,
+        size: 24,
+        stride: 12,
     };
 
     #[test]
@@ -221,7 +273,7 @@ mod tests {
 
     #[test]
     fn a_chunk_that_reaches_outside_its_buffer_is_refused() {
-        let beyond_the_end = Chunk { size: 23, ..CHUNK };
+        let beyond_the_end = Chunk { size: 27, ..CHUNK };
         let starts_after_the_end = Chunk {
             offset: 100,
             ..CHUNK
@@ -231,7 +283,7 @@ mod tests {
             let refused = frame(TWO_BY_TWO, chunk, &memory(), PTS).unwrap_err();
 
             assert!(
-                matches!(&refused, CaptureError::Backend(reason) if reason.to_string().contains("holds less")),
+                matches!(refused, Unusable::Outside),
                 "{chunk:?} gave {refused:?}"
             );
         }
@@ -240,14 +292,17 @@ mod tests {
     #[test]
     fn a_chunk_too_small_for_the_picture_is_refused() {
         // One row and a half.
-        let short = Chunk { size: 15, ..CHUNK };
+        let short = Chunk { size: 16, ..CHUNK };
 
         let refused = frame(TWO_BY_TWO, short, &memory(), PTS).unwrap_err();
 
         assert!(
             matches!(
                 refused,
-                CaptureError::Frame(FrameError::BufferTooSmall { .. })
+                Unusable::Frame(FrameError::BufferTooSmall {
+                    actual: 16,
+                    required: 20
+                })
             ),
             "got {refused:?}"
         );
@@ -256,16 +311,13 @@ mod tests {
     #[test]
     fn rows_stored_upside_down_are_refused() {
         let upside_down = Chunk {
-            stride: -10,
+            stride: -12,
             ..CHUNK
         };
 
         let refused = frame(TWO_BY_TWO, upside_down, &memory(), PTS).unwrap_err();
 
-        assert!(
-            matches!(&refused, CaptureError::Backend(reason) if reason.to_string().contains("upside down")),
-            "got {refused:?}"
-        );
+        assert!(matches!(refused, Unusable::UpsideDown), "got {refused:?}");
     }
 
     #[test]
@@ -297,7 +349,20 @@ mod tests {
 
         let refused = layout(VideoFormat::NV12, size).unwrap_err();
 
-        assert!(refused.contains("not offered"), "got {refused}");
+        assert!(
+            matches!(refused, Unusable::NotOffered(_)),
+            "got {refused:?}"
+        );
+    }
+
+    /// The value that `description` gives to the property `key`.
+    fn property(description: &[u8], key: u32) -> Value {
+        let (_, value) = PodDeserializer::deserialize_any_from(description).unwrap();
+        let Value::Object(object) = value else {
+            panic!("not an object: {value:?}");
+        };
+        let property = object.properties.into_iter().find(|p| p.key == key);
+        property.expect("the property is missing").value
     }
 
     #[test]
@@ -310,5 +375,45 @@ mod tests {
         // video like the one format a stream then settles on.
         let (media, kind) = parse_format(described).unwrap();
         assert_eq!((media, kind), (MediaType::Video, MediaSubtype::Raw));
+    }
+
+    #[test]
+    fn the_offer_names_the_layouts_that_have_a_name_here_and_no_other() {
+        let offer = offer().unwrap();
+
+        let offered = property(&offer, FormatProperties::VideoFormat.as_raw());
+
+        let Value::Choice(ChoiceValue::Id(Choice(
+            _,
+            ChoiceEnum::Enum {
+                default,
+                alternatives,
+            },
+        ))) = offered
+        else {
+            panic!("the layouts are not offered as a list: {offered:?}");
+        };
+        let known: Vec<Id> = LAYOUTS
+            .iter()
+            .map(|(layout, _)| Id(layout.as_raw()))
+            .collect();
+        assert_eq!(alternatives, known);
+        // The most wanted one is what the desktop is asked for first.
+        assert_eq!(default, known[0]);
+    }
+
+    #[test]
+    fn only_memory_that_can_be_read_is_asked_for() {
+        let buffers = readable_buffers().unwrap();
+
+        let kinds = property(&buffers, SPA_PARAM_BUFFERS_dataType);
+
+        let Value::Choice(ChoiceValue::Int(Choice(_, ChoiceEnum::Flags { default, .. }))) = kinds
+        else {
+            panic!("the kinds of buffer are not a set of flags: {kinds:?}");
+        };
+        let asked = |kind: DataType| default & (1 << kind.as_raw()) != 0;
+        assert!(asked(DataType::MemPtr) && asked(DataType::MemFd));
+        assert!(!asked(DataType::DmaBuf), "buffers of the graphics card");
     }
 }

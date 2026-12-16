@@ -8,7 +8,8 @@ whoever finishes a step ticks it here, in the same pull request.
 - Work on the first unticked step of the current milestone, one step per
   branch and pull request.
 - A step is done when it is merged into `main` with `cargo xtask ci` and CI
-  green on Linux and Windows. Tick it then, and add the pull request number.
+  green on Linux and Windows. Tick it in the pull request that finishes it,
+  with that pull request's number.
 - When a step leaves something for later, add it here: under the milestone
   that needs it, or under [Housekeeping](#housekeeping) if none does.
 - When a known limit in [architecture.md](architecture.md) is closed, remove
@@ -101,7 +102,10 @@ Next, in order:
 - [ ] **8. Fewer copies per frame.** Decode takes ownership instead of
       copying, the client reads a frame's header before its payload, the
       receive path reserves the padding FFmpeg needs, and the stream window
-      fits the largest frame.
+      fits the largest frame. Buffers are kept from one frame to the next:
+      asking the system for a frame's memory and giving it back, three times
+      a frame, costs fifty times what copying the frame does
+      ([audit 0001](audits/0001-before-hardware-encoding.md#speed)).
 - [ ] **Exit check:** 1080p60 from the Fedora host to the Windows client on
       the same network, stable for ten minutes, with latency reported.
 
@@ -109,7 +113,10 @@ Next, in order:
 
 - [ ] Messages from client to host, on a reliable stream with priority over
       video and a receive queue of its own
-- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`
+- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`. A host
+      takes no input from a client it has not authenticated
+      ([ADR 0012](adr/0012-first-audit.md)): pairing, or a first form of it,
+      comes before this step. Moving it up from M5 is the user's decision
 - [ ] A window that opens at the size of the stream, and a full-screen mode
 - [ ] Gamepads
 - [ ] Audio: Opus, captured with PipeWire, played with WASAPI
@@ -164,6 +171,13 @@ it is in the way, or between steps.
 
 - [ ] One suite of contract tests shared by every transport backend; today
       loopback and QUIC are tested separately and differ in small ways
+- [ ] Test files split by what they cover, with one home for the helpers
+      they repeat (`eventually`, `PATIENCE`): `cast-session/tests/loopback.rs`
+      and `quic/tests.rs` are a thousand lines each
+- [ ] One newest-only slot instead of two: `cast-session` and the PipeWire
+      backend each have their own
+- [ ] The second interrupt ends the process without flushing the log file
+- [ ] Tests for the pipeline of gates in `xtask`
 - [ ] A time limit per gate in `xtask`, so a hung test is reported on
       Windows too
 - [ ] A memory limit for the test gate. A test that allocated without end

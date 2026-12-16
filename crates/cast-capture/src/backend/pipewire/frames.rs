@@ -4,7 +4,9 @@
 //! screen is handed what the screen shows now, not what it showed a while
 //! ago.
 
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::error::Error;
+use std::fmt;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use cast_frame::Frame;
@@ -30,8 +32,25 @@ struct State {
 enum End {
     /// The screen is no longer shared.
     Over,
-    /// The stream failed, for the reason given.
-    Failed(String),
+    /// The stream failed.
+    Failed(Failure),
+}
+
+/// Why a stream failed, kept so that it can be said again every time it is
+/// asked for.
+#[derive(Debug, Clone)]
+struct Failure(Arc<dyn Error + Send + Sync>);
+
+impl fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl Error for Failure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.0.source()
+    }
 }
 
 impl Frames {
@@ -46,11 +65,21 @@ impl Frames {
     }
 
     /// Leaves `frame` to be captured, in place of one that was not.
+    ///
+    /// A frame that comes after the end of its stream is discarded: nothing
+    /// follows an end.
     pub(super) fn put(&self, frame: Frame) {
-        let replaced = self.state().newest.replace(frame);
+        let unwanted = {
+            let mut state = self.state();
+            if state.end.is_some() {
+                Some(frame)
+            } else {
+                state.newest.replace(frame)
+            }
+        };
         self.changed.notify_one();
         // Freed here, where nobody waits for it.
-        drop(replaced);
+        drop(unwanted);
     }
 
     /// Says that the screen is no longer shared.
@@ -59,8 +88,13 @@ impl Frames {
     }
 
     /// Says that the stream failed, and why.
-    pub(super) fn fail(&self, reason: impl Into<String>) {
-        self.finish(End::Failed(reason.into()));
+    pub(super) fn fail(&self, cause: impl Into<Box<dyn Error + Send + Sync>>) {
+        self.finish(End::Failed(Failure(Arc::from(cause.into()))));
+    }
+
+    /// Whether the stream has ended, so that a frame would be discarded.
+    pub(super) fn is_over(&self) -> bool {
+        self.state().end.is_some()
     }
 
     /// Waits up to `timeout` for a frame and takes it.
@@ -79,7 +113,7 @@ impl Frames {
         }
         match &state.end {
             Some(End::Over) => Ok(Captured::Ended),
-            Some(End::Failed(reason)) => Err(CaptureError::Backend(reason.clone().into())),
+            Some(End::Failed(failure)) => Err(CaptureError::Backend(Box::new(failure.clone()))),
             None => Ok(Captured::TimedOut),
         }
     }
@@ -194,6 +228,37 @@ mod tests {
                 "got {failure:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_failure_keeps_what_caused_it() {
+        let frames = Frames::new();
+        let cause = CaptureError::Frame(cast_frame::FrameError::EmptySize);
+
+        frames.fail(cause);
+
+        // Not flattened into one sentence: the cause can still be asked for.
+        let failure = frames.take(NO_WAIT).unwrap_err();
+        let CaptureError::Backend(reason) = failure else {
+            panic!("got {failure:?}");
+        };
+        assert_eq!(reason.to_string(), "the captured frame is invalid");
+        let cause = reason.source().expect("the cause was lost");
+        assert_eq!(cause.to_string(), "a frame cannot have an empty size");
+    }
+
+    #[test]
+    fn nothing_follows_the_end_of_a_stream() {
+        let frames = Frames::new();
+        frames.put(frame(1));
+        frames.fail("one buffer too many");
+        assert!(frames.is_over());
+
+        // The frame that waited is still handed out, the late one never is.
+        assert_eq!(taken(&frames), 1);
+        frames.put(frame(2));
+
+        assert!(frames.take(NO_WAIT).is_err());
     }
 
     #[test]

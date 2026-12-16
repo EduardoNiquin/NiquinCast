@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **3**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **4**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -70,6 +70,25 @@ One encoded frame, sent by the host.
 | Codec | Identifier |
 |---|---|
 | Raw | `0x00` |
+
+### Raw payload
+
+Uncompressed pixels, for trying the rest without a codec.
+
+| Field | Type | Meaning |
+|---|---|---|
+| width | `u32` | Width in pixels |
+| height | `u32` | Height in pixels |
+| format | `u8` | Pixel layout |
+| pixels | bytes | Rows from top to bottom, without padding between them |
+
+| Pixel layout | Identifier | Bytes of a pixel |
+|---|---|---|
+| BGRA | `0x00` | Blue, green, red, alpha |
+| BGRX | `0x01` | Blue, green, red, and one that means nothing |
+
+A payload whose pixels are not exactly what its width, height and layout
+call for is an error.
 
 ## Connection flow
 
@@ -162,7 +181,7 @@ stream or closed with code 1. Any other end means the connection was lost.
 
 ## Changing the protocol
 
-Any change to the message layouts or to the connection flow requires bumping
-`PROTOCOL_VERSION`, updating this document and updating the tests in
-`cast-proto` and `cast-session`. Any change to the QUIC mapping requires
+Any change to the message layouts, to the connection flow or to what a
+codec's payload may hold requires bumping `PROTOCOL_VERSION`, updating this
+document and updating the tests in `cast-proto` and `cast-session`. Any change to the QUIC mapping requires
 bumping the number in its ALPN name instead, with the tests of the backend.

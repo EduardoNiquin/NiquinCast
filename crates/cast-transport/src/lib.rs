@@ -99,7 +99,8 @@ pub enum Received {
 /// A peer that sends a larger one has broken the rules of the connection,
 /// which ends as lost. What a peer can make this side hold in memory grows
 /// with these limits, so they should be no larger than the messages that
-/// are expected from it.
+/// are expected from it. A limit of zero accepts no message of that class,
+/// not even an empty one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReceiveLimits {
     /// Largest reliable message, in bytes.

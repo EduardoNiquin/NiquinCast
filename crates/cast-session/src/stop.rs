@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Asks pipelines to stop, from any thread.
 ///
@@ -17,6 +18,11 @@ pub struct StopSignal {
 }
 
 impl StopSignal {
+    /// The longest anything should wait before it looks at its signal
+    /// again: for a peer, for a frame, for a client. Short enough for a
+    /// stop to feel immediate.
+    pub const CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
     /// Creates a signal that has not been raised.
     #[must_use]
     pub fn new() -> Self {

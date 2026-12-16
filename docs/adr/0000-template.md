@@ -2,6 +2,9 @@
 
 - Status: proposed | accepted | superseded by NNNN
 - Date: YYYY-MM-DD
+- Refines: NNNN (what of it), when it builds on an earlier record. That
+  record then names this one in its status line, the one part of an accepted
+  record that is still edited.
 
 ## Context
 

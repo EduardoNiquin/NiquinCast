@@ -36,9 +36,14 @@ pub(crate) fn check(root: &Path, assemblers: &[&str]) -> anyhow::Result<Vec<Stri
 /// The rules broken by the source file at `location`, a path relative to the
 /// workspace root, whose content is `text`.
 fn problems_in(location: &Path, text: &str, assemblers: &[&str]) -> Vec<String> {
-    let in_backend = location
-        .iter()
-        .any(|component| component == BACKEND_DIRECTORY);
+    // `crates/<crate>/src/backend/...`: a directory of that name anywhere
+    // else, in an app for instance, is no home for platform code.
+    let mut components = location.iter();
+    let in_backend = components
+        .next()
+        .is_some_and(|c| c == PRODUCT_DIRECTORIES[0])
+        && components.nth(1).is_some_and(|c| c == SOURCE_DIRECTORY)
+        && components.next().is_some_and(|c| c == BACKEND_DIRECTORY);
     let wires_layers = assemblers.iter().any(|assembler| {
         let sources: PathBuf = [PRODUCT_DIRECTORIES[0], assembler, SOURCE_DIRECTORY]
             .iter()
@@ -54,11 +59,18 @@ fn problems_in(location: &Path, text: &str, assemblers: &[&str]) -> Vec<String> 
         if !in_backend && names_a_platform(line) {
             report(number, "only a `backend` module may name a platform");
         }
-        if wires_layers && line.contains("::backend::") {
+        if wires_layers && names_a_backend(line) {
             report(number, "only apps choose backends");
         }
     }
     problems
+}
+
+/// Whether `line` reaches into the `backend` module of a crate, however
+/// the path is written: `a::backend::b`, `use a::backend;` or
+/// `use a::{backend::b}`.
+fn names_a_backend(line: &str) -> bool {
+    line.contains("::backend") || line.contains("backend::")
 }
 
 fn names_a_platform(line: &str) -> bool {
@@ -132,6 +144,19 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_called_backend_is_a_home_for_platform_code_only_in_a_crate() {
+        let text = "#[cfg(target_os = \"linux\")]\nfn native() {}\n";
+
+        for elsewhere in [
+            "apps/cast-host/src/backend/screen.rs",
+            "crates/cast-capture/tests/backend/screen.rs",
+            "crates/cast-capture/src/portal/backend/screen.rs",
+        ] {
+            assert_eq!(problems(elsewhere, text).len(), 1, "missed `{elsewhere}`");
+        }
+    }
+
+    #[test]
     fn every_way_of_naming_a_platform_is_recognized() {
         for line in [
             "#[cfg(unix)]",
@@ -171,6 +196,16 @@ mod tests {
         let text = "use cast_transport::backend::loopback;\n";
 
         assert_eq!(problems("crates/cast-session/src/host.rs", text).len(), 1);
+        for other_spelling in [
+            "use cast_render::backend;",
+            "use cast_render::{Renderer, backend::null::NullRenderer};",
+        ] {
+            assert_eq!(
+                problems("crates/cast-session/src/client.rs", other_spelling).len(),
+                1,
+                "missed `{other_spelling}`"
+            );
+        }
         // Its tests, like the apps, must choose some.
         assert_eq!(
             problems("crates/cast-session/tests/loopback.rs", text),

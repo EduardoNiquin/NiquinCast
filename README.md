@@ -59,8 +59,9 @@ cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint
 
 The client shows the stream in a window. Both sides report frames per second
 and bitrate once per second. When the link cannot carry every frame, the
-host skips some instead of falling behind, and reports how many; the client
-does the same with frames that arrive faster than it can show them.
+host skips some instead of falling behind, and reports how many each second.
+The client does the same with frames that arrive faster than it can show
+them, and says how many when the stream ends.
 
 Stop either program with Ctrl-C, or the client by closing its window. It
 closes the connection, so the other one sees the stream end at once; a

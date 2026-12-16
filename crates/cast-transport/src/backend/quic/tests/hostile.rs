@@ -3,12 +3,14 @@
 //! The peer here is a bare QUIC connection, free to open any stream and to
 //! end it any way.
 
+use std::time::Duration;
+
 use super::raw_peer::RawPeer;
 use super::{LOCALHOST, ROOMY, accept, message, next, recv};
 use crate::backend::quic::config::transport;
 use crate::backend::quic::link::{RELIABLE_STREAM, SINGLE_MESSAGE_STREAM};
 use crate::backend::quic::{Identity, QuicListener};
-use crate::{Connection, TransportError};
+use crate::{Connection, ReceiveLimits, TransportError};
 
 /// A host and a raw peer connected to it.
 fn host_and_raw_peer() -> (Connection, RawPeer) {
@@ -18,7 +20,7 @@ fn host_and_raw_peer() -> (Connection, RawPeer) {
     let peer = RawPeer::connect(
         listener.local_address(),
         identity.fingerprint(),
-        transport(),
+        transport(ROOMY),
     );
     (accept(&mut listener), peer)
 }
@@ -108,9 +110,40 @@ fn a_peer_that_leaves_without_a_word_is_lost() {
 
     assert_eq!(message(&mut host), b"last words");
     let ending = recv(&mut host);
+    let Err(TransportError::Lost(reason)) = ending else {
+        panic!("the connection ended with {ending:?}");
+    };
+    // And every later call says so again, for the same reason.
+    let again = recv(&mut host);
     assert!(
-        matches!(ending, Err(TransportError::Lost(_))),
-        "the connection ended with {ending:?}"
+        matches!(&again, Err(TransportError::Lost(repeated)) if *repeated == reason),
+        "asked again, the connection ended with {again:?}"
+    );
+}
+
+#[test]
+fn a_client_that_nobody_has_accepted_cannot_have_megabytes_held_for_it() {
+    // What a host of this program accepts: small reliable messages only.
+    let limits = ReceiveLimits {
+        reliable: 64 * 1024,
+        unreliable: 0,
+    };
+    let identity = Identity::generate().unwrap();
+    let listener = QuicListener::bind(LOCALHOST, &identity, limits).unwrap();
+    // It waits to be accepted, and nobody reads what it sends meanwhile.
+    let peer = RawPeer::connect(
+        listener.local_address(),
+        identity.fingerprint(),
+        transport(ROOMY),
+    );
+
+    let let_in = peer.send_all_it_can(Duration::from_millis(500));
+
+    // As many messages as may wait to be taken, and the little QUIC allows
+    // on top of what it promises. Without a limit it is megabytes.
+    assert!(
+        let_in <= 2 * 8 * limits.reliable,
+        "the host let {let_in} bytes in from a client it had not accepted"
     );
 }
 

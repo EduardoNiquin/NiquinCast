@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use quinn::{IdleTimeout, TransportConfig, VarInt};
 
+use crate::ReceiveLimits;
+
 /// Largest message this transport sends. What it accepts is for each
 /// connection to say.
 pub(super) const MAX_MESSAGE_LEN: usize = 64 * 1024 * 1024;
@@ -36,14 +38,39 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// Streams the peer may have open at once: the unreliable messages that can
 /// be in transit together. At 60 messages per second that is one second of
 /// round trip; a sender that needs more is told the connection is congested.
-const MAX_CONCURRENT_STREAMS: u32 = 64;
+pub(super) const MAX_CONCURRENT_STREAMS: u32 = 64;
 
-/// How both ends of a connection run QUIC.
-pub(super) fn transport() -> Arc<TransportConfig> {
+/// The most a stream may hold that its reader has not taken yet, unless the
+/// side accepts only smaller messages. It is what QUIC allows by default.
+const STREAM_WINDOW: u64 = 1_250_000;
+
+/// Bytes that come with a message on its stream: the kind of the stream and
+/// the length of a reliable message.
+const FRAMING: u64 = 1 + 4;
+
+/// How an end that accepts messages within `limits` runs QUIC.
+///
+/// What its peer may send before any of it is taken follows from the
+/// limits. Without that a peer could have megabytes held for it by sending
+/// what nobody will ever read: on streams it never names, or to a host that
+/// has not accepted it yet.
+pub(super) fn transport(limits: ReceiveLimits) -> Arc<TransportConfig> {
+    let largest = u64::try_from(limits.reliable.max(limits.unreliable))
+        .unwrap_or(u64::MAX)
+        .saturating_add(FRAMING);
+    // One message on a stream, and as many in all as may wait to be taken.
+    let stream_window = largest.min(STREAM_WINDOW);
+    let connection_window =
+        largest.saturating_mul(u64::try_from(RECEIVE_QUEUE_CAPACITY).unwrap_or(1));
+
     let mut transport = TransportConfig::default();
     transport
         .max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(IDLE_TIMEOUT_MILLIS))))
         .keep_alive_interval(Some(KEEP_ALIVE_INTERVAL))
+        .stream_receive_window(window(stream_window))
+        .receive_window(window(connection_window))
+        // This transport carries nothing in datagrams, so it holds none.
+        .datagram_receive_buffer_size(None)
         .max_concurrent_uni_streams(VarInt::from_u32(MAX_CONCURRENT_STREAMS))
         // Every stream of this transport is unidirectional.
         .max_concurrent_bidi_streams(VarInt::from_u32(0))
@@ -52,4 +79,9 @@ pub(super) fn transport() -> Arc<TransportConfig> {
         // one sent before it, and delay both.
         .send_fairness(false);
     Arc::new(transport)
+}
+
+/// `bytes` as a flow-control window, or the largest window QUIC has.
+fn window(bytes: u64) -> VarInt {
+    VarInt::from_u64(bytes).unwrap_or(VarInt::MAX)
 }

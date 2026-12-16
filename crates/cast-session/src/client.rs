@@ -76,7 +76,8 @@ impl ClientPipeline {
     ///
     /// When the stream ends on this side, the connection is closed in an
     /// orderly way, so the host learns that the client left instead of
-    /// waiting for a lost one.
+    /// waiting for a lost one. The renderer is dropped before that, so a
+    /// window that was closed is gone at once.
     ///
     /// # Errors
     ///
@@ -99,21 +100,28 @@ impl ClientPipeline {
         let leave = StopSignal::new();
 
         let (presented, received) = thread::scope(|threads| {
-            let receiving = threads.spawn(|| {
-                let _finished = Finished(&frames);
-                reception.run(&frames, &leave)
-            });
+            let receiving = thread::Builder::new()
+                .name("cast-receive".to_owned())
+                .spawn_scoped(threads, || {
+                    let _finished = Finished(&frames);
+                    reception.run(&frames, &leave)
+                })
+                .map_err(SessionError::Thread)?;
 
-            let presented = present(renderer.as_mut(), &frames, stop, &leave);
-            if presented.is_err() {
-                leave.request();
-            }
+            // However this thread stops presenting, the other one must not
+            // be left running: the scope waits for it.
+            let presented = {
+                let _left = Leaving(&leave);
+                let presented = present(renderer.as_mut(), &frames, stop, &leave);
+                drop(renderer);
+                presented
+            };
             let received = match receiving.join() {
                 Ok(received) => received,
                 Err(panic) => std::panic::resume_unwind(panic),
             };
-            (presented, received)
-        });
+            Ok::<_, SessionError>((presented, received))
+        })?;
         // A renderer that failed is why the stream ended, whatever the
         // other thread then had to say.
         let frames_presented = presented?;
@@ -139,11 +147,17 @@ impl ClientPipeline {
     }
 }
 
-/// Presents every frame taken from `frames` until no more will come, and
-/// returns how many there were.
+impl std::fmt::Debug for ClientPipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientPipeline").finish_non_exhaustive()
+    }
+}
+
+/// Presents every frame taken from `frames` and returns how many there
+/// were. It ends when no more frames will come, when the user closes what
+/// the renderer shows them on, or when `stop` is requested.
 ///
-/// Between frames it attends to the renderer, and raises `leave` once the
-/// user has closed what the renderer shows them on, or `stop` was requested.
+/// Between frames it attends to the renderer.
 fn present(
     renderer: &mut dyn Renderer,
     frames: &Latest<Frame>,
@@ -154,7 +168,10 @@ fn present(
     loop {
         let closed = renderer.attend()? == SurfaceState::Closed;
         if closed || stop.is_requested() {
+            // Told now, so that the connection starts to close while this
+            // thread lets go of the renderer.
             leave.request();
+            return Ok(presented);
         }
 
         match frames.take(ATTEND_INTERVAL) {
@@ -253,6 +270,16 @@ impl Drop for Finished<'_> {
     }
 }
 
+/// Tells the thread that receives to end when the one that presents stops,
+/// however it stops: by returning or by panicking.
+struct Leaving<'a>(&'a StopSignal);
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.0.request();
+    }
+}
+
 /// How the stream of a client came to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -260,10 +287,4 @@ enum Ending {
     ClosedByHost,
     /// A stop was requested on this side.
     Stopped,
-}
-
-impl std::fmt::Debug for ClientPipeline {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClientPipeline").finish_non_exhaustive()
-    }
 }
