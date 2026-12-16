@@ -37,7 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # What the native backends link against. On Windows the build
       # compiles SDL3 itself, and FFmpeg is built from source by vcpkg: once,
-      # and kept from one run to the next.
+      # and kept until this file changes.
       - name: Install the native libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libpipewire-0.3-dev libsdl3-dev
@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:\vcpkg\installed
-          key: ffmpeg-windows-${{ env.FFMPEG_ON_WINDOWS }}
+          key: ffmpeg-windows-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Build FFmpeg
         if: runner.os == 'Windows' && steps.ffmpeg.outputs.cache-hit != 'true'
         run: vcpkg install "${{ env.FFMPEG_ON_WINDOWS }}"
@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:\vcpkg\installed
-          key: ffmpeg-windows-${{ env.FFMPEG_ON_WINDOWS }}
+          key: ffmpeg-windows-${{ hashFiles('.github/workflows/ci.yml') }}
       - name: Build FFmpeg
         if: runner.os == 'Windows' && steps.ffmpeg.outputs.cache-hit != 'true'
         run: vcpkg install "${{ env.FFMPEG_ON_WINDOWS }}"
