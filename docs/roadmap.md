@@ -139,13 +139,25 @@ Next, in order:
 - [ ] Gamepads
 - [ ] Audio: Opus, captured with PipeWire, played with WASAPI
 - [ ] More than one client, or a clear refusal: a `Listener` contract, with
-      the serve loop moved from the app into `cast-session`
+      the serve loop moved from the app into `cast-session`. With it, the
+      host greets before it opens the capture, and a greeting that is
+      refused reaches the peer before the connection is dropped, so that a
+      client of another version is told so
 
 ## M3 Quality
 
 - [ ] A congestion controller made for real-time video. Cubic collapses on
       every lost packet and BBR as shipped overdrives the link
-      ([ADR 0006](adr/0006-real-time-flow.md))
+      ([ADR 0006](adr/0006-real-time-flow.md)). Measured: one lost packet
+      in the first second, then 15 seconds to reach 2.5 Mbit/s at a round
+      trip of 272 ms. The way the host asks whether the connection is
+      congested keeps the window from growing, and the window starts at
+      12 kB whatever the stream needs. A test that times how long a stream
+      takes to reach its rate comes first
+      ([audit 0002](audits/0002-after-the-first-stream.md))
+- [ ] A bound on how late a client lets its decoder fall. One that decodes
+      slower than its host sends keeps a delay of about 70 frames; the
+      `decode` stage measures it and nothing acts on it
 - [ ] A frame that arrives before the one it depends on waits for it a
       little, instead of costing a keyframe
       ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md))
@@ -156,7 +168,12 @@ Next, in order:
 - [ ] Rate control: the encoder follows what the connection can carry, so
       frames get smaller instead of fewer. The encoder contract gains a way
       to change the bitrate of a stream that runs, and the encoder is told
-      the rate its source really has
+      the rate its source really has: it spends by the frame, so a source
+      that is slower than it was told of gets less than its bitrate, and a
+      desktop that ignores the limit on its rate gets more
+      ([ADR 0016](adr/0016-second-audit.md))
+- [ ] Socket buffers sized for a keyframe that arrives at once, with a
+      count of what the client's socket drops before and after
 - [ ] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
@@ -200,6 +217,29 @@ Next, in order:
 Small things found along the way that no milestone needs yet. Take one when
 it is in the way, or between steps.
 
+- [ ] A stream of odd width or height on the client: SDL's Rust wrapper
+      refuses planes of odd size
+      ([audit 0002](audits/0002-after-the-first-stream.md))
+- [ ] The renderer after a reset of the graphics device on Windows: its
+      textures are gone and the next frame ends the session
+- [ ] A host that goes on after an `encode` that failed: the encoder opens
+      anew on the next frame, and the session ends before it can
+- [ ] A limit on the size of a picture a decoder accepts, and a capture
+      that survives one buffer that does not add up
+- [ ] `cargo xtask arch`: a `backend/` folder shelters platform code only
+      in a layer crate; no dependency for one platform outside a layer;
+      `std::env::consts::OS`, `std::os::fd` and the like count as naming a
+      platform; `unsafe` outside `backend/` is reported
+- [ ] A gate that builds each layer without its features
+- [ ] `cargo xtask hardware`, for the tests that need the card or a node of
+      PipeWire: ten are ignored and no gate runs them
+- [ ] vcpkg pinned to a commit in the action that builds FFmpeg for
+      Windows, and both caches keyed by it
+- [ ] A run started by hand that only packages, and does not cancel the run
+      of the last push
+- [ ] A send window of a few frames, or a `send` documented as it is: it
+      buffers 10 MB before it blocks
+- [ ] A deadline for a handshake, which holds a place to wait meanwhile
 - [ ] What FFmpeg has to say, in the log. It is silenced, and a failure
       keeps only the reason for its code
       ([ADR 0013](adr/0013-hardware-encoding.md))

@@ -20,9 +20,10 @@ such a card, or a codec both sides have, the stream is sent uncompressed.
     `sudo apt install libsdl3-dev libpipewire-0.3-dev libavcodec-dev
     libavutil-dev clang`.
   - Windows: [CMake](https://cmake.org), the C++ build tools of Visual
-    Studio and [vcpkg](https://vcpkg.io), with `VCPKG_ROOT` set to where it
-    is. The first build compiles SDL3, which takes a few minutes. FFmpeg is
-    built once, beforehand, which takes longer:
+    Studio, [LLVM](https://llvm.org) for its `libclang`, which reads
+    FFmpeg's headers, and [vcpkg](https://vcpkg.io), with `VCPKG_ROOT` set
+    to where it is. The first build compiles SDL3, which takes a few
+    minutes. FFmpeg is built once, beforehand, which takes longer:
     `vcpkg install "ffmpeg[core,avcodec]:x64-windows-static-md"`.
 - Optional: [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) for the
   dependency audit. The gate is skipped locally when it is missing and always

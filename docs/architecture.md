@@ -110,8 +110,10 @@ address and has a place to wait. See
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 
 The host works in real time: before encoding a frame it asks the transport
-whether the connection is congested, and skips the frame if it is. See
-[ADR 0006](adr/0006-real-time-flow.md).
+whether the connection is congested. If it is, the frame is held back until
+there is room, and left out when a newer one comes first. See
+[ADR 0006](adr/0006-real-time-flow.md) and
+[ADR 0016](adr/0016-second-audit.md).
 
 Both pipelines measure their stream. A capture source has an epoch that the
 timestamps of its frames count from, which makes it the clock of the stream;
@@ -137,7 +139,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   kept waiting, and gives up after five seconds without a greeting: it is
   only served if the stream before it ends in that time.
 - **Flow:** the host skips whole frames while the connection is congested, so
-  a slow link lowers the frame rate instead of the quality. A frame that
+  a slow link lowers the frame rate instead of the quality. A stream takes
+  many seconds to reach the rate of its link, 15 at a round trip of 272 ms. A frame that
   loses a packet waits for its retransmission and may arrive too late to be
   shown. On a path that loses packets and has a long round trip, QUIC's
   congestion control keeps the rate far below what the path carries. Rate
