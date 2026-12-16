@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, PixelFormat, Size};
 
-use crate::{CaptureError, Capturer};
+use crate::{CaptureError, Captured, Capturer};
 
 const MICROS_PER_SECOND: u64 = 1_000_000;
 const BYTES_PER_PIXEL: usize = PixelFormat::Bgra8.bytes_per_pixel();
@@ -65,14 +65,18 @@ impl SyntheticCapturer {
 }
 
 impl Capturer for SyntheticCapturer {
-    fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         let index = self.next_index;
         if self.config.frame_limit.is_some_and(|limit| index >= limit) {
-            return Ok(None);
+            return Ok(Captured::Ended);
         }
 
         let pts = self.pts_of(index);
         let due = *self.started.get_or_insert_with(Instant::now) + pts;
+        if due.saturating_duration_since(Instant::now()) > timeout {
+            std::thread::sleep(timeout);
+            return Ok(Captured::TimedOut);
+        }
         // A sleep may return slightly early on some platforms; a frame must
         // never be delivered ahead of its timestamp.
         while let Some(remaining) = due.checked_duration_since(Instant::now())
@@ -83,12 +87,8 @@ impl Capturer for SyntheticCapturer {
 
         self.next_index += 1;
         let pixels = test_pattern(self.config.size, index);
-        Ok(Some(Frame::from_packed(
-            self.config.size,
-            PixelFormat::Bgra8,
-            pixels,
-            pts,
-        )?))
+        let frame = Frame::from_packed(self.config.size, PixelFormat::Bgra8, pixels, pts)?;
+        Ok(Captured::Frame(frame))
     }
 }
 
@@ -130,26 +130,42 @@ mod tests {
     use super::*;
 
     const SIZE: Size = Size::new(3, 2);
+    /// Longer than any frame of these tests takes to be due.
+    const PATIENCE: Duration = Duration::from_secs(10);
 
-    fn capturer(frame_limit: Option<u64>) -> SyntheticCapturer {
-        // A high rate keeps the paced tests fast.
-        let frame_rate = NonZeroU32::new(1000).unwrap();
+    fn capturer_at(frames_per_second: u32, frame_limit: Option<u64>) -> SyntheticCapturer {
         SyntheticCapturer::new(SyntheticConfig {
             size: SIZE,
-            frame_rate,
+            frame_rate: NonZeroU32::new(frames_per_second).unwrap(),
             frame_limit,
         })
         .unwrap()
+    }
+
+    fn capturer(frame_limit: Option<u64>) -> SyntheticCapturer {
+        // A high rate keeps the paced tests fast.
+        capturer_at(1000, frame_limit)
+    }
+
+    /// The next frame of `capturer`, which must come.
+    fn frame(capturer: &mut SyntheticCapturer) -> Frame {
+        match capturer.next_frame(PATIENCE).unwrap() {
+            Captured::Frame(frame) => frame,
+            other => panic!("expected a frame, got {other:?}"),
+        }
     }
 
     #[test]
     fn source_ends_after_the_frame_limit() {
         let mut capturer = capturer(Some(2));
 
-        assert!(capturer.next_frame().unwrap().is_some());
-        assert!(capturer.next_frame().unwrap().is_some());
-        assert!(capturer.next_frame().unwrap().is_none());
-        assert!(capturer.next_frame().unwrap().is_none());
+        frame(&mut capturer);
+        frame(&mut capturer);
+
+        for _ in 0..2 {
+            let ended = capturer.next_frame(PATIENCE).unwrap();
+            assert!(matches!(ended, Captured::Ended), "got {ended:?}");
+        }
     }
 
     #[test]
@@ -157,7 +173,7 @@ mod tests {
         let mut capturer = capturer(None);
 
         for index in 0..3 {
-            let frame = capturer.next_frame().unwrap().unwrap();
+            let frame = frame(&mut capturer);
             let FrameBuffer::Cpu(buffer) = frame.buffer();
 
             assert_eq!(frame.size(), SIZE);
@@ -171,10 +187,29 @@ mod tests {
         let mut capturer = capturer(None);
         let started = Instant::now();
 
-        capturer.next_frame().unwrap();
-        let last = capturer.next_frame().unwrap().unwrap();
+        frame(&mut capturer);
+        let last = frame(&mut capturer);
 
         assert!(started.elapsed() >= last.pts());
+    }
+
+    #[test]
+    fn a_wait_for_a_frame_ends_when_its_time_is_up() {
+        const TIMEOUT: Duration = Duration::from_millis(20);
+        // The second frame is due a quarter of a second after the first.
+        const INTERVAL: Duration = Duration::from_millis(250);
+        let mut capturer = capturer_at(4, None);
+        frame(&mut capturer);
+
+        let started = Instant::now();
+        let nothing = capturer.next_frame(TIMEOUT).unwrap();
+        let waited = started.elapsed();
+
+        assert!(matches!(nothing, Captured::TimedOut), "got {nothing:?}");
+        assert!(waited >= TIMEOUT, "the wait ended after {waited:?}");
+        assert!(waited < INTERVAL, "the wait lasted {waited:?}");
+        // The frame is still to come, and is the one that was due.
+        assert_eq!(frame(&mut capturer).pts(), INTERVAL);
     }
 
     #[test]

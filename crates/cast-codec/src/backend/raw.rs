@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | width | `u32` | Frame width in pixels |
 //! | height | `u32` | Frame height in pixels |
-//! | format | `u8` | Pixel format tag |
+//! | format | `u8` | Pixel format tag: 0 for BGRA, 1 for BGRX |
 //! | pixels | bytes | Rows from top to bottom, without padding |
 
 use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
@@ -17,6 +17,7 @@ use crate::{CodecError, Decoder, Encoder};
 
 const HEADER_LEN: usize = 9;
 const FORMAT_TAG_BGRA8: u8 = 0;
+const FORMAT_TAG_BGRX8: u8 = 1;
 
 /// Encoder for [`Codec::Raw`].
 #[derive(Debug, Default)]
@@ -84,12 +85,14 @@ impl Decoder for RawDecoder {
 const fn format_tag(format: PixelFormat) -> u8 {
     match format {
         PixelFormat::Bgra8 => FORMAT_TAG_BGRA8,
+        PixelFormat::Bgrx8 => FORMAT_TAG_BGRX8,
     }
 }
 
 const fn format_from_tag(tag: u8) -> Option<PixelFormat> {
     match tag {
         FORMAT_TAG_BGRA8 => Some(PixelFormat::Bgra8),
+        FORMAT_TAG_BGRX8 => Some(PixelFormat::Bgrx8),
         _ => None,
     }
 }
@@ -115,19 +118,21 @@ mod tests {
 
     #[test]
     fn round_trip_preserves_the_frame_and_drops_padding() {
-        let size = Size::new(1, 2);
-        let padded = vec![1, 2, 3, 4, 0xEE, 5, 6, 7, 8, 0xEE];
-        let frame = Frame::from_cpu(size, PixelFormat::Bgra8, 5, padded, PTS).unwrap();
+        for format in [PixelFormat::Bgra8, PixelFormat::Bgrx8] {
+            let size = Size::new(1, 2);
+            let padded = vec![1, 2, 3, 4, 0xEE, 5, 6, 7, 8, 0xEE];
+            let frame = Frame::from_cpu(size, format, 5, padded, PTS).unwrap();
 
-        let encoded = RawEncoder.encode(&frame).unwrap();
-        let decoded = RawDecoder.decode(&encoded).unwrap();
+            let encoded = RawEncoder.encode(&frame).unwrap();
+            let decoded = RawDecoder.decode(&encoded).unwrap();
 
-        assert!(encoded.keyframe);
-        assert_eq!(decoded.size(), size);
-        assert_eq!(decoded.format(), PixelFormat::Bgra8);
-        assert_eq!(decoded.pts(), PTS);
-        let FrameBuffer::Cpu(buffer) = decoded.buffer();
-        assert_eq!(buffer.data(), [1, 2, 3, 4, 5, 6, 7, 8]);
+            assert!(encoded.keyframe);
+            assert_eq!(decoded.size(), size);
+            assert_eq!(decoded.format(), format);
+            assert_eq!(decoded.pts(), PTS);
+            let FrameBuffer::Cpu(buffer) = decoded.buffer();
+            assert_eq!(buffer.data(), [1, 2, 3, 4, 5, 6, 7, 8]);
+        }
     }
 
     #[test]

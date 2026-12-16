@@ -30,6 +30,9 @@ impl Size {
 pub enum PixelFormat {
     /// Four 8-bit channels stored as blue, green, red, alpha.
     Bgra8,
+    /// Three 8-bit channels stored as blue, green, red, and a fourth byte
+    /// that means nothing. What a desktop hands out of an opaque screen.
+    Bgrx8,
 }
 
 impl PixelFormat {
@@ -37,7 +40,7 @@ impl PixelFormat {
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            Self::Bgra8 => 4,
+            Self::Bgra8 | Self::Bgrx8 => 4,
         }
     }
 }

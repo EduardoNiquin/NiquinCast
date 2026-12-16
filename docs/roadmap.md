@@ -83,11 +83,12 @@ Next, in order:
   - [x] Decide first how native backends are selected and built: a Cargo
         feature per backend, turned on by its app, and libraries installed
         in CI ([ADR 0009](adr/0009-native-backends.md)).
-- [ ] **4. Screen capture on Linux.** xdg-desktop-portal ScreenCast with
+- [x] **4. Screen capture on Linux.** xdg-desktop-portal ScreenCast with
       PipeWire, frames in system memory first. `cast-frame` learns the
       formats it delivers; a backend-failure variant joins `CaptureError`.
       Capturing gets a time limit, so that a stop does not wait for a screen
-      that does not change ([ADR 0007](adr/0007-bounded-waits-and-stopping.md)).
+      that does not change
+      ([ADR 0011](adr/0011-screen-capture-on-linux.md)) (#7)
 - [ ] **5. Hardware encoding.** FFmpeg with NVENC, HEVC first and H.264 as
       fallback. The encoder contract gains a keyframe request and a target
       bitrate; the protocol negotiates the codec (new protocol version).
@@ -178,8 +179,11 @@ it is in the way, or between steps.
       log level
 - [ ] `connect` binds to the loopback address when the host is on it, to
       avoid firewall prompts on Windows
-- [ ] `Frame::from_cpu` has no user outside tests yet: confirm or remove it
-      with the first real capturer
+- [ ] Stop the share from the desktop's own controls and see the stream
+      end in order: the code is there, nobody has tried it
+      ([ADR 0011](adr/0011-screen-capture-on-linux.md))
+- [ ] Opening the screen waits for the user's answer without looking at the
+      stop signal
 - [ ] An unused-dependency gate, and `tracing-subscriber` without its
       default features
 - [ ] CI actions pinned by commit instead of by tag

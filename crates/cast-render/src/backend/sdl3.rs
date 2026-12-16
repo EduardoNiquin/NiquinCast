@@ -216,7 +216,7 @@ fn free(texture: Texture, _maker: &WindowCanvas) {
 fn sdl_format(format: PixelFormat) -> sdl3::pixels::PixelFormat {
     match format {
         // The fourth byte is ignored: a frame is opaque, whatever it holds.
-        PixelFormat::Bgra8 => sdl3::pixels::PixelFormat::BGRX32,
+        PixelFormat::Bgra8 | PixelFormat::Bgrx8 => sdl3::pixels::PixelFormat::BGRX32,
     }
 }
 
@@ -281,6 +281,11 @@ mod tests {
     /// right, bottom left, bottom right. Its rows are `padding` bytes apart
     /// beyond what their pixels need.
     fn quarters(size: Size, colors: [Bgr; 4], padding: usize) -> Frame {
+        quarters_as(PixelFormat::Bgra8, size, colors, padding)
+    }
+
+    /// Like [`quarters`], in another pixel format.
+    fn quarters_as(format: PixelFormat, size: Size, colors: [Bgr; 4], padding: usize) -> Frame {
         let width = usize::try_from(size.width).unwrap();
         let height = usize::try_from(size.height).unwrap();
         let stride = width * 4 + padding;
@@ -296,7 +301,7 @@ mod tests {
             // Nothing a renderer should ever show.
             data.extend(std::iter::repeat_n(0x77, padding));
         }
-        Frame::from_cpu(size, PixelFormat::Bgra8, stride, data, Duration::ZERO).unwrap()
+        Frame::from_cpu(size, format, stride, data, Duration::ZERO).unwrap()
     }
 
     /// What a window shows.
@@ -378,6 +383,22 @@ mod tests {
         assert_eq!(shown.at(8, 44), RED);
         assert_eq!(shown.at(56, 44), WHITE);
         assert_eq!(shown.at(32, 60), BLACK);
+    }
+
+    #[test]
+    fn every_pixel_format_is_shown_in_its_colors() {
+        for format in [PixelFormat::Bgra8, PixelFormat::Bgrx8] {
+            let mut renderer = InMemory::with_window(Size::new(64, 36));
+            let frame = quarters_as(format, Size::new(16, 9), [BLUE, GREEN, RED, WHITE], 0);
+
+            renderer.present(&frame).unwrap();
+
+            let shown = renderer.shown();
+            assert_eq!(shown.at(8, 4), BLUE, "{format:?}");
+            assert_eq!(shown.at(56, 4), GREEN, "{format:?}");
+            assert_eq!(shown.at(8, 30), RED, "{format:?}");
+            assert_eq!(shown.at(56, 30), WHITE, "{format:?}");
+        }
     }
 
     #[test]

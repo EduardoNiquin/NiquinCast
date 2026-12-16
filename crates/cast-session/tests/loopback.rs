@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use cast_capture::backend::synthetic::SyntheticCapturer;
-use cast_capture::{CaptureError, Capturer};
+use cast_capture::{CaptureError, Captured, Capturer};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_codec::{CodecError, Decoder};
 use cast_frame::{Codec, EncodedFrame, Frame};
@@ -253,13 +253,38 @@ struct SignalsEnd {
 }
 
 impl Capturer for SignalsEnd {
-    fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
-        let frame = self.inner.next_frame()?;
-        if frame.is_none() {
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        let captured = self.inner.next_frame(timeout)?;
+        if matches!(captured, Captured::Ended) {
             // Nobody is waiting if the test has already failed.
             let _ = self.ended.send(());
         }
-        Ok(frame)
+        Ok(captured)
+    }
+}
+
+/// A source with nothing to show, like a screen that does not change.
+///
+/// It gives up after a number of waits no test needs, so a host that never
+/// stops asking fails its test instead of running for ever.
+struct Still {
+    waits_left: u32,
+}
+
+impl Still {
+    fn screen() -> Self {
+        Self { waits_left: 1_000 }
+    }
+}
+
+impl Capturer for Still {
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        self.waits_left = self
+            .waits_left
+            .checked_sub(1)
+            .expect("the host went on asking a source that has nothing");
+        thread::sleep(timeout);
+        Ok(Captured::TimedOut)
     }
 }
 
@@ -729,6 +754,47 @@ fn a_host_stopped_before_its_client_greets_closes_without_streaming() {
         matches!(messages[..], [Message::Hello { .. }]),
         "the client received {messages:?}"
     );
+}
+
+/// A host that streams a screen that does not change, and the client the
+/// test plays for it, greeted on both sides.
+fn host_of_a_still_screen(
+    stop: &StopSignal,
+) -> (Background<Result<HostSummary, SessionError>>, Connection) {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let stop = stop.clone();
+    let host = in_background(move || {
+        HostPipeline::new(Box::new(Still::screen()), Box::new(RawEncoder), host).run(&stop)
+    });
+
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    (host, client)
+}
+
+#[test]
+fn a_host_is_stopped_while_its_source_has_nothing_new() {
+    let stop = StopSignal::new();
+    let (host, mut client) = host_of_a_still_screen(&stop);
+
+    stop.request();
+
+    let summary = host.finished().unwrap();
+    assert_eq!(summary.frames_sent, 0);
+    assert_eq!(next_message(&mut client), None, "the host did not close");
+}
+
+#[test]
+fn a_host_notices_that_its_client_left_while_its_source_has_nothing_new() {
+    let (host, mut client) = host_of_a_still_screen(&StopSignal::new());
+
+    client.sender.close().unwrap();
+
+    let summary = host.finished().unwrap();
+    assert_eq!(summary.frames_sent, 0);
 }
 
 #[test]

@@ -23,11 +23,13 @@ cast-transport = { path = "crates/cast-transport" }
 
 # External crates
 anyhow = "1"
+ashpd = { version = "0.14", default-features = false, features = ["screencast", "tokio"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 directories = "6"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+pipewire = "0.10"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
