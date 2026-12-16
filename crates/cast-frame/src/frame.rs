@@ -218,6 +218,49 @@ impl CpuBuffer {
     }
 }
 
+/// Reasons why a [`Frame`] cannot be built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FrameError {
+    /// The width or the height is zero.
+    #[error("a frame cannot have an empty size")]
+    EmptySize,
+    /// The byte size of the frame overflows the address space.
+    #[error("a {}x{} frame does not fit in memory", .0.width, .0.height)]
+    TooLarge(Size),
+    /// The stride cannot hold one row of pixels.
+    #[error("a stride of {stride} bytes is below the {minimum} bytes one row needs")]
+    StrideTooSmall {
+        /// The rejected stride.
+        stride: usize,
+        /// Bytes of visible pixels in one row.
+        minimum: usize,
+    },
+    /// The distance between two rows is not a whole number of pixels.
+    #[error("a stride of {stride} bytes is not a multiple of the {pixel} bytes of a pixel")]
+    StrideSplitsPixels {
+        /// The rejected stride.
+        stride: usize,
+        /// Bytes one pixel occupies.
+        pixel: usize,
+    },
+    /// The buffer ends before the last row does.
+    #[error("the buffer holds {actual} bytes but the frame needs {required}")]
+    BufferTooSmall {
+        /// Length of the rejected buffer.
+        actual: usize,
+        /// Minimum length for the frame.
+        required: usize,
+    },
+    /// A packed buffer must match the frame exactly.
+    #[error("the packed buffer holds {actual} bytes but the frame is {expected}")]
+    PackedLengthMismatch {
+        /// Length of the rejected buffer.
+        actual: usize,
+        /// Exact length of the frame.
+        expected: usize,
+    },
+}
+
 /// Size of a frame expressed in bytes and rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RowLayout {
@@ -277,49 +320,6 @@ impl RowLayout {
             .and_then(|bytes| bytes.checked_add(self.row_bytes))
             .ok_or(FrameError::TooLarge(size))
     }
-}
-
-/// Reasons why a [`Frame`] cannot be built.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum FrameError {
-    /// The width or the height is zero.
-    #[error("a frame cannot have an empty size")]
-    EmptySize,
-    /// The byte size of the frame overflows the address space.
-    #[error("a {}x{} frame does not fit in memory", .0.width, .0.height)]
-    TooLarge(Size),
-    /// The stride cannot hold one row of pixels.
-    #[error("a stride of {stride} bytes is below the {minimum} bytes one row needs")]
-    StrideTooSmall {
-        /// The rejected stride.
-        stride: usize,
-        /// Bytes of visible pixels in one row.
-        minimum: usize,
-    },
-    /// The distance between two rows is not a whole number of pixels.
-    #[error("a stride of {stride} bytes is not a multiple of the {pixel} bytes of a pixel")]
-    StrideSplitsPixels {
-        /// The rejected stride.
-        stride: usize,
-        /// Bytes one pixel occupies.
-        pixel: usize,
-    },
-    /// The buffer ends before the last row does.
-    #[error("the buffer holds {actual} bytes but the frame needs {required}")]
-    BufferTooSmall {
-        /// Length of the rejected buffer.
-        actual: usize,
-        /// Minimum length for the frame.
-        required: usize,
-    },
-    /// A packed buffer must match the frame exactly.
-    #[error("the packed buffer holds {actual} bytes but the frame is {expected}")]
-    PackedLengthMismatch {
-        /// Length of the rejected buffer.
-        actual: usize,
-        /// Exact length of the frame.
-        expected: usize,
-    },
 }
 
 #[cfg(test)]
