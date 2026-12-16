@@ -1,6 +1,6 @@
 //! Puts protocol messages on a transport and takes them off it.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cast_proto::Message;
 use cast_transport::{
@@ -8,10 +8,6 @@ use cast_transport::{
 };
 
 use crate::{SessionError, StopSignal};
-
-/// The longest a pipeline waits, for its peer or for its source, before it
-/// looks at its stop signal again.
-pub(crate) const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Largest message of each delivery class, as specified in
 /// `docs/protocol.md`.
@@ -72,9 +68,9 @@ pub(crate) fn recv(
         if stop.is_requested() {
             return Ok(Incoming::Stopped);
         }
-        let timeout = deadline.map_or(STOP_CHECK_INTERVAL, |deadline| {
+        let timeout = deadline.map_or(StopSignal::CHECK_INTERVAL, |deadline| {
             let left = deadline.saturating_duration_since(Instant::now());
-            left.min(STOP_CHECK_INTERVAL)
+            left.min(StopSignal::CHECK_INTERVAL)
         });
 
         match receiver.recv(timeout)? {
@@ -106,6 +102,7 @@ const fn delivery_of(message: &Message) -> Delivery {
 mod tests {
     use std::sync::Arc;
     use std::thread;
+    use std::time::Duration;
 
     use super::*;
     use crate::testing::ScriptedPeer;
@@ -182,7 +179,7 @@ mod tests {
         requester.join().unwrap();
         let waits = waits.lock().unwrap();
         assert!(
-            waits.iter().all(|wait| *wait <= STOP_CHECK_INTERVAL),
+            waits.iter().all(|wait| *wait <= StopSignal::CHECK_INTERVAL),
             "a stop would have gone unnoticed for one of {waits:?}"
         );
     }

@@ -22,15 +22,15 @@ mod testing;
 
 use std::time::Duration;
 
-pub use client::{ClientPipeline, ClientSummary};
-pub use host::{HostPipeline, HostSummary};
-pub use stop::StopSignal;
-
 use cast_capture::CaptureError;
 use cast_codec::CodecError;
 use cast_proto::ProtoError;
 use cast_render::RenderError;
 use cast_transport::TransportError;
+
+pub use self::client::{ClientPipeline, ClientSummary};
+pub use self::host::{HostPipeline, HostSummary};
+pub use self::stop::StopSignal;
 
 /// Reasons why a pipeline stops with a failure.
 #[derive(Debug, thiserror::Error)]
@@ -71,4 +71,27 @@ pub enum SessionError {
     /// The peer sent a valid message at a point where it is not allowed.
     #[error("the peer sent an unexpected `{0}` message")]
     UnexpectedMessage(&'static str),
+    /// A thread the pipeline runs on could not be started.
+    #[error("a thread of the pipeline could not be started")]
+    Thread(#[source] std::io::Error),
+}
+
+impl SessionError {
+    /// Whether the peer brought this about by not following the protocol:
+    /// by its silence, by what it said or by when it said it.
+    ///
+    /// Anybody who reaches a host can do so, as often as they like, so a
+    /// host that reports it loudly lets strangers fill its log.
+    #[must_use]
+    pub fn is_the_peers_doing(&self) -> bool {
+        matches!(
+            self,
+            Self::Protocol(_)
+                | Self::ClosedBeforeHandshake
+                | Self::HandshakeTimedOut(_)
+                | Self::TooMuchBeforeHandshake(_)
+                | Self::IncompatibleVersion { .. }
+                | Self::UnexpectedMessage(_)
+        )
+    }
 }

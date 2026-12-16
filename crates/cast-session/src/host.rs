@@ -17,6 +17,14 @@ use crate::{SessionError, StopSignal};
 /// it has failed.
 const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 
+/// How long the host goes on skipping every frame before it sends one
+/// anyway.
+///
+/// A connection that stays congested may belong to a client that stopped
+/// taking data. Only a send finds that out: the transport gives up on a
+/// peer that takes nothing, and a frame that is skipped asks nothing of it.
+const SKIPPING_PATIENCE: Duration = Duration::from_secs(2);
+
 /// Streams a capture source to one client.
 pub struct HostPipeline {
     capturer: Box<dyn Capturer>,
@@ -73,7 +81,8 @@ impl HostPipeline {
     /// Returns a [`SessionError`] as soon as the handshake is rejected or any
     /// stage fails. A client that vanishes surfaces as a transport error, and
     /// one that says anything after its greeting as an unexpected message.
-    /// The client then sees the connection as lost.
+    /// The client then sees the connection as lost. A client that takes no
+    /// data for long surfaces as a transport error too.
     pub fn run(mut self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
         let started = Instant::now();
         let mut tally = Tally::default();
@@ -113,12 +122,18 @@ impl HostPipeline {
     /// ended.
     fn stream(&mut self, stop: &StopSignal, tally: &mut Tally) -> Result<Ending, SessionError> {
         let mut progress = Progress::starting_at(Instant::now());
-        while !stop.is_requested() {
+        let mut last_sent = Instant::now();
+        loop {
             // A source may have nothing new for long: a screen that does
             // not change. The wait is cut short so that the stop signal and
             // the client are looked at meanwhile.
-            let captured = self.capturer.next_frame(messaging::STOP_CHECK_INTERVAL)?;
-            if self.client_left(Instant::now(), stop)? {
+            let captured = self.capturer.next_frame(StopSignal::CHECK_INTERVAL)?;
+            // Looked at after the wait, so that a frame captured while a
+            // stop was requested is not sent.
+            if stop.is_requested() {
+                break;
+            }
+            if self.client_left(Instant::now())? {
                 return Ok(Ending::ClientLeft);
             }
             let frame = match captured {
@@ -129,7 +144,8 @@ impl HostPipeline {
 
             // Decided before encoding: later frames may depend on a
             // compressed frame, so it can no longer be left out.
-            let rates = if self.connection.sender.is_congested() {
+            let skipped_for_long = last_sent.elapsed() >= SKIPPING_PATIENCE;
+            let rates = if self.connection.sender.is_congested() && !skipped_for_long {
                 tally.skipped += 1;
                 progress.skipped(Instant::now())
             } else {
@@ -143,7 +159,8 @@ impl HostPipeline {
                     Err(failure) => return self.after(failure),
                 };
                 tally.sent += 1;
-                progress.frame(bytes, Instant::now())
+                last_sent = Instant::now();
+                progress.frame(bytes, last_sent)
             };
             if let Some(rates) = rates {
                 report(rates);
@@ -158,8 +175,12 @@ impl HostPipeline {
     /// A client has nothing to say after its greeting, so anything else it
     /// sends is an error. Taking it off the connection is also what keeps a
     /// client from making the host hold what it sends.
-    fn client_left(&mut self, deadline: Instant, stop: &StopSignal) -> Result<bool, SessionError> {
-        match messaging::recv(self.connection.receiver.as_mut(), Some(deadline), stop)? {
+    fn client_left(&mut self, deadline: Instant) -> Result<bool, SessionError> {
+        // The wait is short and settles how the stream stands: no request
+        // to stop cuts it short.
+        let unstoppable = StopSignal::new();
+        let receiver = self.connection.receiver.as_mut();
+        match messaging::recv(receiver, Some(deadline), &unstoppable)? {
             Incoming::Ended => Ok(true),
             Incoming::Message(message, _) => Err(SessionError::UnexpectedMessage(message.kind())),
             Incoming::TimedOut | Incoming::Stopped => Ok(false),
@@ -172,14 +193,21 @@ impl HostPipeline {
     /// from then on. That is the end of the stream and not an error, and
     /// only the receiving half can tell it from a connection that was lost.
     fn after(&mut self, failure: TransportError) -> Result<Ending, SessionError> {
-        // Short, and it settles how the stream ended: no stop cuts it short.
-        let unstoppable = StopSignal::new();
-        match self.client_left(Instant::now() + VERDICT_PATIENCE, &unstoppable) {
-            Ok(true) => Ok(Ending::ClientLeft),
-            // Whatever else the receiving half has to say, the failure
-            // itself is what happened.
-            Ok(false) | Err(_) => Err(failure.into()),
+        // Only the end of a connection can be the client's leaving. Any
+        // other failure is what it says, and is not worth a wait.
+        let ended = matches!(failure, TransportError::Lost(_) | TransportError::Closed);
+        if ended && let Ok(true) = self.client_left(Instant::now() + VERDICT_PATIENCE) {
+            return Ok(Ending::ClientLeft);
         }
+        // Whatever else the receiving half has to say, the failure itself
+        // is what happened.
+        Err(failure.into())
+    }
+}
+
+impl std::fmt::Debug for HostPipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostPipeline").finish_non_exhaustive()
     }
 }
 
@@ -202,10 +230,4 @@ struct Tally {
 fn report(rates: PerSecond) {
     rates.record("host");
     metrics::record("host.skipped", rates.skipped, Unit::FramesPerSecond);
-}
-
-impl std::fmt::Debug for HostPipeline {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostPipeline").finish_non_exhaustive()
-    }
 }

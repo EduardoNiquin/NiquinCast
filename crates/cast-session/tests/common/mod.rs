@@ -32,6 +32,10 @@ pub(crate) struct Presented {
     pub(crate) pixels: Vec<u8>,
 }
 
+/// More frames than any test presents: a pipeline that goes on past it was
+/// not stopped, and must not fill the memory while nobody looks.
+const MOST_FRAMES_RECORDED: usize = 50_000;
+
 /// Keeps every presented frame so the test can inspect it afterwards.
 #[derive(Default)]
 pub(crate) struct RecordingRenderer {
@@ -47,7 +51,12 @@ impl Renderer for RecordingRenderer {
             pts: frame.pts(),
             pixels,
         };
-        self.presented.lock().unwrap().push(presented);
+        let mut recorded = self.presented.lock().unwrap();
+        assert!(
+            recorded.len() < MOST_FRAMES_RECORDED,
+            "the pipeline went on presenting after its test was over"
+        );
+        recorded.push(presented);
         Ok(())
     }
 
