@@ -1,10 +1,20 @@
 # Protocol
 
-Version: **6**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **7**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
 whole, so messages carry no length field. All integers are little-endian.
+
+## Time
+
+Every time in a message is a `u64` of microseconds.
+
+A host has a **stream clock**, which counts from a moment the host fixes
+before it sends its first frame and runs on evenly from there. What a host
+says about time is a reading of that clock. The readings mean nothing on
+another machine by themselves: a client relates them to its own clock with
+[Ping and Pong](#ping-and-pong).
 
 ## Delivery
 
@@ -21,6 +31,7 @@ provides:
 | Hello | Reliable | The connection cannot start without it |
 | Video | Unreliable | A frame that arrives late is worthless: a newer one replaces it |
 | Keyframe request | Reliable | The stream cannot go on without its answer |
+| Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -42,6 +53,8 @@ it receives a larger one:
 | `0x01` | Hello |
 | `0x02` | Video |
 | `0x03` | Keyframe request |
+| `0x04` | Ping |
+| `0x05` | Pong |
 
 Any other tag is an error.
 
@@ -73,7 +86,8 @@ One encoded frame, sent by the host.
 | Field | Type | Meaning |
 |---|---|---|
 | sequence | `u64` | Frame counter, starting at 0 |
-| timestamp | `u64` | Presentation time in microseconds since the stream started |
+| captured | time | What the stream clock read when the frame was captured |
+| sent | time | What it read when the host handed the frame to the transport |
 | flags | `u8` | Bit 0: keyframe. Other bits are reserved, sent as 0 and ignored |
 | codec | `u8` | Codec identifier |
 | payload | bytes | The codec's bitstream; runs to the end of the message |
@@ -128,9 +142,10 @@ call for is an error.
    client ends the connection when it receives a frame of another codec.
 
 A second Hello after the first is an error. After its Hello a client sends
-requests for a keyframe and nothing else: a host ends the connection when it
-receives anything else from it, and a client when its host asks for a
-keyframe.
+requests for a keyframe and pings and nothing else: a host ends the
+connection when it receives anything else from it. A client ends it when its
+host asks for a keyframe, sends a ping, or sends a pong that answers no ping
+the client is waiting on.
 
 ## Sending video
 
@@ -165,6 +180,57 @@ A keyframe that cannot be decoded is an error, and ends the connection.
 
 Sent by a client that cannot decode what it receives. It has no body; extra
 bytes are an error.
+
+## Ping and Pong
+
+How a client learns what the stream clock of its host reads, and how long the
+way to the host and back takes.
+
+**Ping**, sent by a client:
+
+| Field | Type | Meaning |
+|---|---|---|
+| asked | time | What the client's own clock read when it asked |
+
+**Pong**, the answer of a host:
+
+| Field | Type | Meaning |
+|---|---|---|
+| asked | time | The `asked` of the ping it answers, unchanged |
+| heard | time | What the stream clock read when the ping arrived |
+| answered | time | What it read when the host handed the pong to the transport |
+
+In both, extra bytes are an error.
+
+A client sends its first ping when the greetings are done, and the next one
+500 ms after the answer to the last arrived. It has at most one ping without
+an answer. Its clock is its own: it may count from any moment, and `asked`
+means nothing to the host.
+
+A host answers every ping with one pong, in the order the pings arrived. It
+answers when it gets to it, which may be a frame later: `heard` and
+`answered` say how long that was.
+
+### Measuring latency
+
+With `received` for what the client's clock read when the pong arrived, one
+exchange gives:
+
+- **Round trip:** `(received − asked) − (answered − heard)`. The time the
+  host took to answer is no part of the way.
+- **How far the stream clock is ahead of the client's:**
+  `((heard − asked) + (answered − received)) / 2`, which is exact when the
+  way there is as long as the way back, and off by half the difference when
+  it is not.
+
+The shorter the round trip, the less that difference can be. A client
+remembers its last 16 exchanges and goes by the one with the shortest round
+trip.
+
+A frame is then as old, when the client shows it, as the client's clock says
+since the moment the stream clock read `captured`. Between `captured` and
+`sent` the frame was with its host; between `sent` and its arrival, on the
+way.
 
 ## End of a connection
 

@@ -102,8 +102,9 @@ when they are interrupted, and the pipeline then closes its connection in an
 orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
 
 The host treats its client as a stranger. Before every frame it takes what
-the client has sent: the end of the connection ends the stream, and anything
-else ends the session. Its connection accepts only what a client may send,
+the client has sent: the end of the connection ends the stream, a request
+for a keyframe or for what the clock reads is served, and anything else ends
+the session. Its connection accepts only what a client may send,
 and its listener spends nothing on a client before the client has proved its
 address and has a place to wait. See
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
@@ -111,6 +112,15 @@ address and has a place to wait. See
 The host works in real time: before encoding a frame it asks the transport
 whether the connection is congested, and skips the frame if it is. See
 [ADR 0006](adr/0006-real-time-flow.md).
+
+Both pipelines measure their stream. A capture source has an epoch that the
+timestamps of its frames count from, which makes it the clock of the stream;
+a frame says what that clock read when it was captured and when it was sent.
+A client asks its host what the clock reads, and a transport says when each
+message arrived, so that neither side's being busy is taken for the way
+between them. Once a second each side reports how long a frame spent in each
+stage: as metrics, as one line of the log, and on the client as the caption
+of its renderer. See [ADR 0015](adr/0015-measured-latency.md).
 
 ## Known limits
 
@@ -140,8 +150,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
-  keyframe. A frame that arrives out of order costs one: the client does
-  not wait for the frame it depends on.
+  keyframe, and ask what the clock of its host reads. A frame that arrives
+  out of order costs a keyframe: the client does not wait for the frame it
+  depends on.
+- **Latency:** what is measured runs from the moment the desktop hands a
+  picture to the host until the renderer of the client has taken it. What
+  the two displays add is outside it. The clocks are related as if the way
+  to the host were as long as the way back; where it is not, the time on
+  the way is off by half the difference.
 - **Codec:** the bitrate of an encoder is set when it is made. Hardware
   encodes on NVIDIA cards alone, and a frame is copied twice on its way to
   the card. Decoding is in software, on one thread: 6 ms a frame at 1080p.

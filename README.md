@@ -67,11 +67,32 @@ encodes, and the client which ones its system decodes. The stream uses the
 first of the host's that the client has. `--bitrate` sets how many megabits
 per second an encoded stream may take, 20 by default.
 
-The client shows the stream in a window. Both sides report frames per second
-and bitrate once per second. When the link cannot carry every frame, the
-host skips some instead of falling behind, and reports how many each second.
-The client does the same with frames that arrive faster than it can show
-them, and says how many when the stream ends.
+The client shows the stream in a window. Once a second each side says how
+its stream is going, in one line: frames per second, bitrate, frames skipped
+and lost, and how long a frame takes, stage by stage. The client also says
+it in the title of its window:
+
+```text
+NiquinCast · 60 fps · 12.3 Mbit/s · 31 ms (host 5 + network 1 + decode 6 + show 0)
+```
+
+`host` is the time from the capture of a frame until its host sent it,
+`network` the time on the way, `decode` the time until its picture was ready
+and `show` the time until the window had it. When the link cannot carry
+every frame, the host skips some instead of falling behind; the client does
+the same with frames that arrive faster than it can show them.
+
+Each program also writes everything it logs, and the same numbers as one
+metric a line, to a file a day that programs can read (JSON lines):
+
+| System | Directory |
+|---|---|
+| Linux | `~/.local/state/niquincast/logs` |
+| Windows | `%LOCALAPPDATA%\NiquinCast\data\logs` |
+
+`CAST_LOG` and `CAST_LOG_FILE` set what goes to the console and to the file,
+as in `CAST_LOG=debug`. The console leaves the metrics out unless it is
+asked for them: `CAST_LOG=info` shows them.
 
 Stop either program with Ctrl-C, or the client by closing its window. It
 closes the connection, so the other one sees the stream end at once; a
