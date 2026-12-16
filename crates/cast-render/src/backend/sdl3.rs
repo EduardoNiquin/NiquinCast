@@ -25,11 +25,14 @@ const INITIAL_SIZE: Size = Size::new(1280, 720);
 /// What surrounds a picture that does not fill the window.
 const SURROUND: Color = Color::RGB(0, 0, 0);
 
-/// Shows frames in a window of the desktop.
+/// Shows frames in a window of the desktop, and their caption in its title
+/// bar.
 ///
 /// The window is black until the first frame arrives, and closes when the
 /// renderer is dropped.
 pub struct Sdl3Renderer {
+    /// What the title bar says before any caption.
+    title: String,
     /// What the window shows, once a frame has arrived.
     picture: Option<Picture>,
     canvas: WindowCanvas,
@@ -89,6 +92,7 @@ impl Sdl3Renderer {
         tracing::info!(driver = video.current_video_driver(), "window opened");
 
         let mut renderer = Self {
+            title: title.to_owned(),
             picture: None,
             canvas,
             events,
@@ -205,6 +209,11 @@ impl Renderer for Sdl3Renderer {
         } else {
             SurfaceState::Open
         })
+    }
+
+    fn caption(&mut self, caption: &str) -> Result<(), RenderError> {
+        let title = format!("{} \u{b7} {caption}", self.title);
+        self.canvas.window().set_title(&title).map_err(backend)
     }
 }
 
@@ -425,6 +434,28 @@ mod tests {
                 pixels: surface.with_lock(<[u8]>::to_vec),
             }
         }
+    }
+
+    #[test]
+    fn a_caption_follows_the_title_and_replaces_the_one_before() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let title = |renderer: &InMemory| renderer.canvas.window().title();
+        assert_eq!(title(&renderer), "test");
+
+        renderer.caption("60 fps").unwrap();
+        assert_eq!(title(&renderer), "test \u{b7} 60 fps");
+
+        renderer.caption("59 fps").unwrap();
+        assert_eq!(title(&renderer), "test \u{b7} 59 fps");
+    }
+
+    #[test]
+    fn a_caption_that_no_title_bar_can_hold_is_an_error() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+
+        let refused = renderer.caption("cut\0short");
+
+        assert!(matches!(refused, Err(RenderError::Backend(_))));
     }
 
     #[test]
