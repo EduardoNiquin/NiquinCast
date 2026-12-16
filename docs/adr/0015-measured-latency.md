@@ -125,5 +125,18 @@ Host and client on the development machine, test pattern at 1080p60, H.264
 | present, without a window | 0.0 |
 | **capture to presentation** | **28.0** |
 
-The numbers between the Fedora host and the Windows client are in the pull
-request that made this decision.
+From the Fedora host to the Windows client on another network, over a link
+of about 2 Mbit/s with a round trip of 272 ms: test pattern at 720p60, HEVC,
+`--bitrate 2`, no window. The client's numbers, read from its log over SSH:
+
+| | ms |
+|---|---|
+| host | 2.3 |
+| network | 145 to 160 |
+| decode, in software | 9 |
+| present, without a window | 0.1 |
+| **capture to presentation** | **156 to 175** |
+
+Half the round trip is 136 ms. The rest of `network` is what waits while the
+link carries less than the stream asks of it: the host skipped a third of
+the frames in that run.
