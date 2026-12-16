@@ -60,8 +60,8 @@ Next, in order:
       a deadline and a limit on what is discarded before it; both pipelines
       run with a stop signal, which the programs raise when they are
       interrupted; protocol v3 (#4)
-- [ ] **2. Host hardening.** Needed before the host accepts clients it does
-      not trust.
+- [x] **2. Host hardening.** Needed before the host accepts clients it does
+      not trust (#5)
   - [x] The host reads what the client sends after the greeting and ends the
         session on anything the protocol forbids.
   - [x] A client that leaves in an orderly way ends its stream without an
