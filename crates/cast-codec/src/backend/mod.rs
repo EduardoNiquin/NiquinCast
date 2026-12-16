@@ -100,4 +100,14 @@ mod tests {
         assert!(codecs.contains(&Codec::H264), "found {codecs:?}");
         assert!(!codecs.contains(&Codec::Raw), "found {codecs:?}");
     }
+
+    /// On Windows FFmpeg is built for this program, so what it decodes is
+    /// this project's to keep: both codecs a host may want.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_ffmpeg_built_for_windows_decodes_hevc_and_h264() {
+        let codecs: Vec<Codec> = decoders().iter().map(|decoder| decoder.codec()).collect();
+
+        assert_eq!(codecs, [Codec::Hevc, Codec::H264]);
+    }
 }
