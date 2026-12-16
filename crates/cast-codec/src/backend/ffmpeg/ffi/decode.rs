@@ -152,30 +152,42 @@ impl Decoded<'_> {
         u64::try_from(self.frame.pts).ok()
     }
 
-    /// Whether the picture is three planes of 8 bits a sample, with colour
-    /// at half the size in each direction.
-    pub(crate) fn is_yuv420(&self) -> bool {
-        self.frame.format == av::AVPixelFormat::AV_PIX_FMT_YUV420P as c_int
+    /// The three planes of the picture: brightness, then the blue and the
+    /// red difference of chroma, each at half the size of the picture,
+    /// rounded up. None unless that is how the picture is laid out, with 8
+    /// bits a sample.
+    pub(crate) fn yuv420(&self) -> Option<[Plane<'_>; 3]> {
+        if self.frame.format != av::AVPixelFormat::AV_PIX_FMT_YUV420P as c_int {
+            return None;
+        }
+        let columns = usize::try_from(self.frame.width).ok()?;
+        let rows = usize::try_from(self.frame.height).ok()?;
+        let (chroma_columns, chroma_rows) = (columns.div_ceil(2), rows.div_ceil(2));
+        Some([
+            self.plane(0, columns, rows)?,
+            self.plane(1, chroma_columns, chroma_rows)?,
+            self.plane(2, chroma_columns, chroma_rows)?,
+        ])
     }
 
     /// Plane `index` of the picture, of `rows` rows that each hold
-    /// `row_len` samples. None when the picture has no such plane, or one
-    /// too small for that.
-    pub(crate) fn plane(&self, index: usize, row_len: usize, rows: usize) -> Option<Plane<'_>> {
+    /// `row_len` samples, which has to be what the layout of the picture
+    /// gives that plane. None when the plane is not there, or not laid out
+    /// row after row from the top.
+    fn plane(&self, index: usize, row_len: usize, rows: usize) -> Option<Plane<'_>> {
         let top: *const u8 = *self.frame.data.get(index)?;
         // A stride below zero is a picture held upside down, which no
         // decoder here makes.
         let stride = usize::try_from(*self.frame.linesize.get(index)?).ok()?;
-        if top.is_null() || stride < row_len || rows == 0 {
+        if top.is_null() || row_len == 0 || rows == 0 || stride < row_len {
             return None;
         }
         // Every row but the last is followed by the next one, `stride`
         // bytes on. The last is followed by nothing this side may read.
         let len = stride.checked_mul(rows - 1)?.checked_add(row_len)?;
-        // SAFETY: FFmpeg says the plane holds its rows `stride` bytes
-        // apart, each with at least the samples of a row. `rows` and
-        // `row_len` are no more than the plane has: the caller derives
-        // them from the size of the picture. The memory stays as it is
+        // SAFETY: FFmpeg holds the plane as rows `stride` bytes apart, and
+        // `yuv420` asks for as many rows and samples as that layout gives
+        // this plane of a picture of this size. The memory stays as it is
         // while the decoder is borrowed.
         let memory = unsafe { std::slice::from_raw_parts(top, len) };
         Some(Plane {

@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Frame, Size, Yuv420Buffer};
+use cast_frame::{Codec, EncodedFrame, Frame, Size};
 
 use super::ffi;
 use crate::{CodecError, Decoder};
@@ -67,33 +67,21 @@ impl Decoder for SoftwareDecoder {
 
 /// Copies `picture` into a frame of its own.
 fn frame_of(picture: &ffi::Decoded<'_>) -> Result<Frame, CodecError> {
-    if !picture.is_yuv420() {
-        return Err(Failure::Layout.into());
-    }
+    let planes = picture.yuv420().ok_or(Failure::Layout)?;
     let pts = picture.pts_micros().ok_or(Failure::Untimed)?;
-    let pts = Duration::from_micros(pts);
     let size = Size::new(picture.width(), picture.height());
-    let chroma = Yuv420Buffer::chroma_size_of(size);
 
     let mut data = Vec::with_capacity(Frame::yuv420_len(size)?);
-    for (index, plane) in [size, chroma, chroma].into_iter().enumerate() {
-        let (columns, rows) = (length(plane.width), length(plane.height));
-        let plane = picture.plane(index, columns, rows).ok_or(Failure::Layout)?;
+    for plane in planes {
         plane.rows().for_each(|row| data.extend_from_slice(row));
     }
-    Ok(Frame::from_yuv420(size, data, pts)?)
+    Ok(Frame::from_yuv420(size, data, Duration::from_micros(pts))?)
 }
 
 /// A timestamp as FFmpeg counts it. One too far off to count cannot occur
 /// in practice (292,000 years); it saturates rather than fail.
 fn micros(pts: Duration) -> i64 {
     i64::try_from(pts.as_micros()).unwrap_or(i64::MAX)
-}
-
-/// A number of columns or rows as a length in memory. One that does not
-/// fit there is of a picture no plane can hold.
-fn length(count: u32) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
 }
 
 /// Why no picture came of a frame.
