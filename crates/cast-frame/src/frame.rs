@@ -65,7 +65,8 @@ impl Frame {
     /// # Errors
     ///
     /// Returns a [`FrameError`] when `size` is empty, `stride` is shorter than
-    /// one row of pixels, or `data` is too short for the frame.
+    /// one row of pixels or cuts a pixel in two, or `data` is too short for
+    /// the frame.
     pub fn from_cpu(
         size: Size,
         format: PixelFormat,
@@ -74,18 +75,7 @@ impl Frame {
         pts: Duration,
     ) -> Result<Self, FrameError> {
         let layout = RowLayout::new(size, format)?;
-        if stride < layout.row_bytes {
-            return Err(FrameError::StrideTooSmall {
-                stride,
-                minimum: layout.row_bytes,
-            });
-        }
-
-        // The last row needs no padding after it.
-        let required = stride
-            .checked_mul(layout.row_count - 1)
-            .and_then(|bytes| bytes.checked_add(layout.row_bytes))
-            .ok_or(FrameError::TooLarge(size))?;
+        let required = layout.len_with_stride(size, format, stride)?;
         if data.len() < required {
             return Err(FrameError::BufferTooSmall {
                 actual: data.len(),
@@ -119,10 +109,7 @@ impl Frame {
         pts: Duration,
     ) -> Result<Self, FrameError> {
         let layout = RowLayout::new(size, format)?;
-        let expected = layout
-            .row_bytes
-            .checked_mul(layout.row_count)
-            .ok_or(FrameError::TooLarge(size))?;
+        let expected = layout.packed_len(size)?;
         if data.len() != expected {
             return Err(FrameError::PackedLengthMismatch {
                 actual: data.len(),
@@ -141,6 +128,31 @@ impl Frame {
             pts,
             buffer: FrameBuffer::Cpu(buffer),
         })
+    }
+
+    /// Bytes that [`from_cpu`](Self::from_cpu) needs for a frame of this
+    /// shape, so that a caller can tell before it copies any pixel whether
+    /// it has them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FrameError`] when no frame can have this shape.
+    pub fn len_with_stride(
+        size: Size,
+        format: PixelFormat,
+        stride: usize,
+    ) -> Result<usize, FrameError> {
+        RowLayout::new(size, format)?.len_with_stride(size, format, stride)
+    }
+
+    /// Bytes that [`from_packed`](Self::from_packed) needs for a frame of
+    /// this shape.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FrameError`] when no frame can have this shape.
+    pub fn packed_len(size: Size, format: PixelFormat) -> Result<usize, FrameError> {
+        RowLayout::new(size, format)?.packed_len(size)
     }
 
     /// Dimensions in pixels.
@@ -232,6 +244,39 @@ impl RowLayout {
             row_count,
         })
     }
+
+    /// Bytes of a frame whose rows follow each other without padding.
+    fn packed_len(self, size: Size) -> Result<usize, FrameError> {
+        self.row_bytes
+            .checked_mul(self.row_count)
+            .ok_or(FrameError::TooLarge(size))
+    }
+
+    /// Bytes of a frame whose rows are `stride` bytes apart.
+    fn len_with_stride(
+        self,
+        size: Size,
+        format: PixelFormat,
+        stride: usize,
+    ) -> Result<usize, FrameError> {
+        if stride < self.row_bytes {
+            return Err(FrameError::StrideTooSmall {
+                stride,
+                minimum: self.row_bytes,
+            });
+        }
+        // Whoever draws a frame counts its rows in pixels, not in bytes.
+        let pixel = format.bytes_per_pixel();
+        if !stride.is_multiple_of(pixel) {
+            return Err(FrameError::StrideSplitsPixels { stride, pixel });
+        }
+
+        // The last row needs no padding after it.
+        stride
+            .checked_mul(self.row_count - 1)
+            .and_then(|bytes| bytes.checked_add(self.row_bytes))
+            .ok_or(FrameError::TooLarge(size))
+    }
 }
 
 /// Reasons why a [`Frame`] cannot be built.
@@ -250,6 +295,14 @@ pub enum FrameError {
         stride: usize,
         /// Bytes of visible pixels in one row.
         minimum: usize,
+    },
+    /// The distance between two rows is not a whole number of pixels.
+    #[error("a stride of {stride} bytes is not a multiple of the {pixel} bytes of a pixel")]
+    StrideSplitsPixels {
+        /// The rejected stride.
+        stride: usize,
+        /// Bytes one pixel occupies.
+        pixel: usize,
     },
     /// The buffer ends before the last row does.
     #[error("the buffer holds {actual} bytes but the frame needs {required}")]
@@ -279,10 +332,12 @@ mod tests {
     #[test]
     fn rows_skip_stride_padding() {
         let size = Size::new(1, 2);
-        // Two rows of one pixel, each followed by two padding bytes.
-        let data = vec![1, 2, 3, 4, 0xEE, 0xEE, 5, 6, 7, 8, 0xEE, 0xEE];
+        // Two rows of one pixel, each followed by four padding bytes.
+        let data = vec![
+            1, 2, 3, 4, 0xEE, 0xEE, 0xEE, 0xEE, 5, 6, 7, 8, 0xEE, 0xEE, 0xEE, 0xEE,
+        ];
 
-        let frame = Frame::from_cpu(size, FORMAT, 6, data, PTS).unwrap();
+        let frame = Frame::from_cpu(size, FORMAT, 8, data, PTS).unwrap();
 
         let FrameBuffer::Cpu(buffer) = frame.buffer();
         let rows: Vec<&[u8]> = buffer.rows().collect();
@@ -293,9 +348,9 @@ mod tests {
 
     #[test]
     fn last_row_needs_no_trailing_padding() {
-        let data = vec![0; 6 + 4];
+        let data = vec![0; 8 + 4];
 
-        assert!(Frame::from_cpu(Size::new(1, 2), FORMAT, 6, data, PTS).is_ok());
+        assert!(Frame::from_cpu(Size::new(1, 2), FORMAT, 8, data, PTS).is_ok());
     }
 
     #[test]
@@ -315,6 +370,39 @@ mod tests {
                 stride: 7,
                 minimum: 8
             }
+        );
+    }
+
+    #[test]
+    fn a_stride_that_cuts_a_pixel_in_two_is_rejected() {
+        let error = Frame::from_cpu(Size::new(1, 2), FORMAT, 6, vec![0; 12], PTS).unwrap_err();
+
+        assert_eq!(
+            error,
+            FrameError::StrideSplitsPixels {
+                stride: 6,
+                pixel: 4
+            }
+        );
+    }
+
+    #[test]
+    fn the_bytes_a_frame_needs_are_known_before_it_is_built() {
+        let size = Size::new(3, 2);
+
+        assert_eq!(Frame::packed_len(size, FORMAT), Ok(24));
+        // One row with its padding, and one without.
+        assert_eq!(Frame::len_with_stride(size, FORMAT, 16), Ok(16 + 12));
+        assert_eq!(
+            Frame::len_with_stride(size, FORMAT, 8),
+            Err(FrameError::StrideTooSmall {
+                stride: 8,
+                minimum: 12
+            })
+        );
+        assert_eq!(
+            Frame::packed_len(Size::new(0, 2), FORMAT),
+            Err(FrameError::EmptySize)
         );
     }
 
@@ -347,8 +435,10 @@ mod tests {
     #[test]
     fn sizes_that_overflow_are_rejected_without_allocating() {
         let size = Size::new(u32::MAX, u32::MAX);
+        // The largest distance between rows that holds whole pixels.
+        let stride = usize::MAX - 3;
 
-        let error = Frame::from_cpu(size, FORMAT, usize::MAX, Vec::new(), PTS).unwrap_err();
+        let error = Frame::from_cpu(size, FORMAT, stride, Vec::new(), PTS).unwrap_err();
 
         assert_eq!(error, FrameError::TooLarge(size));
     }

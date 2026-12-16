@@ -11,7 +11,7 @@
 //! | format | `u8` | Pixel format tag: 0 for BGRA, 1 for BGRX |
 //! | pixels | bytes | Rows from top to bottom, without padding |
 
-use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
+use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, FrameError, PixelFormat, Size};
 
 use crate::{CodecError, Decoder, Encoder};
 
@@ -20,7 +20,7 @@ const FORMAT_TAG_BGRA8: u8 = 0;
 const FORMAT_TAG_BGRX8: u8 = 1;
 
 /// Encoder for [`Codec::Raw`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RawEncoder;
 
 impl Encoder for RawEncoder {
@@ -44,7 +44,7 @@ impl Encoder for RawEncoder {
 }
 
 /// Decoder for [`Codec::Raw`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RawDecoder;
 
 impl Decoder for RawDecoder {
@@ -70,9 +70,17 @@ impl Decoder for RawDecoder {
         let format = format_from_tag(tag)
             .ok_or(CodecError::MalformedBitstream("unknown pixel format tag"))?;
 
-        // The copy is bounded by the bytes actually received, never by the
-        // dimensions the header announces, so a forged header cannot trigger
-        // a huge allocation.
+        // Checked before anything is copied: a header that does not match
+        // the pixels behind it costs nothing, and the copy that follows is
+        // of bytes that were received, never of a size the header claims.
+        let expected = Frame::packed_len(size, format)?;
+        if pixels.len() != expected {
+            return Err(FrameError::PackedLengthMismatch {
+                actual: pixels.len(),
+                expected,
+            }
+            .into());
+        }
         Ok(Frame::from_packed(
             size,
             format,
@@ -120,8 +128,8 @@ mod tests {
     fn round_trip_preserves_the_frame_and_drops_padding() {
         for format in [PixelFormat::Bgra8, PixelFormat::Bgrx8] {
             let size = Size::new(1, 2);
-            let padded = vec![1, 2, 3, 4, 0xEE, 5, 6, 7, 8, 0xEE];
-            let frame = Frame::from_cpu(size, format, 5, padded, PTS).unwrap();
+            let padded = vec![1, 2, 3, 4, 0xEE, 0xEE, 0xEE, 0xEE, 5, 6, 7, 8];
+            let frame = Frame::from_cpu(size, format, 8, padded, PTS).unwrap();
 
             let encoded = RawEncoder.encode(&frame).unwrap();
             let decoded = RawDecoder.decode(&encoded).unwrap();

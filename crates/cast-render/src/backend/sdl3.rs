@@ -93,14 +93,15 @@ impl Sdl3Renderer {
     fn picture_for(&mut self, frame: &Frame) -> Result<Picture, RenderError> {
         let size = frame.size();
         let format = frame.format();
+        // From here on SDL scales what is drawn to the window, whatever
+        // size either has, and keeps the shape of the picture. Done before
+        // the texture is made, so that a failure leaves no texture behind.
+        self.canvas
+            .set_logical_size(size.width, size.height, SDL_LOGICAL_PRESENTATION_LETTERBOX)
+            .map_err(backend)?;
         let texture = self
             .canvas
             .create_texture_streaming(sdl_format(format), size.width, size.height)
-            .map_err(backend)?;
-        // From here on SDL scales what is drawn to the window, whatever
-        // size either has, and keeps the shape of the picture.
-        self.canvas
-            .set_logical_size(size.width, size.height, SDL_LOGICAL_PRESENTATION_LETTERBOX)
             .map_err(backend)?;
         Ok(Picture {
             texture,
