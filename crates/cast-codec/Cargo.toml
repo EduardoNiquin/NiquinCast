@@ -11,6 +11,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The encoders of this machine's hardware, through FFmpeg.
+ffmpeg = ["dep:ffmpeg-sys-next", "dep:tracing"]
+
 [dependencies]
 cast-frame.workspace = true
 thiserror.workspace = true
+
+# FFmpeg is the system's own library on Linux. Where it comes from on
+# Windows is settled by the first backend that needs it there.
+[target.'cfg(target_os = "linux")'.dependencies]
+ffmpeg-sys-next = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }

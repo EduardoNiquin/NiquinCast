@@ -28,13 +28,14 @@ bytes = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 directories = "6"
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 pipewire = "0.10"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
-sdl3 = { version = "0.23", features = ["unsafe_textures"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sdl3 = { version = "0.23", features = ["unsafe_textures"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

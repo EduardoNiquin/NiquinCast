@@ -54,4 +54,7 @@ pub enum CodecError {
     /// The decoded pixels do not form a valid frame.
     #[error("the decoded frame is invalid")]
     Frame(#[from] FrameError),
+    /// The codec backend reported a failure.
+    #[error("the codec backend failed")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 }

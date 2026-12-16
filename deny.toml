@@ -21,6 +21,12 @@ allow = [
     "Zlib",
 ]
 
+# The raw bindings to FFmpeg. Their licence allows everything, and is on no
+# list because of how it says so (ADR 0013).
+[[licenses.exceptions]]
+allow = ["WTFPL"]
+crate = "ffmpeg-sys-next"
+
 [licenses.private]
 ignore = true
 
