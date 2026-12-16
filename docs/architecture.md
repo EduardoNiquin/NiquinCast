@@ -11,11 +11,11 @@ Input and audio travel over the same transport: input from client to host,
 audio from host to client.
 
 Today host and client run as separate programs connected over QUIC. The host
-captures the screen on Linux, or generates a test pattern anywhere. It can
-encode the stream on an NVIDIA card, in HEVC or H.264, for a client that
-shows one of them. No client does yet, so the stream is still sent
-uncompressed, and the client shows it in a window. Real backends replace the
-rest one layer at a time.
+captures the screen on Linux, or generates a test pattern anywhere, and
+encodes the stream on an NVIDIA card, in HEVC or H.264. The client decodes it
+in software and shows it in a window. Where either side lacks a codec the
+other has, the stream is sent uncompressed. Real backends replace the rest
+one layer at a time.
 
 ## Workspace layout
 
@@ -33,10 +33,10 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: CPU buffers |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video |
+| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes, in system memory |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) |
-| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through FFmpeg, encoding only (Linux) |
+| `cast-codec` | Video encoding and decoding | exists: raw; through FFmpeg, NVENC encoding and software decoding |
 | `cast-transport` | Message transport | exists: loopback, QUIC |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
@@ -142,13 +142,16 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Protocol:** all a client can say after its greeting is that it needs a
   keyframe. A frame that arrives out of order costs one: the client does
   not wait for the frame it depends on.
-- **Codec:** strictly one frame in, one frame out. The bitrate of an encoder
-  is set when it is made, and any decode error ends the session. Hardware
-  encodes on NVIDIA cards, on Linux, and nothing decodes what it makes yet:
-  the client has the raw codec alone. A frame is copied twice on its way to
-  the card. See [ADR 0013](adr/0013-hardware-encoding.md).
-- **Frame:** holds only packed pixels in system memory. GPU handles and planar
-  formats such as NV12 are not representable yet.
+- **Codec:** the bitrate of an encoder is set when it is made. Hardware
+  encodes on NVIDIA cards alone, and a frame is copied twice on its way to
+  the card. Decoding is in software, on one thread: 6 ms a frame at 1080p.
+  What a client decodes depends on the FFmpeg of its system. Fedora's has
+  no HEVC, and its H.264 is a frame late: the last frame before a screen
+  stops changing is shown when it changes again. See
+  [ADR 0013](adr/0013-hardware-encoding.md) and
+  [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md).
+- **Frame:** pixels and planes in system memory only. A picture that lives
+  on the graphics card is not representable yet.
 - **Window:** opens at a fixed size and has no full-screen mode. A frame is
   shown the moment it is presented, without waiting for the display, so a
   screen may tear.

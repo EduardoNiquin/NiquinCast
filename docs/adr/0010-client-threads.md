@@ -1,6 +1,7 @@
 # 0010. The client presents on the thread that runs it
 
 - Status: accepted; refined by 0012 (a panic, and a window that is closed)
+  and 0014 (what the receiving thread does when a frame is missing)
 - Date: 2026-12-16
 - Refines: 0002 (synchronous layer traits), 0007 (stopping a pipeline)
 

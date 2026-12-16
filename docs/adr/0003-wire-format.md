@@ -1,7 +1,7 @@
 # 0003. Hand-written binary wire format over a message transport
 
 - Status: accepted; refined by 0004 (delivery classes), 0012 (what a
-  version covers) and 0013 (the codecs in a greeting)
+  version covers) and 0013 (the codecs in a greeting) and 0014 (the request for a keyframe)
 - Date: 2026-12-15
 
 ## Context
