@@ -11,7 +11,6 @@ mod common;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use cast_codec::backend::raw::RawDecoder;
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
@@ -19,8 +18,8 @@ use cast_transport::backend::quic::{self, Identity, QuicListener};
 use cast_transport::{Connection, Delivery, TransportError};
 
 use crate::common::{
-    Background, PATIENCE, RecordingRenderer, assert_presented, eventually, frame_indices,
-    in_background, next_message, start_host, synthetic_host, video_message,
+    Background, PATIENCE, RecordingRenderer, assert_intact, eventually, frame_indices,
+    in_background, next_message, start_host, start_stoppable_client, synthetic_host, video_message,
 };
 
 const FRAME_COUNT: u64 = 30;
@@ -57,19 +56,15 @@ impl Host {
     /// the stream ends or `stop` is requested.
     fn client(
         &self,
-        renderer: impl Renderer + 'static,
+        renderer: impl Renderer + Send + 'static,
         stop: &StopSignal,
     ) -> Background<Result<ClientSummary, SessionError>> {
-        let connection = self.connect();
-        let stop = stop.clone();
-        in_background(move || {
-            ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
-        })
+        start_stoppable_client(self.connect(), renderer, stop)
     }
 }
 
 #[test]
-fn every_frame_crosses_a_real_network_connection_intact() {
+fn a_stream_crosses_a_real_network_connection_intact() {
     let mut host = Host::listening();
     let renderer = RecordingRenderer::default();
     let presented = Arc::clone(&renderer.presented);
@@ -87,16 +82,21 @@ fn every_frame_crosses_a_real_network_connection_intact() {
         FRAME_COUNT
     );
     assert_eq!(
-        (client_summary.frames_presented, client_summary.frames_lost),
-        (host_summary.frames_sent, 0)
+        client_summary.frames_presented + client_summary.frames_skipped,
+        host_summary.frames_sent
     );
+    assert_eq!(client_summary.frames_lost, 0);
     let presented = presented.lock().unwrap();
+    assert_eq!(
+        u64::try_from(presented.len()).unwrap(),
+        client_summary.frames_presented
+    );
     let indices = frame_indices(&presented);
     assert!(
         indices.is_sorted_by(|a, b| a < b),
         "out of order: {indices:?}"
     );
-    assert_presented(&presented, &indices);
+    assert_intact(&presented);
 }
 
 #[test]
@@ -123,9 +123,10 @@ fn a_stopped_host_ends_the_stream_of_its_client_in_an_orderly_way() {
     // An error here would mean the client saw the connection as lost.
     let client_summary = client.finished().unwrap();
     assert_eq!(
-        (client_summary.frames_presented, client_summary.frames_lost),
-        (host_summary.frames_sent, 0)
+        client_summary.frames_presented + client_summary.frames_skipped,
+        host_summary.frames_sent
     );
+    assert_eq!(client_summary.frames_lost, 0);
 }
 
 #[test]

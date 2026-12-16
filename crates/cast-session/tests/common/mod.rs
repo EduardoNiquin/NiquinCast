@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig, test_pattern};
 use cast_codec::Encoder;
-use cast_codec::backend::raw::RawEncoder;
+use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_frame::{Frame, FrameBuffer, PixelFormat, Size};
 use cast_proto::{Message, VideoPacket};
-use cast_render::{RenderError, Renderer};
+use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_session::{
     ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
 };
@@ -49,6 +49,10 @@ impl Renderer for RecordingRenderer {
         };
         self.presented.lock().unwrap().push(presented);
         Ok(())
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        Ok(SurfaceState::Open)
     }
 }
 
@@ -96,11 +100,18 @@ pub(crate) fn video_message(index: u64) -> Vec<u8> {
 
 /// Checks that `presented` are exactly the synthetic frames at `indices`.
 pub(crate) fn assert_presented(presented: &[Presented], indices: &[u64]) {
-    let timestamps: Vec<Duration> = presented.iter().map(|frame| frame.pts).collect();
-    let expected: Vec<Duration> = indices.iter().copied().map(pts_of).collect();
-    assert_eq!(timestamps, expected, "the wrong frames were presented");
+    assert_eq!(
+        frame_indices(presented),
+        indices,
+        "the wrong frames were presented"
+    );
+    assert_intact(presented);
+}
 
-    for (frame, &index) in presented.iter().zip(indices) {
+/// Checks that each of `presented` is a synthetic frame as its host made
+/// it.
+pub(crate) fn assert_intact(presented: &[Presented]) {
+    for (frame, index) in presented.iter().zip(frame_indices(presented)) {
         assert_eq!(frame.size, SIZE, "frame {index} changed size");
         assert_eq!(
             frame.pixels,
@@ -108,6 +119,26 @@ pub(crate) fn assert_presented(presented: &[Presented], indices: &[u64]) {
             "frame {index} was altered"
         );
     }
+}
+
+/// Checks that `presented` is what a client may show of a stream of `sent`
+/// frames that all arrived: some of them in the order they were sent, the
+/// last one among them, each as its host made it.
+///
+/// Which frames those are is not for a test to say: a renderer is handed
+/// the newest frame, and how many it misses depends on how fast it is.
+pub(crate) fn assert_shows_the_stream(presented: &[Presented], sent: u64) {
+    let indices = frame_indices(presented);
+    assert!(
+        indices.is_sorted_by(|earlier, later| earlier < later),
+        "frames were presented out of order: {indices:?}"
+    );
+    assert_eq!(
+        indices.last().copied(),
+        sent.checked_sub(1),
+        "the last frame was not the last one presented: {indices:?}"
+    );
+    assert_intact(presented);
 }
 
 /// The next message `connection` receives, or `None` at its orderly end.
@@ -161,11 +192,28 @@ pub(crate) fn start_host(host: HostPipeline) -> Background<Result<HostSummary, S
     in_background(move || host.run(&StopSignal::new()))
 }
 
-/// Starts `client` on another thread, to run until its stream ends.
+/// Starts a client that presents the stream of `connection` on `renderer`,
+/// to run until its stream ends.
 pub(crate) fn start_client(
-    client: ClientPipeline,
+    connection: Connection,
+    renderer: impl Renderer + Send + 'static,
 ) -> Background<Result<ClientSummary, SessionError>> {
-    in_background(move || client.run(&StopSignal::new()))
+    start_stoppable_client(connection, renderer, &StopSignal::new())
+}
+
+/// Like [`start_client`], for a client that also ends when `stop` is
+/// requested.
+pub(crate) fn start_stoppable_client(
+    connection: Connection,
+    renderer: impl Renderer + Send + 'static,
+    stop: &StopSignal,
+) -> Background<Result<ClientSummary, SessionError>> {
+    let stop = stop.clone();
+    // A pipeline stays on the thread that built it: it holds a renderer,
+    // which belongs to one thread.
+    in_background(move || {
+        ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
+    })
 }
 
 /// Waits for something that happens in the background, within reason.

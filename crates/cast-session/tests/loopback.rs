@@ -11,17 +11,19 @@
 mod common;
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use cast_capture::backend::synthetic::SyntheticCapturer;
 use cast_capture::{CaptureError, Capturer};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
+use cast_codec::{CodecError, Decoder};
 use cast_frame::{Codec, EncodedFrame, Frame};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
-use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
+use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_session::{
     ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
 };
@@ -29,8 +31,9 @@ use cast_transport::backend::loopback;
 use cast_transport::{Connection, Delivery, TransportError};
 
 use crate::common::{
-    RecordingRenderer, assert_presented, eventually, in_background, messages_until_the_close,
-    next_message, start_client, start_host, synthetic_capturer, synthetic_host, video_message,
+    Background, PATIENCE, Presented, RecordingRenderer, assert_presented, assert_shows_the_stream,
+    eventually, in_background, messages_until_the_close, next_message, start_client, start_host,
+    start_stoppable_client, synthetic_capturer, synthetic_host, video_message,
 };
 
 const FRAME_COUNT: u64 = 5;
@@ -81,17 +84,136 @@ fn capacity_for(messages: &[Vec<u8>]) -> NonZeroUsize {
 
 /// Runs a client against a host that sends `messages` and ends as told.
 fn client_outcome_with(
-    renderer: Box<dyn Renderer>,
     messages: &[Vec<u8>],
     ending: Ending,
 ) -> Result<ClientSummary, SessionError> {
     let (host, client) = loopback::pair(capacity_for(messages));
     let _host = script(host, messages, ending);
-    start_client(ClientPipeline::new(client, Box::new(RawDecoder), renderer)).finished()
+    start_client(client, NullRenderer).finished()
 }
 
 fn client_outcome(messages: &[Vec<u8>]) -> Result<ClientSummary, SessionError> {
-    client_outcome_with(Box::new(NullRenderer), messages, Ending::Closes)
+    client_outcome_with(messages, Ending::Closes)
+}
+
+/// A client that records what it presents, and the host the test plays for
+/// it one frame at a time.
+///
+/// A client shows the newest frame it has, so a test that says which frames
+/// are presented must not send the next before the last one was.
+struct Watched {
+    host: Connection,
+    presented: Arc<Mutex<Vec<Presented>>>,
+    client: Background<Result<ClientSummary, SessionError>>,
+}
+
+impl Watched {
+    /// Starts the client and greets it.
+    fn greeted() -> Self {
+        let (mut host, client) = loopback::pair(ROOMY);
+        let renderer = RecordingRenderer::default();
+        let presented = Arc::clone(&renderer.presented);
+        host.sender.send(Delivery::Reliable, greeting()).unwrap();
+        Self {
+            host,
+            presented,
+            client: start_client(client, renderer),
+        }
+    }
+
+    /// Sends the frame at `index` and waits until the client has presented
+    /// `shown` frames in all.
+    fn send(&mut self, index: u64, shown: usize) {
+        self.host
+            .sender
+            .send(Delivery::Reliable, video_message(index))
+            .unwrap();
+        assert!(
+            eventually(|| self.presented.lock().unwrap().len() == shown),
+            "after frame {index} the client had presented {} frames, not {shown}",
+            self.presented.lock().unwrap().len()
+        );
+    }
+
+    /// Closes the stream and returns what the client made of it.
+    fn closed(mut self) -> (ClientSummary, Arc<Mutex<Vec<Presented>>>) {
+        self.host.sender.close().unwrap();
+        (self.client.finished().unwrap(), self.presented)
+    }
+}
+
+/// A renderer that takes as long over each frame as the test wants.
+struct Slow {
+    recording: RecordingRenderer,
+    /// Presenting a frame ends when something arrives here, or when the
+    /// test has dropped the other end.
+    go_on: mpsc::Receiver<()>,
+}
+
+impl Renderer for Slow {
+    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        self.recording.present(frame)?;
+        // Bounded, so that a test that never lets go fails instead of
+        // hanging.
+        let _ = self.go_on.recv_timeout(PATIENCE);
+        Ok(())
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        Ok(SurfaceState::Open)
+    }
+}
+
+/// A decoder that tells the test about every frame it has decoded.
+struct ReportsFrames {
+    inner: RawDecoder,
+    decoded: mpsc::Sender<()>,
+}
+
+impl Decoder for ReportsFrames {
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Frame, CodecError> {
+        let frame = self.inner.decode(frame)?;
+        // Nobody is waiting if the test has already failed.
+        let _ = self.decoded.send(());
+        Ok(frame)
+    }
+}
+
+/// A renderer with a window the test can close, as its user would.
+#[derive(Default)]
+struct Closable {
+    recording: RecordingRenderer,
+    closed: Arc<AtomicBool>,
+    /// How often the pipeline has attended to it.
+    attended: Arc<AtomicU32>,
+}
+
+impl Renderer for Closable {
+    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        self.recording.present(frame)
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        self.attended.fetch_add(1, Ordering::Relaxed);
+        Ok(if self.closed.load(Ordering::Relaxed) {
+            SurfaceState::Closed
+        } else {
+            SurfaceState::Open
+        })
+    }
+}
+
+/// A renderer that cannot show anything.
+struct Broken;
+
+impl Renderer for Broken {
+    fn present(&mut self, _frame: &Frame) -> Result<(), RenderError> {
+        Err(RenderError::Backend("nothing to draw on".into()))
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        Ok(SurfaceState::Open)
+    }
 }
 
 /// Runs a synthetic host against a client that sends `messages` and ends as
@@ -154,23 +276,160 @@ fn undecodable_video() -> Vec<u8> {
 }
 
 #[test]
-fn every_frame_reaches_the_renderer_intact_and_in_order() {
+fn a_stream_reaches_the_renderer_intact_and_in_order() {
     let (host, client) = loopback::pair(ROOMY);
     let renderer = RecordingRenderer::default();
     let presented = Arc::clone(&renderer.presented);
-    let client = ClientPipeline::new(client, Box::new(RawDecoder), Box::new(renderer));
 
     let host = start_host(synthetic_host(host, Some(FRAME_COUNT)));
-    let client_summary = start_client(client).finished().unwrap();
+    let client_summary = start_client(client, renderer).finished().unwrap();
     let host_summary = host.finished().unwrap();
 
     assert_eq!(
         (host_summary.frames_sent, host_summary.frames_skipped),
         (FRAME_COUNT, 0)
     );
-    assert_eq!(client_summary.frames_presented, FRAME_COUNT);
+    // Every frame arrived, and was either shown or replaced by a newer one
+    // before the renderer was free.
     assert_eq!(client_summary.frames_lost, 0);
-    assert_presented(&presented.lock().unwrap(), &[0, 1, 2, 3, 4]);
+    assert_eq!(
+        client_summary.frames_presented + client_summary.frames_skipped,
+        FRAME_COUNT
+    );
+    let presented = presented.lock().unwrap();
+    assert_eq!(
+        u64::try_from(presented.len()).unwrap(),
+        client_summary.frames_presented
+    );
+    assert_shows_the_stream(&presented, FRAME_COUNT);
+}
+
+#[test]
+fn every_frame_is_presented_when_the_renderer_keeps_up() {
+    let mut watched = Watched::greeted();
+
+    for (index, shown) in [(0, 1), (1, 2), (2, 3)] {
+        watched.send(index, shown);
+    }
+
+    let (summary, presented) = watched.closed();
+    assert_eq!(
+        (
+            summary.frames_presented,
+            summary.frames_skipped,
+            summary.frames_lost
+        ),
+        (3, 0, 0)
+    );
+    assert_presented(&presented.lock().unwrap(), &[0, 1, 2]);
+}
+
+#[test]
+fn a_renderer_that_falls_behind_is_handed_the_newest_frame() {
+    const SENT: u64 = 4;
+    let (mut host, client) = loopback::pair(ROOMY);
+    let (let_go, go_on) = mpsc::channel();
+    let (report, frames_decoded) = mpsc::channel();
+    let recording = RecordingRenderer::default();
+    let presented = Arc::clone(&recording.presented);
+    let client = in_background(move || {
+        let decoder = ReportsFrames {
+            inner: RawDecoder,
+            decoded: report,
+        };
+        let renderer = Slow { recording, go_on };
+        ClientPipeline::new(client, Box::new(decoder), Box::new(renderer)).run(&StopSignal::new())
+    });
+
+    // The renderer is still busy with the first frame when the others
+    // arrive, one after another.
+    host.sender.send(Delivery::Reliable, greeting()).unwrap();
+    for index in 0..SENT {
+        host.sender
+            .send(Delivery::Reliable, video_message(index))
+            .unwrap();
+        frames_decoded.recv_timeout(PATIENCE).unwrap();
+    }
+    host.sender.close().unwrap();
+    drop(let_go);
+
+    let summary = client.finished().unwrap();
+    let presented = presented.lock().unwrap();
+    // The second frame was replaced by the third before anybody took it.
+    // Whether the third was replaced too is a matter of timing; that the
+    // last one is shown is not.
+    assert!(summary.frames_skipped >= 1, "no frame was skipped");
+    assert_eq!(summary.frames_presented + summary.frames_skipped, SENT);
+    assert_eq!(summary.frames_lost, 0);
+    assert_shows_the_stream(&presented, SENT);
+}
+
+#[test]
+fn the_renderer_is_attended_while_no_frame_arrives() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let renderer = Closable::default();
+    let attended = Arc::clone(&renderer.attended);
+    let client = start_client(client, renderer);
+
+    host.sender.send(Delivery::Reliable, greeting()).unwrap();
+    // Nothing to present in all this time, which is many times what a
+    // window can go unattended.
+    thread::sleep(Duration::from_millis(300));
+    host.sender.close().unwrap();
+
+    client.finished().unwrap();
+    let attended = attended.load(Ordering::Relaxed);
+    assert!(attended >= 10, "the renderer was attended {attended} times");
+}
+
+#[test]
+fn a_closed_window_ends_the_stream_with_an_orderly_close() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let renderer = Closable::default();
+    let presented = Arc::clone(&renderer.recording.presented);
+    let closed = Arc::clone(&renderer.closed);
+    let client = start_client(client, renderer);
+
+    for message in [greeting(), video_message(0)] {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+    assert!(
+        eventually(|| presented.lock().unwrap().len() == 1),
+        "the client never presented the frame"
+    );
+    // The host goes on, and would for ever: it is the user who leaves.
+    closed.store(true, Ordering::Relaxed);
+
+    let summary = client.finished().unwrap();
+    assert_eq!(summary.frames_presented, 1);
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    assert_eq!(next_message(&mut host), None, "the client did not close");
+}
+
+#[test]
+fn a_renderer_that_fails_ends_the_session() {
+    let (mut host, client) = loopback::pair(ROOMY);
+    let client = start_client(client, Broken);
+
+    for message in [greeting(), video_message(0)] {
+        host.sender.send(Delivery::Reliable, message).unwrap();
+    }
+
+    let error = client.finished().unwrap_err();
+    assert!(
+        matches!(error, SessionError::Render(_)),
+        "the session ended with {error:?}"
+    );
+    // The half that talks to the host was told to leave, and did so in
+    // order.
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    assert_eq!(next_message(&mut host), None, "the client did not close");
 }
 
 #[test]
@@ -394,35 +653,27 @@ fn client_stops_on_a_frame_it_cannot_decode() {
 
 #[test]
 fn client_counts_the_frames_that_never_arrive() {
-    let renderer = RecordingRenderer::default();
-    let presented = Arc::clone(&renderer.presented);
-    let messages = [
-        greeting(),
-        video_message(0),
-        video_message(3),
-        video_message(4),
-    ];
+    let mut watched = Watched::greeted();
 
-    let summary = client_outcome_with(Box::new(renderer), &messages, Ending::Closes).unwrap();
+    for (index, shown) in [(0, 1), (3, 2), (4, 3)] {
+        watched.send(index, shown);
+    }
 
+    let (summary, presented) = watched.closed();
     assert_eq!((summary.frames_presented, summary.frames_lost), (3, 2));
     assert_presented(&presented.lock().unwrap(), &[0, 3, 4]);
 }
 
 #[test]
 fn client_never_presents_a_frame_older_than_the_last_one() {
-    let renderer = RecordingRenderer::default();
-    let presented = Arc::clone(&renderer.presented);
-    let messages = [
-        greeting(),
-        video_message(0),
-        video_message(2),
-        video_message(1),
-        video_message(3),
-    ];
+    let mut watched = Watched::greeted();
 
-    let summary = client_outcome_with(Box::new(renderer), &messages, Ending::Closes).unwrap();
+    // The frame that arrives late adds nothing to what was presented.
+    for (index, shown) in [(0, 1), (2, 2), (1, 2), (3, 3)] {
+        watched.send(index, shown);
+    }
 
+    let (summary, presented) = watched.closed();
     assert_eq!((summary.frames_presented, summary.frames_lost), (3, 1));
     assert_presented(&presented.lock().unwrap(), &[0, 2, 3]);
 }
@@ -431,8 +682,7 @@ fn client_never_presents_a_frame_older_than_the_last_one() {
 fn client_reports_a_host_that_vanishes_as_a_lost_connection() {
     let messages = [greeting(), video_message(0)];
 
-    let error =
-        client_outcome_with(Box::new(NullRenderer), &messages, Ending::Vanishes).unwrap_err();
+    let error = client_outcome_with(&messages, Ending::Vanishes).unwrap_err();
 
     assert!(matches!(
         error,
@@ -487,10 +737,7 @@ fn a_stopped_client_leaves_with_an_orderly_close_while_nothing_arrives() {
     let renderer = RecordingRenderer::default();
     let presented = Arc::clone(&renderer.presented);
     let stop = StopSignal::new();
-    let client = in_background({
-        let stop = stop.clone();
-        move || ClientPipeline::new(client, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
-    });
+    let client = start_stoppable_client(client, renderer, &stop);
 
     for message in [greeting(), video_message(0)] {
         host.sender.send(Delivery::Reliable, message).unwrap();
@@ -516,10 +763,7 @@ fn a_stopped_client_leaves_with_an_orderly_close_while_nothing_arrives() {
 fn a_client_stopped_while_it_waits_for_the_greeting_leaves_too() {
     let (mut host, client) = loopback::pair(ROOMY);
     let stop = StopSignal::new();
-    let client = in_background({
-        let stop = stop.clone();
-        move || ClientPipeline::new(client, Box::new(RawDecoder), Box::new(NullRenderer)).run(&stop)
-    });
+    let client = start_stoppable_client(client, NullRenderer, &stop);
 
     // The client has greeted and now waits for a host that never does.
     assert!(matches!(
@@ -539,10 +783,7 @@ fn a_client_is_stopped_even_while_frames_keep_arriving() {
     let renderer = RecordingRenderer::default();
     let presented = Arc::clone(&renderer.presented);
     let stop = StopSignal::new();
-    let client = in_background({
-        let stop = stop.clone();
-        move || ClientPipeline::new(client, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
-    });
+    let client = start_stoppable_client(client, renderer, &stop);
     // A source without an end, which never leaves the client waiting long.
     let host = start_host(synthetic_host(host, None));
 
@@ -561,11 +802,7 @@ fn a_client_is_stopped_even_while_frames_keep_arriving() {
 #[test]
 fn a_connection_that_is_idle_for_long_is_not_a_failure() {
     let (mut host, client) = loopback::pair(ROOMY);
-    let client = start_client(ClientPipeline::new(
-        client,
-        Box::new(RawDecoder),
-        Box::new(NullRenderer),
-    ));
+    let client = start_client(client, NullRenderer);
 
     host.sender.send(Delivery::Reliable, greeting()).unwrap();
     // Several times longer than the client waits before it looks at its
