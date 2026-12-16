@@ -73,9 +73,10 @@ One encoded frame, sent by the host.
    such message, ends the connection.
 3. The host sends Video messages until the stream ends, then closes the
    connection in an orderly way. A client that leaves earlier closes the
-   connection in an orderly way too.
+   connection in an orderly way too, which ends the stream.
 
-A second Hello after the first is an error.
+A second Hello after the first is an error. A client sends nothing after its
+Hello: a host ends the connection when it receives anything else from it.
 
 ## Sending video
 

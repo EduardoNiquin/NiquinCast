@@ -20,7 +20,7 @@ use cast_transport::{Connection, Delivery};
 
 use crate::common::{
     Background, PATIENCE, RecordingRenderer, assert_presented, eventually, frame_indices,
-    in_background, next_message, synthetic_host,
+    in_background, next_message, start_host, synthetic_host,
 };
 
 const FRAME_COUNT: u64 = 30;
@@ -69,8 +69,8 @@ fn every_frame_crosses_a_real_network_connection_intact() {
     let presented = Arc::clone(&renderer.presented);
     let client = host.client(renderer, &StopSignal::new());
 
-    let host_summary = synthetic_host(host.accept(), Some(FRAME_COUNT))
-        .run(&StopSignal::new())
+    let host_summary = start_host(synthetic_host(host.accept(), Some(FRAME_COUNT)))
+        .finished()
         .unwrap();
     let client_summary = client.finished().unwrap();
 
@@ -142,4 +142,25 @@ fn a_stopped_client_tells_its_host_that_it_left() {
     client.finished().unwrap();
     // The end of the connection, not its loss: receiving would fail.
     assert_eq!(next_message(&mut connection), None);
+}
+
+#[test]
+fn a_client_that_leaves_ends_the_stream_of_its_host_without_an_error() {
+    let mut host = Host::listening();
+    let renderer = RecordingRenderer::default();
+    let presented = Arc::clone(&renderer.presented);
+    let stop = StopSignal::new();
+    let client = host.client(renderer, &stop);
+    // A source without an end: only the client leaving ends this stream.
+    let stream = start_host(synthetic_host(host.accept(), None));
+
+    assert!(
+        eventually(|| presented.lock().unwrap().len() >= 3),
+        "the stream never started"
+    );
+    stop.request();
+
+    client.finished().unwrap();
+    let summary = stream.finished().unwrap();
+    assert!(summary.frames_sent >= 3);
 }

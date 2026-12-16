@@ -6,11 +6,16 @@ use cast_capture::Capturer;
 use cast_codec::Encoder;
 use cast_core::metrics::{self, Unit};
 use cast_proto::{Message, VideoPacket};
-use cast_transport::Connection;
+use cast_transport::{Connection, TransportError};
 
 use crate::handshake::{self, Outcome};
+use crate::messaging::{self, Incoming};
 use crate::progress::{PerSecond, Progress};
-use crate::{SessionError, StopSignal, messaging};
+use crate::{SessionError, StopSignal};
+
+/// How long the host waits to learn how a connection ended, once sending on
+/// it has failed.
+const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 
 /// Streams a capture source to one client.
 pub struct HostPipeline {
@@ -46,65 +51,139 @@ impl HostPipeline {
         }
     }
 
-    /// Streams on the calling thread until the capture source ends or `stop`
-    /// is requested, then closes the connection in an orderly way.
+    /// Streams on the calling thread until the capture source ends, `stop`
+    /// is requested or the client leaves. Unless the client has already
+    /// ended the connection, closes it in an orderly way.
     ///
     /// A frame captured while the connection is falling behind is skipped:
     /// the client is better served by the next frame arriving on time than
     /// by every frame arriving late.
     ///
-    /// A requested stop takes effect before the next frame is captured.
+    /// A requested stop, and a client that left, take effect before the next
+    /// frame is sent.
     ///
     /// # Errors
     ///
     /// Returns a [`SessionError`] as soon as the handshake is rejected or any
-    /// stage fails; a client that disconnects surfaces as a transport error.
+    /// stage fails. A client that vanishes surfaces as a transport error, and
+    /// one that says anything after its greeting as an unexpected message.
     /// The client then sees the connection as lost.
     pub fn run(mut self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
         let started = Instant::now();
-        let mut frames_sent = 0;
-        let mut frames_skipped = 0;
+        let mut tally = Tally::default();
 
         let greeted = handshake::perform(&mut self.connection, handshake::PROTOCOL_LIMITS, stop)?;
-        if greeted == Outcome::Greeted {
-            tracing::info!("host stream started");
-            let mut progress = Progress::starting_at(Instant::now());
-            while !stop.is_requested()
-                && let Some(frame) = self.capturer.next_frame()?
-            {
-                // Decided before encoding: later frames may depend on a
-                // compressed frame, so it can no longer be left out.
-                let rates = if self.connection.sender.is_congested() {
-                    frames_skipped += 1;
-                    progress.skipped(Instant::now())
-                } else {
-                    let frame = self.encoder.encode(&frame)?;
-                    let message = Message::Video(VideoPacket {
-                        sequence: frames_sent,
-                        frame,
-                    });
-                    let bytes = messaging::send(self.connection.sender.as_mut(), &message)?;
-                    frames_sent += 1;
-                    progress.frame(bytes, Instant::now())
-                };
-                if let Some(rates) = rates {
-                    report(rates);
-                }
+        let mut ending = match greeted {
+            Outcome::Greeted => {
+                tracing::info!("host stream started");
+                self.stream(stop, &mut tally)?
             }
+            Outcome::Stopped => Ending::Finished,
+        };
+        if ending == Ending::Finished
+            && let Err(failure) = self.connection.sender.close()
+        {
+            ending = self.after(failure)?;
         }
-        self.connection.sender.close()?;
 
         let summary = HostSummary {
-            frames_sent,
-            frames_skipped,
+            frames_sent: tally.sent,
+            frames_skipped: tally.skipped,
             duration: started.elapsed(),
         };
-        tracing::info!(frames_sent, frames_skipped, "host stream finished");
+        tracing::info!(
+            frames_sent = summary.frames_sent,
+            frames_skipped = summary.frames_skipped,
+            client_left = ending == Ending::ClientLeft,
+            "host stream finished"
+        );
         metrics::count("host.frames_sent", summary.frames_sent);
         metrics::count("host.frames_skipped", summary.frames_skipped);
         metrics::duration("host.stream_duration", summary.duration);
         Ok(summary)
     }
+
+    /// Captures and sends frames until the stream ends, and says how it
+    /// ended.
+    fn stream(&mut self, stop: &StopSignal, tally: &mut Tally) -> Result<Ending, SessionError> {
+        let mut progress = Progress::starting_at(Instant::now());
+        while !stop.is_requested()
+            && let Some(frame) = self.capturer.next_frame()?
+        {
+            if self.client_left(Instant::now(), stop)? {
+                return Ok(Ending::ClientLeft);
+            }
+
+            // Decided before encoding: later frames may depend on a
+            // compressed frame, so it can no longer be left out.
+            let rates = if self.connection.sender.is_congested() {
+                tally.skipped += 1;
+                progress.skipped(Instant::now())
+            } else {
+                let frame = self.encoder.encode(&frame)?;
+                let message = Message::Video(VideoPacket {
+                    sequence: tally.sent,
+                    frame,
+                });
+                let bytes = match messaging::send(self.connection.sender.as_mut(), &message) {
+                    Ok(bytes) => bytes,
+                    Err(failure) => return self.after(failure),
+                };
+                tally.sent += 1;
+                progress.frame(bytes, Instant::now())
+            };
+            if let Some(rates) = rates {
+                report(rates);
+            }
+        }
+        Ok(Ending::Finished)
+    }
+
+    /// Whether the client has ended the connection, going by what it says
+    /// until `deadline`.
+    ///
+    /// A client has nothing to say after its greeting, so anything else it
+    /// sends is an error. Taking it off the connection is also what keeps a
+    /// client from making the host hold what it sends.
+    fn client_left(&mut self, deadline: Instant, stop: &StopSignal) -> Result<bool, SessionError> {
+        match messaging::recv(self.connection.receiver.as_mut(), Some(deadline), stop)? {
+            Incoming::Ended => Ok(true),
+            Incoming::Message(message, _) => Err(SessionError::UnexpectedMessage(message.kind())),
+            Incoming::TimedOut | Incoming::Stopped => Ok(false),
+        }
+    }
+
+    /// Decides what a `failure` to send or to close means.
+    ///
+    /// A client that leaves ends the connection, and sending on it fails
+    /// from then on. That is the end of the stream and not an error, and
+    /// only the receiving half can tell it from a connection that was lost.
+    fn after(&mut self, failure: TransportError) -> Result<Ending, SessionError> {
+        // Short, and it settles how the stream ended: no stop cuts it short.
+        let unstoppable = StopSignal::new();
+        match self.client_left(Instant::now() + VERDICT_PATIENCE, &unstoppable) {
+            Ok(true) => Ok(Ending::ClientLeft),
+            // Whatever else the receiving half has to say, the failure
+            // itself is what happened.
+            Ok(false) | Err(_) => Err(failure.into()),
+        }
+    }
+}
+
+/// How the stream of a host came to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// The source ended or a stop was requested: the host closes.
+    Finished,
+    /// The client closed the connection.
+    ClientLeft,
+}
+
+/// What became of the frames of a stream.
+#[derive(Debug, Default)]
+struct Tally {
+    sent: u64,
+    skipped: u64,
 }
 
 fn report(rates: PerSecond) {
