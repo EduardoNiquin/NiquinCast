@@ -127,7 +127,7 @@ fn recv(connection: &mut Connection) -> Result<Received, TransportError> {
 /// The next message `connection` receives, or `None` at its orderly end.
 fn next(connection: &mut Connection) -> Option<Vec<u8>> {
     match recv(connection) {
-        Ok(Received::Message(message)) => Some(message),
+        Ok(Received::Message(message, _)) => Some(message),
         Ok(Received::Ended) => None,
         other => panic!("expected a message or an orderly end, got {other:?}"),
     }
@@ -237,7 +237,7 @@ fn a_message_that_is_waiting_is_taken_without_any_time_to_wait() {
         "the message never arrived"
     );
     assert!(
-        matches!(&taken, Some(Ok(Received::Message(message))) if message == &[7]),
+        matches!(&taken, Some(Ok(Received::Message(message, _))) if message == &[7]),
         "receiving gave {taken:?}"
     );
 }
@@ -276,6 +276,26 @@ fn messages_flow_in_both_directions() {
 
     assert_eq!(message(&mut host), b"from the client");
     assert_eq!(message(&mut client), b"from the host");
+}
+
+#[test]
+fn a_message_arrived_when_it_came_however_late_it_is_taken() {
+    const LATE: Duration = Duration::from_millis(200);
+    let (mut host, mut client) = connected();
+    for delivery in [Delivery::Reliable, Delivery::Unreliable] {
+        let sent = Instant::now();
+        host.sender.send(delivery, vec![7]).unwrap();
+
+        std::thread::sleep(LATE);
+        let taken = Instant::now();
+        let Ok(Received::Message(_, arrived)) = recv(&mut client) else {
+            panic!("the message did not arrive");
+        };
+
+        // Long before it was taken: the two ends are in one process.
+        assert!(sent <= arrived, "{delivery:?}");
+        assert!(arrived + LATE / 2 <= taken, "{delivery:?}");
+    }
 }
 
 #[test]

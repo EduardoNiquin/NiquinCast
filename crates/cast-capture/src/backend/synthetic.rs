@@ -3,6 +3,7 @@
 //! It stands in for a real display in tests and CI.
 
 use std::num::NonZeroU32;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, PixelFormat, Size};
@@ -25,14 +26,16 @@ pub struct SyntheticConfig {
 
 /// Generates [`test_pattern`] frames at a fixed rate.
 ///
-/// No frame is ever skipped: when the consumer falls behind, the pending
+/// Its time starts when it is first asked for a frame or for its epoch, so
+/// that no frame is owed for what it took to set a stream up. From then on
+/// no frame is ever skipped: when the consumer falls behind, the pending
 /// frames are delivered late and back to back.
 #[derive(Debug)]
 pub struct SyntheticCapturer {
     config: SyntheticConfig,
     next_index: u64,
-    /// Set when the first frame is requested, so setup time is not counted.
-    started: Option<Instant>,
+    /// When its time started, once it has.
+    epoch: OnceLock<Instant>,
 }
 
 impl SyntheticCapturer {
@@ -54,7 +57,7 @@ impl SyntheticCapturer {
         Ok(Self {
             config,
             next_index: 0,
-            started: None,
+            epoch: OnceLock::new(),
         })
     }
 
@@ -65,6 +68,10 @@ impl SyntheticCapturer {
 }
 
 impl Capturer for SyntheticCapturer {
+    fn epoch(&self) -> Instant {
+        *self.epoch.get_or_init(Instant::now)
+    }
+
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         let index = self.next_index;
         if self.config.frame_limit.is_some_and(|limit| index >= limit) {
@@ -72,7 +79,7 @@ impl Capturer for SyntheticCapturer {
         }
 
         let pts = self.pts_of(index);
-        let due = *self.started.get_or_insert_with(Instant::now) + pts;
+        let due = self.epoch() + pts;
         if due.saturating_duration_since(Instant::now()) > timeout {
             std::thread::sleep(timeout);
             return Ok(Captured::TimedOut);
@@ -187,12 +194,40 @@ mod tests {
     #[test]
     fn frames_are_not_delivered_ahead_of_their_timestamp() {
         let mut capturer = capturer(None);
-        let started = Instant::now();
 
         frame(&mut capturer);
         let last = frame(&mut capturer);
 
-        assert!(started.elapsed() >= last.pts());
+        assert!(capturer.epoch().elapsed() >= last.pts());
+    }
+
+    #[test]
+    fn time_starts_with_the_first_frame_that_is_asked_for() {
+        let mut capturer = capturer(None);
+        // What it takes to set a stream up is not time owed in frames.
+        std::thread::sleep(Duration::from_millis(20));
+
+        let asked = Instant::now();
+        let first = frame(&mut capturer);
+
+        assert_eq!(first.pts(), Duration::ZERO);
+        assert!(capturer.epoch() >= asked);
+        assert_eq!(capturer.epoch(), capturer.epoch());
+    }
+
+    #[test]
+    fn time_starts_when_the_epoch_is_asked_for_before_any_frame() {
+        let mut capturer = capturer_at(20, None);
+
+        let epoch = capturer.epoch();
+        frame(&mut capturer);
+        // The second frame is due a twentieth of a second after the epoch,
+        // whenever the first one was asked for.
+        let second = frame(&mut capturer);
+
+        assert_eq!(capturer.epoch(), epoch);
+        assert!(epoch.elapsed() >= second.pts());
+        assert_eq!(second.pts(), Duration::from_millis(50));
     }
 
     #[test]

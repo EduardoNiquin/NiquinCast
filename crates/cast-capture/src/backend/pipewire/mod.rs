@@ -22,7 +22,7 @@ mod stream;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use self::frames::Frames;
 use self::portal::Shared;
@@ -33,6 +33,8 @@ use crate::{CaptureError, Captured, Capturer};
 #[derive(Debug)]
 pub struct PipewireCapturer {
     frames: Arc<Frames>,
+    /// What the timestamps of its frames count from.
+    epoch: Instant,
     // Declared in the order they have to end: first the thread that reads
     // the stream, then the session that feeds it.
     _following: Following,
@@ -53,9 +55,11 @@ impl PipewireCapturer {
     pub fn open(memory: &Path) -> Result<Self, CaptureError> {
         let frames = Arc::new(Frames::new());
         let (shared, source) = Shared::ask(memory, Arc::clone(&frames))?;
-        let following = Following::start(source, Arc::clone(&frames))?;
+        let epoch = Instant::now();
+        let following = Following::start(source, Arc::clone(&frames), epoch)?;
         Ok(Self {
             frames,
+            epoch,
             _following: following,
             _shared: shared,
         })
@@ -63,6 +67,10 @@ impl PipewireCapturer {
 }
 
 impl Capturer for PipewireCapturer {
+    fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         self.frames.take(timeout)
     }
@@ -98,7 +106,7 @@ mod tests {
             .expect("CAST_PIPEWIRE_NODE is not a node id");
         let frames = Arc::new(Frames::new());
         let source = Source { remote: None, node };
-        let _following = Following::start(source, Arc::clone(&frames)).unwrap();
+        let _following = Following::start(source, Arc::clone(&frames), Instant::now()).unwrap();
 
         let mut last = None;
         for _ in 0..3 {

@@ -102,13 +102,19 @@ Next, in order:
       instead of ending the session (protocol version 6)
       ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md)) (#10)
 - [ ] **6b. Decoding on the graphics card, on Windows.** D3D11VA, with the
-      picture shown by Direct3D 11 without coming back to memory. It needs
-      a Windows machine with a graphics card to be checked on, which CI
-      does not have. Before it, or with it:
-  - a stream watched on the Windows client, by hand: nobody has yet.
-- [ ] **7. Measured latency.** A timestamp per stage (capture, encode, send,
-      receive, decode, present), the two clocks related to each other, and
-      the result in the metrics and on screen.
+      picture shown by Direct3D 11 without coming back to memory. **Held**,
+      by the user's decision to measure first: it needs a Windows machine
+      with a graphics card to be checked on, which CI does not have, and
+      the numbers of step 7 say what it would gain. Do not start it before
+      the user says where it is checked.
+  - [x] A stream watched on the Windows client, by hand: 1440p from the
+        Fedora host over the internet, on 2026-12-16.
+- [x] **7. Measured latency.** A frame says when it was captured and when
+      it was sent, a client asks its host what its clock reads, and the
+      transport says when each message arrived. Both programs report once a
+      second, stage by stage: in the metrics, in a line of the log, and the
+      client in the title of its window (protocol version 7)
+      ([ADR 0015](adr/0015-measured-latency.md)) (#11)
 - [ ] **8. Fewer copies per frame.** Decode takes ownership instead of
       copying, the client reads a frame's header before its payload, the
       receive path reserves the padding FFmpeg needs, and the stream window
@@ -127,7 +133,9 @@ Next, in order:
       takes no input from a client it has not authenticated
       ([ADR 0012](adr/0012-first-audit.md)): pairing, or a first form of it,
       comes before this step. Moving it up from M5 is the user's decision
-- [ ] A window that opens at the size of the stream, and a full-screen mode
+- [ ] A window that opens at the size of the stream, and a full-screen mode,
+      with the report of the stream drawn over the picture: a window without
+      a title bar has nowhere to show it
 - [ ] Gamepads
 - [ ] Audio: Opus, captured with PipeWire, played with WASAPI
 - [ ] More than one client, or a clear refusal: a `Listener` contract, with
@@ -157,6 +165,10 @@ Next, in order:
       arrives, which can tear
       ([ADR 0010](adr/0010-client-threads.md))
 - [ ] A tool that adds loss and delay to a link, to test all of the above
+- [ ] The display in the measured latency. A frame counts as shown when the
+      renderer has taken it, and as captured when the desktop hands it
+      over: what the two screens add is not measured
+      ([ADR 0015](adr/0015-measured-latency.md))
 
 ## M4 Symmetry
 

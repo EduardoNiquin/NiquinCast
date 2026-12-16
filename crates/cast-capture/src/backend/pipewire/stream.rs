@@ -42,19 +42,24 @@ impl Following {
     /// Starts to follow `source`, leaving each of its pictures in `frames`.
     ///
     /// Returns once the stream is being set up by the desktop. What happens
-    /// to it later is reported through `frames`.
+    /// to it later is reported through `frames`, where each frame is
+    /// stamped with the time from `epoch` to its capture.
     ///
     /// # Errors
     ///
     /// Returns a [`CaptureError`] when PipeWire cannot be reached or refuses
     /// the stream.
-    pub(super) fn start(source: Source, frames: Arc<Frames>) -> Result<Self, CaptureError> {
+    pub(super) fn start(
+        source: Source,
+        frames: Arc<Frames>,
+        epoch: Instant,
+    ) -> Result<Self, CaptureError> {
         let (stop, stops) = pipewire::channel::channel();
         let (started, starting) = mpsc::channel();
 
         let thread = thread::Builder::new()
             .name("cast-capture".to_owned())
-            .spawn(move || follow(source, &frames, stops, &started))
+            .spawn(move || follow(source, &frames, epoch, stops, &started))
             .map_err(backend)?;
         let following = Self {
             stop,
@@ -98,10 +103,11 @@ impl Drop for Following {
 fn follow(
     source: Source,
     frames: &Arc<Frames>,
+    epoch: Instant,
     stops: pipewire::channel::Receiver<Stop>,
     started: &mpsc::Sender<Result<(), CaptureError>>,
 ) {
-    let connected = match connect(source, frames) {
+    let connected = match connect(source, frames, epoch) {
         Ok(connected) => connected,
         Err(refused) => {
             // Nobody waits if the capturer is already gone.
@@ -130,7 +136,11 @@ struct Connected {
     main_loop: MainLoopRc,
 }
 
-fn connect(source: Source, frames: &Arc<Frames>) -> Result<Connected, CaptureError> {
+fn connect(
+    source: Source,
+    frames: &Arc<Frames>,
+    epoch: Instant,
+) -> Result<Connected, CaptureError> {
     let main_loop = MainLoopRc::new(None).map_err(backend)?;
     let context = ContextRc::new(&main_loop, None).map_err(backend)?;
     let core = match source.remote {
@@ -150,7 +160,7 @@ fn connect(source: Source, frames: &Arc<Frames>) -> Result<Connected, CaptureErr
     )
     .map_err(backend)?;
     let listener = stream
-        .add_local_listener_with_user_data(Watcher::leaving_frames_in(frames))
+        .add_local_listener_with_user_data(Watcher::leaving_frames_in(frames, epoch))
         .state_changed(|_, watcher, _, state| watcher.state_changed(state))
         .param_changed(|stream, watcher, id, param| watcher.param_changed(stream, id, param))
         .process(|stream, watcher| watcher.process(stream))
@@ -190,18 +200,18 @@ struct Watcher {
     frames: Arc<Frames>,
     /// What the pictures look like, once the desktop has said.
     layout: Option<Layout>,
-    /// When the first picture arrived: the start of the stream's time.
-    first_picture: Option<Instant>,
+    /// What the timestamps of the pictures count from.
+    epoch: Instant,
     /// Set once the stream has been joined to the screen.
     connected: bool,
 }
 
 impl Watcher {
-    fn leaving_frames_in(frames: &Arc<Frames>) -> Self {
+    fn leaving_frames_in(frames: &Arc<Frames>, epoch: Instant) -> Self {
         Self {
             frames: Arc::clone(frames),
             layout: None,
-            first_picture: None,
+            epoch,
             connected: false,
         }
     }
@@ -272,8 +282,7 @@ impl Watcher {
             return;
         };
 
-        let now = Instant::now();
-        let pts = now.duration_since(*self.first_picture.get_or_insert(now));
+        let pts = self.epoch.elapsed();
         match picture::frame(layout, chunk, memory, pts) {
             Ok(frame) => self.frames.put(frame),
             Err(unusable) => self.frames.fail(unusable),

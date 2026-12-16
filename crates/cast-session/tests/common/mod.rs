@@ -36,10 +36,12 @@ pub(crate) struct Presented {
 /// not stopped, and must not fill the memory while nobody looks.
 const MOST_FRAMES_RECORDED: usize = 50_000;
 
-/// Keeps every presented frame so the test can inspect it afterwards.
+/// Keeps every presented frame, and every caption, so the test can inspect
+/// them afterwards.
 #[derive(Default)]
 pub(crate) struct RecordingRenderer {
     pub(crate) presented: Arc<Mutex<Vec<Presented>>>,
+    pub(crate) captions: Arc<Mutex<Vec<String>>>,
 }
 
 impl Renderer for RecordingRenderer {
@@ -64,6 +66,11 @@ impl Renderer for RecordingRenderer {
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
         Ok(SurfaceState::Open)
+    }
+
+    fn caption(&mut self, caption: &str) -> Result<(), RenderError> {
+        self.captions.lock().unwrap().push(caption.to_owned());
+        Ok(())
     }
 }
 
@@ -104,6 +111,7 @@ pub(crate) fn video_message(index: u64) -> Vec<u8> {
     let frame = RawEncoder.encode(&frame).unwrap();
     Message::Video(VideoPacket {
         sequence: index,
+        sent: pts_of(index),
         frame,
     })
     .encode()
@@ -153,9 +161,24 @@ pub(crate) fn assert_shows_the_stream(presented: &[Presented], sent: u64) {
 }
 
 /// The next message `connection` receives, or `None` at its orderly end.
+///
+/// Pings are left out: a client asks what the clock reads when it sees
+/// fit, and most tests have nothing to say about when. Those that do use
+/// [`next_message_or_ping`].
 pub(crate) fn next_message(connection: &mut Connection) -> Option<Message> {
+    loop {
+        match next_message_or_ping(connection) {
+            Some(Message::Ping { .. }) => {}
+            message => return message,
+        }
+    }
+}
+
+/// The next message `connection` receives, whatever it is, or `None` at
+/// its orderly end.
+pub(crate) fn next_message_or_ping(connection: &mut Connection) -> Option<Message> {
     match connection.receiver.recv(PATIENCE).unwrap() {
-        Received::Message(bytes) => Some(Message::decode(&bytes).unwrap()),
+        Received::Message(bytes, _) => Some(Message::decode(&bytes).unwrap()),
         Received::Ended => None,
         Received::TimedOut => panic!("nothing arrived in {PATIENCE:?}"),
     }

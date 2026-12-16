@@ -14,7 +14,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cast_capture::backend::synthetic::SyntheticCapturer;
 use cast_capture::{CaptureError, Captured, Capturer};
@@ -233,7 +233,7 @@ impl QuietClient {
 impl MessageReceiver for QuietClient {
     fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
         if let Some(message) = self.said.take() {
-            return Ok(Received::Message(message));
+            return Ok(Received::Message(message, Instant::now()));
         }
         self.waits_left = self
             .waits_left
@@ -283,6 +283,10 @@ struct StopsWhileCapturing {
 }
 
 impl Capturer for StopsWhileCapturing {
+    fn epoch(&self) -> Instant {
+        self.inner.epoch()
+    }
+
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         self.stop.request();
         self.inner.next_frame(timeout)
@@ -473,6 +477,10 @@ struct SignalsEnd {
 }
 
 impl Capturer for SignalsEnd {
+    fn epoch(&self) -> Instant {
+        self.inner.epoch()
+    }
+
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         let captured = self.inner.next_frame(timeout)?;
         if matches!(captured, Captured::Ended) {
@@ -489,15 +497,23 @@ impl Capturer for SignalsEnd {
 /// stops asking fails its test instead of running for ever.
 struct Still {
     waits_left: u32,
+    epoch: Instant,
 }
 
 impl Still {
     fn screen() -> Self {
-        Self { waits_left: 1_000 }
+        Self {
+            waits_left: 1_000,
+            epoch: Instant::now(),
+        }
     }
 }
 
 impl Capturer for Still {
+    fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         self.waits_left = self
             .waits_left
@@ -517,7 +533,12 @@ fn undecodable_video() -> Vec<u8> {
         pts,
         data: vec![0xFF],
     };
-    Message::Video(VideoPacket { sequence: 0, frame }).encode()
+    Message::Video(VideoPacket {
+        sequence: 0,
+        sent: Duration::ZERO,
+        frame,
+    })
+    .encode()
 }
 
 #[test]
@@ -725,9 +746,18 @@ fn host_serves_a_client_that_greets() {
 
 #[test]
 fn host_ends_the_session_of_a_client_that_speaks_after_its_greeting() {
-    // A request for a keyframe is the one thing a client may say, and is
-    // not among these.
-    for (unexpected, kind) in [(greeting(), "hello"), (video_message(0), "video")] {
+    // A client may ask for a keyframe and for what the clock reads, and
+    // neither is among these.
+    let pong = Message::Pong {
+        asked: Duration::ZERO,
+        heard: Duration::ZERO,
+        answered: Duration::ZERO,
+    };
+    for (unexpected, kind) in [
+        (greeting(), "hello"),
+        (video_message(0), "video"),
+        (pong.encode(), "pong"),
+    ] {
         let error = host_outcome(&[greeting(), unexpected], Ending::Stays).unwrap_err();
 
         assert!(
@@ -1028,7 +1058,12 @@ fn a_client_refuses_a_frame_of_a_codec_other_than_the_one_of_its_stream() {
         pts: Duration::ZERO,
         data: Vec::new(),
     };
-    let video = Message::Video(VideoPacket { sequence: 0, frame }).encode();
+    let video = Message::Video(VideoPacket {
+        sequence: 0,
+        sent: Duration::ZERO,
+        frame,
+    })
+    .encode();
 
     let error = client_outcome(&[greeting(), video]).unwrap_err();
 
@@ -1067,7 +1102,7 @@ fn undecodable_delta(sequence: u64) -> Vec<u8> {
 
 /// Runs a client against a host that sends `messages` and closes. Returns
 /// how the client ended, how many frames it decoded, and what it said to
-/// its host after its greeting.
+/// its host after its greeting, its pings aside.
 fn client_with_a_say(messages: &[Vec<u8>]) -> (ClientSummary, usize, Vec<Message>) {
     let (mut host, client) = loopback::pair(capacity_for(messages));
     let (report, frames_decoded) = mpsc::channel();
@@ -1091,11 +1126,23 @@ fn client_with_a_say(messages: &[Vec<u8>]) -> (ClientSummary, usize, Vec<Message
         Some(Message::Hello { .. })
     ));
     let summary = client.finished().unwrap();
+    (
+        summary,
+        frames_decoded.try_iter().count(),
+        said_by(&mut host),
+    )
+}
+
+/// What the peer of `connection` has said on it and nobody has heard yet,
+/// its pings aside: a client asks what the clock reads whatever becomes of
+/// the stream.
+fn said_by(connection: &mut Connection) -> Vec<Message> {
     let mut said = Vec::new();
-    while let Ok(Received::Message(bytes)) = host.receiver.recv(Duration::ZERO) {
+    while let Ok(Received::Message(bytes, _)) = connection.receiver.recv(Duration::ZERO) {
         said.push(Message::decode(&bytes).unwrap());
     }
-    (summary, frames_decoded.try_iter().count(), said)
+    said.retain(|message| !matches!(message, Message::Ping { .. }));
+    said
 }
 
 #[test]
@@ -1177,12 +1224,9 @@ fn a_decoder_that_is_a_frame_late_is_no_reason_to_ask_for_a_keyframe() {
     // with the decoder.
     assert_eq!(summary.frames_presented + summary.frames_skipped, 2);
     assert_eq!(summary.frames_lost, 0);
-    // Whatever became of the connection, the client said nothing on it.
-    let said = host.receiver.recv(Duration::ZERO);
-    assert!(
-        !matches!(said, Ok(Received::Message(_))),
-        "the client said {said:?}"
-    );
+    // Whatever became of the connection, the client asked for nothing on
+    // it.
+    assert_eq!(said_by(&mut host), []);
 }
 
 #[test]
@@ -1197,7 +1241,12 @@ fn a_client_decodes_with_the_decoder_of_the_codec_its_host_wants_most() {
     };
     let stream = [
         greeting_with(&[Codec::Hevc, Codec::H264, Codec::Raw]),
-        Message::Video(VideoPacket { sequence: 0, frame }).encode(),
+        Message::Video(VideoPacket {
+            sequence: 0,
+            sent: Duration::ZERO,
+            frame,
+        })
+        .encode(),
     ];
     for message in stream {
         host.sender.send(Delivery::Reliable, message).unwrap();

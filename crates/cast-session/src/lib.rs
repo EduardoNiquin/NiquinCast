@@ -11,11 +11,12 @@
 //! runs it.
 
 mod client;
+mod clock;
 mod handshake;
 mod host;
 mod latest;
+mod measure;
 mod messaging;
-mod progress;
 mod stop;
 #[cfg(test)]
 mod testing;

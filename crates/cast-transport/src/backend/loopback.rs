@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError};
 
@@ -61,7 +61,9 @@ struct QueueState {
 
 /// What travels through a queue.
 enum Item {
-    Message(Vec<u8>),
+    /// A message, and when it was sent: in one process, that is when it
+    /// arrived.
+    Message(Vec<u8>, Instant),
     /// The sender closed the connection in an orderly way.
     Closed,
 }
@@ -77,7 +79,7 @@ impl MessageSender for LoopbackSender {
     fn send(&mut self, _delivery: Delivery, message: Vec<u8>) -> Result<(), TransportError> {
         let queue = self.queue.as_ref().ok_or(TransportError::Closed)?;
         queue
-            .send(Item::Message(message))
+            .send(Item::Message(message, Instant::now()))
             .map_err(|_| peer_gone())?;
         self.state.unread.fetch_add(1, Ordering::Relaxed);
         Ok(())
@@ -118,9 +120,9 @@ impl MessageReceiver for LoopbackReceiver {
             return Ok(Received::Ended);
         }
         match self.queue.recv_timeout(timeout) {
-            Ok(Item::Message(message)) => {
+            Ok(Item::Message(message, arrived)) => {
                 self.state.unread.fetch_sub(1, Ordering::Relaxed);
-                Ok(Received::Message(message))
+                Ok(Received::Message(message, arrived))
             }
             Ok(Item::Closed) => {
                 self.ended = true;
@@ -136,7 +138,6 @@ impl MessageReceiver for LoopbackReceiver {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
 
     use super::*;
     use crate::testing::{PATIENCE, bounded};
@@ -147,8 +148,12 @@ mod tests {
         connection.receiver.recv(PATIENCE)
     }
 
-    fn message(bytes: &[u8]) -> Received {
-        Received::Message(bytes.to_vec())
+    /// The next message `connection` receives, which must come.
+    fn message(connection: &mut Connection) -> Vec<u8> {
+        match recv(connection) {
+            Ok(Received::Message(message, _)) => message,
+            other => panic!("expected a message, got {other:?}"),
+        }
     }
 
     fn send(connection: &mut Connection, message: &[u8]) -> Result<(), TransportError> {
@@ -163,9 +168,9 @@ mod tests {
         send(&mut host, &[]).unwrap();
         send(&mut client, &[3]).unwrap();
 
-        assert_eq!(recv(&mut client).unwrap(), message(&[1, 2]));
-        assert_eq!(recv(&mut client).unwrap(), message(&[]));
-        assert_eq!(recv(&mut host).unwrap(), message(&[3]));
+        assert_eq!(message(&mut client), &[1, 2]);
+        assert_eq!(message(&mut client), &[]);
+        assert_eq!(message(&mut host), &[3]);
     }
 
     #[test]
@@ -183,7 +188,7 @@ mod tests {
         assert!(waited >= TIMEOUT, "the wait ended after {waited:?}");
         // The connection is as good as before.
         send(&mut host, &[7]).unwrap();
-        assert_eq!(recv(&mut client).unwrap(), message(&[7]));
+        assert_eq!(message(&mut client), &[7]);
     }
 
     #[test]
@@ -193,7 +198,26 @@ mod tests {
 
         let outcome = client.receiver.recv(Duration::ZERO).unwrap();
 
-        assert_eq!(outcome, message(&[7]));
+        assert!(
+            matches!(&outcome, Received::Message(message, _) if message == &[7]),
+            "receiving gave {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_message_arrived_when_it_was_sent_however_late_it_is_taken() {
+        const LATE: Duration = Duration::from_millis(30);
+        let (mut host, mut client) = pair(ONE);
+        let before = Instant::now();
+        send(&mut host, &[7]).unwrap();
+        let after = Instant::now();
+
+        std::thread::sleep(LATE);
+        let Received::Message(_, arrived) = recv(&mut client).unwrap() else {
+            panic!("the message did not arrive");
+        };
+
+        assert!(before <= arrived && arrived <= after);
     }
 
     #[test]
@@ -204,7 +228,7 @@ mod tests {
         host.sender.close().unwrap();
         drop(host);
 
-        assert_eq!(recv(&mut client).unwrap(), message(&[7]));
+        assert_eq!(message(&mut client), &[7]);
         assert_eq!(recv(&mut client).unwrap(), Received::Ended);
         assert_eq!(recv(&mut client).unwrap(), Received::Ended);
     }
@@ -216,7 +240,7 @@ mod tests {
         send(&mut host, &[7]).unwrap();
         drop(host);
 
-        assert_eq!(recv(&mut client).unwrap(), message(&[7]));
+        assert_eq!(message(&mut client), &[7]);
         assert!(matches!(recv(&mut client), Err(TransportError::Lost(_))));
     }
 
@@ -297,8 +321,8 @@ mod tests {
             "the sender did not wait for room in the queue"
         );
 
-        assert_eq!(recv(&mut client).unwrap(), message(&[1]));
-        assert_eq!(recv(&mut client).unwrap(), message(&[2]));
+        assert_eq!(message(&mut client), &[1]);
+        assert_eq!(message(&mut client), &[2]);
         assert!(blocked.join().unwrap().is_ok());
     }
 }

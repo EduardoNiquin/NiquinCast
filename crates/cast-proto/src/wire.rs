@@ -9,6 +9,8 @@ use crate::{Message, PROTOCOL_VERSION, ProtoError, VideoPacket};
 const TAG_HELLO: u8 = 0x01;
 const TAG_VIDEO: u8 = 0x02;
 const TAG_KEYFRAME_REQUEST: u8 = 0x03;
+const TAG_PING: u8 = 0x04;
+const TAG_PONG: u8 = 0x05;
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 const MAGIC: [u8; 4] = *b"NQCT";
@@ -19,8 +21,8 @@ const CODEC_RAW: u8 = 0x00;
 const CODEC_H264: u8 = 0x01;
 const CODEC_HEVC: u8 = 0x02;
 
-/// Bytes before the payload: tag, sequence, timestamp, flags and codec.
-const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 1 + 1;
+/// Bytes before the payload: tag, sequence, the two times, flags and codec.
+const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 8 + 1 + 1;
 
 pub(crate) fn encode(message: &Message) -> Vec<u8> {
     match message {
@@ -42,23 +44,45 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             );
             bytes
         }
-        Message::Video(VideoPacket { sequence, frame }) => {
-            // Timestamps beyond the range of the wire field cannot occur in
-            // practice (584,000 years); saturate rather than fail.
-            let pts_micros = u64::try_from(frame.pts.as_micros()).unwrap_or(u64::MAX);
+        Message::Video(packet) => {
+            let VideoPacket {
+                sequence,
+                sent,
+                frame,
+            } = packet;
             let flags = if frame.keyframe { FLAG_KEYFRAME } else { 0 };
 
             let mut bytes = Vec::with_capacity(VIDEO_HEADER_LEN + frame.data.len());
             bytes.push(TAG_VIDEO);
             bytes.extend_from_slice(&sequence.to_le_bytes());
-            bytes.extend_from_slice(&pts_micros.to_le_bytes());
+            bytes.extend_from_slice(&micros(frame.pts));
+            bytes.extend_from_slice(&micros(*sent));
             bytes.push(flags);
             bytes.push(codec_id(frame.codec));
             bytes.extend_from_slice(&frame.data);
             bytes
         }
         Message::KeyframeRequest => vec![TAG_KEYFRAME_REQUEST],
+        Message::Ping { asked } => [&[TAG_PING][..], &micros(*asked)].concat(),
+        Message::Pong {
+            asked,
+            heard,
+            answered,
+        } => {
+            let times = [micros(*asked), micros(*heard), micros(*answered)];
+            [&[TAG_PONG][..], times.as_flattened()].concat()
+        }
     }
+}
+
+/// A time as it travels: in whole microseconds.
+///
+/// One beyond the range of the field cannot occur in practice (584,000
+/// years); it saturates rather than fail.
+fn micros(time: Duration) -> [u8; 8] {
+    u64::try_from(time.as_micros())
+        .unwrap_or(u64::MAX)
+        .to_le_bytes()
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
@@ -81,14 +105,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
             let codecs = (0..count)
                 .map(|_| codec_from_id(reader.u8()?))
                 .collect::<Result<_, _>>()?;
-            if !reader.remaining.is_empty() {
-                return Err(ProtoError::TrailingBytes);
-            }
-            Ok(Message::Hello { version, codecs })
+            reader.finished(Message::Hello { version, codecs })
         }
         TAG_VIDEO => {
             let sequence = u64::from_le_bytes(reader.array()?);
-            let pts = Duration::from_micros(u64::from_le_bytes(reader.array()?));
+            let pts = reader.time()?;
+            let sent = reader.time()?;
             let keyframe = reader.u8()? & FLAG_KEYFRAME != 0;
             let codec = codec_from_id(reader.u8()?)?;
             let frame = EncodedFrame {
@@ -97,13 +119,26 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
                 pts,
                 data: reader.remaining.to_vec(),
             };
-            Ok(Message::Video(VideoPacket { sequence, frame }))
+            Ok(Message::Video(VideoPacket {
+                sequence,
+                sent,
+                frame,
+            }))
         }
-        TAG_KEYFRAME_REQUEST => {
-            if !reader.remaining.is_empty() {
-                return Err(ProtoError::TrailingBytes);
-            }
-            Ok(Message::KeyframeRequest)
+        TAG_KEYFRAME_REQUEST => reader.finished(Message::KeyframeRequest),
+        TAG_PING => {
+            let asked = reader.time()?;
+            reader.finished(Message::Ping { asked })
+        }
+        TAG_PONG => {
+            let asked = reader.time()?;
+            let heard = reader.time()?;
+            let answered = reader.time()?;
+            reader.finished(Message::Pong {
+                asked,
+                heard,
+                answered,
+            })
         }
         tag => Err(ProtoError::UnknownMessage(tag)),
     }
@@ -144,6 +179,22 @@ impl Reader<'_> {
     fn u8(&mut self) -> Result<u8, ProtoError> {
         self.array::<1>().map(|[byte]| byte)
     }
+
+    fn time(&mut self) -> Result<Duration, ProtoError> {
+        self.array()
+            .map(u64::from_le_bytes)
+            .map(Duration::from_micros)
+    }
+
+    /// `message`, of which every field has been read, unless bytes are left
+    /// over.
+    fn finished(&self, message: Message) -> Result<Message, ProtoError> {
+        if self.remaining.is_empty() {
+            Ok(message)
+        } else {
+            Err(ProtoError::TrailingBytes)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +211,7 @@ mod tests {
         };
         Message::Video(VideoPacket {
             sequence: 0x0102_0304_0506_0708,
+            sent: Duration::from_millis(20),
             frame,
         })
     }
@@ -188,6 +240,58 @@ mod tests {
     }
 
     #[test]
+    fn a_ping_and_its_pong_have_the_documented_layouts() {
+        let asked = Duration::from_micros(0x0102_0304);
+        let heard = Duration::from_micros(0x0A0B_0C0D_0E0F);
+        let answered = Duration::from_micros(0x0A0B_0C0D_0E1F);
+        let question = Message::Ping { asked };
+        let answer = Message::Pong {
+            asked,
+            heard,
+            answered,
+        };
+
+        #[rustfmt::skip]
+        let expected_question = [
+            0x04, // tag
+            0x04, 0x03, 0x02, 0x01, 0, 0, 0, 0, // asked
+        ];
+        #[rustfmt::skip]
+        let expected_answer = [
+            0x05, // tag
+            0x04, 0x03, 0x02, 0x01, 0, 0, 0, 0, // asked
+            0x0F, 0x0E, 0x0D, 0x0C, 0x0B, 0x0A, 0, 0, // heard
+            0x1F, 0x0E, 0x0D, 0x0C, 0x0B, 0x0A, 0, 0, // answered
+        ];
+        assert_eq!(encode(&question), expected_question);
+        assert_eq!(encode(&answer), expected_answer);
+        assert_eq!(decode(&expected_question), Ok(question));
+        assert_eq!(decode(&expected_answer), Ok(answer));
+    }
+
+    #[test]
+    fn a_ping_and_a_pong_are_exactly_their_fields() {
+        let time = Duration::ZERO;
+        let pong = Message::Pong {
+            asked: time,
+            heard: time,
+            answered: time,
+        };
+        for message in [Message::Ping { asked: time }, pong] {
+            let bytes = encode(&message);
+
+            assert_eq!(
+                decode(&bytes[..bytes.len() - 1]),
+                Err(ProtoError::Truncated)
+            );
+            assert_eq!(
+                decode(&[&bytes[..], &[0]].concat()),
+                Err(ProtoError::TrailingBytes)
+            );
+        }
+    }
+
+    #[test]
     fn video_round_trips() {
         for message in [video(true, vec![9, 8, 7]), video(false, Vec::new())] {
             assert_eq!(decode(&encode(&message)), Ok(message));
@@ -198,7 +302,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 6);
+        assert_eq!(PROTOCOL_VERSION, 7);
     }
 
     #[test]
@@ -219,7 +323,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x06, 0x00, // version
+            0x07, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];
@@ -260,7 +364,8 @@ mod tests {
         let expected = [
             0x02, // tag
             0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // sequence
-            0x1B, 0x41, 0, 0, 0, 0, 0, 0,    // timestamp: 16,667 µs
+            0x1B, 0x41, 0, 0, 0, 0, 0, 0, // captured: 16,667 µs
+            0x20, 0x4E, 0, 0, 0, 0, 0, 0,    // sent: 20,000 µs
             0x01, // flags: keyframe
             0x00, // codec: raw
             0xAA, 0xBB, // payload
@@ -286,12 +391,17 @@ mod tests {
             pts,
             data: Vec::new(),
         };
-        let message = Message::Video(VideoPacket { sequence: 0, frame });
+        let message = Message::Video(VideoPacket {
+            sequence: 0,
+            sent: Duration::from_nanos(2_999),
+            frame,
+        });
 
         let Ok(Message::Video(packet)) = decode(&encode(&message)) else {
             panic!("a video message must decode as video");
         };
         assert_eq!(packet.frame.pts, Duration::from_micros(1));
+        assert_eq!(packet.sent, Duration::from_micros(2));
     }
 
     #[test]

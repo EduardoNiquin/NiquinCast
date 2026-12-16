@@ -1,0 +1,388 @@
+//! What a client says, once a second, about the stream it shows.
+
+use std::fmt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use cast_core::metrics::{self, Unit};
+
+use super::journey::Stages;
+use crate::measure::{self, REPORT_INTERVAL, Span};
+
+/// Measures a stream, over one window at a time and as a whole.
+///
+/// Both threads of a client count what they see of the stream here. The
+/// one that presents closes the windows: it is the one that never waits
+/// for long.
+#[derive(Debug)]
+pub(crate) struct Meter {
+    measured: Mutex<Measured>,
+}
+
+#[derive(Debug)]
+struct Measured {
+    window: Window,
+    /// How many frames had been replaced, before they were shown, when
+    /// the window opened.
+    replaced_before: u64,
+    /// The way to the host and back, as last told.
+    round_trip: Option<Duration>,
+    /// From capture to presentation, over the whole stream.
+    latency: Span,
+}
+
+/// What one window counts.
+#[derive(Debug)]
+struct Window {
+    started: Instant,
+    bytes: u64,
+    lost: u64,
+    presented: u64,
+    host: Span,
+    network: Span,
+    decode: Span,
+    present: Span,
+    latency: Span,
+}
+
+/// How a stream went over one window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Report {
+    /// Frames shown each second.
+    pub(crate) fps: f64,
+    /// Bits of video that arrived each second.
+    pub(crate) bitrate: f64,
+    /// Frames each second that were ready and replaced by a newer one
+    /// before they were shown.
+    pub(crate) skipped: f64,
+    /// Frames lost each second.
+    pub(crate) lost: f64,
+    /// What each stage took on average, if it is known of any frame.
+    pub(crate) stages: Option<Stages>,
+    /// From capture to presentation: the average, and the slowest frame.
+    pub(crate) latency: Option<(Duration, Duration)>,
+    /// The way to the host and back, if it is known.
+    pub(crate) round_trip: Option<Duration>,
+}
+
+impl Meter {
+    pub(crate) fn starting_at(now: Instant) -> Self {
+        Self {
+            measured: Mutex::new(Measured {
+                window: Window::starting_at(now),
+                replaced_before: 0,
+                round_trip: None,
+                latency: Span::default(),
+            }),
+        }
+    }
+
+    /// Counts a frame of `bytes` bytes that arrived.
+    pub(crate) fn arrived(&self, bytes: usize) {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let window = &mut self.measured().window;
+        window.bytes = window.bytes.saturating_add(bytes);
+    }
+
+    /// Counts `frames` that were lost.
+    pub(crate) fn lost(&self, frames: u64) {
+        let window = &mut self.measured().window;
+        window.lost = window.lost.saturating_add(frames);
+    }
+
+    /// Takes note of how long the way to the host and back takes.
+    pub(crate) fn round_trip(&self, round_trip: Duration) {
+        self.measured().round_trip = Some(round_trip);
+    }
+
+    /// Counts a frame that was shown, after `stages` if they are known.
+    pub(crate) fn presented(&self, stages: Option<Stages>) {
+        let mut measured = self.measured();
+        measured.window.presented += 1;
+        let Some(stages) = stages else { return };
+        measured.window.host.add(stages.host);
+        measured.window.network.add(stages.network);
+        measured.window.decode.add(stages.decode);
+        measured.window.present.add(stages.present);
+        measured.window.latency.add(stages.total());
+        measured.latency.add(stages.total());
+    }
+
+    /// The report of the window, if at `now` it has lasted its time; a new
+    /// one opens then. `replaced` is how many frames of the whole stream
+    /// were replaced before they were shown.
+    pub(crate) fn report_if_due(&self, replaced: u64, now: Instant) -> Option<Report> {
+        let mut measured = self.measured();
+        let window = &measured.window;
+        let elapsed = now.saturating_duration_since(window.started);
+        if elapsed < REPORT_INTERVAL {
+            return None;
+        }
+
+        let stages = || {
+            Some(Stages {
+                host: window.host.mean()?,
+                network: window.network.mean()?,
+                decode: window.decode.mean()?,
+                present: window.present.mean()?,
+            })
+        };
+        let skipped = replaced.saturating_sub(measured.replaced_before);
+        let report = Report {
+            fps: measure::per_second(window.presented, elapsed),
+            bitrate: measure::per_second(window.bytes.saturating_mul(8), elapsed),
+            skipped: measure::per_second(skipped, elapsed),
+            lost: measure::per_second(window.lost, elapsed),
+            stages: stages(),
+            latency: window.latency.mean().zip(window.latency.longest()),
+            round_trip: measured.round_trip,
+        };
+        measured.window = Window::starting_at(now);
+        measured.replaced_before = replaced;
+        Some(report)
+    }
+
+    /// From capture to presentation, on average over the whole stream, if
+    /// it is known of any frame.
+    pub(crate) fn latency(&self) -> Option<Duration> {
+        self.measured().latency.mean()
+    }
+
+    fn measured(&self) -> MutexGuard<'_, Measured> {
+        // What is counted is whole after every change: a thread that
+        // panicked left nothing halfway.
+        self.measured.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Window {
+    fn starting_at(now: Instant) -> Self {
+        Self {
+            started: now,
+            bytes: 0,
+            lost: 0,
+            presented: 0,
+            host: Span::default(),
+            network: Span::default(),
+            decode: Span::default(),
+            present: Span::default(),
+            latency: Span::default(),
+        }
+    }
+}
+
+impl Report {
+    /// Whether nothing of the stream moved: a screen that does not change
+    /// sends nothing.
+    pub(crate) fn is_still(&self) -> bool {
+        // No rate is below nothing, so their sum is nothing only when
+        // each of them is.
+        self.fps + self.bitrate + self.skipped + self.lost <= 0.0
+    }
+
+    /// Records the report as the metrics of a client, and says it in one
+    /// line of the log.
+    pub(crate) fn publish(&self) {
+        metrics::record("client.fps", self.fps, Unit::FramesPerSecond);
+        metrics::record("client.bitrate", self.bitrate, Unit::BitsPerSecond);
+        metrics::record("client.skipped", self.skipped, Unit::FramesPerSecond);
+        metrics::record("client.lost", self.lost, Unit::FramesPerSecond);
+        if let Some((mean, longest)) = self.latency {
+            metrics::duration("client.latency", mean);
+            metrics::duration("client.latency.max", longest);
+        }
+        if let Some(stages) = self.stages {
+            metrics::duration("client.latency.host", stages.host);
+            metrics::duration("client.latency.network", stages.network);
+            metrics::duration("client.latency.decode", stages.decode);
+            metrics::duration("client.latency.present", stages.present);
+        }
+        if let Some(round_trip) = self.round_trip {
+            metrics::duration("client.round_trip", round_trip);
+        }
+
+        tracing::info!(
+            fps = measure::tenths(self.fps),
+            mbit = measure::tenths(self.bitrate / 1e6),
+            skipped = measure::tenths(self.skipped),
+            lost = measure::tenths(self.lost),
+            latency_ms = self.latency.map(|(mean, _)| measure::millis(mean)),
+            host_ms = self.stages.map(|stages| measure::millis(stages.host)),
+            network_ms = self.stages.map(|stages| measure::millis(stages.network)),
+            decode_ms = self.stages.map(|stages| measure::millis(stages.decode)),
+            present_ms = self.stages.map(|stages| measure::millis(stages.present)),
+            round_trip_ms = self.round_trip.map(measure::millis),
+            "client stream"
+        );
+    }
+}
+
+/// The report in the few words a title bar has room for.
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mbit = self.bitrate / 1e6;
+        write!(f, "{:.0} fps \u{b7} {mbit:.1} Mbit/s", self.fps)?;
+        let (Some((latency, _)), Some(stages)) = (self.latency, self.stages) else {
+            return Ok(());
+        };
+        let ms = |time: Duration| time.as_secs_f64() * 1_000.0;
+        write!(
+            f,
+            " \u{b7} {:.0} ms (host {:.0} + network {:.0} + decode {:.0} + show {:.0})",
+            ms(latency),
+            ms(stages.host),
+            ms(stages.network),
+            ms(stages.decode),
+            ms(stages.present),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn stages(host: u32, network: u32, decode: u32, present: u32) -> Stages {
+        Stages {
+            host: host * MS,
+            network: network * MS,
+            decode: decode * MS,
+            present: present * MS,
+        }
+    }
+
+    #[test]
+    fn a_window_reports_once_it_has_lasted_its_time_and_not_before() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        meter.arrived(1_000);
+        meter.presented(Some(stages(1, 2, 3, 4)));
+
+        assert_eq!(meter.report_if_due(0, start + 999 * MS), None);
+        assert!(meter.report_if_due(0, start + 1_000 * MS).is_some());
+    }
+
+    #[test]
+    fn a_report_says_what_each_thread_counted() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        for _ in 0..3 {
+            meter.arrived(1_000);
+        }
+        meter.lost(2);
+        meter.round_trip(40 * MS);
+        meter.presented(Some(stages(2, 20, 4, 6)));
+        meter.presented(Some(stages(4, 40, 6, 10)));
+        // A frame whose way is not known is shown all the same.
+        meter.presented(None);
+
+        let report = meter.report_if_due(1, start + 2_000 * MS).unwrap();
+
+        let expected = Report {
+            fps: 1.5,
+            bitrate: 12_000.0,
+            skipped: 0.5,
+            lost: 1.0,
+            stages: Some(stages(3, 30, 5, 8)),
+            latency: Some((46 * MS, 60 * MS)),
+            round_trip: Some(40 * MS),
+        };
+        assert_eq!(report, expected);
+    }
+
+    #[test]
+    fn each_window_counts_only_what_happened_in_it() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        meter.arrived(9_999);
+        meter.lost(7);
+        meter.round_trip(40 * MS);
+        meter.presented(Some(stages(50, 50, 50, 50)));
+        meter.report_if_due(5, start + 1_000 * MS).unwrap();
+
+        meter.arrived(500);
+        meter.presented(Some(stages(1, 1, 1, 1)));
+        let report = meter.report_if_due(6, start + 2_000 * MS).unwrap();
+
+        assert!((report.fps - 1.0).abs() < f64::EPSILON);
+        assert!((report.bitrate - 4_000.0).abs() < f64::EPSILON);
+        assert!((report.skipped - 1.0).abs() < f64::EPSILON);
+        assert!(report.lost.abs() < f64::EPSILON);
+        assert_eq!(report.latency, Some((4 * MS, 4 * MS)));
+        // The way to the host is what it was last known to be.
+        assert_eq!(report.round_trip, Some(40 * MS));
+    }
+
+    #[test]
+    fn the_latency_of_a_stream_is_the_average_over_all_of_its_windows() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        assert_eq!(meter.latency(), None);
+
+        meter.presented(Some(stages(10, 0, 0, 0)));
+        meter.report_if_due(0, start + 1_000 * MS).unwrap();
+        meter.presented(Some(stages(30, 0, 0, 0)));
+        meter.presented(None);
+
+        assert_eq!(meter.latency(), Some(20 * MS));
+    }
+
+    #[test]
+    fn a_window_in_which_nothing_moved_is_still() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        // The report of the window that closes `seconds` after the start.
+        let report = |seconds: u32, replaced: u64| {
+            let now = start + seconds * 1_000 * MS;
+            meter.report_if_due(replaced, now).unwrap()
+        };
+
+        meter.round_trip(40 * MS);
+        assert!(report(1, 0).is_still());
+
+        meter.arrived(1);
+        assert!(!report(2, 0).is_still(), "video arrived");
+        meter.lost(1);
+        assert!(!report(3, 0).is_still(), "a frame was lost");
+        meter.presented(None);
+        assert!(!report(4, 0).is_still(), "a frame was shown");
+        assert!(!report(5, 1).is_still(), "a frame was replaced");
+
+        assert!(report(6, 1).is_still());
+    }
+
+    #[test]
+    fn a_report_fits_in_a_title_bar() {
+        let report = Report {
+            fps: 59.6,
+            bitrate: 2_340_000.0,
+            skipped: 0.0,
+            lost: 0.0,
+            stages: Some(stages(9, 290, 6, 7)),
+            latency: Some((312 * MS, 400 * MS)),
+            round_trip: Some(276 * MS),
+        };
+
+        assert_eq!(
+            report.to_string(),
+            "60 fps \u{b7} 2.3 Mbit/s \u{b7} 312 ms (host 9 + network 290 + decode 6 + show 7)"
+        );
+    }
+
+    #[test]
+    fn a_report_without_a_known_latency_says_the_rates_alone() {
+        let report = Report {
+            fps: 30.0,
+            bitrate: 500_000.0,
+            skipped: 0.0,
+            lost: 0.0,
+            stages: None,
+            latency: None,
+            round_trip: None,
+        };
+
+        assert_eq!(report.to_string(), "30 fps \u{b7} 0.5 Mbit/s");
+    }
+}

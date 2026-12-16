@@ -27,6 +27,19 @@ pub trait Renderer {
     ///
     /// Returns a [`RenderError`] when the surface fails.
     fn attend(&mut self) -> Result<SurfaceState, RenderError>;
+
+    /// Shows `caption` next to the picture, in place of the one before: a
+    /// line that says how the stream is doing.
+    ///
+    /// A surface with no place for a line of text shows none, and that is
+    /// what a renderer does unless it says otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RenderError`] when the surface fails.
+    fn caption(&mut self, _caption: &str) -> Result<(), RenderError> {
+        Ok(())
+    }
 }
 
 /// What became of a surface.
