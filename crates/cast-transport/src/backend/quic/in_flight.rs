@@ -61,6 +61,12 @@ impl InFlight {
         self.forget_acknowledged();
     }
 
+    /// The bytes of the messages that are not acknowledged yet, as last
+    /// counted.
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// Waits until every message is acknowledged or the connection ends.
     pub(super) async fn drain(&mut self) {
         while self.acknowledgements.join_next().await.is_some() {}
