@@ -8,14 +8,21 @@ use std::time::Duration;
 
 use quinn::{IdleTimeout, TransportConfig, VarInt};
 
-/// Largest message this transport sends or accepts.
+/// Largest message this transport sends. What it accepts is for each
+/// connection to say.
 pub(super) const MAX_MESSAGE_LEN: usize = 64 * 1024 * 1024;
 
 /// Messages that may wait for the receiver before the peer is slowed down.
 pub(super) const RECEIVE_QUEUE_CAPACITY: usize = 8;
 
-/// Connected clients that may wait to be accepted at once.
+/// Clients that may wait to be accepted at once, counting those that are
+/// still connecting.
 pub(super) const WAITING_CLIENTS: usize = 4;
+
+/// How long a peer may go without taking or acknowledging data that waits
+/// for it. A peer that is silent is gone sooner, through the idle timeout:
+/// this is for one that keeps its connection alive and nothing else.
+pub(super) const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long an endpoint waits for its last packets to leave when it is dropped.
 pub(super) const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);

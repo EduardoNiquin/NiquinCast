@@ -27,7 +27,9 @@ pub trait MessageSender: Send {
     /// Hands `message` to the transport for delivery to the peer.
     ///
     /// Blocks while the transport has no room for the message, which is how a
-    /// peer that falls behind slows its sender down.
+    /// peer that falls behind slows its sender down. A peer that is slow is
+    /// waited for; a transport may give up on one that takes nothing at all,
+    /// and the connection is then lost.
     ///
     /// # Errors
     ///
@@ -48,8 +50,9 @@ pub trait MessageSender: Send {
     /// Ends the connection in an orderly way.
     ///
     /// Blocks until the messages already sent have been delivered, however
-    /// long that takes; the peer's receiver then reports the end of the
-    /// connection. Sending afterwards fails with [`TransportError::Closed`].
+    /// long that takes while the peer goes on acknowledging them; the peer's
+    /// receiver then reports the end of the connection. Sending afterwards
+    /// fails with [`TransportError::Closed`].
     ///
     /// Dropping a sender without closing it tells the peer that the
     /// connection was lost.
@@ -90,6 +93,21 @@ pub enum Received {
     Ended,
 }
 
+/// The largest message of each [`Delivery`] class that a side accepts from
+/// its peer.
+///
+/// A peer that sends a larger one has broken the rules of the connection,
+/// which ends as lost. What a peer can make this side hold in memory grows
+/// with these limits, so they should be no larger than the messages that
+/// are expected from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiveLimits {
+    /// Largest reliable message, in bytes.
+    pub reliable: usize,
+    /// Largest unreliable message, in bytes.
+    pub unreliable: usize,
+}
+
 /// Both halves of a connection to one peer.
 pub struct Connection {
     /// Sends messages to the peer.
@@ -113,12 +131,12 @@ pub enum TransportError {
     /// The connection ended without an orderly close.
     #[error("the connection was lost: {0}")]
     Lost(String),
-    /// The message is larger than the transport accepts.
+    /// The message is larger than the transport sends.
     #[error("a message of {len} bytes exceeds the limit of {limit} bytes")]
     MessageTooLarge {
         /// Length of the rejected message.
         len: usize,
-        /// Largest message the transport accepts.
+        /// Largest message the transport sends.
         limit: usize,
     },
     /// The connection to the peer could not be established.

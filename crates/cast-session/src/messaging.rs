@@ -3,13 +3,32 @@
 use std::time::{Duration, Instant};
 
 use cast_proto::Message;
-use cast_transport::{Delivery, MessageReceiver, MessageSender, Received, TransportError};
+use cast_transport::{
+    Delivery, MessageReceiver, MessageSender, ReceiveLimits, Received, TransportError,
+};
 
 use crate::{SessionError, StopSignal};
 
 /// The longest a pipeline waits for its peer before it looks at its stop
 /// signal again.
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Largest message of each delivery class, as specified in
+/// `docs/protocol.md`.
+const MAX_RELIABLE_LEN: usize = 64 * 1024;
+const MAX_UNRELIABLE_LEN: usize = 64 * 1024 * 1024;
+
+/// What a host accepts from a client, which sends it no video.
+pub(crate) const HOST_RECEIVES: ReceiveLimits = ReceiveLimits {
+    reliable: MAX_RELIABLE_LEN,
+    unreliable: 0,
+};
+
+/// What a client accepts from a host.
+pub(crate) const CLIENT_RECEIVES: ReceiveLimits = ReceiveLimits {
+    reliable: MAX_RELIABLE_LEN,
+    unreliable: MAX_UNRELIABLE_LEN,
+};
 
 /// How a wait for a message ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,7 +60,9 @@ pub(crate) fn send(
 /// `stop` is requested.
 ///
 /// A requested stop is noticed before a message that is already waiting, so
-/// a peer that never pauses cannot keep a pipeline running.
+/// a peer that never pauses cannot keep a pipeline running. A message that
+/// is already waiting is taken even when the deadline has passed, so a
+/// deadline of now asks what the peer has said so far.
 pub(crate) fn recv(
     receiver: &mut dyn MessageReceiver,
     deadline: Option<Instant>,
@@ -51,23 +72,23 @@ pub(crate) fn recv(
         if stop.is_requested() {
             return Ok(Incoming::Stopped);
         }
-        let timeout = match deadline {
-            Some(deadline) => {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Ok(Incoming::TimedOut);
-                }
-                left.min(STOP_CHECK_INTERVAL)
-            }
-            None => STOP_CHECK_INTERVAL,
-        };
+        let timeout = deadline.map_or(STOP_CHECK_INTERVAL, |deadline| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            left.min(STOP_CHECK_INTERVAL)
+        });
 
         match receiver.recv(timeout)? {
             Received::Message(bytes) => {
                 return Ok(Incoming::Message(Message::decode(&bytes)?, bytes.len()));
             }
             Received::Ended => return Ok(Incoming::Ended),
-            Received::TimedOut => {}
+            // Decided by the clock, not by the wait that just ended: a
+            // transport may give up a moment early.
+            Received::TimedOut => {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return Ok(Incoming::TimedOut);
+                }
+            }
         }
     }
 }
@@ -105,6 +126,29 @@ mod tests {
         let incoming = recv(&mut peer, None, &StopSignal::new()).unwrap();
 
         assert_eq!(incoming, Incoming::Message(greeting(), len));
+    }
+
+    #[test]
+    fn a_message_that_is_waiting_is_taken_although_the_deadline_has_passed() {
+        let mut peer = ScriptedPeer::saying([Received::Message(greeting().encode())]);
+
+        let incoming = recv(&mut peer, Some(Instant::now()), &StopSignal::new()).unwrap();
+
+        assert!(
+            matches!(incoming, Incoming::Message(..)),
+            "the peer was not heard: {incoming:?}"
+        );
+    }
+
+    #[test]
+    fn a_deadline_that_has_passed_asks_once_and_does_not_wait() {
+        let mut peer = ScriptedPeer::silent();
+        let waits = Arc::clone(&peer.waits);
+
+        let incoming = recv(&mut peer, Some(Instant::now()), &StopSignal::new()).unwrap();
+
+        assert_eq!(incoming, Incoming::TimedOut);
+        assert_eq!(*waits.lock().unwrap(), [Duration::ZERO]);
     }
 
     #[test]

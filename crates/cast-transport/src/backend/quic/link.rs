@@ -1,6 +1,7 @@
 //! One QUIC connection, the socket it runs on and the way it ends.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use quinn::{ConnectionError, VarInt};
 use tokio::runtime::Runtime;
@@ -9,7 +10,7 @@ use tokio::sync::mpsc;
 use super::config::{DRAIN_TIMEOUT, RECEIVE_QUEUE_CAPACITY};
 use super::receiver::{self, QuicReceiver};
 use super::sender::QuicSender;
-use crate::{Connection, TransportError};
+use crate::{Connection, ReceiveLimits, TransportError};
 
 /// First byte of the stream that carries every reliable message.
 pub(super) const RELIABLE_STREAM: u8 = 0x00;
@@ -25,8 +26,6 @@ pub(super) const CLOSE_DONE: VarInt = VarInt::from_u32(1);
 pub(super) const CLOSE_ABORTED: VarInt = VarInt::from_u32(2);
 /// The peer broke the rules of this transport.
 pub(super) const CLOSE_VIOLATION: VarInt = VarInt::from_u32(3);
-/// The host has no room for another client.
-pub(super) const CLOSE_BUSY: VarInt = VarInt::from_u32(4);
 
 /// A way in which a peer broke the rules of this transport.
 pub(super) type Violation = &'static str;
@@ -75,6 +74,9 @@ pub(super) struct Link {
     /// Set when this side closes the connection because the peer broke the
     /// rules, so that both halves can say why it ended.
     violation: Arc<OnceLock<Violation>>,
+    /// How long the peer may go without taking or acknowledging data that
+    /// waits for it.
+    pub(super) stall_timeout: Duration,
     /// Declared after the connection so that it outlives it on drop.
     pub(super) endpoint: Arc<Endpoint>,
 }
@@ -90,6 +92,29 @@ impl Link {
         } else {
             TransportError::Lost(end.to_string())
         }
+    }
+
+    /// How the connection failed, unless it is open or ended in an orderly
+    /// way.
+    pub(super) fn failure(&self) -> Option<TransportError> {
+        let end = self.connection.close_reason()?;
+        match self.error(&end) {
+            TransportError::Closed => None,
+            failure => Some(failure),
+        }
+    }
+
+    /// Ends the connection because the peer broke the rules, and returns the
+    /// error that says so.
+    pub(super) fn give_up(&self, violation: Violation) -> TransportError {
+        let violation = disconnect(&self.connection, &self.violation, violation);
+        TransportError::Lost(violation.to_owned())
+    }
+
+    /// ACK frames received so far: a count that grows while the peer
+    /// acknowledges what it is sent.
+    pub(super) fn acknowledgements(&self) -> u64 {
+        self.connection.stats().frame_rx.acks
     }
 }
 
@@ -112,29 +137,45 @@ impl Drop for Link {
     }
 }
 
+/// Closes `connection` because its peer broke the rules, and leaves why in
+/// `cause` for both halves. Returns the violation that counts, which is the
+/// first: it is the one that closed.
+pub(super) fn disconnect(
+    connection: &quinn::Connection,
+    cause: &OnceLock<Violation>,
+    violation: Violation,
+) -> Violation {
+    let first = *cause.get_or_init(|| violation);
+    connection.close(CLOSE_VIOLATION, first.as_bytes());
+    first
+}
+
 /// Wraps an established QUIC connection in the two halves of a
-/// [`Connection`].
+/// [`Connection`] that accepts messages within `limits` and gives up on a
+/// peer that stalls for `stall_timeout`.
 pub(super) fn establish(
     endpoint: &Arc<Endpoint>,
     connection: quinn::Connection,
-    max_message_len: usize,
+    limits: ReceiveLimits,
+    stall_timeout: Duration,
 ) -> Connection {
     let violation = Arc::new(OnceLock::new());
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     endpoint.runtime.spawn(receiver::run(
         connection.clone(),
         events,
-        max_message_len,
+        limits,
         Arc::clone(&violation),
     ));
 
     let link = Arc::new(Link {
         connection,
         violation,
+        stall_timeout,
         endpoint: Arc::clone(endpoint),
     });
     Connection {
-        sender: Box::new(QuicSender::new(Arc::clone(&link), max_message_len)),
+        sender: Box::new(QuicSender::new(Arc::clone(&link))),
         receiver: Box::new(QuicReceiver::new(link, queue)),
     }
 }

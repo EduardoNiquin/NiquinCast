@@ -81,10 +81,18 @@ that need an async runtime keep it to themselves, as the QUIC transport does.
 See [ADR 0002](adr/0002-synchronous-layer-traits.md) and
 [ADR 0004](adr/0004-transport-contract.md).
 
-No call waits for a peer to speak without a time limit. A pipeline runs with
-a stop signal, which it looks at between two such calls; the programs raise
-it when they are interrupted, and the pipeline then closes its connection in
-an orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
+No call waits for a peer to speak without a time limit, and none waits for
+a peer that has stopped taking or acknowledging data. A pipeline runs with a
+stop signal, which it looks at between two such calls; the programs raise it
+when they are interrupted, and the pipeline then closes its connection in an
+orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
+
+The host treats its client as a stranger. Before every frame it takes what
+the client has sent: the end of the connection ends the stream, and anything
+else ends the session. Its connection accepts only what a client may send,
+and its listener spends nothing on a client before the client has proved its
+address and has a place to wait. See
+[ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 
 The host works in real time: before encoding a frame it asks the transport
 whether the connection is congested, and skips the frame if it is. See
@@ -95,8 +103,9 @@ whether the connection is congested, and skips the frame if it is. See
 These gaps are deliberate and are closed by the step that first needs them.
 
 - **Security:** the host proves its identity but does not authenticate
-  clients, so it listens on the loopback address by default. See
-  [ADR 0005](adr/0005-host-identity.md).
+  clients, so it listens on the loopback address by default. Whoever reaches
+  it can watch the stream and hold its only place for as long as they like.
+  See [ADR 0005](adr/0005-host-identity.md).
 - **Host:** serves one client at a time; others wait their turn.
 - **Flow:** the host skips whole frames while the connection is congested, so
   a slow link lowers the frame rate instead of the quality. A frame that
@@ -105,13 +114,11 @@ These gaps are deliberate and are closed by the step that first needs them.
   congestion control keeps the rate far below what the path carries. Rate
   control and error correction come with real codecs; see
   [ADR 0006](adr/0006-real-time-flow.md).
-- **Stalled peers:** a client that stops acknowledging data holds the host
-  in `send` or `close` for as long as it keeps the connection alive, and a
-  request to stop waits behind it. The host also never reads what a client
-  sends after the greeting, so a client can make it hold several messages of
-  the largest size, and one that leaves in an orderly way is reported as a
-  failed stream. All of it must be closed before the host accepts clients it
-  does not trust.
+- **Slow peers:** a peer is given up on when it stops taking or
+  acknowledging data, not when it does so slowly. One that takes a little
+  every few seconds holds a `send` or a `close`, and a request to stop
+  behind it, for as long as it keeps that up. See
+  [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 - **Protocol:** no negotiation of codec or capabilities, and nothing flows
   from client to host after the greeting.
 - **Codec:** strictly one frame in, one frame out. An encoder cannot be asked

@@ -9,10 +9,8 @@ use futures_util::stream::FuturesUnordered;
 use quinn::{ReadError, ReadExactError, ReadToEndError, RecvStream};
 use tokio::sync::mpsc;
 
-use super::link::{
-    CLOSE_VIOLATION, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation, is_orderly,
-};
-use crate::{MessageReceiver, Received, TransportError};
+use super::link::{self, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation, is_orderly};
+use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
 
 const OVERSIZED: Violation = "the peer sent a message over the size limit";
 const TRUNCATED: Violation = "the peer cut a reliable message short";
@@ -83,7 +81,7 @@ impl MessageReceiver for QuicReceiver {
 pub(super) async fn run(
     connection: quinn::Connection,
     events: mpsc::Sender<Event>,
-    max_message_len: usize,
+    limits: ReceiveLimits,
     violation: Arc<OnceLock<Violation>>,
 ) {
     let reliable = Arc::new(ReliableStream::default());
@@ -101,7 +99,7 @@ pub(super) async fn run(
                         events: events.clone(),
                         reliable: Arc::clone(&reliable),
                         violation: Arc::clone(&violation),
-                        max_message_len,
+                        limits,
                     };
                     reads.push(reader.read(stream));
                 }
@@ -141,7 +139,7 @@ struct Reader {
     events: mpsc::Sender<Event>,
     reliable: Arc<ReliableStream>,
     violation: Arc<OnceLock<Violation>>,
-    max_message_len: usize,
+    limits: ReceiveLimits,
 }
 
 impl Reader {
@@ -163,9 +161,7 @@ impl Reader {
             _ => Err(UNKNOWN_KIND),
         };
         if let Err(violation) = outcome {
-            // Only the first violation is kept: it is the one that closes.
-            let _ = self.violation.set(violation);
-            self.connection.close(CLOSE_VIOLATION, violation.as_bytes());
+            link::disconnect(&self.connection, &self.violation, violation);
         }
     }
 
@@ -176,7 +172,7 @@ impl Reader {
             return Ok(());
         };
 
-        match stream.read_to_end(self.max_message_len).await {
+        match stream.read_to_end(self.limits.unreliable).await {
             Ok(message) => {
                 place.send(Event::Message(message));
                 Ok(())
@@ -201,7 +197,7 @@ impl Reader {
                 Err(error) => return reliable_failure(&error),
             }
             let length = usize::try_from(u32::from_le_bytes(length)).map_err(|_| OVERSIZED)?;
-            if length > self.max_message_len {
+            if length > self.limits.reliable {
                 return Err(OVERSIZED);
             }
 

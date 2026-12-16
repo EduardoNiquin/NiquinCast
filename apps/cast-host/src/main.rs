@@ -70,7 +70,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
     let identity = Identity::load_or_generate(&identity_directory)
         .context("could not load the identity of this host")?;
-    let mut listener = QuicListener::bind(cli.listen, &identity)
+    let mut listener = QuicListener::bind(cli.listen, &identity, HostPipeline::RECEIVE_LIMITS)
         .with_context(|| format!("could not listen on {}", cli.listen))?;
 
     let stop = StopSignal::new();
@@ -85,7 +85,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     );
 
     while !stop.is_requested() {
-        let Some(connection) = listener.accept(STOP_CHECK_INTERVAL)? else {
+        let Some(connection) = listener.accept(STOP_CHECK_INTERVAL) else {
             continue;
         };
         let capturer = SyntheticCapturer::new(source)?;

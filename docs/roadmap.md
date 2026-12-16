@@ -60,19 +60,21 @@ Next, in order:
       a deadline and a limit on what is discarded before it; both pipelines
       run with a stop signal, which the programs raise when they are
       interrupted; protocol v3 (#4)
-- [ ] **2. Host hardening.** Needed before the host accepts clients it does
-      not trust.
-  - [ ] The host reads what the client sends after the greeting and ends the
+- [x] **2. Host hardening.** Needed before the host accepts clients it does
+      not trust (#5)
+  - [x] The host reads what the client sends after the greeting and ends the
         session on anything the protocol forbids.
-  - [ ] A client that leaves in an orderly way ends its stream without an
-        error. Today the host learns of it from a send that fails.
-  - [ ] Separate limits for sending and receiving, and a small one for
-        reliable messages. Today a client can make the host hold several
-        messages of 64 MiB.
-  - [ ] `send` and `close` give up on a peer that stops acknowledging data.
-  - [ ] Listener lifecycle: stop admitting and close waiting clients when it
+  - [x] A client that leaves in an orderly way ends its stream without an
+        error.
+  - [x] Separate limits for sending and receiving, and a small one for
+        reliable messages
+        ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md)).
+  - [x] `send` and `close` give up on a peer that stops taking or
+        acknowledging data.
+  - [x] Listener lifecycle: stop admitting and close waiting clients when it
         is dropped, free the place of a client that left, refuse early when
-        full, validate addresses, log failed attempts at `debug`.
+        full, validate addresses, log failed attempts at `debug`; QUIC
+        mapping v2.
 - [ ] **3. Client window.** An SDL3 renderer. The main thread owns the
       window and its events; the pipeline hands it decoded frames through a
       slot that keeps only the latest. `Renderer` loses its `Send` bound.
@@ -135,6 +137,9 @@ Next, in order:
 
 - [ ] Pairing: the host authenticates its clients. Identity moves out of the
       QUIC backend
+- [ ] A floor on the pace of a peer. One that takes or acknowledges a little
+      now and then is never given up on
+      ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md))
 - [ ] Signaling service (`cast-signal`)
 - [ ] NAT traversal, and a relay when it fails
 

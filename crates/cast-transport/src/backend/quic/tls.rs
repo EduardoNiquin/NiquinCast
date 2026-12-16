@@ -19,7 +19,7 @@ use crate::TransportError;
 /// number is the version of the way messages are carried over QUIC, as
 /// `docs/protocol.md` specifies it; peers with different versions cannot
 /// connect.
-const ALPN: &[u8] = b"niquincast/1";
+const ALPN: &[u8] = b"niquincast/2";
 
 /// Settings for the end that accepts connections and proves `identity`.
 pub(super) fn server(identity: &Identity) -> Result<quinn::ServerConfig, TransportError> {

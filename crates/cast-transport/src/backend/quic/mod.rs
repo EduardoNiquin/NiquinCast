@@ -24,6 +24,14 @@
 //! synchronous, so sending blocks the caller until the message is handed to
 //! QUIC, and incoming messages cross a bounded queue. The halves of a
 //! connection must not be used or dropped from inside another async runtime.
+//!
+//! # A peer that stalls
+//!
+//! A peer that is silent is lost after the idle timeout. One that keeps its
+//! connection alive but takes nothing of what waits for it, or acknowledges
+//! nothing of what it was sent, is given up on after ten seconds of that,
+//! and the connection ends as lost. A peer that is merely slow is waited
+//! for: every bit of progress starts the ten seconds again.
 
 mod config;
 mod identity;
@@ -33,6 +41,7 @@ mod listener;
 mod receiver;
 mod sender;
 mod tls;
+mod waiting_room;
 
 #[cfg(test)]
 mod tests;
@@ -42,13 +51,14 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 pub use self::identity::{Fingerprint, Identity, IdentityError, InvalidFingerprint};
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
-use crate::{Connection, TransportError};
+use crate::{Connection, ReceiveLimits, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
 /// carries no meaning.
 const SERVER_NAME: &str = "niquincast";
 
-/// Connects to the host listening on `address`.
+/// Connects to the host listening on `address`, to accept from it messages
+/// within `limits`.
 ///
 /// The connection is refused unless the host proves the identity whose
 /// fingerprint is `host`.
@@ -58,7 +68,11 @@ const SERVER_NAME: &str = "niquincast";
 /// Returns [`TransportError::Connect`] when the host cannot be reached or is
 /// not the expected one, and [`TransportError::Setup`] when no local socket
 /// can be opened.
-pub fn connect(address: SocketAddr, host: Fingerprint) -> Result<Connection, TransportError> {
+pub fn connect(
+    address: SocketAddr,
+    host: Fingerprint,
+    limits: ReceiveLimits,
+) -> Result<Connection, TransportError> {
     let (config, refused) = tls::client(host)?;
     let local_address: SocketAddr = match address {
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
@@ -82,6 +96,7 @@ pub fn connect(address: SocketAddr, host: Fingerprint) -> Result<Connection, Tra
     Ok(link::establish(
         &endpoint,
         connection,
-        config::MAX_MESSAGE_LEN,
+        limits,
+        config::STALL_TIMEOUT,
     ))
 }

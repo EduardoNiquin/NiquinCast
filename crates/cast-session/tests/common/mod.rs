@@ -13,7 +13,9 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_frame::{Frame, FrameBuffer, PixelFormat, Size};
 use cast_proto::{Message, VideoPacket};
 use cast_render::{RenderError, Renderer};
-use cast_session::HostPipeline;
+use cast_session::{
+    ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
+};
 use cast_transport::{Connection, Received};
 
 pub(crate) const SIZE: Size = Size::new(16, 9);
@@ -152,6 +154,18 @@ impl<T> Background<T> {
             .recv_timeout(PATIENCE)
             .expect("the work did not end, or it panicked")
     }
+}
+
+/// Starts `host` on another thread, to run until its stream ends.
+pub(crate) fn start_host(host: HostPipeline) -> Background<Result<HostSummary, SessionError>> {
+    in_background(move || host.run(&StopSignal::new()))
+}
+
+/// Starts `client` on another thread, to run until its stream ends.
+pub(crate) fn start_client(
+    client: ClientPipeline,
+) -> Background<Result<ClientSummary, SessionError>> {
+    in_background(move || client.run(&StopSignal::new()))
 }
 
 /// Waits for something that happens in the background, within reason.
