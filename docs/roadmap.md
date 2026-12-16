@@ -113,7 +113,10 @@ Next, in order:
 
 - [ ] Messages from client to host, on a reliable stream with priority over
       video and a receive queue of its own
-- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`
+- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`. A host
+      takes no input from a client it has not authenticated
+      ([ADR 0012](adr/0012-first-audit.md)): pairing, or a first form of it,
+      comes before this step. Moving it up from M5 is the user's decision
 - [ ] A window that opens at the size of the stream, and a full-screen mode
 - [ ] Gamepads
 - [ ] Audio: Opus, captured with PipeWire, played with WASAPI
@@ -166,10 +169,6 @@ Next, in order:
 Small things found along the way that no milestone needs yet. Take one when
 it is in the way, or between steps.
 
-- [ ] **Decide:** [ADR 0005](adr/0005-host-identity.md) requires pairing
-      before the real screen is streamed, and step 4 streams it. Pairing
-      now, or the condition relaxed until M5
-      ([ADR 0012](adr/0012-first-audit.md))
 - [ ] One suite of contract tests shared by every transport backend; today
       loopback and QUIC are tested separately and differ in small ways
 - [ ] Test files split by what they cover, with one home for the helpers

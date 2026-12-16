@@ -27,9 +27,10 @@ narrowest scope and always with a reason, which Clippy requires:
   use `anyhow` and add context at the boundary.
 - No `unwrap` outside tests. Use `expect` only for invariants, with a message
   that states the invariant.
-- `unsafe` requires `#[allow(unsafe_code, reason = "...")]` on the module and a
-  `// SAFETY:` comment on every block; Clippy rejects blocks without one. Keep
-  it inside `backend/` modules.
+- `unsafe` requires `#[allow(unsafe_code, reason = "...")]` on the smallest
+  item that needs it, a function before a module, and a `// SAFETY:` comment
+  on every block; Clippy rejects blocks without one. Keep it inside
+  `backend/` modules.
 - Dependencies and their versions are declared once in
   `[workspace.dependencies]`; crates use `name.workspace = true`.
 - Comments explain why, not what.
@@ -54,14 +55,16 @@ A backend that binds a native library follows
 A source file reads top to bottom, from what a caller needs to how it is done:
 
 1. `//!` comment stating what the file is for.
-2. Imports: standard library, external crates, workspace crates, then `crate`.
+2. Imports, in the three groups `rustfmt` keeps: the standard library, other
+   crates, then `crate` and `super`.
 3. Constants.
 4. Public types and their `impl` blocks, most important first.
 5. Private helpers.
 6. `#[cfg(test)] mod tests`.
 
 One file holds one concept. A crate's `lib.rs` declares its modules, its trait
-and its error type; implementations live in their own modules.
+and the error type of that trait; implementations live in their own modules.
+An error that only one type returns lives in the file of that type.
 
 ## Logging and metrics
 

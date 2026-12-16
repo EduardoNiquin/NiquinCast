@@ -36,9 +36,10 @@ Read `docs/architecture.md` and `docs/conventions.md` before changing code.
   `anyhow`. No `unwrap` outside tests.
 - No `println!`/`eprintln!` outside `xtask`: use `tracing` and
   `cast_core::metrics`.
-- `unsafe` is denied workspace-wide. FFI modules opt in with
-  `#[allow(unsafe_code, reason = "...")]` and a `// SAFETY:` comment on every
-  block. Every `#[allow]` needs a `reason`.
+- `unsafe` is denied workspace-wide. FFI code inside a `backend/` module
+  opts in with `#[allow(unsafe_code, reason = "...")]` on the smallest item
+  that needs it, and a `// SAFETY:` comment on every block. Every `#[allow]`
+  needs a `reason`.
 - Do not add a type, variant, parameter or public function until something
   uses it.
 - New behavior ships with tests. Hardware-dependent code must stay testable

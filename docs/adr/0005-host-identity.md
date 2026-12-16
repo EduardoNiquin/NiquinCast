@@ -1,6 +1,7 @@
 # 0005. Host identity by pinned fingerprint
 
-- Status: accepted; its condition for real capture is open, see 0012
+- Status: accepted; refined by 0012 (the real screen may be streamed before
+  pairing; input may not)
 - Date: 2026-12-15
 
 ## Context

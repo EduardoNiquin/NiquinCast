@@ -69,7 +69,7 @@ profiler. What they would have covered is listed under
 | | Finding | State |
 |---|---|---|
 | Medium | The raw payload gained a pixel layout in step 4 under the same protocol version, and the document did not describe the payload at all. | Fixed: version 4, payload specified, version pinned by a test |
-| Medium | [ADR 0005](../adr/0005-host-identity.md) requires pairing before real capture. Step 4 captures the real screen without it. | **Open: the user's decision.** Meanwhile the host warns when it listens beyond this machine |
+| Medium | [ADR 0005](../adr/0005-host-identity.md) requires pairing before real capture. Step 4 captures the real screen without it. | Decided: allowed on a network its user trusts, with a warning; input waits for pairing |
 | Low | Known limits said that other clients "wait their turn"; they give up after five seconds. Three more limits were missing. | Fixed |
 | Low | Reserved flag bits, the limits of the greeting and the numbers of the QUIC mapping had no test. | Fixed: pinned |
 | Low | Records did not name the records that refine them. | Fixed |
@@ -122,20 +122,22 @@ In `docs/roadmap.md`, under the step or the milestone that needs it:
 - the second interrupt ends the process without flushing the log;
 - `xtask`'s pipeline of gates has no tests.
 
-## For the user to decide
+## Decided by the user
 
-1. **ADR 0005 against step 4.** Pairing before the real screen is streamed,
-   or the record's condition relaxed to "on this machine and on a network
-   its user trusts" until M5.
-2. **`unsafe` on the module or on the function.** `CLAUDE.md` and the
-   conventions say the module; `sdl3.rs` allows it on the one function that
-   needs it, which is narrower.
-3. **Import groups.** The conventions name four; `rustfmt` makes three
-   (standard library, other crates, this crate), and every file has three.
-4. **Where an error type lives.** The conventions say `lib.rs`;
-   `FrameError` is in `frame.rs`, next to the only type that returns it.
-5. **A client that connects while another is served** is kept waiting and
-   gives up after five seconds. A refusal that says why is an M2 item.
+Recorded in [ADR 0012](../adr/0012-first-audit.md):
+
+1. **ADR 0005 against step 4.** The real screen may be streamed before
+   pairing, by a host that listens on this machine alone unless told
+   otherwise and warns when it is. Input waits for authentication.
+2. **`unsafe`** is allowed on the smallest item that needs it; the rule
+   follows `sdl3.rs`.
+3. **Import groups** are the three `rustfmt` keeps.
+4. **An error type** that only one type returns lives with that type;
+   `lib.rs` holds the error of the crate's trait.
+
+Left as it is: a client that connects while another is served is kept
+waiting and gives up after five seconds. A refusal that says why is an M2
+item.
 
 ## What was not checked
 

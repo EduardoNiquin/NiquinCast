@@ -2,8 +2,8 @@
 
 - Status: accepted
 - Date: 2026-12-16
-- Refines: 0003 (wire format), 0008 (clients the host does not trust), 0010
-  (client threads), 0011 (screen capture on Linux)
+- Refines: 0003 (wire format), 0005 (host identity), 0008 (clients the host
+  does not trust), 0010 (client threads), 0011 (screen capture on Linux)
 
 ## Context
 
@@ -79,6 +79,30 @@ at all. Those are here.
   the flow. Step 4 gave the raw codec a second pixel layout and kept
   version 3. It is version 4 now.
 
+**The real screen before pairing**
+
+- [ADR 0005](0005-host-identity.md) accepted a host that does not
+  authenticate its clients "only while the stream is a test pattern", and
+  required pairing "before real capture or input". Step 4 captures the real
+  screen, and pairing is in M5.
+- The real screen may be streamed before pairing, on these terms: the host
+  listens on this machine alone unless whoever runs it names another
+  address, and it warns every time it is told to. That choice says the
+  network is one its user trusts.
+- Input is another matter, and that half of ADR 0005 stands: a host takes
+  no input from a client it has not authenticated. Whoever can watch a
+  screen sees it; whoever can type on it owns the machine.
+
+**The written rules, where the code was right**
+
+- `unsafe` is allowed on the smallest item that needs it. The rule said the
+  module; the one place that has any allows it on one function, which lets
+  less through.
+- Imports come in the three groups `rustfmt` keeps. The conventions named
+  four, and no tool could hold a file to that.
+- The error type of a crate's trait lives in `lib.rs`; an error that one
+  type alone returns lives with that type.
+
 **Failures a stranger can cause**
 
 - A session that ends because the peer broke the protocol is logged at
@@ -90,13 +114,10 @@ at all. Those are here.
 - What ADR 0008 promised of a host is now what the code does, and tests
   hold it to that: a flood from a client nobody accepted, and a client
   that stops taking data.
-- **Open, and not for this record to settle:**
-  [ADR 0005](0005-host-identity.md) accepted a host that does not
-  authenticate its clients "only while the stream is a test pattern", and
-  required pairing "before real capture". Step 4 captures the real screen
-  and pairing is in M5. Until that is decided the host listens on this
-  machine alone by default, and warns when it is told to listen further.
-  The roadmap carries the decision.
+- Until pairing exists, whoever reaches a host that was told to listen on
+  a network can watch its screen. The first step that carries input has to
+  bring authentication with it, or wait for it; the roadmap says so under
+  M2.
 - The fields of what a PipeWire stream needs are dropped in an order that
   matters, which only a comment guards. No test without a memory checker
   can.
