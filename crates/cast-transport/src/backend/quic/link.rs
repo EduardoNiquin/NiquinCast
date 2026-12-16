@@ -1,6 +1,7 @@
 //! One QUIC connection, the socket it runs on and the way it ends.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use quinn::{ConnectionError, VarInt};
 use tokio::runtime::Runtime;
@@ -75,6 +76,9 @@ pub(super) struct Link {
     /// Set when this side closes the connection because the peer broke the
     /// rules, so that both halves can say why it ended.
     violation: Arc<OnceLock<Violation>>,
+    /// How long the peer may go without taking or acknowledging data that
+    /// waits for it.
+    pub(super) stall_timeout: Duration,
     /// Declared after the connection so that it outlives it on drop.
     pub(super) endpoint: Arc<Endpoint>,
 }
@@ -90,6 +94,29 @@ impl Link {
         } else {
             TransportError::Lost(end.to_string())
         }
+    }
+
+    /// How the connection failed, unless it is open or ended in an orderly
+    /// way.
+    pub(super) fn failure(&self) -> Option<TransportError> {
+        let end = self.connection.close_reason()?;
+        match self.error(&end) {
+            TransportError::Closed => None,
+            failure => Some(failure),
+        }
+    }
+
+    /// Ends the connection because the peer broke the rules, and returns the
+    /// error that says so.
+    pub(super) fn give_up(&self, violation: Violation) -> TransportError {
+        let violation = disconnect(&self.connection, &self.violation, violation);
+        TransportError::Lost(violation.to_owned())
+    }
+
+    /// ACK frames received so far: a count that grows while the peer
+    /// acknowledges what it is sent.
+    pub(super) fn acknowledgements(&self) -> u64 {
+        self.connection.stats().frame_rx.acks
     }
 }
 
@@ -112,12 +139,27 @@ impl Drop for Link {
     }
 }
 
+/// Closes `connection` because its peer broke the rules, and leaves why in
+/// `cause` for both halves. Returns the violation that counts, which is the
+/// first: it is the one that closed.
+pub(super) fn disconnect(
+    connection: &quinn::Connection,
+    cause: &OnceLock<Violation>,
+    violation: Violation,
+) -> Violation {
+    let first = *cause.get_or_init(|| violation);
+    connection.close(CLOSE_VIOLATION, first.as_bytes());
+    first
+}
+
 /// Wraps an established QUIC connection in the two halves of a
-/// [`Connection`] that accepts messages within `limits`.
+/// [`Connection`] that accepts messages within `limits` and gives up on a
+/// peer that stalls for `stall_timeout`.
 pub(super) fn establish(
     endpoint: &Arc<Endpoint>,
     connection: quinn::Connection,
     limits: ReceiveLimits,
+    stall_timeout: Duration,
 ) -> Connection {
     let violation = Arc::new(OnceLock::new());
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
@@ -131,6 +173,7 @@ pub(super) fn establish(
     let link = Arc::new(Link {
         connection,
         violation,
+        stall_timeout,
         endpoint: Arc::clone(endpoint),
     });
     Connection {

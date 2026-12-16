@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use super::config::WAITING_CLIENTS;
+use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
 use super::identity::Identity;
 use super::link::{self, CLOSE_BUSY, Endpoint, setup_error};
 use super::tls;
@@ -23,6 +23,7 @@ pub struct QuicListener {
     local_address: SocketAddr,
     admitted: mpsc::Receiver<quinn::Connection>,
     limits: ReceiveLimits,
+    stall_timeout: Duration,
 }
 
 impl QuicListener {
@@ -38,6 +39,17 @@ impl QuicListener {
         identity: &Identity,
         limits: ReceiveLimits,
     ) -> Result<Self, TransportError> {
+        Self::bind_with_stall_timeout(address, identity, limits, STALL_TIMEOUT)
+    }
+
+    /// Like [`bind`](Self::bind), with another time after which a stalled
+    /// client is given up on. Tests use it to see a stall without the wait.
+    pub(super) fn bind_with_stall_timeout(
+        address: SocketAddr,
+        identity: &Identity,
+        limits: ReceiveLimits,
+        stall_timeout: Duration,
+    ) -> Result<Self, TransportError> {
         let config = tls::server(identity)?;
         let endpoint = Endpoint::open(|| quinn::Endpoint::server(config, address))?;
         let local_address = endpoint.quic.local_addr().map_err(setup_error)?;
@@ -51,6 +63,7 @@ impl QuicListener {
             local_address,
             admitted,
             limits,
+            stall_timeout,
         })
     }
 
@@ -69,7 +82,11 @@ impl QuicListener {
     /// connections.
     pub fn accept(&mut self, timeout: Duration) -> Result<Option<Connection>, TransportError> {
         let Self {
-            endpoint, admitted, ..
+            endpoint,
+            admitted,
+            limits,
+            stall_timeout,
+            ..
         } = self;
         let next_client = async {
             loop {
@@ -84,7 +101,12 @@ impl QuicListener {
         // The timer has to be created inside the runtime that drives it.
         let waited = async { tokio::time::timeout(timeout, next_client).await };
         match endpoint.runtime.block_on(waited) {
-            Ok(Some(connection)) => Ok(Some(link::establish(endpoint, connection, self.limits))),
+            Ok(Some(connection)) => Ok(Some(link::establish(
+                endpoint,
+                connection,
+                *limits,
+                *stall_timeout,
+            ))),
             Ok(None) => Err(TransportError::Closed),
             Err(_) => Ok(None),
         }

@@ -18,6 +18,11 @@ pub(super) const RECEIVE_QUEUE_CAPACITY: usize = 8;
 /// Connected clients that may wait to be accepted at once.
 pub(super) const WAITING_CLIENTS: usize = 4;
 
+/// How long a peer may go without taking or acknowledging data that waits
+/// for it. A peer that is silent is gone sooner, through the idle timeout:
+/// this is for one that keeps its connection alive and nothing else.
+pub(super) const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long an endpoint waits for its last packets to leave when it is dropped.
 pub(super) const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 

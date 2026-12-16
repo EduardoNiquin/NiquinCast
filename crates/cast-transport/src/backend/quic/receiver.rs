@@ -9,9 +9,7 @@ use futures_util::stream::FuturesUnordered;
 use quinn::{ReadError, ReadExactError, ReadToEndError, RecvStream};
 use tokio::sync::mpsc;
 
-use super::link::{
-    CLOSE_VIOLATION, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation, is_orderly,
-};
+use super::link::{self, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation, is_orderly};
 use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
 
 const OVERSIZED: Violation = "the peer sent a message over the size limit";
@@ -163,9 +161,7 @@ impl Reader {
             _ => Err(UNKNOWN_KIND),
         };
         if let Err(violation) = outcome {
-            // Only the first violation is kept: it is the one that closes.
-            let _ = self.violation.set(violation);
-            self.connection.close(CLOSE_VIOLATION, violation.as_bytes());
+            link::disconnect(&self.connection, &self.violation, violation);
         }
     }
 

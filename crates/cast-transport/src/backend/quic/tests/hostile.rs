@@ -3,81 +3,23 @@
 //! The peer here is a bare QUIC connection, free to open any stream and to
 //! end it any way.
 
-use std::net::SocketAddr;
-
-use quinn::{SendStream, VarInt};
-use tokio::runtime::Runtime;
-
+use super::raw_peer::RawPeer;
 use super::{LOCALHOST, ROOMY, accept, message, next, recv};
+use crate::backend::quic::config::transport;
 use crate::backend::quic::link::{RELIABLE_STREAM, SINGLE_MESSAGE_STREAM};
-use crate::backend::quic::{Identity, QuicListener, SERVER_NAME, tls};
+use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, TransportError};
-
-/// A client that speaks QUIC but none of this transport's rules.
-struct RawPeer {
-    runtime: Runtime,
-    connection: quinn::Connection,
-    /// Kept so the connection stays up until the peer is dropped.
-    endpoint: quinn::Endpoint,
-}
-
-impl RawPeer {
-    /// Opens a stream and writes `bytes` on it.
-    fn open(&self, bytes: &[u8]) -> SendStream {
-        self.runtime.block_on(async {
-            let mut stream = self.connection.open_uni().await.unwrap();
-            stream.write_all(bytes).await.unwrap();
-            stream
-        })
-    }
-
-    /// Sends a stream that holds `bytes` and nothing else.
-    fn stream(&self, bytes: &[u8]) {
-        let mut stream = self.open(bytes);
-        stream.finish().unwrap();
-        // Until the host has all of it, so that streams arrive in order.
-        let _ = self.runtime.block_on(stream.stopped());
-    }
-
-    /// Gives up `stream` half-way.
-    fn abandon(&self, mut stream: SendStream) {
-        let _context = self.runtime.enter();
-        stream.reset(VarInt::from_u32(0)).unwrap();
-    }
-
-    /// Leaves the way a dropped connection does: with no code and no reason.
-    fn vanish(self) {
-        self.connection.close(VarInt::from_u32(0), b"");
-        self.runtime.block_on(self.endpoint.wait_idle());
-    }
-}
 
 /// A host and a raw peer connected to it.
 fn host_and_raw_peer() -> (Connection, RawPeer) {
     let identity = Identity::generate().unwrap();
     let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
-    let (config, _refused) = tls::client(identity.fingerprint()).unwrap();
 
-    // With a thread of its own, so that what the peer does keeps travelling
-    // after the call that did it has returned.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let (endpoint, connection) = runtime.block_on(async {
-        let any_port = SocketAddr::from(([0, 0, 0, 0], 0));
-        let endpoint = quinn::Endpoint::client(any_port).unwrap();
-        let connecting = endpoint.connect_with(config, listener.local_address(), SERVER_NAME);
-        let connection = connecting.unwrap().await.unwrap();
-        (endpoint, connection)
-    });
-
-    let peer = RawPeer {
-        runtime,
-        connection,
-        endpoint,
-    };
+    let peer = RawPeer::connect(
+        listener.local_address(),
+        identity.fingerprint(),
+        transport(),
+    );
     (accept(&mut listener), peer)
 }
 

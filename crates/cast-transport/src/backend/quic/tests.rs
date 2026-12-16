@@ -6,7 +6,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod hostile;
+mod raw_peer;
 mod slow_link;
+mod stalled;
 
 use self::slow_link::SlowLink;
 use super::config::{MAX_MESSAGE_LEN, WAITING_CLIENTS};

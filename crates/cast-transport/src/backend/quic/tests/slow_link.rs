@@ -2,7 +2,7 @@
 //!
 //! The loopback interface delivers instantly, so nothing ever queues on it.
 //! Connecting through this relay gives a test what a real network has: a
-//! link slower than the sender.
+//! link slower than the sender, and one that can stop carrying one way.
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,8 @@ const MAX_DATAGRAM: usize = 2_048;
 pub(super) struct SlowLink {
     address: SocketAddr,
     stopped: Arc<AtomicBool>,
+    /// Set once nothing reaches the clients any more.
+    deaf_clients: Arc<AtomicBool>,
 }
 
 impl SlowLink {
@@ -45,6 +47,8 @@ impl SlowLink {
             ..outbound.clone()
         };
 
+        let deaf_clients = Arc::new(AtomicBool::new(false));
+        let lost = Arc::clone(&deaf_clients);
         let heard = Arc::clone(&client);
         thread::spawn(move || {
             outbound.relay(|datagram, sender, to| {
@@ -55,18 +59,30 @@ impl SlowLink {
         thread::spawn(move || {
             inbound.relay(|datagram, _, to| {
                 match *client.lock().unwrap_or_else(PoisonError::into_inner) {
-                    Some(client) => to.send_to(datagram, client),
-                    None => Ok(0),
+                    Some(client) if !lost.load(Ordering::Relaxed) => to.send_to(datagram, client),
+                    _ => Ok(0),
                 }
             });
         });
 
-        Self { address, stopped }
+        Self {
+            address,
+            stopped,
+            deaf_clients,
+        }
     }
 
     /// The address a client connects to instead of the host's.
     pub(super) fn address(&self) -> SocketAddr {
         self.address
+    }
+}
+
+impl SlowLink {
+    /// From now on nothing the host sends reaches a client, while the host
+    /// still hears them: to the host, a client that stops acknowledging.
+    pub(super) fn stop_carrying_to_clients(&self) {
+        self.deaf_clients.store(true, Ordering::Relaxed);
     }
 }
 

@@ -10,9 +10,12 @@ use quinn::{SendStream, WriteError};
 use super::config::MAX_MESSAGE_LEN;
 use super::in_flight::{InFlight, PathState};
 use super::link::{
-    CLOSE_ABORTED, CLOSE_DONE, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, is_orderly,
+    CLOSE_ABORTED, CLOSE_DONE, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation,
 };
 use crate::{Delivery, MessageSender, TransportError};
+
+const NOT_TAKING: Violation = "the peer stopped taking data";
+const NOT_ACKNOWLEDGING: Violation = "the peer stopped acknowledging data";
 
 pub(super) struct QuicSender {
     link: Arc<Link>,
@@ -52,9 +55,9 @@ impl QuicSender {
                 Some(stream) => stream,
                 None => open_reliable(link).await?,
             };
-            let written = stream.write_all_chunks(&mut chunks).await;
+            let written = write_all(link, &mut stream, &mut chunks).await;
             *reliable = Some(stream);
-            written.map_err(|error| write_error(link, error))
+            written?.map_err(|error| write_error(link, error))
         })
     }
 
@@ -78,7 +81,7 @@ impl QuicSender {
                 None => open(link).await?,
             };
 
-            match stream.write_all_chunks(&mut chunks).await {
+            match write_all(link, &mut stream, &mut chunks).await? {
                 Ok(()) => {}
                 // The peer discarded the message, which this class allows.
                 Err(WriteError::Stopped(_)) => return Ok(()),
@@ -160,22 +163,20 @@ impl MessageSender for QuicSender {
             };
 
             // Closing a QUIC connection discards what is still in transit, so
-            // everything sent must be acknowledged first. There is no time
-            // limit: a slow link needs as long as it needs, and a peer that
-            // vanishes ends the wait through the idle timeout.
-            if let Ok(mut stream) = ending {
-                let _ = stream.finish();
-                let _ = stream.stopped().await;
-            }
-            in_flight.drain().await;
+            // everything sent must be acknowledged first.
+            let delivery = async {
+                if let Ok(mut stream) = ending {
+                    let _ = stream.finish();
+                    let _ = stream.stopped().await;
+                }
+                in_flight.drain().await;
+            };
+            acknowledged(link, delivery).await;
         });
 
-        let lost = link
-            .connection
-            .close_reason()
-            .filter(|end| !is_orderly(end));
+        let failure = link.failure();
         link.connection.close(CLOSE_DONE, b"done");
-        lost.map_or(Ok(()), |end| Err(link.error(&end)))
+        failure.map_or(Ok(()), Err)
     }
 }
 
@@ -189,17 +190,67 @@ impl Drop for QuicSender {
     }
 }
 
+/// Waits for one step of a send that needs the peer to take data: a stream
+/// to open, or room for some bytes.
+///
+/// A step that takes longer than the peer may stall ends the connection.
+async fn taken<T>(link: &Link, step: impl Future<Output = T>) -> Result<T, TransportError> {
+    let waited = tokio::time::timeout(link.stall_timeout, step).await;
+    waited.map_err(|_| link.give_up(NOT_TAKING))
+}
+
+/// Waits for `delivery`, which ends once the peer has acknowledged what it
+/// was sent.
+///
+/// The time it takes has no limit: a slow link needs as long as it needs.
+/// What has one is the time the peer may go without acknowledging anything,
+/// after which the connection ends. A peer that vanishes ends the wait
+/// sooner, through the idle timeout.
+async fn acknowledged(link: &Link, delivery: impl Future<Output = ()>) {
+    tokio::pin!(delivery);
+    let mut seen = link.acknowledgements();
+    while tokio::time::timeout(link.stall_timeout, &mut delivery)
+        .await
+        .is_err()
+    {
+        let acknowledgements = link.acknowledgements();
+        if acknowledgements == seen {
+            link.give_up(NOT_ACKNOWLEDGING);
+            return;
+        }
+        seen = acknowledgements;
+    }
+}
+
 async fn open(link: &Link) -> Result<SendStream, TransportError> {
-    let opened = link.connection.open_uni().await;
+    let opened = taken(link, link.connection.open_uni()).await?;
     opened.map_err(|end| link.error(&end))
 }
 
 /// Opens the stream that carries every reliable message.
 async fn open_reliable(link: &Link) -> Result<SendStream, TransportError> {
     let mut stream = open(link).await?;
-    let announced = stream.write_all(&[RELIABLE_STREAM]).await;
+    let announced = taken(link, stream.write_all(&[RELIABLE_STREAM])).await?;
     announced.map_err(|error| write_error(link, error))?;
     Ok(stream)
+}
+
+/// Writes all of `chunks` on `stream`, at the pace the peer takes them.
+///
+/// Returns what the stream said, or the error of a peer that was given up
+/// on: every part that is taken gives the peer its time again.
+async fn write_all(
+    link: &Link,
+    stream: &mut SendStream,
+    mut chunks: &mut [Bytes],
+) -> Result<Result<(), WriteError>, TransportError> {
+    while !chunks.is_empty() {
+        match taken(link, stream.write_chunks(chunks)).await? {
+            Ok(written) => chunks = &mut chunks[written.chunks..],
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    Ok(Ok(()))
 }
 
 fn write_error(link: &Link, error: WriteError) -> TransportError {

@@ -24,6 +24,14 @@
 //! synchronous, so sending blocks the caller until the message is handed to
 //! QUIC, and incoming messages cross a bounded queue. The halves of a
 //! connection must not be used or dropped from inside another async runtime.
+//!
+//! # A peer that stalls
+//!
+//! A peer that is silent is lost after the idle timeout. One that keeps its
+//! connection alive but takes nothing of what waits for it, or acknowledges
+//! nothing of what it was sent, is given up on after ten seconds of that,
+//! and the connection ends as lost. A peer that is merely slow is waited
+//! for: every bit of progress starts the ten seconds again.
 
 mod config;
 mod identity;
@@ -84,5 +92,10 @@ pub fn connect(
             .map_err(|error| connect_error(&error))?;
         connecting.await.map_err(|error| connect_error(&error))
     })?;
-    Ok(link::establish(&endpoint, connection, limits))
+    Ok(link::establish(
+        &endpoint,
+        connection,
+        limits,
+        config::STALL_TIMEOUT,
+    ))
 }
