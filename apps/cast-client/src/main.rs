@@ -67,7 +67,7 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
             .context("could not open a window; `--no-window` runs without one")?;
         Box::new(window)
     };
-    ClientPipeline::new(connection, Box::new(RawDecoder), renderer).run(&stop)?;
+    ClientPipeline::new(connection, vec![Box::new(RawDecoder)], renderer).run(&stop)?;
     Ok(())
 }
 

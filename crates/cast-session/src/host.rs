@@ -26,11 +26,11 @@ const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 /// peer that takes nothing, and a frame that is skipped asks nothing of it.
 const SKIPPING_PATIENCE: Duration = Duration::from_secs(2);
 
-/// The longest a stream goes without a keyframe.
+/// The least time between two keyframes of a stream.
 ///
-/// A frame that is lost takes with it every frame that depends on it, up to
-/// the next keyframe, and a client has no way of asking for one.
-const KEYFRAME_INTERVAL: Duration = Duration::from_secs(2);
+/// A keyframe costs many times what another frame does. A client that asks
+/// more often than this is given fewer than it asks for.
+const KEYFRAME_SPACING: Duration = Duration::from_millis(250);
 
 /// Streams a capture source to one client.
 pub struct HostPipeline {
@@ -91,7 +91,8 @@ impl HostPipeline {
     /// Returns a [`SessionError`] as soon as the handshake is rejected, when
     /// the client can show none of this host's codecs, or when any stage
     /// fails. A client that vanishes surfaces as a transport error, and
-    /// one that says anything after its greeting as an unexpected message.
+    /// one that says anything after its greeting but a request for a
+    /// keyframe as an unexpected message.
     /// The client then sees the connection as lost. A client that takes no
     /// data for long surfaces as a transport error too.
     pub fn run(mut self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
@@ -107,12 +108,7 @@ impl HostPipeline {
         let greeted = handshake::perform(&mut self.connection, &offered, limits, stop)?;
         let mut ending = match greeted {
             Outcome::Greeted(shown) => {
-                let place = handshake::agreed(&offered, &shown)?;
-                // In range: `offered` lists these encoders, in their order.
-                let mut encoder = self.encoders.swap_remove(place);
-                // The others would hold what they need to encode for
-                // nothing.
-                self.encoders.clear();
+                let mut encoder = self.encoder_for(&shown)?;
                 tracing::info!(codec = ?encoder.codec(), "host stream started");
                 self.stream(encoder.as_mut(), stop, &mut tally)?
             }
@@ -141,6 +137,23 @@ impl HostPipeline {
         Ok(summary)
     }
 
+    /// Takes the encoder of the stream to a client that shows `shown`: the
+    /// first of this host's, which come most wanted first, whose codec the
+    /// client shows.
+    fn encoder_for(&mut self, shown: &[Codec]) -> Result<Box<dyn Encoder>, SessionError> {
+        let codecs = || self.encoders.iter().map(|encoder| encoder.codec());
+        let Some(place) = codecs().position(|codec| shown.contains(&codec)) else {
+            return Err(SessionError::NoCommonCodec {
+                host: codecs().collect(),
+                client: shown.to_vec(),
+            });
+        };
+        let encoder = self.encoders.swap_remove(place);
+        // The others would hold what they need to encode for nothing.
+        self.encoders.clear();
+        Ok(encoder)
+    }
+
     /// Captures frames and sends them through `encoder` until the stream
     /// ends, and says how it ended.
     fn stream(
@@ -162,8 +175,10 @@ impl HostPipeline {
             if stop.is_requested() {
                 break;
             }
-            if self.client_left(Instant::now())? {
-                return Ok(Ending::ClientLeft);
+            match self.hear_client(Instant::now())? {
+                Heard::Nothing => {}
+                Heard::Left => return Ok(Ending::ClientLeft),
+                Heard::KeyframeRequest => keyframes.ask(),
             }
             let frame = match captured {
                 Captured::Frame(frame) => frame,
@@ -204,21 +219,34 @@ impl HostPipeline {
         Ok(Ending::Finished)
     }
 
-    /// Whether the client has ended the connection, going by what it says
-    /// until `deadline`.
+    /// What the client says next, if it says anything until `deadline`.
     ///
-    /// A client has nothing to say after its greeting, so anything else it
-    /// sends is an error. Taking it off the connection is also what keeps a
-    /// client from making the host hold what it sends.
-    fn client_left(&mut self, deadline: Instant) -> Result<bool, SessionError> {
+    /// After its greeting a client may ask for a keyframe and nothing else,
+    /// so anything else it sends is an error. Taking what it says off the
+    /// connection is also what keeps a client from making the host hold it.
+    fn hear_client(&mut self, deadline: Instant) -> Result<Heard, SessionError> {
         // The wait is short and settles how the stream stands: no request
         // to stop cuts it short.
         let unstoppable = StopSignal::new();
         let receiver = self.connection.receiver.as_mut();
         match messaging::recv(receiver, Some(deadline), &unstoppable)? {
-            Incoming::Ended => Ok(true),
+            Incoming::Ended => Ok(Heard::Left),
+            Incoming::Message(Message::KeyframeRequest, _) => Ok(Heard::KeyframeRequest),
             Incoming::Message(message, _) => Err(SessionError::UnexpectedMessage(message.kind())),
-            Incoming::TimedOut | Incoming::Stopped => Ok(false),
+            Incoming::TimedOut | Incoming::Stopped => Ok(Heard::Nothing),
+        }
+    }
+
+    /// Whether the client ends the connection before `deadline`.
+    fn client_left_by(&mut self, deadline: Instant) -> bool {
+        loop {
+            match self.hear_client(deadline) {
+                Ok(Heard::Left) => return true,
+                // Whatever it asks for, the stream is over. A client that
+                // goes on asking does not stretch the wait.
+                Ok(Heard::KeyframeRequest) if Instant::now() < deadline => {}
+                Ok(Heard::KeyframeRequest | Heard::Nothing) | Err(_) => return false,
+            }
         }
     }
 
@@ -231,7 +259,7 @@ impl HostPipeline {
         // Only the end of a connection can be the client's leaving. Any
         // other failure is what it says, and is not worth a wait.
         let ended = matches!(failure, TransportError::Lost(_) | TransportError::Closed);
-        if ended && let Ok(true) = self.client_left(Instant::now() + VERDICT_PATIENCE) {
+        if ended && self.client_left_by(Instant::now() + VERDICT_PATIENCE) {
             return Ok(Ending::ClientLeft);
         }
         // Whatever else the receiving half has to say, the failure itself
@@ -255,25 +283,47 @@ enum Ending {
     ClientLeft,
 }
 
+/// What a client said after its greeting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    /// Nothing, in the time it was listened to.
+    Nothing,
+    /// That it leaves: it closed the connection.
+    Left,
+    /// That it cannot go on without a keyframe.
+    KeyframeRequest,
+}
+
 /// Says when a stream needs a keyframe.
 #[derive(Debug, Default)]
 struct Keyframes {
     /// When the last one was sent, if any was.
     last: Option<Instant>,
+    /// Whether the client has asked for one since.
+    asked: bool,
 }
 
 impl Keyframes {
-    /// Whether the frame encoded at `now` has to be a keyframe: the first
-    /// frame of a stream, whatever its encoder did before, and one every
-    /// [`KEYFRAME_INTERVAL`] after that.
-    fn is_one_due(&self, now: Instant) -> bool {
-        self.last
-            .is_none_or(|last| now.saturating_duration_since(last) >= KEYFRAME_INTERVAL)
+    /// Takes note that the client asked for a keyframe.
+    fn ask(&mut self) {
+        self.asked = true;
     }
 
-    /// Takes note of a keyframe sent at `now`.
+    /// Whether the frame encoded at `now` has to be a keyframe: the first
+    /// frame of a stream, whatever its encoder did before, and after that
+    /// one the client asked for, once the last is [`KEYFRAME_SPACING`] old.
+    fn is_one_due(&self, now: Instant) -> bool {
+        match self.last {
+            None => true,
+            Some(last) => self.asked && now.saturating_duration_since(last) >= KEYFRAME_SPACING,
+        }
+    }
+
+    /// Takes note of a keyframe sent at `now`. Whatever was asked for
+    /// before it, it answers.
     fn sent(&mut self, now: Instant) {
         self.last = Some(now);
+        self.asked = false;
     }
 }
 
@@ -294,23 +344,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stream_starts_with_a_keyframe_and_gets_another_every_interval() {
+    fn a_stream_starts_with_a_keyframe_and_gets_no_other_unasked() {
         let start = Instant::now();
         let mut keyframes = Keyframes::default();
         assert!(keyframes.is_one_due(start), "none was due at the start");
 
         keyframes.sent(start);
-        let almost = KEYFRAME_INTERVAL.saturating_sub(Duration::from_millis(1));
-        assert!(!keyframes.is_one_due(start));
-        assert!(!keyframes.is_one_due(start + almost));
-        assert!(keyframes.is_one_due(start + KEYFRAME_INTERVAL));
 
-        keyframes.sent(start + KEYFRAME_INTERVAL);
-        assert!(!keyframes.is_one_due(start + KEYFRAME_INTERVAL));
+        assert!(!keyframes.is_one_due(start));
+        assert!(!keyframes.is_one_due(start + Duration::from_secs(3600)));
     }
 
     #[test]
-    fn the_interval_between_keyframes_is_the_one_the_protocol_document_gives() {
-        assert_eq!(KEYFRAME_INTERVAL, Duration::from_secs(2));
+    fn a_keyframe_that_is_asked_for_waits_until_the_last_one_is_old_enough() {
+        let start = Instant::now();
+        let almost = KEYFRAME_SPACING.saturating_sub(Duration::from_millis(1));
+        let mut keyframes = Keyframes::default();
+        keyframes.sent(start);
+
+        keyframes.ask();
+
+        assert!(!keyframes.is_one_due(start + almost));
+        assert!(keyframes.is_one_due(start + KEYFRAME_SPACING));
+    }
+
+    #[test]
+    fn a_keyframe_answers_every_request_made_before_it() {
+        let start = Instant::now();
+        let mut keyframes = Keyframes::default();
+        keyframes.sent(start);
+        keyframes.ask();
+        keyframes.ask();
+
+        keyframes.sent(start + KEYFRAME_SPACING);
+
+        assert!(!keyframes.is_one_due(start + 10 * KEYFRAME_SPACING));
+    }
+
+    #[test]
+    fn the_time_between_keyframes_is_the_one_the_protocol_document_gives() {
+        assert_eq!(KEYFRAME_SPACING, Duration::from_millis(250));
     }
 }

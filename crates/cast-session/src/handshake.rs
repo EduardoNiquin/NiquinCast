@@ -79,22 +79,13 @@ pub(crate) fn perform(
             Message::Video(_) => {
                 return Err(SessionError::TooMuchBeforeHandshake(limits.early_messages));
             }
+            // Sent in order with the greeting, so it cannot have overtaken
+            // it: the peer left its greeting out.
+            message @ Message::KeyframeRequest => {
+                return Err(SessionError::UnexpectedMessage(message.kind()));
+            }
         }
     }
-}
-
-/// The codec of a stream between a host that sends `host`, most wanted
-/// first, and a client that shows `client`: the one the host wants most
-/// among those the client shows. Returned as its place in `host`.
-///
-/// Both sides work it out from the two greetings, so neither has to tell
-/// the other.
-pub(crate) fn agreed(host: &[Codec], client: &[Codec]) -> Result<usize, SessionError> {
-    let shared = host.iter().position(|codec| client.contains(codec));
-    shared.ok_or_else(|| SessionError::NoCommonCodec {
-        host: host.to_vec(),
-        client: client.to_vec(),
-    })
 }
 
 #[cfg(test)]
@@ -157,37 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_uses_the_codec_its_host_wants_most_among_those_its_client_shows() {
-        use Codec::{H264, Hevc, Raw};
-
-        let codec = |host: &[Codec], client: &[Codec]| {
-            let place = agreed(host, client).ok()?;
-            host.get(place).copied()
-        };
-
-        assert_eq!(codec(&[Hevc, H264, Raw], &[Raw, H264]), Some(H264));
-        assert_eq!(codec(&[Hevc, H264, Raw], &[Raw, H264, Hevc]), Some(Hevc));
-        assert_eq!(codec(&[Raw], &[Hevc, Raw]), Some(Raw));
-        assert_eq!(codec(&[Hevc, H264], &[Raw]), None);
-        assert_eq!(codec(&[], &[Raw]), None);
-        assert_eq!(codec(&[Raw], &[]), None);
-    }
-
-    #[test]
-    fn sides_without_a_codec_in_common_are_told_what_each_has() {
-        let error = agreed(&[Codec::Hevc], &[Codec::Raw]).unwrap_err();
-
-        assert!(
-            matches!(
-                &error,
-                SessionError::NoCommonCodec { host, client }
-                    if host == &[Codec::Hevc] && client == &[Codec::Raw]
-            ),
-            "the codecs were refused with {error:?}"
-        );
-    }
-
-    #[test]
     fn a_silent_peer_fails_the_greeting_when_its_time_is_up() {
         let hurried = Limits {
             patience: Duration::from_millis(40),
@@ -225,6 +185,18 @@ mod tests {
 
         assert!(
             matches!(error, SessionError::TooMuchBeforeHandshake(2)),
+            "the greeting failed with {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_peer_that_says_anything_else_in_place_of_its_greeting_is_refused() {
+        let request = Received::Message(Message::KeyframeRequest.encode());
+
+        let error = outcome([request, greeting()], PATIENT).unwrap_err();
+
+        assert!(
+            matches!(error, SessionError::UnexpectedMessage("keyframe request")),
             "the greeting failed with {error:?}"
         );
     }

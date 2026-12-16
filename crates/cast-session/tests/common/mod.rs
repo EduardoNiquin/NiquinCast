@@ -221,7 +221,7 @@ pub(crate) fn start_stoppable_client(
     // A pipeline stays on the thread that built it: it holds a renderer,
     // which belongs to one thread.
     in_background(move || {
-        ClientPipeline::new(connection, Box::new(RawDecoder), Box::new(renderer)).run(&stop)
+        ClientPipeline::new(connection, vec![Box::new(RawDecoder)], Box::new(renderer)).run(&stop)
     })
 }
 

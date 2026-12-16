@@ -139,8 +139,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   behind it, for as long as it keeps that up. See
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
-- **Protocol:** nothing flows from client to host after the greeting, so a
-  client cannot ask for a keyframe: the host sends one every two seconds.
+- **Protocol:** all a client can say after its greeting is that it needs a
+  keyframe. A frame that arrives out of order costs one: the client does
+  not wait for the frame it depends on.
 - **Codec:** strictly one frame in, one frame out. The bitrate of an encoder
   is set when it is made, and any decode error ends the session. Hardware
   encodes on NVIDIA cards, on Linux, and nothing decodes what it makes yet:
