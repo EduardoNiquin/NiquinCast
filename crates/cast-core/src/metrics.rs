@@ -14,6 +14,9 @@ use std::time::Duration;
 /// Log target shared by every metric event.
 pub const TARGET: &str = "cast::metrics";
 
+/// Unit written for the metrics recorded by [`count`].
+const COUNT_UNIT: &str = "count";
+
 /// Unit of a recorded value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
@@ -35,9 +38,6 @@ impl Unit {
         }
     }
 }
-
-/// Unit written for the metrics recorded by [`count`].
-const COUNT_UNIT: &str = "count";
 
 /// Records a single measurement.
 pub fn record(name: &str, value: f64, unit: Unit) {

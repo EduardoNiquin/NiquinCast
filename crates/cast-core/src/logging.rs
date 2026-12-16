@@ -2,8 +2,8 @@
 //!
 //! Every event goes to two sinks:
 //!
-//! - **Console** (stderr): compact, human-readable. Filtered by [`CONSOLE_FILTER_ENV`].
-//! - **File**: one JSON object per line, rotated daily. Filtered by [`FILE_FILTER_ENV`].
+//! - **Console** (stderr): compact, human-readable. Filtered by the environment variable `CAST_LOG`.
+//! - **File**: one JSON object per line, rotated daily. Filtered by `CAST_LOG_FILE`.
 //!
 //! Both filters use the [`EnvFilter`] directive syntax, e.g. `info,cast_core=trace`.
 //!
@@ -21,9 +21,9 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 use crate::paths::{self, NoHomeDirectory};
 
 /// Environment variable holding the console filter directives.
-pub const CONSOLE_FILTER_ENV: &str = "CAST_LOG";
+const CONSOLE_FILTER_ENV: &str = "CAST_LOG";
 /// Environment variable holding the log file filter directives.
-pub const FILE_FILTER_ENV: &str = "CAST_LOG_FILE";
+const FILE_FILTER_ENV: &str = "CAST_LOG_FILE";
 
 const DEFAULT_CONSOLE_FILTER: &str = "info";
 const DEFAULT_FILE_FILTER: &str = "debug";
@@ -47,7 +47,8 @@ impl LogConfig {
     /// Builds the standard configuration for the binary called `app_name`.
     ///
     /// Log files go to the per-user state directory of the platform and the
-    /// filters are read from [`CONSOLE_FILTER_ENV`] and [`FILE_FILTER_ENV`].
+    /// filters are read from the environment variables `CAST_LOG` and
+    /// `CAST_LOG_FILE`.
     ///
     /// # Errors
     ///
@@ -160,7 +161,17 @@ fn log_panics() {
 }
 
 fn filter_from_env(variable: &str, default: &str) -> String {
-    std::env::var(variable).unwrap_or_else(|_| default.to_owned())
+    filter_or(std::env::var(variable).ok(), default)
+}
+
+/// The filter that `chosen` asks for, or `default` when nothing was chosen.
+///
+/// A variable that is set to nothing chooses nothing. Taken at its word it
+/// would silence the sink, down to the error that stops the program.
+fn filter_or(chosen: Option<String>, default: &str) -> String {
+    chosen
+        .filter(|directives| !directives.trim().is_empty())
+        .unwrap_or_else(|| default.to_owned())
 }
 
 fn parse_filter(directives: &str) -> Result<EnvFilter, LogError> {
@@ -173,6 +184,14 @@ fn parse_filter(directives: &str) -> Result<EnvFilter, LogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filter_that_is_set_to_nothing_is_the_default_one() {
+        assert_eq!(filter_or(None, "info"), "info");
+        assert_eq!(filter_or(Some(String::new()), "info"), "info");
+        assert_eq!(filter_or(Some("  ".to_owned()), "info"), "info");
+        assert_eq!(filter_or(Some("debug".to_owned()), "info"), "debug");
+    }
 
     #[test]
     fn invalid_filter_is_rejected_before_touching_the_filesystem() {

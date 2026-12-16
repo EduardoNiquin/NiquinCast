@@ -17,7 +17,7 @@ pub struct NoHomeDirectory;
 /// # Errors
 ///
 /// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
-pub fn state_dir() -> Result<PathBuf, NoHomeDirectory> {
+pub(crate) fn state_dir() -> Result<PathBuf, NoHomeDirectory> {
     let dirs = project_dirs()?;
     Ok(dirs
         .state_dir()
