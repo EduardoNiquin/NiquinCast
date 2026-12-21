@@ -118,19 +118,34 @@ mod tests {
 
     /// A window that draws with Direct3D 11, on the card that draws in
     /// software, which every machine has.
-    fn window() -> (Sdl3Renderer, MutexGuard<'static, ()>) {
-        let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
-        sdl3::hint::set("SDL_VIDEO_DRIVER", "windows");
-        sdl3::hint::set("SDL_RENDER_DRIVER", "direct3d11");
-        sdl3::hint::set("SDL_RENDER_DIRECT3D11_WARP", "1");
-        let renderer =
-            Sdl3Renderer::open_with_size("test", Size::new(64, 64), Pacing::Immediate).unwrap();
-        (renderer, alone)
+    struct Window {
+        renderer: Sdl3Renderer,
+        /// Keeps the other tests away from SDL, until SDL has shut down:
+        /// declared after the renderer, so dropped after it.
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Window {
+        fn open() -> Self {
+            let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
+            sdl3::hint::set("SDL_VIDEO_DRIVER", "windows");
+            sdl3::hint::set("SDL_RENDER_DRIVER", "direct3d11");
+            sdl3::hint::set("SDL_RENDER_DIRECT3D11_WARP", "1");
+            Self {
+                renderer: Sdl3Renderer::open_with_size(
+                    "test",
+                    Size::new(64, 64),
+                    Pacing::Immediate,
+                )
+                .unwrap(),
+                _alone: alone,
+            }
+        }
     }
 
     #[test]
     fn the_swap_chain_numbers_each_frame_it_is_asked_to_present() {
-        let (mut renderer, _alone) = window();
+        let mut window = Window::open();
         let frame = Frame::from_cpu(
             Size::new(16, 16),
             PixelFormat::Bgra8,
@@ -142,8 +157,8 @@ mod tests {
 
         let mut numbers = Vec::new();
         for _ in 0..3 {
-            renderer.present(&frame).unwrap();
-            numbers.push(last_present(&renderer.canvas).unwrap());
+            window.renderer.present(&frame).unwrap();
+            numbers.push(last_present(&window.renderer.canvas).unwrap());
         }
 
         assert!(
