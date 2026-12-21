@@ -5,7 +5,9 @@
 //! Each part is a thread of its own. The one that receives never waits for
 //! the link, so that the relay sees, and counts, what the queue drops.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::binary_heap::PeekMut;
+use std::collections::{BinaryHeap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::conditions::Conditions;
+use crate::conditions::{Conditions, Jitter};
 use crate::relay::{Filter, Way};
 use crate::report::Counters;
 
@@ -27,8 +29,9 @@ const MAX_DATAGRAM: usize = 65_535;
 /// One way through the link, before it starts.
 pub(crate) struct Lane {
     pub(crate) way: Way,
-    /// Without a loss, on the way to the host.
+    /// With the losses of this way.
     pub(crate) conditions: Conditions,
+    pub(crate) jitter: Option<Jitter>,
     /// Where datagrams of this way arrive.
     pub(crate) entrance: UdpSocket,
     pub(crate) exit: Exit,
@@ -57,6 +60,7 @@ impl Lane {
         let Self {
             way,
             conditions,
+            jitter,
             entrance,
             exit,
             client,
@@ -85,11 +89,20 @@ impl Lane {
 
         let carrying = {
             let (counters, stopped) = (Arc::clone(&counters), Arc::clone(&stopped));
-            move || carry(&queue, conditions, &on_the_way, &counters, &stopped)
+            move || carry(&queue, conditions, jitter, &on_the_way, &counters, &stopped)
         };
         threads.push(thread::Builder::new().name(name("link")).spawn(carrying)?);
 
-        let delivering = move || deliver(&arriving, &exit, &client, &counters, &stopped);
+        // Sent on in the order they were taken, a datagram waits for those
+        // before it, however much sooner it is due.
+        let reorder = jitter.is_some_and(|jitter| jitter.reorders);
+        let delivering = move || {
+            if reorder {
+                deliver_by_due(&arriving, &exit, &client, &counters, &stopped);
+            } else {
+                deliver(&arriving, &exit, &client, &counters, &stopped);
+            }
+        };
         threads.push(thread::Builder::new().name(name("out")).spawn(delivering)?);
         Ok(())
     }
@@ -223,6 +236,7 @@ fn receive(
 fn carry(
     queue: &Queue,
     conditions: Conditions,
+    jitter: Option<Jitter>,
     on_the_way: &mpsc::Sender<InTransit>,
     counters: &Counters,
     stopped: &AtomicBool,
@@ -237,10 +251,10 @@ fn carry(
         if conditions.loss.is_some_and(|loss| loss.loses(taken)) {
             counters.lost();
         } else {
-            // The delay is the same for every datagram, so they arrive in
-            // the order they were taken.
+            let delay =
+                conditions.delay + jitter.map_or(Duration::ZERO, |jitter| jitter.extra(taken));
             let in_transit = InTransit {
-                due: Instant::now() + conditions.delay,
+                due: Instant::now() + delay,
                 datagram,
             };
             if on_the_way.send(in_transit).is_err() {
@@ -278,6 +292,47 @@ fn deliver(
             // Nobody at the other end yet, or any more: what a network
             // does then is lose the datagram, and so does the relay.
             Err(error) => tracing::debug!(%error, "a datagram could not be sent on"),
+        }
+    }
+}
+
+/// Like [`deliver`], on a link where a datagram may overtake another: sends
+/// each once it is due, the earliest first, whatever the order they were
+/// taken in. Those due at the same moment keep it.
+fn deliver_by_due(
+    arriving: &mpsc::Receiver<InTransit>,
+    exit: &Exit,
+    client: &Client,
+    counters: &Counters,
+    stopped: &AtomicBool,
+) {
+    // When each is due and in what order it came, earliest first.
+    let mut waiting: BinaryHeap<Reverse<(Instant, u64, Vec<u8>)>> = BinaryHeap::new();
+    let mut came = 0_u64;
+    loop {
+        let now = Instant::now();
+        while let Some(first) = waiting.peek_mut()
+            && first.0.0 <= now
+        {
+            let Reverse((_, _, datagram)) = PeekMut::pop(first);
+            match exit.send(&datagram, client) {
+                Ok(_) => counters.forwarded(datagram.len()),
+                // Lost, as `deliver` loses it.
+                Err(error) => tracing::debug!(%error, "a datagram could not be sent on"),
+            }
+        }
+        let patience = waiting
+            .peek()
+            .map_or(POLL_INTERVAL, |Reverse((due, _, _))| {
+                due.saturating_duration_since(now).min(POLL_INTERVAL)
+            });
+        match arriving.recv_timeout(patience) {
+            Ok(InTransit { due, datagram }) => {
+                waiting.push(Reverse((due, came, datagram)));
+                came = came.wrapping_add(1);
+            }
+            Err(RecvTimeoutError::Timeout) if !stopped.load(Ordering::Relaxed) => {}
+            Err(_) => return,
         }
     }
 }
