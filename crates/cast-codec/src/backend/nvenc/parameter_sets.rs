@@ -293,11 +293,13 @@ mod tests {
 
     #[test]
     fn what_keeps_a_unit_from_holding_a_start_code_is_taken_out_and_put_back() {
-        let unit = [0x67, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x03, 0x00, 0x05];
+        let unit = [
+            0x67, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x03, 0x00, 0x05, 0x00, 0x00, 0x03, 0x03,
+        ];
 
         let payload = unescaped(&unit);
 
-        assert_eq!(payload, [0x67, 0, 0, 1, 0, 0, 0, 5]);
+        assert_eq!(payload, [0x67, 0, 0, 1, 0, 0, 0, 5, 0, 0, 3]);
         assert_eq!(escaped(&payload), unit);
     }
 
