@@ -25,6 +25,10 @@ pub(super) fn device_context(device: &GpuDevice) -> Result<NonNull<av::AVBufferR
     // nothing else holds yet and which is not initialized, which is when
     // its fields are the caller's to set.
     unsafe {
+        #[allow(
+            clippy::cast_ptr_alignment,
+            reason = "the buffer's bytes are a device context, which FFmpeg allocated as one"
+        )]
         let context = &mut *(*buffer.0.as_ptr()).data.cast::<av::AVHWDeviceContext>();
         let direct3d = &mut *context.hwctx.cast::<av::AVD3D11VADeviceContext>();
         // FFmpeg releases the device when the context goes, whether or
