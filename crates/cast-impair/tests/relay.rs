@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cast_impair::{Conditions, Loss, Relay, Way};
+use cast_impair::{Conditions, Jitter, Link, Loss, Relay, Way};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
@@ -26,6 +26,14 @@ const FAST: Conditions = Conditions {
     queue_bytes: 1 << 20,
     loss: None,
 };
+
+/// One datagram lost in `one_in`, `in_bursts_of` in a row.
+fn loss(one_in: u64, in_bursts_of: u64) -> Loss {
+    Loss {
+        one_in: NonZeroU64::new(one_in).unwrap(),
+        in_bursts_of: NonZeroU64::new(in_bursts_of).unwrap(),
+    }
+}
 
 /// A socket on the loopback interface whose receives give up in time.
 fn socket() -> UdpSocket {
@@ -64,12 +72,12 @@ fn bounded<T: Send + 'static>(wait: impl FnOnce() -> T + Send + 'static) -> T {
         .expect("the wait did not end, or it panicked")
 }
 
-/// A host, a relay in front of it in `conditions`, and a client that has
-/// been heard from. Returns them with the address at which the host sees
-/// the relay.
-fn connected(conditions: Conditions) -> (UdpSocket, Relay, UdpSocket, SocketAddr) {
+/// A host, a relay in front of it as `link`, and a client that has been
+/// heard from. Returns them with the address at which the host sees the
+/// relay.
+fn connected(link: impl Into<Link>) -> (UdpSocket, Relay, UdpSocket, SocketAddr) {
     let host = socket();
-    let relay = Relay::start(LOCALHOST, host.local_addr().unwrap(), conditions).unwrap();
+    let relay = Relay::start(LOCALHOST, host.local_addr().unwrap(), link).unwrap();
     let client = socket();
     client.send_to(b"hello", relay.address()).unwrap();
     let (_, relay_seen_by_host) = receive(&host);
@@ -170,10 +178,7 @@ fn a_full_queue_drops_what_arrives_and_counts_it() {
 fn losses_fall_on_the_same_datagrams_every_time() {
     let lossy = Conditions {
         // Two in a row of every ten.
-        loss: Some(Loss {
-            one_in: NonZeroU64::new(5).unwrap(),
-            in_bursts_of: NonZeroU64::new(2).unwrap(),
-        }),
+        loss: Some(loss(5, 2)),
         ..FAST
     };
     let (host, relay, client, relay_seen_by_host) = connected(lossy);
@@ -186,8 +191,100 @@ fn losses_fall_on_the_same_datagrams_every_time() {
     let expected: Vec<u8> = (1..=8).chain(11..=18).collect();
     assert_eq!(received, expected);
     assert!(eventually(|| relay.totals().to_client.lost == 4));
-    // What the client sends is never lost.
+    // What the client sends is lost only when the link is told to.
     assert_eq!(relay.totals().to_host.lost, 0);
+}
+
+#[test]
+fn losses_on_the_way_to_the_host_fall_where_they_are_chosen() {
+    let link = Link {
+        // One in four of what the host sends.
+        conditions: Conditions {
+            loss: Some(loss(4, 1)),
+            ..FAST
+        },
+        // Two in a row of every ten of what the client sends.
+        loss_to_host: Some(loss(5, 2)),
+        jitter: None,
+    };
+    // The client's greeting is the first datagram of its way.
+    let (host, relay, client, relay_seen_by_host) = connected(link);
+
+    for index in 1..=19_u8 {
+        client.send_to(&[index], relay.address()).unwrap();
+    }
+    let to_host: Vec<u8> = (0..15).map(|_| receive(&host).0[0]).collect();
+    for index in 1..=8_u8 {
+        host.send_to(&[index], relay_seen_by_host).unwrap();
+    }
+    let to_client: Vec<u8> = (0..6).map(|_| receive(&client).0[0]).collect();
+
+    let expected: Vec<u8> = (1..=7).chain(10..=17).collect();
+    assert_eq!(to_host, expected);
+    assert_eq!(to_client, [1, 2, 3, 5, 6, 7]);
+    assert!(
+        eventually(|| {
+            let totals = relay.totals();
+            (totals.to_host.lost, totals.to_client.lost) == (4, 2)
+        }),
+        "{:?}",
+        relay.totals()
+    );
+}
+
+/// A link that delays each datagram by 100 ms and by up to a second more,
+/// letting one overtake another or not. The first datagram of each way
+/// takes 883 ms more, the second 566 ms.
+fn varying(reorders: bool) -> Link {
+    Link {
+        conditions: Conditions {
+            delay: Duration::from_millis(100),
+            ..FAST
+        },
+        loss_to_host: None,
+        jitter: Some(Jitter {
+            up_to: Duration::from_secs(1),
+            reorders,
+        }),
+    }
+}
+
+/// Sends two datagrams each way through a relay as `link`, the client's
+/// first, and returns them in the order each end received them. Each
+/// arrives no sooner than the delay of the link after it was sent.
+fn two_each_way(link: Link) -> (Vec<u8>, Vec<u8>) {
+    let host = socket();
+    let relay = Relay::start(LOCALHOST, host.local_addr().unwrap(), link).unwrap();
+    let client = socket();
+    let delay = link.conditions.delay;
+
+    let sent = Instant::now();
+    client.send_to(&[0], relay.address()).unwrap();
+    client.send_to(&[1], relay.address()).unwrap();
+    let (first, relay_seen_by_host) = receive(&host);
+    assert!(sent.elapsed() >= delay, "it took {:?}", sent.elapsed());
+    let to_host = vec![first[0], receive(&host).0[0]];
+
+    let sent = Instant::now();
+    host.send_to(&[0], relay_seen_by_host).unwrap();
+    host.send_to(&[1], relay_seen_by_host).unwrap();
+    let first = receive(&client).0;
+    assert!(sent.elapsed() >= delay, "it took {:?}", sent.elapsed());
+    let to_client = vec![first[0], receive(&client).0[0]];
+
+    (to_host, to_client)
+}
+
+#[test]
+fn a_datagram_delayed_less_overtakes_one_before_it_when_the_link_reorders() {
+    // The second is due 317 ms before the first, far more than lies
+    // between the moments the link takes them.
+    assert_eq!(two_each_way(varying(true)), (vec![1, 0], vec![1, 0]));
+}
+
+#[test]
+fn a_datagram_delayed_less_waits_for_those_before_it_on_a_link_that_keeps_order() {
+    assert_eq!(two_each_way(varying(false)), (vec![0, 1], vec![0, 1]));
 }
 
 #[test]
