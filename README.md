@@ -91,7 +91,9 @@ picture is never torn, and `--no-vsync` shows each one at once, sooner but
 where the screen may tear. The host's own line splits
 its part into capture, encoding and sending. When the link cannot carry
 every frame, the host skips some instead of falling behind; the client does
-the same with frames that arrive faster than it can show them.
+the same with frames that arrive faster than it can show them, and leaves
+frames out when its decoder falls more than 100 ms behind. Both count as
+skipped; frames that never arrive count as lost.
 
 Each program also writes everything it logs, and the same numbers as one
 metric a line, to a file a day that programs can read (JSON lines):

@@ -1,8 +1,8 @@
 # 0014. Decoding on the client, and keyframes on request
 
 - Status: accepted; refined by 0017 (decoding on the graphics card of
-  Windows) and 0021 (a still picture sent again, for a decoder that is a
-  frame late)
+  Windows), 0021 (a still picture sent again, for a decoder that is a
+  frame late) and 0025 (a keyframe asked for by a client that fell behind)
 - Date: 2026-12-16
 - Refines: 0003 (wire format), 0009 (native backends), 0010 (client
   threads), 0013 (hardware encoding)

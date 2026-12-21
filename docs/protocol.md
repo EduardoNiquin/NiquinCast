@@ -177,12 +177,15 @@ more often than every 500 ms: a request is delivered reliably, and the host
 remembers it. A stream starts the same way: nothing is decoded before its
 first keyframe.
 
+A client that falls behind its host may also leave frames out, and then
+asks for a keyframe in the same way.
+
 A keyframe that cannot be decoded is an error, and ends the connection.
 
 ## Keyframe request
 
-Sent by a client that cannot decode what it receives. It has no body; extra
-bytes are an error.
+Sent by a client that cannot decode what it receives, or that left frames
+out to catch up. It has no body; extra bytes are an error.
 
 ## Ping and Pong
 

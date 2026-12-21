@@ -101,6 +101,13 @@ receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
 
+That thread takes every frame that has arrived before it decodes the next.
+When the frame it is about to decode has waited more than 100 ms, and a
+newer one waits behind it, it catches up: it goes on from the newest
+keyframe that waits, or leaves every frame out and asks its host for a
+keyframe. See
+[ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md).
+
 The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
 frame at once. Meanwhile the thread that presents waits with it, for up to
@@ -172,6 +179,11 @@ These gaps are deliberate and are closed by the step that first needs them.
   shown. Rate control and error correction are steps of M3; see
   [ADR 0006](adr/0006-real-time-flow.md) and
   [ADR 0019](adr/0019-congestion-control-for-video.md).
+- **Slow decoders:** a client that decodes fewer frames than its host sends
+  cannot tell its host so. After a few catch-ups it asks for a keyframe
+  every 8 seconds of the stream, and in between frames wait for it up to
+  the limits of its backlog and the transport, more than a second. See
+  [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
   every few seconds holds a `send` or a `close`, and a request to stop
