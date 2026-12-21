@@ -6,23 +6,22 @@
 //!
 //! # How messages travel
 //!
-//! Every message travels on a unidirectional QUIC stream opened by its
-//! sender: one long-lived stream carries every reliable message of a
-//! direction, and each unreliable message gets a stream of its own. The
-//! exact layout is specified in `docs/protocol.md`.
-//!
-//! An unreliable message on its own stream is never held back by an earlier
-//! one that lost a packet, which is the property that class exists for. A
-//! lost packet still delays the message it belongs to until QUIC retransmits
-//! it; carrying such messages on datagrams with error correction is future
-//! work that this mapping does not preclude.
+//! Reliable messages travel on one long-lived unidirectional QUIC stream of
+//! each direction. Unreliable messages travel in QUIC datagrams, which are
+//! never sent again: each is cut into fragments of a datagram each, and a
+//! Reed-Solomon code adds parity, as much as the losses the connection
+//! has lately seen call for, so that a message that lost some of its
+//! datagrams is rebuilt at once from the others. One that lost more is
+//! lost, and holds back no other. The exact layout is specified in
+//! `docs/protocol.md`; why, in ADR 0030.
 //!
 //! # Blocking calls over an async runtime
 //!
 //! QUIC runs on an async runtime owned by this backend: one worker thread per
 //! listener, or per outgoing connection. The traits of this crate are
 //! synchronous, so sending blocks the caller until the message is handed to
-//! QUIC, and incoming messages cross a bounded queue. The halves of a
+//! QUIC, or for an unreliable one queued behind no more than a few others,
+//! and incoming messages cross a bounded queue. The halves of a
 //! connection must not be used or dropped from inside another async runtime.
 //!
 //! # A peer that stalls
@@ -33,12 +32,17 @@
 //! and the connection ends as lost. A peer that is merely slow is waited
 //! for: every bit of progress starts the ten seconds again.
 
+mod assembly;
+mod code;
 mod config;
 mod congestion;
+mod fragment;
 mod identity;
-mod in_flight;
 mod link;
 mod listener;
+mod loss;
+mod outgoing;
+mod queueing;
 mod receiver;
 mod sender;
 mod socket;

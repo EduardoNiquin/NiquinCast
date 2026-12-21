@@ -36,6 +36,11 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 # Only for the type that QUIC's congestion controllers are given, which
 # `quinn` does not export. The same version as `quinn`'s.
 quinn-proto = { version = "0.11", default-features = false }
+# The erasure code that rebuilds an unreliable message from some of its
+# datagrams (ADR 0030): Reed-Solomon of O(n log n), so that one code covers
+# every datagram of a message of any size. Pure Rust, which picks the
+# processor's vector instructions at run time.
+reed-solomon-simd = "3.1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

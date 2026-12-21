@@ -166,10 +166,10 @@ client keeps the sequence number it expects next and, for each frame:
 
 - **Lower than expected:** discards it. A newer frame arrived before it.
 - **Higher, and no keyframe:** the frame arrived before frames it depends
-  on, which may still come: a frame that lost a packet arrives after the
-  frames sent after it. It waits for them, for a round trip and a half and
-  30 ms at most, no more than 128 frames or 32 MiB of them at once. When
-  they come, they and the frames that waited are taken in order.
+  on, which may still come: the network may have delayed them. It waits
+  for them, for a round trip and a half and 30 ms at most, no more than
+  128 frames or 32 MiB of them at once. When they come, they and the
+  frames that waited are taken in order.
 - **Equal, or a keyframe, or once the wait has run out:** the frames
   skipped in between count as lost. If any was skipped and the frame is no
   keyframe, it depends on a frame that is missing.
@@ -252,38 +252,106 @@ way.
 
 ## QUIC mapping
 
-Version: **2**. Implemented by the `quic` backend of `cast-transport`; its
+Version: **3**. Implemented by the `quic` backend of `cast-transport`; its
 tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
-[ADR 0006](adr/0006-real-time-flow.md) and
-[ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
+[ADR 0006](adr/0006-real-time-flow.md),
+[ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
+[ADR 0030](adr/0030-video-on-datagrams.md).
 
-The connection uses TLS 1.3 with the ALPN name `niquincast/2`, where the
+The connection uses TLS 1.3 with the ALPN name `niquincast/3`, where the
 number is the version of this mapping. The host proves an identity that the
 client recognizes by its fingerprint
 ([ADR 0005](adr/0005-host-identity.md)).
 
-Messages travel on unidirectional streams opened by their sender. The first
-byte of a stream says what it carries:
+Reliable messages travel on a unidirectional stream opened by their
+sender, and unreliable ones in QUIC datagrams (RFC 9221), which are never
+sent again. Both sides offer to receive datagrams.
+
+### The reliable stream
+
+The first byte of a stream says what it carries:
 
 | First byte | Stream | Content after the first byte |
 |---|---|---|
 | `0x00` | Reliable | Any number of messages, each preceded by its length as a `u32` |
-| `0x01` | Single message | One unreliable message, which runs to the end of the stream |
 
 - A side opens at most one reliable stream. It finishes that stream when it
   closes the connection, and at no other time.
-- A stream that ends before its first byte, or a single-message stream that
-  is reset, carries nothing and is ignored.
+- One stream at a time may be open towards a side. A stream that ends
+  before its first byte carries nothing, is ignored, and frees its place.
 - No message is larger than 64 MiB. Below that, each side accepts what the
-  protocol allows it to receive (see [Delivery](#delivery)).
-- At most 64 streams may be open towards a side at once.
+  protocol allows it to receive (see [Delivery](#delivery)), and the
+  stream lets a sender send one such message before it is read.
+
+### Unreliable messages in datagrams
+
+An unreliable message is cut into fragments, each in a datagram of its
+own: `k` of data, which hold the message, then `m` of parity. Each starts
+with a header:
+
+| Field | Type | Meaning |
+|---|---|---|
+| message | `u32` | Number of the message, counted by its sender from 0 on each connection, and from 0 again after the largest |
+| length | `u32` | Length of the message, `L` |
+| data | `u16` | `k`, at least 1 |
+| parity | `u16` | `m`, at most `k` |
+| index | `u16` | Which fragment this is: the data in order from 0, then the parity, below `k + m` |
+| payload | bytes | `S` bytes, the same for every fragment of the message: an even number, at least 2 |
+
+- Data fragment `i` holds the bytes of the message from `i·S`, `S` of them,
+  the last one filled with zeros past the end of the message.
+- Parity fragment `k + j` holds recovery shard `j` of Reed-Solomon over
+  GF(2^16) as Leopard-RS defines it, for `k` original and `m` recovery
+  shards of `S` bytes, in the high- or low-rate form that `reed-solomon-simd`
+  3 chooses for those counts. Any `k` different fragments of a message
+  give it back. The tests of the backend pin the parity of a message.
+- A sender cuts a message into the fewest fragments that fit a datagram
+  of the path, `k = ⌈L / R⌉` where `R` is the largest even payload the
+  path carries after the header, and `S` is `L / k` rounded up to an even
+  number. So `L ≤ k·S ≤ L + 2k`; a fragment that says otherwise breaks the
+  rules.
+- A sender sends the fragments of a message in order, data then parity,
+  and every fragment of one message before any of the next.
+- `m` is the least with which a message is lost no more than once in
+  10,000 times, were the fragments lost independently at the share of its
+  packets the sender found lost over the last one to two seconds, taken
+  as 1/4 at the most; and no more than `k`. A sender that found nothing
+  lost sends no parity.
+
+A receiver hands a message on as soon as `k` different fragments of it
+have arrived; it has arrived when the last of them did. It ignores what
+arrives of a message it has handed on or given up, and of one more than
+1,024 numbers older than the newest it has heard of. It gives up a message:
+
+- when nothing of it has arrived for three times a round trip and 25 ms,
+  and 50 ms more: a sender stops between two fragments of a message for a
+  probe timeout at the most, twice when the probe is lost too;
+- when 64 others are being put together, the oldest first;
+- when the fragments of incomplete messages would hold more than twice the
+  largest unreliable message it accepts, the oldest first.
+
+A side closes the connection when a datagram is shorter than a header,
+breaks a rule of the header, disagrees with another fragment of the same
+message on `L`, `k`, `m` or `S`, or announces a message larger than the
+side accepts; a side that accepts no unreliable message closes it on any
+datagram.
+
+### Pace, stalls and the end
+
 - A side keeps taking and acknowledging what it is sent. It has stalled
-  when, for 10 seconds, it lets no stream open or takes nothing of a message
-  that waits for it, or acknowledges nothing of what it was sent.
+  when, for 10 seconds, it lets no stream open or takes nothing of a
+  message that waits for it on the reliable stream, or acknowledges nothing
+  of what it was sent. A sender waits for the peer to acknowledge
+  datagrams only while eight unreliable messages wait to leave, and that
+  wait has the same limit.
+- A receiver that does not take its messages loses unreliable ones: it
+  holds eight complete messages, and what else arrives beyond its buffer
+  of datagrams is dropped, the oldest first.
 
 A side closes the connection when its peer does anything else: an unknown
 first byte, a second reliable stream, a reliable stream that is reset or
-ends inside a message, a message over the limit, or a stall.
+ends inside a message, a message over the limit, a datagram that is no
+fragment, or a stall.
 
 | Close code | Meaning |
 |---|---|
@@ -298,7 +366,10 @@ wait to be served and refuses the others before the handshake, as QUIC
 refuses a connection. A host that stops listening closes the clients that
 still wait with code 2.
 
-The connection ended in an orderly way when the peer finished its reliable
+A side that closes lets every datagram it was handed leave, then finishes
+its reliable stream, and closes the connection once the peer has
+acknowledged that: what left before had its chance to arrive. The
+connection ended in an orderly way when the peer finished its reliable
 stream or closed with code 1. Any other end means the connection was lost.
 
 ## Changing the protocol

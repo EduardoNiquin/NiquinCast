@@ -29,7 +29,8 @@ pub trait MessageSender: Send {
     /// Blocks while the transport has no room for the message, which is how a
     /// peer that falls behind slows its sender down. A peer that is slow is
     /// waited for; a transport may give up on one that takes nothing at all,
-    /// and the connection is then lost.
+    /// and the connection is then lost. An unreliable message may instead
+    /// be lost by a peer that falls behind, as on the way.
     ///
     /// # Errors
     ///
@@ -56,14 +57,17 @@ pub trait MessageSender: Send {
     ///
     /// It is an estimate, which rises only while the connection is used:
     /// a sender that keeps well below it does not learn that the
-    /// connection carries more. Some of it is taken by what else the
-    /// connection carries, and by sending a lost packet again.
+    /// connection carries more. What a transport adds to messages to
+    /// rebuild those that lose packets on the way is already taken out of
+    /// it; some of the rest is taken by what else the connection carries,
+    /// and by sending a lost packet of a reliable message again.
     fn capacity(&self) -> Option<u64>;
 
     /// Ends the connection in an orderly way.
     ///
     /// Blocks until the messages already sent have been delivered, however
-    /// long that takes while the peer goes on acknowledging them; the peer's
+    /// long that takes while the peer goes on acknowledging them, or for an
+    /// unreliable one until it had its chance to arrive; the peer's
     /// receiver then reports the end of the connection. Sending afterwards
     /// fails with [`TransportError::Closed`].
     ///

@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod capacity;
+mod datagrams;
 mod hostile;
 mod rate;
 mod raw_peer;
@@ -14,12 +15,13 @@ mod socket_buffers;
 mod stalled;
 
 use self::slow_link::SlowLink;
+use super::assembly::MOST_PARTIAL;
 use super::config::{
-    MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, RECEIVE_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
+    MAX_ACK_DELAY, MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, RECEIVE_QUEUE_CAPACITY,
+    SEND_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
 };
-use super::link::{
-    CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM,
-};
+use super::fragment::HEADER_LEN;
+use super::link::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
 use super::{Fingerprint, Identity, QuicListener};
 use crate::testing::{PATIENCE, bounded};
 use crate::{Connection, Delivery, ReceiveLimits, Received, TransportError};
@@ -471,10 +473,12 @@ fn a_peer_that_sends_a_message_over_the_limit_of_its_class_is_disconnected() {
     };
     for (delivery, len) in [(Delivery::Reliable, 1_001), (Delivery::Unreliable, 2_001)] {
         // Only the host has the low limits, so the client sends without
-        // objection.
+        // objection. The stream of a reliable message holds no more than
+        // the largest one the host accepts: the client may hear that it
+        // was disconnected before the rest of a larger one has left.
         let (mut host, mut client) = connected_to_a_host_accepting(limits);
 
-        client.sender.send(delivery, vec![0; len]).unwrap();
+        let _ = client.sender.send(delivery, vec![0; len]);
 
         let at_host = recv(&mut host);
         assert!(
@@ -645,11 +649,27 @@ fn a_client_that_left_while_it_waited_is_not_accepted() {
 }
 
 #[test]
-fn a_slow_receiver_slows_the_sender_instead_of_losing_messages() {
-    let (host, mut client) = connected();
+fn a_slow_receiver_slows_the_sender_of_reliable_messages_instead_of_losing_them() {
+    // What a client of this program accepts of reliable messages.
+    let limits = ReceiveLimits {
+        reliable: 64 * 1024,
+        ..ROOMY
+    };
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let mut client = connect(listener.local_address(), identity.fingerprint(), limits).unwrap();
+    let mut host = accept(&mut listener);
     let sent: Vec<Vec<u8>> = (0..200).map(|seed| pattern(50_000, seed)).collect();
 
-    let sender = send_in_background(host, sent.clone());
+    let sender = thread::spawn({
+        let sent = sent.clone();
+        move || {
+            for message in sent {
+                host.sender.send(Delivery::Reliable, message).unwrap();
+            }
+            host.sender.close().unwrap();
+        }
+    });
     // Far more is sent than the queues hold, so the sender has to wait here.
     thread::sleep(Duration::from_millis(200));
     assert!(
@@ -657,8 +677,30 @@ fn a_slow_receiver_slows_the_sender_instead_of_losing_messages() {
         "the sender did not wait for the receiver"
     );
 
-    assert_eq!(receive_all(&mut client).len(), sent.len());
+    assert!(receive_all(&mut client) == sent, "messages were lost");
     sender.join().unwrap();
+}
+
+#[test]
+fn a_slow_receiver_loses_unreliable_messages_instead_of_slowing_the_sender() {
+    let (host, mut client) = connected();
+    let sent: Vec<Vec<u8>> = (0..50).map(|seed| pattern(50_000, seed)).collect();
+
+    // Sent and closed while the receiver takes nothing: nothing waits for
+    // it, so the sender is done first.
+    let sender = send_in_background(host, sent.clone());
+    bounded(move || sender.join().unwrap());
+
+    // What it holds is bounded, and what it has is whole.
+    let received = receive_all(&mut client);
+    assert!(
+        received.len() < sent.len(),
+        "a receiver that took nothing was held all {} messages",
+        received.len()
+    );
+    for message in &received {
+        assert!(sent.contains(message), "a message changed on the way");
+    }
 }
 
 #[test]
@@ -697,27 +739,24 @@ fn closing_towards_a_peer_that_vanished_fails() {
 }
 
 #[test]
-fn a_peer_that_stops_reading_congests_the_connection_until_it_catches_up() {
-    let (mut host, mut client) = connected();
+fn a_sender_faster_than_its_connection_congests_it_until_what_it_sent_has_left() {
+    let (mut host, _client) = connected();
     assert!(!host.sender.is_congested(), "congested before sending");
 
-    // Messages this small are delivered at once. What runs out is the number
-    // of unread messages the peer accepts.
+    // Faster than the congestion window lets through. The peer reads
+    // nothing all along: unreliable messages do not wait for it.
     let mut sent = 0;
     while !host.sender.is_congested() {
         assert!(sent < 1_000, "the connection never became congested");
         host.sender
-            .send(Delivery::Unreliable, vec![0; 100])
+            .send(Delivery::Unreliable, vec![0; 1_000])
             .unwrap();
         sent += 1;
     }
 
-    for _ in 0..sent {
-        message(&mut client);
-    }
     assert!(
         eventually(|| !host.sender.is_congested()),
-        "still congested after the peer caught up"
+        "still congested once nothing more was sent"
     );
 }
 
@@ -973,14 +1012,17 @@ fn a_first_packet_is_answered_with_less_than_a_handshake() {
 fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     // Spelled out, not read from the code under test: a value that changes
     // here has to change in `docs/protocol.md`, with the version it names.
-    assert_eq!(super::tls::ALPN, b"niquincast/2");
+    assert_eq!(super::tls::ALPN, b"niquincast/3");
     assert_eq!(RELIABLE_STREAM, 0x00);
-    assert_eq!(SINGLE_MESSAGE_STREAM, 0x01);
     assert_eq!(
         [CLOSE_DONE, CLOSE_ABORTED, CLOSE_VIOLATION].map(u64::from),
         [1, 2, 3]
     );
     assert_eq!(MAX_MESSAGE_LEN, 64 * 1024 * 1024);
-    assert_eq!(MAX_CONCURRENT_STREAMS, 64);
+    assert_eq!(MAX_CONCURRENT_STREAMS, 1);
     assert_eq!(STALL_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(HEADER_LEN, 14);
+    assert_eq!(MOST_PARTIAL, 64);
+    assert_eq!(MAX_ACK_DELAY, Duration::from_millis(25));
+    assert_eq!((RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY), (8, 8));
 }

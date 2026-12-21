@@ -50,41 +50,70 @@ fn assert_given_up(outcome: &Result<(), TransportError>, host: &mut Connection, 
     );
 }
 
+// Unreliable messages travel in datagrams, which need no stream and no
+// room in one: a peer can only stall them by acknowledging nothing.
+
 #[test]
 fn a_peer_that_lets_no_stream_open_is_given_up_on() {
-    for delivery in [Delivery::Reliable, Delivery::Unreliable] {
-        let mut transport = TransportConfig::default();
-        transport.max_concurrent_uni_streams(VarInt::from_u32(0));
-        let (mut host, _peer) = impatient_host_and_peer(transport);
+    let mut transport = TransportConfig::default();
+    transport.max_concurrent_uni_streams(VarInt::from_u32(0));
+    let (mut host, _peer) = impatient_host_and_peer(transport);
 
-        let (outcome, waited, mut host) = bounded(move || {
-            let started = Instant::now();
-            let outcome = host.sender.send(delivery, vec![1]);
-            (outcome, started.elapsed(), host)
-        });
+    let (outcome, waited, mut host) = bounded(move || {
+        let started = Instant::now();
+        let outcome = host.sender.send(Delivery::Reliable, vec![1]);
+        (outcome, started.elapsed(), host)
+    });
 
-        assert_given_up(&outcome, &mut host, "stopped taking data");
-        assert!(waited >= IMPATIENCE, "gave up after {waited:?}");
-    }
+    assert_given_up(&outcome, &mut host, "stopped taking data");
+    assert!(waited >= IMPATIENCE, "gave up after {waited:?}");
 }
 
 #[test]
 fn a_peer_that_takes_none_of_a_message_is_given_up_on() {
-    for delivery in [Delivery::Reliable, Delivery::Unreliable] {
-        // Room for the start of a message, which the peer then never reads.
-        let mut transport = TransportConfig::default();
-        transport.stream_receive_window(VarInt::from_u32(1_000));
-        let (mut host, _peer) = impatient_host_and_peer(transport);
+    // Room for the start of a message, which the peer then never reads.
+    let mut transport = TransportConfig::default();
+    transport.stream_receive_window(VarInt::from_u32(1_000));
+    let (mut host, _peer) = impatient_host_and_peer(transport);
 
-        let (outcome, waited, mut host) = bounded(move || {
-            let started = Instant::now();
-            let outcome = host.sender.send(delivery, vec![1; 50_000]);
-            (outcome, started.elapsed(), host)
-        });
+    let (outcome, waited, mut host) = bounded(move || {
+        let started = Instant::now();
+        let outcome = host.sender.send(Delivery::Reliable, vec![1; 50_000]);
+        (outcome, started.elapsed(), host)
+    });
 
-        assert_given_up(&outcome, &mut host, "stopped taking data");
-        assert!(waited >= IMPATIENCE, "gave up after {waited:?}");
-    }
+    assert_given_up(&outcome, &mut host, "stopped taking data");
+    assert!(waited >= IMPATIENCE, "gave up after {waited:?}");
+}
+
+#[test]
+fn a_peer_that_acknowledges_nothing_is_given_up_on_by_a_sender_of_unreliable_messages() {
+    let (mut listener, identity) = impatient_listener();
+    // Fast: this link is here to lose one of its ways, not to be slow.
+    let link = SlowLink::to(listener.local_address(), 10_000_000);
+    let peer = RawPeer::connect(
+        link.address(),
+        identity.fingerprint(),
+        Arc::new(TransportConfig::default()),
+    );
+    let mut host = accept(&mut listener);
+    peer.keep_talking(Duration::from_millis(50));
+    link.stop_carrying_to_clients();
+
+    // More than the congestion window lets out, and the queue holds,
+    // until a send has to wait for room.
+    let (outcome, waited, mut host) = bounded(move || {
+        let started = Instant::now();
+        let outcome = loop {
+            if let Err(failure) = host.sender.send(Delivery::Unreliable, vec![1; 100_000]) {
+                break Err(failure);
+            }
+        };
+        (outcome, started.elapsed(), host)
+    });
+
+    assert_given_up(&outcome, &mut host, "stopped acknowledging data");
+    assert!(waited >= IMPATIENCE, "gave up after {waited:?}");
 }
 
 #[test]
@@ -102,17 +131,19 @@ fn a_peer_that_takes_a_message_slowly_is_waited_for() {
 
     let sending = std::thread::spawn(move || {
         let started = Instant::now();
-        let sent = host.sender.send(Delivery::Unreliable, vec![1; MESSAGE_LEN]);
+        let sent = host.sender.send(Delivery::Reliable, vec![1; MESSAGE_LEN]);
         // The host goes back with the result: dropping it here would cut
         // off what the peer has not taken yet.
         (sent, started.elapsed(), host)
     });
-    let taken = bounded(move || peer.take_a_stream_slowly(PACE, INTERVAL));
+    // The message, its length and the byte that says what the stream
+    // carries.
+    let len = MESSAGE_LEN + 4 + 1;
+    let taken = bounded(move || peer.take_a_stream_slowly(len, PACE, INTERVAL));
 
     let (sent, waited, _host) = sending.join().unwrap();
     assert!(sent.is_ok(), "sending gave {sent:?}");
-    // The message and the byte that says what the stream carries.
-    assert_eq!(taken, MESSAGE_LEN + 1);
+    assert_eq!(taken, len);
     assert!(
         waited > 2 * IMPATIENCE,
         "the send took {waited:?}: the peer was not slow enough to tell"

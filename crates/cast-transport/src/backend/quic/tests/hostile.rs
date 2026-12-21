@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use super::raw_peer::RawPeer;
 use super::{LOCALHOST, ROOMY, accept, message, next, recv};
+use crate::backend::quic::code::{Encoder, Shape};
 use crate::backend::quic::config::transport;
-use crate::backend::quic::link::{RELIABLE_STREAM, SINGLE_MESSAGE_STREAM};
+use crate::backend::quic::link::RELIABLE_STREAM;
 use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, ReceiveLimits, TransportError};
 
@@ -25,9 +26,20 @@ fn host_and_raw_peer() -> (Connection, RawPeer) {
     (accept(&mut listener), peer)
 }
 
-/// A stream carrying one unreliable message.
-fn single(message: &[u8]) -> Vec<u8> {
-    [&[SINGLE_MESSAGE_STREAM], message].concat()
+/// The datagrams of unreliable message `number`, cut as a sender of this
+/// transport cuts it into datagrams of 1,200 bytes, without parity.
+fn datagrams(number: u32, message: &[u8]) -> Vec<Vec<u8>> {
+    let shape = Shape::cut(message.len(), 1_200 - 14, |_| 0).unwrap();
+    let datagrams = Encoder::default().fragments(number, message, shape);
+    datagrams.iter().map(|datagram| datagram.to_vec()).collect()
+}
+
+/// Sends unreliable message `number` whole, as a peer of this transport
+/// would.
+fn send_whole(peer: &RawPeer, number: u32, message: &[u8]) {
+    for datagram in datagrams(number, message) {
+        peer.datagram(&datagram);
+    }
 }
 
 /// Checks that the host drops the peer and names `violation` on both halves.
@@ -57,6 +69,8 @@ fn a_stream_of_an_unknown_kind_disconnects_the_peer() {
 fn a_second_reliable_stream_disconnects_the_peer() {
     let (mut host, peer) = host_and_raw_peer();
 
+    // One stream may be open at a time: the first one ends, which frees
+    // its place, but it was the reliable stream all the same.
     peer.stream(&[RELIABLE_STREAM]);
     peer.stream(&[RELIABLE_STREAM]);
 
@@ -91,20 +105,54 @@ fn an_abandoned_reliable_stream_disconnects_the_peer() {
 fn unreliable_messages_that_never_complete_are_ignored() {
     let (mut host, peer) = host_and_raw_peer();
 
-    // Nothing at all, not even what the stream carries.
-    peer.stream(&[]);
-    // Given up half-way, which the unreliable class allows.
-    peer.abandon(peer.open(&single(b"half of a mess")));
-    peer.stream(&single(b"whole"));
+    // Many messages short of their last datagram, which the unreliable
+    // class allows, then one that is whole.
+    for number in 0..200 {
+        let first = datagrams(number, &[7; 2_000]).swap_remove(0);
+        peer.datagram(&first);
+    }
+    send_whole(&peer, 200, b"whole");
 
     assert_eq!(message(&mut host), b"whole");
+}
+
+#[test]
+fn a_datagram_that_is_no_fragment_disconnects_the_peer() {
+    let (mut host, peer) = host_and_raw_peer();
+
+    peer.datagram(b"no header");
+
+    assert_disconnected_for(&mut host, "no fragment of a message");
+}
+
+#[test]
+fn fragments_of_one_message_that_disagree_disconnect_the_peer() {
+    let (mut host, peer) = host_and_raw_peer();
+    let first = datagrams(0, &[1; 2_000]).swap_remove(0);
+    let another = datagrams(0, &[1; 3_000]).swap_remove(1);
+
+    peer.datagram(&first);
+    peer.datagram(&another);
+
+    assert_disconnected_for(&mut host, "disagree");
+}
+
+#[test]
+fn a_stream_that_ends_before_saying_what_it_carries_frees_its_place() {
+    let (mut host, peer) = host_and_raw_peer();
+
+    // The one stream there may be, ended: the peer may open another.
+    peer.stream(&[]);
+    peer.stream(&[RELIABLE_STREAM, 1, 0, 0, 0, 42]);
+
+    assert_eq!(message(&mut host), [42]);
 }
 
 #[test]
 fn a_peer_that_leaves_without_a_word_is_lost() {
     let (mut host, peer) = host_and_raw_peer();
 
-    peer.stream(&single(b"last words"));
+    send_whole(&peer, 0, b"last words");
     // What QUIC itself sends for a connection that is simply dropped.
     peer.vanish();
 
@@ -152,7 +200,7 @@ fn a_client_that_nobody_has_accepted_cannot_have_megabytes_held_for_it() {
 fn a_peer_that_ended_its_reliable_stream_left_in_an_orderly_way() {
     let (mut host, peer) = host_and_raw_peer();
 
-    peer.stream(&single(b"last words"));
+    send_whole(&peer, 0, b"last words");
     peer.stream(&[RELIABLE_STREAM]);
     // As when the frame that closes the connection is lost on the way.
     peer.vanish();

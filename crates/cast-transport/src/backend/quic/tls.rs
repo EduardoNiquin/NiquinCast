@@ -19,7 +19,7 @@ use crate::{ReceiveLimits, TransportError};
 /// number is the version of the way messages are carried over QUIC, as
 /// `docs/protocol.md` specifies it; peers with different versions cannot
 /// connect.
-pub(super) const ALPN: &[u8] = b"niquincast/2";
+pub(super) const ALPN: &[u8] = b"niquincast/3";
 
 /// Settings for the end that accepts connections, proves `identity` and
 /// takes messages within `limits`.

@@ -5,15 +5,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use quinn::{ReadError, ReadExactError, RecvStream};
 use tokio::sync::mpsc;
 
-use super::link::{Fate, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation};
+use super::assembly::{Assembly, OVERSIZED};
+use super::code;
+use super::config::MAX_ACK_DELAY;
+use super::link::{Fate, Link, RELIABLE_STREAM, Violation};
 use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
 
-const OVERSIZED: Violation = "the peer sent a message over the size limit";
+/// What the delay of a path may vary by, beyond its round trip.
+const JITTER: Duration = Duration::from_millis(50);
+
 const TRUNCATED: Violation = "the peer cut a reliable message short";
 const ABANDONED: Violation = "the peer abandoned its reliable stream";
 const DUPLICATED: Violation = "the peer opened a second reliable stream";
@@ -93,9 +98,11 @@ impl MessageReceiver for QuicReceiver {
 /// Reads everything the peer sends and reports it through `events`, until the
 /// connection ends.
 ///
-/// All streams are read by this one task, in the order their data arrives.
-/// Messages that reach this machine in order are therefore delivered in
-/// order; a message only overtakes another that is still incomplete.
+/// All streams and datagrams are read by this one task, in the order their
+/// data arrives. Unreliable messages are put together from their datagrams
+/// and handed on as each completes: those that reach this machine in order
+/// are delivered in order, and one overtakes another only while that other
+/// is incomplete.
 ///
 /// A violation by the peer is also left in `fate`, for the sending half.
 pub(super) async fn run(
@@ -106,8 +113,14 @@ pub(super) async fn run(
 ) {
     let reliable = Arc::new(ReliableStream::default());
     let mut reads = FuturesUnordered::new();
+    let mut assembly = Assembly::new(limits);
+    // Now, rather than when the first message that lost datagrams waits.
+    if limits.unreliable > 0 {
+        code::warm_up();
+    }
 
     let end = loop {
+        let deadline = assembly.next_deadline();
         tokio::select! {
             // Finishing what is in flight comes before admitting more.
             biased;
@@ -125,10 +138,23 @@ pub(super) async fn run(
                 }
                 Err(error) => break error,
             },
+            // After the streams: a peer's first reliable message and its
+            // first datagram may come in one packet, and the greeting
+            // that opens a connection is a reliable message.
+            datagram = connection.read_datagram() => match datagram {
+                Ok(datagram) => take(&connection, &mut assembly, &datagram, &events, &fate).await,
+                Err(error) => break error,
+            },
+            () = sleep_until(deadline), if deadline.is_some() => {
+                assembly.give_up_stale(Instant::now());
+            }
         }
     };
 
-    // Streams that arrived before the connection ended can still be read.
+    // What arrived before the connection ended can still be read.
+    while let Some(Ok(datagram)) = connection.read_datagram().now_or_never() {
+        take(&connection, &mut assembly, &datagram, &events, &fate).await;
+    }
     while reads.next().await.is_some() {}
 
     // The frame that closes a connection travels once and may be lost. A
@@ -142,6 +168,57 @@ pub(super) async fn run(
     };
     // Nobody is listening if the receiver is already gone.
     let _ = events.send(event).await;
+}
+
+/// Puts `datagram` towards its message, and hands the message on through
+/// `events` if it is complete.
+///
+/// A message whose datagrams stop arriving is given up after
+/// [`patience`].
+async fn take(
+    connection: &quinn::Connection,
+    assembly: &mut Assembly,
+    datagram: &Bytes,
+    events: &mpsc::Sender<Event>,
+    fate: &Fate,
+) {
+    let patience = patience(connection.rtt());
+    let now = Instant::now();
+    match assembly.take(datagram, now, patience) {
+        Ok(None) => {}
+        // Waiting for a place in the queue bounds how many messages are
+        // held when the receiver falls behind. Meanwhile QUIC holds what
+        // else arrives, and drops the oldest of it beyond its buffer.
+        // Nobody is listening if the receiver is already gone.
+        Ok(Some(message)) => {
+            let _ = events.send(Event::Message(message, now)).await;
+        }
+        Err(violation) => {
+            fate.disconnect(connection, violation);
+        }
+    }
+}
+
+/// How long a message is waited for after the last of its datagrams that
+/// arrived, on a path whose round trip is `round_trip`.
+///
+/// The datagrams of a message leave one after another, as the congestion
+/// window lets them. The longest a sender stops between two of them is
+/// when every datagram in flight was lost: it learns of it after a probe
+/// timeout, a round trip and the time a peer may wait before it
+/// acknowledges, and the probe may be lost too. Three of those, and as
+/// much again as a path's delay varies, cover it. A message that completes
+/// later than that is still taken; one given up is only freed.
+fn patience(round_trip: Duration) -> Duration {
+    3 * (round_trip + MAX_ACK_DELAY) + JITTER
+}
+
+/// Sleeps until `deadline`, or for ever if there is none.
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// What is known about the peer's stream of reliable messages.
@@ -175,8 +252,6 @@ impl Reader {
         let outcome = match kind[0] {
             // A side that accepts none of a class does not wait for one to
             // end, or keep a place for it.
-            SINGLE_MESSAGE_STREAM if self.limits.unreliable == 0 => Err(OVERSIZED),
-            SINGLE_MESSAGE_STREAM => self.read_single(&mut stream).await,
             RELIABLE_STREAM if self.limits.reliable == 0 => Err(OVERSIZED),
             RELIABLE_STREAM if self.reliable.opened.swap(true, Ordering::Relaxed) => {
                 Err(DUPLICATED)
@@ -187,47 +262,6 @@ impl Reader {
         if let Err(violation) = outcome {
             self.fate.disconnect(&self.connection, violation);
         }
-    }
-
-    async fn read_single(&self, stream: &mut RecvStream) -> Result<(), Violation> {
-        // Taking the place in the queue first bounds how many messages are
-        // held in memory when the receiver falls behind.
-        let Ok(place) = self.events.reserve().await else {
-            return Ok(());
-        };
-
-        // The message is taken in the parts it arrived in, and copied once,
-        // into memory of its size and the room after it.
-        let mut parts = Vec::new();
-        let mut len = 0_usize;
-        loop {
-            match stream.read_chunk(usize::MAX, true).await {
-                Ok(Some(part)) => {
-                    len = len.saturating_add(part.bytes.len());
-                    if len > self.limits.unreliable {
-                        return Err(OVERSIZED);
-                    }
-                    parts.push(part.bytes);
-                }
-                Ok(None) => break,
-                // Given up by the sender, or cut by the end of the
-                // connection: the message is lost, as this class allows.
-                Err(_) => return Ok(()),
-            }
-        }
-        let message = self.joined(&parts, len);
-        place.send(Event::Message(message, Instant::now()));
-        Ok(())
-    }
-
-    /// The `len` bytes of `parts`, in order, in memory with the room after
-    /// them that the limits ask for.
-    fn joined(&self, parts: &[Bytes], len: usize) -> Vec<u8> {
-        let mut message = Vec::with_capacity(len.saturating_add(self.limits.tailroom));
-        for part in parts {
-            message.extend_from_slice(part);
-        }
-        message
     }
 
     async fn read_reliable(&self, stream: &mut RecvStream) -> Result<(), Violation> {

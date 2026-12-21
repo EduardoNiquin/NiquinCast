@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use quinn::congestion::{Controller, ControllerFactory};
 use quinn_proto::RttEstimator;
 
-use super::in_flight::RoundTripFloor;
+use super::queueing::RoundTripFloor;
 
 /// What the round trip is taken to be before it is measured: what QUIC
 /// takes it to be.

@@ -10,6 +10,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use super::config::{DRAIN_TIMEOUT, RECEIVE_QUEUE_CAPACITY};
+use super::outgoing::Outgoing;
 use super::receiver::{self, QuicReceiver};
 use super::sender::QuicSender;
 use super::socket::{Buffers, Drops, Sizes, Socket};
@@ -17,8 +18,6 @@ use crate::{Connection, ReceiveLimits, TransportError};
 
 /// First byte of the stream that carries every reliable message.
 pub(super) const RELIABLE_STREAM: u8 = 0x00;
-/// First byte of a stream that carries one unreliable message.
-pub(super) const SINGLE_MESSAGE_STREAM: u8 = 0x01;
 
 // Codes sent when closing a connection. Zero is what QUIC itself sends for a
 // connection that is dropped without a word, so it has no meaning here.
@@ -242,6 +241,8 @@ pub(super) fn establish(
         Arc::clone(&fate),
     ));
 
+    let outgoing = Outgoing::start(connection.clone(), &endpoint.runtime);
+
     let link = Arc::new(Link {
         connection,
         fate,
@@ -249,7 +250,7 @@ pub(super) fn establish(
         endpoint: Arc::clone(endpoint),
     });
     Connection {
-        sender: Box::new(QuicSender::new(Arc::clone(&link))),
+        sender: Box::new(QuicSender::new(Arc::clone(&link), outgoing)),
         receiver: Box::new(QuicReceiver::new(link, queue)),
     }
 }
