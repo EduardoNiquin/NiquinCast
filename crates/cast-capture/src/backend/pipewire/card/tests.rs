@@ -64,7 +64,7 @@ fn through_egl<T: Copy>(egl: &Library, name: &CStr) -> T {
 }
 
 /// A context of CUDA on the first card, as the encoder would make it.
-fn encoders_card() -> (GpuDevice, Arc<Library>) {
+pub(in crate::backend::pipewire) fn encoders_card() -> (GpuDevice, Arc<Library>) {
     /// Destroys the context when the last device that holds it goes.
     struct Context(usize, Arc<Library>);
     impl Drop for Context {

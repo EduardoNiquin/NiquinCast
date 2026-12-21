@@ -131,4 +131,62 @@ mod tests {
             last = Some(frame.pts());
         }
     }
+
+    /// Follows a node of the session's own PipeWire that lends its
+    /// pictures as DMA-BUFs, as a desktop on an NVIDIA card does, and copies
+    /// them onto a card as the host does for its encoder; then takes them
+    /// in memory once asked to.
+    ///
+    /// Something has to offer such a node, and its id is given as for
+    /// `frames_arrive_from_a_node_of_pipewire`; it needs an NVIDIA card:
+    ///
+    /// ```text
+    /// CAST_PIPEWIRE_NODE=<id> cargo test -p cast-capture --features pipewire -- --ignored on_the_card_from
+    /// ```
+    #[test]
+    #[ignore = "needs a node in PipeWire that lends DMA-BUFs, named by CAST_PIPEWIRE_NODE, and an NVIDIA card"]
+    fn frames_arrive_on_the_card_from_a_node_of_pipewire_and_in_memory_once_asked() {
+        use cast_frame::FrameBuffer;
+
+        const PATIENCE: Duration = Duration::from_secs(5);
+        let node = std::env::var("CAST_PIPEWIRE_NODE")
+            .expect("CAST_PIPEWIRE_NODE is not set")
+            .parse()
+            .expect("CAST_PIPEWIRE_NODE is not a node id");
+        let (device, _driver) = card::tests::encoders_card();
+        let frames = Arc::new(Frames::new());
+        let source = Source { remote: None, node };
+        let following =
+            Following::start(source, Arc::clone(&frames), Instant::now(), Some(device)).unwrap();
+        let next = || match frames.take(PATIENCE).unwrap() {
+            Captured::Frame(frame) => frame,
+            other => panic!("expected a frame, got {other:?}"),
+        };
+
+        for _ in 0..3 {
+            let frame = next();
+            assert!(
+                matches!(frame.buffer(), FrameBuffer::Gpu(_)),
+                "a picture lent on the card came in memory"
+            );
+        }
+        following.keep_to_memory();
+
+        // Pictures already on their way may come on the card; once one
+        // comes in memory, every one after it does.
+        let mut in_memory = 0;
+        for _ in 0..30 {
+            let frame = next();
+            let on_the_card = matches!(frame.buffer(), FrameBuffer::Gpu(_));
+            assert!(
+                !(on_the_card && in_memory > 0),
+                "a picture came on the card after one in memory"
+            );
+            in_memory += usize::from(!on_the_card);
+            if in_memory == 3 {
+                break;
+            }
+        }
+        assert_eq!(in_memory, 3, "the pictures did not come in memory");
+    }
 }
