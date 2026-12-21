@@ -115,7 +115,11 @@ once it has found a limit). When the link cannot carry
 every frame even so, the host skips some instead of falling behind; the
 client does the same with frames that arrive faster than it can show them,
 and leaves frames out when its decoder falls more than 100 ms behind. Both
-count as skipped; frames that never arrive count as lost.
+count as skipped; frames that never arrive count as lost. A client whose
+decoder is why it fell behind tells its host how many frames a second it
+decodes, and asks for more again once its decoder has room for them. The
+host sends it no more than that, leaves the others out as skipped, and
+says in its line how many it was asked for (`client_fps`).
 
 Each program also writes everything it logs, and the same numbers as one
 metric a line, to a file a day that programs can read (JSON lines):

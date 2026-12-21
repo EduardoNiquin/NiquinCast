@@ -88,6 +88,22 @@ impl Backlog {
         self.frames.len() >= MOST_FRAMES || self.bytes >= MOST_BYTES
     }
 
+    /// Whether the client is later than [`LATE_AFTER`] at `now`, by the
+    /// measure [`Self::next`] goes by.
+    pub(crate) fn is_behind(&self, now: Instant) -> bool {
+        self.lateness(now) > LATE_AFTER
+    }
+
+    /// Lets the client catch up the next time it is late enough, however
+    /// soon after the last time, and starts the spacing of catch-ups over.
+    ///
+    /// For a client that has just told its host to send it no more frames
+    /// than it decodes: what waits from before is no more use than it ever
+    /// was, and the spacing is for a client that nothing else helps.
+    pub(crate) fn catch_up_anew(&mut self) {
+        self.catch_ups = CatchUps::new();
+    }
+
     /// Lets `frame` wait behind the others.
     pub(crate) fn push(&mut self, frame: Waiting) {
         self.bytes = self.bytes.saturating_add(frame.bytes);
@@ -108,7 +124,7 @@ impl Backlog {
     pub(crate) fn next(&mut self, now: Instant, round_trip: Option<Duration>) -> Next {
         let mut next = Next::default();
         let lateness = self.lateness(now);
-        if lateness > LATE_AFTER {
+        if self.is_behind(now) {
             if let Some(place) = self.newest_keyframe() {
                 next.left_out = self.leave_out(place);
             } else if lateness > LATE_AFTER + round_trip.unwrap_or_default()
@@ -378,6 +394,46 @@ mod tests {
         assert!(asks(150));
         assert!(!asks(350 - 8));
         assert!(asks(350));
+    }
+
+    #[test]
+    fn a_client_that_catches_up_anew_asks_again_at_once() {
+        let arrived = Instant::now();
+        let late = arrived + 1_000 * MS;
+        let mut backlog = backlog_of(0, &[DELTA; 8], arrived);
+        assert!(backlog.is_behind(late));
+        assert!(backlog.next(late, None).needs_keyframe);
+
+        // Behind again at once: it would decode in order for a second of
+        // the stream, unless it catches up anew.
+        let mut backlog_again = |anew: bool| {
+            for sequence in 8..16 {
+                let pts = 20 * MS * u32::try_from(sequence).unwrap();
+                backlog.push(frame(sequence, DELTA, pts, arrived));
+            }
+            if anew {
+                backlog.catch_up_anew();
+            }
+            let asked = backlog.next(late, None).needs_keyframe;
+            while !backlog.is_empty() {
+                backlog.next(late, None);
+            }
+            asked
+        };
+        assert!(!backlog_again(false));
+        assert!(backlog_again(true));
+    }
+
+    #[test]
+    fn a_client_is_behind_by_the_measure_it_catches_up_by() {
+        let arrived = Instant::now();
+        let backlog = backlog_of(0, &[KEY, DELTA, DELTA, DELTA, DELTA, DELTA, DELTA], arrived);
+
+        assert!(!backlog.is_behind(arrived + LATE_AFTER));
+        assert!(backlog.is_behind(arrived + LATE_AFTER + MS));
+        // A second late, but with nothing much newer behind it.
+        let short = backlog_of(0, &[KEY, DELTA, DELTA], arrived);
+        assert!(!short.is_behind(arrived + 1_000 * MS));
     }
 
     #[test]
