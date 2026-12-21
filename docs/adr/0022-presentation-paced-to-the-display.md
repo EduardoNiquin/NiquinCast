@@ -1,7 +1,8 @@
 # 0022. Presentation paced to the display
 
 - Status: accepted; refined by 0032 (the wait for the refresh that shows
-  a frame, measured where the system says)
+  a frame, measured where the system says) and 0034 (the newest frame
+  just before each refresh)
 - Date: 2026-12-21
 - Refines: 0010 (client threads: the window), 0015 (measured latency: what
   `present` holds)

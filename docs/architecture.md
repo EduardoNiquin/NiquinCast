@@ -113,19 +113,27 @@ host for a keyframe. See
 
 The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
-frame at once. Meanwhile the thread that presents waits with it, for up to
-a refresh, and frames that arrive then replace one another in the slot.
-What that costs a frame is in the `present` stage of the report, and the
-wait after it, for the refresh that shows the frame, in `screen` where the
-system says when that was. See
-[ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
-[ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
+frame at once. Where the system says when the display refreshes, as on
+Windows, the renderer names the latest moment a frame can be handed over
+for the next refresh, as long before it as drawing takes of late; the
+thread that presents waits until then and takes the newest frame, and
+frames that arrive meanwhile replace one another in the slot. Elsewhere it
+hands over each frame as soon as it is ready, waits with the window for up
+to a refresh, and frames that arrive then replace one another. What that
+costs a frame is in the `present` stage of the report, and the wait after
+it, for the refresh that shows the frame, in `screen` where the system
+says when that was. See
+[ADR 0022](adr/0022-presentation-paced-to-the-display.md),
+[ADR 0032](adr/0032-the-display-in-the-measured-latency.md) and
+[ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
 into the window. The device is protected for it, so that the calls of the
-two take turns. See
-[ADR 0017](adr/0017-decoding-on-the-graphics-card.md).
+two take turns. Where the first one waits for a refresh, it waits without
+the device. See
+[ADR 0017](adr/0017-decoding-on-the-graphics-card.md) and
+[ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -248,12 +256,16 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Frame:** a picture lives on the graphics card on Windows only, as a
   texture of Direct3D 11 that a decoder made. Nothing captures to the card
   or encodes from it yet.
-- **Window:** opens at a fixed size and has no full-screen mode. Waiting for
-  the display, a frame is shown at the first refresh after the one that
-  shows the frame before: a stream as fast as its display may keep each
-  frame a refresh behind another. Showing the newest frame just before each
-  refresh would not; see
-  [ADR 0022](adr/0022-presentation-paced-to-the-display.md).
+- **Window:** opens at a fixed size and has no full-screen mode. Where the
+  system does not say when the display refreshes, as on Linux, a frame
+  that waits for the display is shown at the first refresh after the one
+  that shows the frame before: a stream as fast as its display may keep
+  each frame a refresh behind another. Where it says, a frame is handed
+  over 2 ms before a refresh beyond what drawing took of late, a margin set
+  without measuring it on a card; one that misses its refresh is shown a
+  refresh later. See
+  [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
+  [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 - **Capture:** one screen, picked by the user of the host, on Linux only,
   from a desktop that draws in BGRX or BGRA. Every frame is copied once out
   of the memory PipeWire lends. If the remembered answer is lost, the

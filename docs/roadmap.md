@@ -241,13 +241,20 @@ Next, in order:
   - [ ] Checked on the laptop by eye: no tearing by default, tearing or
         none with `--no-vsync`, and `show` and `decode` with and without
         it
-- [ ] The newest frame shown just before each refresh, instead of at the
-      first refresh after the frame before: a stream as fast as its display
-      then keeps no frame waiting behind another, and a frame waits half a
-      refresh on average. Needs when each refresh comes and how long
-      drawing takes, which the display in the measured latency brings; on
-      Windows, a wait that does not hold the device the decoder shares
-      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md))
+- [x] The newest frame shown just before each refresh, where the system
+      says when the display refreshes (Windows), instead of at the first
+      refresh after the frame before: a stream as fast as its display
+      keeps no frame waiting behind another. The renderer names the latest
+      moment a frame can be handed over for the next refresh, as long
+      before it as presenting took over the last 8 frames and 2 ms more,
+      and the thread that presents sleeps until then, without the device
+      the decoder shares, and takes the newest frame. Elsewhere, and with
+      `--no-vsync`, nothing changes
+      ([ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
+      (#PR)
+  - [ ] Checked on the laptop with a stream as fast as its display, with
+        the client of before and this one: `show` and `screen` together,
+        `decode`, and the picture by eye
 - [x] A tool that adds loss and delay to a link between two machines, to
       test all of the above. `cast-link` puts the relay of the transport's
       tests, now the crate `cast-impair`, between a client and its host,
@@ -289,9 +296,12 @@ Next, in order:
 - [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
       WASAPI capture
 - [ ] Linux client: hardware decoding and presentation
-- [ ] The Linux client says when a frame reached the screen, as the
-      Windows one does: Wayland's `wp_presentation`, which SDL does not
-      use ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md))
+- [ ] The Linux client says when a frame reached the screen and when the
+      display refreshes, as the Windows one does, and so shows the newest
+      frame just before each refresh: Wayland's `wp_presentation`, which
+      SDL does not use
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
+      [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
 - [ ] Run-time choice among the backends compiled in (`probe()`)
 - [ ] All four combinations tested
 

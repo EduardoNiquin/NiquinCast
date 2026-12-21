@@ -1,6 +1,7 @@
 # 0032. The display in the measured latency
 
-- Status: accepted
+- Status: accepted; refined by 0034 (the refreshes it learns of pace the
+  window)
 - Date: 2026-12-21
 - Refines: 0015 (measured latency: where a frame's way ends), 0022
   (presentation paced to the display: the wait for the refresh that shows
