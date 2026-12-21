@@ -173,12 +173,23 @@ Next, in order:
       instead of 1.6 ms, 4K 0.02 ms instead of 12.7 ms, and 54 frames a
       second instead of 10
       ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)) (#19)
-- [ ] A bound on how late a client lets its decoder fall. One that decodes
-      slower than its host sends keeps a delay of about 70 frames; the
-      `decode` stage measures it and nothing acts on it
-- [ ] A frame that arrives before the one it depends on waits for it a
+- [x] A bound on how late a client lets its decoder fall. One that decodes
+      slower than its host sends kept a delay of about 70 frames. A client
+      takes every frame that has arrived before it decodes the next, and
+      one that is more than 100 ms behind goes on from the newest keyframe
+      that waits, or leaves every frame out and asks for a keyframe, ever
+      more rarely while it keeps falling behind. A decoder of 20 ms a frame
+      behind a raw stream of 60: `decode` stays at 69 to 85 ms, where it
+      grew by 170 ms a second
+      ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)) (#23)
+- [x] A frame that arrives before the one it depends on waits for it a
       little, instead of costing a keyframe
-      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md))
+      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md)): for a
+      round trip and a half and 30 ms, at most 500 ms, 128 frames or
+      32 MiB; a keyframe waits for nothing. What it waits is in `queue`.
+      Over a link of 100 ms that loses one packet in 50, 60 frames a second
+      are shown where 16 were, and none is lost
+      ([ADR 0026](adr/0026-frames-wait-their-turn.md)) (#24)
 - [x] One more frame after a screen stops changing, so that a still picture
       reaches full quality and a decoder that is a frame late shows the
       last one: the host sends it again every 50 ms while the encoder can
@@ -197,6 +208,11 @@ Next, in order:
       every 50 ms whatever the rate, which spends a third of it at 60
       frames a second
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
+- [ ] A client whose decoder is slower than its stream says how many frames
+      it decodes, and its host sends it no more. Meanwhile it catches up
+      with a keyframe every 8 seconds of the stream and falls behind in
+      between ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)).
+      A new message, which rate control may bring
 - [x] Socket buffers sized for a keyframe that arrives at once, with a
       count of what the client's socket drops before and after. Each
       socket asks for 1.5 MiB to receive and 726 KiB to send, and says

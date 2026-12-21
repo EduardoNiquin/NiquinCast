@@ -84,14 +84,16 @@ NiquinCast · 60 fps · 12.3 Mbit/s · 31 ms (host 5 + path 1 + queue 0 + decode
 its capture and encoding. The time on the way is in two parts: `path`, what
 the way takes at its fastest, half the shortest round trip to the host; and
 `queue`, what the frame took beyond that, waiting behind other data and being
-sent again where it was lost. `decode` is the time until its picture was
+sent again where it was lost, or waiting for a frame before it that was. `decode` is the time until its picture was
 ready and `show` the time until the window had it, with the wait for the
 display: the window shows a frame at a refresh of the display, so that the
 picture is never torn, and `--no-vsync` shows each one at once, sooner but
 where the screen may tear. The host's own line splits
 its part into capture, encoding and sending. When the link cannot carry
 every frame, the host skips some instead of falling behind; the client does
-the same with frames that arrive faster than it can show them.
+the same with frames that arrive faster than it can show them, and leaves
+frames out when its decoder falls more than 100 ms behind. Both count as
+skipped; frames that never arrive count as lost.
 
 Each program also writes everything it logs, and the same numbers as one
 metric a line, to a file a day that programs can read (JSON lines):

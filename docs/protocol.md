@@ -165,9 +165,14 @@ Unreliable delivery means frames can go missing or arrive out of order. The
 client keeps the sequence number it expects next and, for each frame:
 
 - **Lower than expected:** discards it. A newer frame arrived before it.
-- **Equal or higher:** the frames skipped in between count as lost. If any
-  was skipped and the frame is no keyframe, it depends on a frame that is
-  missing.
+- **Higher, and no keyframe:** the frame arrived before frames it depends
+  on, which may still come: a frame that lost a packet arrives after the
+  frames sent after it. It waits for them, for a round trip and a half and
+  30 ms at most, no more than 128 frames or 32 MiB of them at once. When
+  they come, they and the frames that waited are taken in order.
+- **Equal, or a keyframe, or once the wait has run out:** the frames
+  skipped in between count as lost. If any was skipped and the frame is no
+  keyframe, it depends on a frame that is missing.
 
 A frame that depends on a missing one cannot be decoded, and neither can
 those after it, until a keyframe. The same holds from a frame that is no
@@ -177,12 +182,15 @@ more often than every 500 ms: a request is delivered reliably, and the host
 remembers it. A stream starts the same way: nothing is decoded before its
 first keyframe.
 
+A client that falls behind its host may also leave frames out, and then
+asks for a keyframe in the same way.
+
 A keyframe that cannot be decoded is an error, and ends the connection.
 
 ## Keyframe request
 
-Sent by a client that cannot decode what it receives. It has no body; extra
-bytes are an error.
+Sent by a client that cannot decode what it receives, or that left frames
+out to catch up. It has no body; extra bytes are an error.
 
 ## Ping and Pong
 
