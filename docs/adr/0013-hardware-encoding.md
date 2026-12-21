@@ -2,8 +2,8 @@
 
 - Status: accepted; refined by 0014 (FFmpeg on Windows, decoding, and
   keyframes on request in place of one every two seconds), 0021 (the
-  floor on quality and the preset, measured) and 0027 (a bitrate that
-  changes while a stream runs)
+  floor on quality and the preset, measured), 0027 (a bitrate that
+  changes while a stream runs) and 0031 (pictures already on the card)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0003 (wire format), 0009 (native
   backends)

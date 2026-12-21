@@ -233,7 +233,23 @@ Next, in order:
 - [ ] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
-- [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
+- [x] Zero-copy capture: the screen goes from the desktop to NVENC without
+      leaving the card. KWin lends it as a DMA-BUF in NVIDIA's tiles,
+      which CUDA cannot read: the capturer reads it through EGL, draws it
+      into a texture of its own and copies it with CUDA into memory of the
+      encoder's context, and falls back to memory for good when that
+      fails or the encoder takes nothing on the card. EGL and CUDA are
+      loaded when a capture starts. On buffers made as KWin makes them,
+      capture and HEVC encoding take 2.8 ms a frame at 1440p where they
+      took 5.4 to 7.2, and the desktop no longer reads the screen back
+      ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md)) (#PR)
+  - [ ] Checked on the real screen: the picture by eye, moving windows and
+        video, for parts drawn late (the desktop offers no explicit
+        synchronization); the log says `place=Card`; and `capture` and
+        `encode` of the host's line of the second, with the host of
+        before and of after, and the desktop's own time with
+        `pidstat -p $(pidof kwin_wayland) 1`. The step could not: the
+        portal asked its user again when it was opened for it
 - [x] Presentation paced to the display. The window waits for the display
       to refresh, so that a picture is not torn, and `--no-vsync` shows
       each frame at once; what the wait costs is in `show`
@@ -341,7 +357,7 @@ it is in the way, or between steps.
       ([ADR 0027](adr/0027-rate-control.md))
 - [ ] A gate that builds each layer without its features
 - [ ] `cargo xtask hardware`, for the tests that need the card or a node of
-      PipeWire: ten are ignored and no gate runs them
+      PipeWire: twenty are ignored and no gate runs them
 - [ ] vcpkg pinned to a commit in the action that builds FFmpeg for
       Windows, and both caches keyed by it
 - [ ] A run started by hand that only packages, and does not cancel the run
@@ -352,7 +368,14 @@ it is in the way, or between steps.
 - [ ] What FFmpeg has to say, in the log. It is silenced, and a failure
       keeps only the reason for its code
       ([ADR 0013](adr/0013-hardware-encoding.md))
-- [ ] Hardware encoders of cards that are not NVIDIA's
+- [ ] Hardware encoders of cards that are not NVIDIA's. On Linux they
+      take a DMA-BUF as it is, which a frame would then carry instead of
+      memory of CUDA, without keeping the desktop's few buffers while a
+      still picture is kept
+      ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md))
+- [ ] Explicit synchronization of a picture on the card, when the desktop
+      offers it: KWin 6.8 offers none, and a consumer that asks gets
+      empty buffers ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md))
 - [ ] The floor on quality looked at on a real desktop, in colour: it was
       set by the brightness of one made for the purpose
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))

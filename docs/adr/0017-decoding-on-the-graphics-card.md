@@ -1,6 +1,7 @@
 # 0017. Decoding on the graphics card of Windows
 
-- Status: accepted; refined by 0020 (a frame where it arrived)
+- Status: accepted; refined by 0020 (a frame where it arrived) and 0031
+  (a picture on the card, on Linux, for an encoder)
 - Date: 2026-12-21
 - Refines: 0010 (client threads), 0014 (decoding on the client)
 
