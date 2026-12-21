@@ -206,7 +206,7 @@ Next, in order:
       really given. Over a link of 2.5 Mbit/s and 260 ms, a 1080p60 test
       pattern showed 52 frames a second instead of 16, and arrived 165 ms
       after its capture instead of 272
-      ([ADR 0027](adr/0027-rate-control.md)) (#PR)
+      ([ADR 0027](adr/0027-rate-control.md)) (#25)
   - [ ] Checked on the real link to the laptop: frames shown a second, how
         often the bitrate changes, and the picture by eye, with a desktop
         and with the test pattern
