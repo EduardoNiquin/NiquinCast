@@ -2,8 +2,9 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,6 +30,9 @@ pub(crate) type Filter = dyn Fn(Way, &[u8]) -> bool + Send + Sync;
 #[derive(Debug)]
 pub struct Relay {
     address: SocketAddr,
+    /// What the link carries each second, each way: the rate of the
+    /// conditions it started in, until it is set to another.
+    rate: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
     to_host: Arc<Counters>,
@@ -121,6 +125,7 @@ impl Relay {
         // Dropped on an error below, which stops the lanes already started.
         let mut relay = Self {
             address,
+            rate: Arc::new(AtomicU32::new(conditions.bytes_per_second.get())),
             stopped: Arc::new(AtomicBool::new(false)),
             threads: Vec::new(),
             to_host: Arc::default(),
@@ -135,6 +140,7 @@ impl Relay {
                 ..conditions
             },
             jitter,
+            rate: Arc::clone(&relay.rate),
             entrance: try_clone(&towards_clients)?,
             exit: Exit::Host(try_clone(&towards_host)?),
             client: Arc::clone(&client),
@@ -146,6 +152,7 @@ impl Relay {
             way: Way::ToClient,
             conditions,
             jitter,
+            rate: Arc::clone(&relay.rate),
             entrance: towards_host,
             exit: Exit::Client(towards_clients),
             client,
@@ -163,6 +170,13 @@ impl Relay {
     #[must_use]
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// From now on, the link carries `bytes_per_second` each way, as a
+    /// link that got narrower or wider would. A datagram the link has taken
+    /// already holds it for as long as the rate it was taken at made it.
+    pub fn set_rate(&self, bytes_per_second: NonZeroU32) {
+        self.rate.store(bytes_per_second.get(), Ordering::Relaxed);
     }
 
     /// What the relay has done so far.

@@ -149,6 +149,34 @@ fn the_link_carries_no_more_than_its_rate() {
 }
 
 #[test]
+fn a_link_carries_at_the_rate_it_is_set_to_while_it_runs() {
+    // Each datagram holds this link for half a second.
+    const LEN: usize = 1_000;
+    const COUNT: u8 = 11;
+    let (host, relay, client, _) = connected(Conditions {
+        bytes_per_second: NonZeroU32::new(2_000).unwrap(),
+        ..FAST
+    });
+
+    let sent = Instant::now();
+    client.send_to(&[0; LEN], relay.address()).unwrap();
+    // Taken at the first rate: it holds the link for half a second after it.
+    assert_eq!(receive(&host).0[0], 0);
+    relay.set_rate(FAST.bytes_per_second);
+    for index in 1..COUNT {
+        client.send_to(&[index; LEN], relay.address()).unwrap();
+    }
+    let received: Vec<u8> = bounded(move || (1..COUNT).map(|_| receive(&host).0[0]).collect());
+
+    assert_eq!(received, (1..COUNT).collect::<Vec<_>>());
+    // The first still held the link for its half second; at the first
+    // rate the others would have taken five seconds more.
+    let took = sent.elapsed();
+    assert!(took >= Duration::from_millis(500), "they took {took:?}");
+    assert!(took < Duration::from_secs(5), "they took {took:?}");
+}
+
+#[test]
 fn a_full_queue_drops_what_arrives_and_counts_it() {
     // A datagram of 1000 bytes holds this link for four seconds, and three
     // of them fill its queue.

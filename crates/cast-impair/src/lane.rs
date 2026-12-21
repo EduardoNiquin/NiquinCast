@@ -10,7 +10,7 @@ use std::collections::binary_heap::PeekMut;
 use std::collections::{BinaryHeap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -32,6 +32,8 @@ pub(crate) struct Lane {
     /// With the losses of this way.
     pub(crate) conditions: Conditions,
     pub(crate) jitter: Option<Jitter>,
+    /// What the link carries each second, which may change while it runs.
+    pub(crate) rate: Arc<AtomicU32>,
     /// Where datagrams of this way arrive.
     pub(crate) entrance: UdpSocket,
     pub(crate) exit: Exit,
@@ -61,6 +63,7 @@ impl Lane {
             way,
             conditions,
             jitter,
+            rate,
             entrance,
             exit,
             client,
@@ -89,7 +92,17 @@ impl Lane {
 
         let carrying = {
             let (counters, stopped) = (Arc::clone(&counters), Arc::clone(&stopped));
-            move || carry(&queue, conditions, jitter, &on_the_way, &counters, &stopped)
+            move || {
+                carry(
+                    &queue,
+                    conditions,
+                    &rate,
+                    jitter,
+                    &on_the_way,
+                    &counters,
+                    &stopped,
+                );
+            }
         };
         threads.push(thread::Builder::new().name(name("link")).spawn(carrying)?);
 
@@ -231,11 +244,12 @@ fn receive(
 }
 
 /// Takes datagrams from `queue` one after another, each holding the link
-/// for as long as its size takes at the link's rate, and hands those the
-/// link does not lose to the far end.
+/// for as long as its size takes at the link's rate when it is taken, and
+/// hands those the link does not lose to the far end.
 fn carry(
     queue: &Queue,
     conditions: Conditions,
+    rate: &AtomicU32,
     jitter: Option<Jitter>,
     on_the_way: &mpsc::Sender<InTransit>,
     counters: &Counters,
@@ -247,7 +261,7 @@ fn carry(
         let Some(datagram) = queue.pop(POLL_INTERVAL) else {
             continue;
         };
-        let airtime = airtime(datagram.len(), conditions);
+        let airtime = airtime(datagram.len(), rate.load(Ordering::Relaxed));
         if conditions.loss.is_some_and(|loss| loss.loses(taken)) {
             counters.lost();
         } else {
@@ -337,13 +351,12 @@ fn deliver_by_due(
     }
 }
 
-/// How long a datagram of `len` bytes holds a link in `conditions`.
-fn airtime(len: usize, conditions: Conditions) -> Duration {
+/// How long a datagram of `len` bytes holds a link that carries
+/// `bytes_per_second`, which is never zero.
+fn airtime(len: usize, bytes_per_second: u32) -> Duration {
     const NANOS_IN_ONE: u64 = 1_000_000_000;
     let len = u64::try_from(len).unwrap_or(u64::MAX);
-    Duration::from_nanos(
-        len.saturating_mul(NANOS_IN_ONE) / u64::from(conditions.bytes_per_second.get()),
-    )
+    Duration::from_nanos(len.saturating_mul(NANOS_IN_ONE) / u64::from(bytes_per_second.max(1)))
 }
 
 /// Sleeps until `deadline`, a little at a time. Returns false if `stopped`
@@ -363,21 +376,12 @@ fn sleep_until(deadline: Instant, stopped: &AtomicBool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use super::*;
 
     #[test]
     fn a_datagram_holds_the_link_for_as_long_as_its_size_takes() {
-        let conditions = Conditions {
-            bytes_per_second: NonZeroU32::new(250_000).unwrap(),
-            delay: Duration::ZERO,
-            queue_bytes: 0,
-            loss: None,
-        };
-
-        assert_eq!(airtime(1_000, conditions), Duration::from_millis(4));
-        assert_eq!(airtime(0, conditions), Duration::ZERO);
+        assert_eq!(airtime(1_000, 250_000), Duration::from_millis(4));
+        assert_eq!(airtime(0, 250_000), Duration::ZERO);
     }
 
     #[test]
