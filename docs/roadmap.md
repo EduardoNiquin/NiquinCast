@@ -192,13 +192,22 @@ Next, in order:
 - [ ] Presentation paced to the display. A frame is shown the moment it
       arrives, which can tear
       ([ADR 0010](adr/0010-client-threads.md))
+- [ ] The newest frame shown just before each refresh, instead of at the
+      first refresh after the frame before: a stream as fast as its display
+      then keeps no frame waiting behind another, and a frame waits half a
+      refresh on average. Needs when each refresh comes and how long
+      drawing takes, which the display in the measured latency brings; on
+      Windows, a wait that does not hold the device the decoder shares
+      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md))
 - [ ] A tool that adds loss and delay to a link between two machines, to
       test all of the above. The relay of the transport's tests does it in
       one process ([ADR 0019](adr/0019-congestion-control-for-video.md))
 - [ ] The display in the measured latency. A frame counts as shown when the
       renderer has taken it, and as captured when the desktop hands it
-      over: what the two screens add is not measured
-      ([ADR 0015](adr/0015-measured-latency.md))
+      over: what the two screens add is not measured, nor the wait of a
+      frame for the refresh that shows it
+      ([ADR 0015](adr/0015-measured-latency.md),
+      [ADR 0022](adr/0022-presentation-paced-to-the-display.md))
 
 ## M4 Symmetry
 
