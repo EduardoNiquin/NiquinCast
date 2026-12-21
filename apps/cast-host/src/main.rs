@@ -13,8 +13,9 @@ use cast_capture::Capturer;
 use cast_capture::backend::SCREEN_FRAME_RATE;
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
 use cast_codec::Encoder;
+use cast_codec::Target;
+use cast_codec::backend::Hardware;
 use cast_codec::backend::raw::RawEncoder;
-use cast_codec::backend::{Hardware, Target};
 use cast_core::{app, paths};
 use cast_frame::Size;
 use cast_session::{HostPipeline, SessionError, StopSignal};
@@ -59,8 +60,9 @@ struct Cli {
     #[arg(long, requires = "test_pattern")]
     frames: Option<u64>,
 
-    /// Megabits per second a stream may take when this machine's hardware
-    /// encodes it.
+    /// The most megabits per second a stream may take when this machine's
+    /// hardware encodes it. The host asks for less when the connection
+    /// carries less.
     #[arg(long, default_value = "20", value_name = "MBIT", value_parser = megabits)]
     bitrate: NonZeroU32,
 }

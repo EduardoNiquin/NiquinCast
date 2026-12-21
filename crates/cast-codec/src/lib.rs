@@ -7,6 +7,8 @@
 
 pub mod backend;
 
+use std::num::NonZeroU32;
+
 use cast_frame::{Codec, EncodedFrame, Frame, FrameError};
 
 /// Bytes after the end of a bitstream that a decoder may read, as FFmpeg's
@@ -14,6 +16,16 @@ use cast_frame::{Codec, EncodedFrame, Frame, FrameError};
 /// after its bitstream is decoded where it lies; any other is first copied
 /// to memory that has.
 pub const BITSTREAM_PADDING: usize = 64;
+
+/// What a stream is encoded for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    /// Bits per second the stream may take.
+    pub bitrate: NonZeroU32,
+    /// Frames per second the encoder is given. It spends by the frame: a
+    /// frame may take what a second takes divided by this many.
+    pub frame_rate: NonZeroU32,
+}
 
 /// Compresses raw frames.
 pub trait Encoder: Send {
@@ -39,6 +51,19 @@ pub trait Encoder: Send {
     /// False before the first frame, and when the last frame was as fine
     /// as this encoder makes any.
     fn can_refine(&self) -> bool;
+
+    /// What this encoder keeps to: what it was made for, or what it was
+    /// [retargeted](Self::retarget) to since. None for one that keeps to
+    /// no bitrate, which makes of every frame what that frame takes.
+    fn target(&self) -> Option<Target>;
+
+    /// Keeps to `target` from the next frame on, in the stream that runs.
+    ///
+    /// Where the encoder can, the stream goes on as it was, without a
+    /// keyframe; one that cannot change its rate otherwise makes the next
+    /// frame a keyframe. An encoder that keeps to no bitrate takes no
+    /// notice.
+    fn retarget(&mut self, target: Target);
 }
 
 /// Decompresses encoded frames.

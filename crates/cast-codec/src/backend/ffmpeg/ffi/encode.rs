@@ -123,6 +123,23 @@ impl Encoder {
         Ok(())
     }
 
+    /// Asks the encoder to keep to `bitrate` from the next picture on, with
+    /// `buffer` bits to spend ahead of it.
+    ///
+    /// FFmpeg's encoders read these fields of an open context with every
+    /// picture; those that cannot change them while they run go on as
+    /// they were opened. A buffer larger than FFmpeg counts is the largest
+    /// it does.
+    pub(crate) fn set_rate(&mut self, bitrate: u32, buffer: u32) {
+        // SAFETY: the context is open and not shared: `&mut self` keeps
+        // every other call of this encoder out until it returns. FFmpeg
+        // lets the caller change these fields between two pictures.
+        let context = unsafe { self.context.0.as_mut() };
+        context.bit_rate = i64::from(bitrate);
+        context.rc_max_rate = i64::from(bitrate);
+        context.rc_buffer_size = c_int::try_from(buffer).unwrap_or(c_int::MAX);
+    }
+
     /// Sets the option `name` of the encoder to `value`.
     fn set(&mut self, name: &CStr, value: &CStr) -> Result<(), Error> {
         let context: *mut c_void = self.context.0.as_ptr().cast();

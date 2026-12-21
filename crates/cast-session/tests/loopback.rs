@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use cast_capture::backend::synthetic::{SyntheticCapturer, test_pattern};
 use cast_capture::{CaptureError, Captured, Capturer};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
-use cast_codec::{CodecError, Decoder, Encoder};
+use cast_codec::{CodecError, Decoder, Encoder, Target};
 use cast_frame::{Codec, EncodedFrame, Frame, PixelFormat};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
 use cast_render::backend::null::NullRenderer;
@@ -467,6 +467,13 @@ impl Encoder for Labels {
     fn can_refine(&self) -> bool {
         false
     }
+
+    /// Like the raw codec, it keeps to no rate.
+    fn target(&self) -> Option<Target> {
+        None
+    }
+
+    fn retarget(&mut self, _target: Target) {}
 }
 
 /// The sequence numbers of `messages`, which must all be video.
@@ -622,6 +629,13 @@ impl Encoder for Refines {
     fn can_refine(&self) -> bool {
         self.encoded < self.finest_after
     }
+
+    /// Like the raw codec, it keeps to no rate.
+    fn target(&self) -> Option<Target> {
+        None
+    }
+
+    fn retarget(&mut self, _target: Target) {}
 }
 
 /// Longer than a host waits before it sends a picture that stands again.
