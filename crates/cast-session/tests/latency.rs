@@ -19,7 +19,7 @@ use cast_codec::{CodecError, Decoder, Encoder, Target};
 use cast_frame::{Codec, EncodedFrame, Frame, PixelFormat};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
 use cast_render::backend::null::NullRenderer;
-use cast_render::{RenderError, Renderer, SurfaceState};
+use cast_render::{OnScreen, RenderError, Renderer, Shown, SurfaceState};
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
 use cast_transport::backend::loopback;
 use cast_transport::{Connection, Delivery, Received};
@@ -265,6 +265,95 @@ fn the_time_it_takes_to_show_a_frame_counts_towards_its_latency() {
     assert!(latency < showing + SLACK, "measured {latency:?}");
 }
 
+/// A renderer whose system says that each frame reached the screen a
+/// while after the renderer had taken it.
+struct Delayed {
+    /// How long after.
+    by: Duration,
+    presented: u64,
+    shown: Option<Shown>,
+}
+
+impl Renderer for Delayed {
+    fn present(&mut self, _frame: &Frame) -> Result<(), RenderError> {
+        self.presented += 1;
+        self.shown = Some(Shown {
+            frame: self.presented,
+            at: Instant::now() + self.by,
+        });
+        Ok(())
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        Ok(SurfaceState::Open)
+    }
+
+    fn on_screen(&mut self) -> OnScreen {
+        OnScreen::Told(self.shown)
+    }
+}
+
+#[test]
+fn the_time_a_frame_takes_to_reach_the_screen_counts_towards_its_latency() {
+    let to_the_screen = 400 * MS;
+    let (host, client) = loopback::pair(ROOMY);
+    let renderer = Delayed {
+        by: to_the_screen,
+        presented: 0,
+        shown: None,
+    };
+    let client = start_client(client, renderer);
+    let mut host = Host::greeting(host);
+    host.answer_a_ping();
+
+    host.send_a_frame(Duration::ZERO, Duration::ZERO);
+    host.close();
+
+    let latency = client.finished().unwrap().latency.unwrap();
+    assert!(latency >= to_the_screen, "measured {latency:?}");
+    assert!(latency < to_the_screen + SLACK, "measured {latency:?}");
+}
+
+#[test]
+fn a_frame_the_system_does_not_date_is_shown_but_not_measured() {
+    let (host, client) = loopback::pair(ROOMY);
+    // A system that says when frames reach the screen, and never names
+    // this one.
+    let renderer = Delayed {
+        by: Duration::ZERO,
+        presented: 0,
+        shown: None,
+    };
+    let client = start_client(client, NeverDated(renderer));
+    let mut host = Host::greeting(host);
+    host.answer_a_ping();
+
+    host.send_a_frame(Duration::ZERO, Duration::ZERO);
+    host.close();
+
+    let summary = client.finished().unwrap();
+    assert_eq!(summary.frames_presented, 1);
+    assert_eq!(summary.latency, None);
+}
+
+/// A renderer whose system says when frames reach the screen, and has not
+/// yet said it of any.
+struct NeverDated(Delayed);
+
+impl Renderer for NeverDated {
+    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        self.0.present(frame)
+    }
+
+    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+        self.0.attend()
+    }
+
+    fn on_screen(&mut self) -> OnScreen {
+        OnScreen::Told(None)
+    }
+}
+
 /// A decoder that takes its time over every frame.
 struct SlowDecoder(Duration);
 
@@ -367,6 +456,8 @@ fn a_report_says_in_which_stage_the_time_went() {
         "`{caption}`"
     );
     assert!(stage(caption, "show") < 60, "`{caption}`");
+    // The renderer does not say when a frame reached the screen.
+    assert!(!caption.contains("screen"), "`{caption}`");
 }
 
 #[test]

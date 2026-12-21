@@ -265,13 +265,20 @@ Next, in order:
   - [ ] Checked on the laptop by eye: no tearing by default, tearing or
         none with `--no-vsync`, and `show` and `decode` with and without
         it
-- [ ] The newest frame shown just before each refresh, instead of at the
-      first refresh after the frame before: a stream as fast as its display
-      then keeps no frame waiting behind another, and a frame waits half a
-      refresh on average. Needs when each refresh comes and how long
-      drawing takes, which the display in the measured latency brings; on
-      Windows, a wait that does not hold the device the decoder shares
-      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md))
+- [x] The newest frame shown just before each refresh, where the system
+      says when the display refreshes (Windows), instead of at the first
+      refresh after the frame before: a stream as fast as its display
+      keeps no frame waiting behind another. The renderer names the latest
+      moment a frame can be handed over for the next refresh, as long
+      before it as presenting took over the last 8 frames and 2 ms more,
+      and the thread that presents sleeps until then, without the device
+      the decoder shares, and takes the newest frame. Elsewhere, and with
+      `--no-vsync`, nothing changes
+      ([ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
+      (#28)
+  - [ ] Checked on the laptop with a stream as fast as its display, with
+        the client of before and this one: `show` and `screen` together,
+        `decode`, and the picture by eye
 - [x] A tool that adds loss and delay to a link between two machines, to
       test all of the above. `cast-link` puts the relay of the transport's
       tests, now the crate `cast-impair`, between a client and its host,
@@ -293,18 +300,32 @@ Next, in order:
       delay can choose them instead, still the same every run.
       Needed by video on QUIC datagrams
       ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
-- [ ] The display in the measured latency. A frame counts as shown when the
-      renderer has taken it, and as captured when the desktop hands it
-      over: what the two screens add is not measured, nor the wait of a
-      frame for the refresh that shows it
-      ([ADR 0015](adr/0015-measured-latency.md),
-      [ADR 0022](adr/0022-presentation-paced-to-the-display.md))
+- [x] The display of the client in the measured latency. On Windows a
+      frame's way ends at the refresh that began to show it, which the
+      statistics of the swap chain say, in the new stage `screen`; a frame
+      they do not date is not measured. SDL says nothing elsewhere, and
+      there the stage is absent. The host's screen is not on the way of a
+      stream, and nothing is built on the host
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md)) (#27)
+  - [ ] Checked on the laptop: that the caption has `screen`, and what it
+        reads with and without `--no-vsync`
+- [ ] A capture dated by the desktop: KWin writes into the header of each
+      PipeWire buffer the refresh at which it recorded the picture, a
+      little before the capturer has it. With zero-copy capture, which
+      rewrites the capturer
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md))
 
 ## M4 Symmetry
 
 - [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
       WASAPI capture
 - [ ] Linux client: hardware decoding and presentation
+- [ ] The Linux client says when a frame reached the screen and when the
+      display refreshes, as the Windows one does, and so shows the newest
+      frame just before each refresh: Wayland's `wp_presentation`, which
+      SDL does not use
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
+      [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
 - [ ] Run-time choice among the backends compiled in (`probe()`)
 - [ ] All four combinations tested
 
@@ -398,6 +419,15 @@ it is in the way, or between steps.
       `systemd-run --user --scope -p MemoryMax=8G` contains it meanwhile
 - [ ] A way to shorten the idle timeout in tests; one test waits the full
       five seconds
+- [ ] A congestion controller that tells a machine that pauses from a
+      queue: one that pauses for more than 30 ms, often, slows its stream
+      down. The shortest round trip of a round, instead of the smoothed
+      one, kept the rate of a distant link but lost the queue of a narrow
+      one ([ADR 0024](adr/0024-a-link-on-time-and-a-machine-that-pauses.md))
+- [ ] The relay on Windows with a delay that varies: it waits on a channel
+      with a timeout, and such a wait lasts at least 15.6 ms there, so a
+      datagram may leave that much after it is due
+      ([ADR 0024](adr/0024-a-link-on-time-and-a-machine-that-pauses.md))
 - [ ] A client that tries several addresses waits five seconds on each one
       that does not answer
 - [ ] A test that runs the two programs and interrupts them. The path from
