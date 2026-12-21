@@ -115,8 +115,11 @@ The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
 frame at once. Meanwhile the thread that presents waits with it, for up to
 a refresh, and frames that arrive then replace one another in the slot.
-What that costs a frame is in the `present` stage of the report. See
-[ADR 0022](adr/0022-presentation-paced-to-the-display.md).
+What that costs a frame is in the `present` stage of the report, and the
+wait after it, for the refresh that shows the frame, in `screen` where the
+system says when that was. See
+[ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
+[ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
 
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
@@ -161,9 +164,12 @@ timestamps of its frames count from, which makes it the clock of the stream;
 a frame says what that clock read when it was captured and when it was sent.
 A client asks its host what the clock reads, and a transport says when each
 message arrived, so that neither side's being busy is taken for the way
-between them. Once a second each side reports how long a frame spent in each
-stage: as metrics, as one line of the log, and on the client as the caption
-of its renderer. See [ADR 0015](adr/0015-measured-latency.md).
+between them. A frame's way ends when its renderer says that a refresh of
+the display began to show it, or, where the system does not say, when the
+renderer has taken it. Once a second each side reports how long a frame
+spent in each stage: as metrics, as one line of the log, and on the client
+as the caption of its renderer. See [ADR 0015](adr/0015-measured-latency.md)
+and [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
 
 ## Known limits
 
@@ -215,11 +221,16 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Protocol:** all a client can say after its greeting is that it needs a
   keyframe, and ask what the clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
-  picture to the host until the renderer of the client has taken it. What
-  the two displays add is outside it, and so is the wait of a frame, once
-  taken, for the refresh that shows it. The clocks are related as if the way
-  to the host were as long as the way back; where it is not, the time on
-  the way is off by half the difference.
+  picture to the host until a refresh of the client's display begins to
+  show it, where the system says when that was: on Windows, by the
+  statistics of the swap chain. Elsewhere it ends when the renderer has
+  taken the frame, and the wait for the refresh that shows it is outside
+  it: SDL says nothing there. What a display's panel adds is outside it
+  everywhere. A frame the system does not date is not measured. The
+  clocks are related as if the way to the host were as long as the way
+  back; where it is not, the time on the way is off by half the
+  difference. See
+  [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
 - **Codec:** hardware encodes on NVIDIA cards alone, and the host copies a frame twice on its
   way to the card. The client copies an encoded frame once, out of the
   packets it arrived in, and a picture decoded on the processor once more,
@@ -252,8 +263,6 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A capturer that waits for the user's answer about
   the screen does not look at the stop signal.
-- **Latency:** not measured yet. Comparing timestamps across machines needs
-  their clocks to be related first.
 
 ## Layer crate shape
 

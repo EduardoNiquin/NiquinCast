@@ -269,18 +269,29 @@ Next, in order:
       delay can choose them instead, still the same every run.
       Needed by video on QUIC datagrams
       ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
-- [ ] The display in the measured latency. A frame counts as shown when the
-      renderer has taken it, and as captured when the desktop hands it
-      over: what the two screens add is not measured, nor the wait of a
-      frame for the refresh that shows it
-      ([ADR 0015](adr/0015-measured-latency.md),
-      [ADR 0022](adr/0022-presentation-paced-to-the-display.md))
+- [x] The display of the client in the measured latency. On Windows a
+      frame's way ends at the refresh that began to show it, which the
+      statistics of the swap chain say, in the new stage `screen`; a frame
+      they do not date is not measured. SDL says nothing elsewhere, and
+      there the stage is absent. The host's screen is not on the way of a
+      stream, and nothing is built on the host
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md)) (#PR)
+  - [ ] Checked on the laptop: that the caption has `screen`, and what it
+        reads with and without `--no-vsync`
+- [ ] A capture dated by the desktop: KWin writes into the header of each
+      PipeWire buffer the refresh at which it recorded the picture, a
+      little before the capturer has it. With zero-copy capture, which
+      rewrites the capturer
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md))
 
 ## M4 Symmetry
 
 - [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
       WASAPI capture
 - [ ] Linux client: hardware decoding and presentation
+- [ ] The Linux client says when a frame reached the screen, as the
+      Windows one does: Wayland's `wp_presentation`, which SDL does not
+      use ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md))
 - [ ] Run-time choice among the backends compiled in (`probe()`)
 - [ ] All four combinations tested
 
