@@ -67,4 +67,28 @@ the same answer.
 From the Fedora host to the laptop over the internet, 1080p60 test pattern,
 HEVC, `--bitrate 2`, decoding on the card. Medians over 45 seconds:
 
-MEASUREMENTS
+| Stage | ms | Measured by |
+|---|---|---|
+| host: until the pipeline has the frame | 3.9 | host |
+| host: encode | 3.0 | host |
+| host: send | 0.0 | host |
+| host | 6.8 | client |
+| path | 130.2 | client |
+| queue | 25.8 (11.7 to 38.6) | client |
+| decode, on the card | 0.6 | client |
+| present | 0.2 | client |
+| **capture to presentation** | **164.3** | client |
+
+In brackets, the tenth and ninetieth percentile of the seconds.
+
+- The pings gave a round trip of 260 ms, QUIC's own estimate 267 ms. The
+  path from the host to the laptop goes a long way round.
+  Tailscale's part of it is about 1 ms: the two machines reach each other
+  directly, without a relay.
+- The link carried 1.7 Mbit/s and 27 frames a second; the host left out
+  about 31 of the 60 a second for want of room. Its sender was held back
+  by the congestion window in 27 of the 45 seconds, and 18 packets were
+  lost.
+- So 130 ms is the distance and only a shorter way changes it, and 26 ms
+  is the queue that the congestion controller and rate control of M3 are
+  for.
