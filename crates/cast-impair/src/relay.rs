@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::conditions::Conditions;
+use crate::conditions::{Conditions, Link};
 use crate::lane::{Client, Exit, Lane, POLL_INTERVAL};
 use crate::report::{Counters, Totals};
 
@@ -20,7 +20,7 @@ const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) type Filter = dyn Fn(Way, &[u8]) -> bool + Send + Sync;
 
 /// A UDP relay that carries datagrams between a client and a host as a
-/// link in chosen [`Conditions`] would, until it is dropped.
+/// chosen [`Link`] would, until it is dropped.
 ///
 /// A client sends to the [`address`](Self::address) of the relay instead
 /// of to the host's, and the host sees the relay as its client. The relay
@@ -74,7 +74,8 @@ pub enum RelayError {
 
 impl Relay {
     /// Starts a relay that listens on `listen` and carries what it receives
-    /// to `host`, and back, in `conditions`.
+    /// to `host`, and back, as `link` would: [`Conditions`] alone, or a
+    /// [`Link`] made worse still.
     ///
     /// # Errors
     ///
@@ -84,9 +85,9 @@ impl Relay {
     pub fn start(
         listen: SocketAddr,
         host: SocketAddr,
-        conditions: Conditions,
+        link: impl Into<Link>,
     ) -> Result<Self, RelayError> {
-        Self::filtered(listen, host, conditions, |_, _| true)
+        Self::filtered(listen, host, link, |_, _| true)
     }
 
     /// Like [`start`](Self::start), carrying only the datagrams `filter`
@@ -99,9 +100,14 @@ impl Relay {
     pub fn filtered(
         listen: SocketAddr,
         host: SocketAddr,
-        conditions: Conditions,
+        link: impl Into<Link>,
         filter: impl Fn(Way, &[u8]) -> bool + Send + Sync + 'static,
     ) -> Result<Self, RelayError> {
+        let Link {
+            conditions,
+            loss_to_host,
+            jitter,
+        } = link.into();
         let towards_clients = bind(listen)?;
         let towards_host = bind(nearest_to(host))?;
         towards_host
@@ -125,9 +131,10 @@ impl Relay {
         let to_host = Lane {
             way: Way::ToHost,
             conditions: Conditions {
-                loss: None,
+                loss: loss_to_host,
                 ..conditions
             },
+            jitter,
             entrance: try_clone(&towards_clients)?,
             exit: Exit::Host(try_clone(&towards_host)?),
             client: Arc::clone(&client),
@@ -138,6 +145,7 @@ impl Relay {
         let to_client = Lane {
             way: Way::ToClient,
             conditions,
+            jitter,
             entrance: towards_host,
             exit: Exit::Client(towards_clients),
             client,
