@@ -9,6 +9,7 @@ mod hostile;
 mod rate;
 mod raw_peer;
 mod slow_link;
+mod socket_buffers;
 mod stalled;
 
 use self::slow_link::SlowLink;
