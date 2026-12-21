@@ -243,7 +243,7 @@ Next, in order:
       capture and HEVC encoding take 2.8 ms a frame at 1440p where they
       took 5.4 to 7.2, and the desktop no longer reads the screen back.
       A host does it when started with `--on-card`
-      ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md)) (#PR)
+      ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md)) (#29)
   - [ ] Checked on the real screen, and then made what a host does without
         being asked: the picture by eye, moving windows and
         video, for parts drawn late (the desktop offers no explicit
