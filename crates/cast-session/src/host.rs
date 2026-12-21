@@ -5,6 +5,7 @@
 //! asks what that clock reads. Once a second it says how the stream went:
 //! in the metrics and in a line of the log.
 
+mod rate;
 mod report;
 mod still;
 
@@ -17,6 +18,7 @@ use cast_frame::{Codec, Frame};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, ReceiveLimits, TransportError};
 
+use self::rate::RateControl;
 use self::report::{Stages, Window};
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
@@ -96,10 +98,14 @@ impl HostPipeline {
     /// is requested or the client leaves. Unless the client has already
     /// ended the connection, closes it in an orderly way.
     ///
-    /// A frame captured while the connection is falling behind is held
-    /// back, and left out when a newer one comes before there is room: the
-    /// client is better served by the newest frame arriving on time than
-    /// by every frame arriving late.
+    /// An encoder that keeps to a bitrate is asked for what the connection
+    /// carries, up to what it was made for, so that a slower connection
+    /// gets smaller frames; and it is told how many frames a second it is
+    /// really given. Below a floor on quality the frames get no smaller. A
+    /// frame captured while the connection is falling behind is held back
+    /// all the same, and left out when a newer one comes before there is
+    /// room: the client is better served by the newest frame arriving on
+    /// time than by every frame arriving late.
     ///
     /// Once the screen stops changing, the last picture is sent again
     /// while the encoder can make it finer, and once more after that, for
@@ -194,6 +200,7 @@ impl HostPipeline {
         let mut last_sent = Instant::now();
         let mut keyframes = Keyframes::default();
         let mut still = StillPicture::new(last_sent);
+        let mut rate = encoder.target().map(RateControl::new);
         // The next frame to send, while the connection has no room for it.
         // It goes as soon as there is room, unless a newer one comes first:
         // a screen that then stands still would otherwise be left showing
@@ -222,6 +229,9 @@ impl HostPipeline {
             }
             if let Some(ending) = self.serve_client(taken, &clock, &mut keyframes)? {
                 return Ok(ending);
+            }
+            if let Some(rate) = &mut rate {
+                self.follow_the_connection(rate, encoder, &mut window);
             }
             match captured {
                 Captured::Frame(frame) => {
@@ -266,6 +276,9 @@ impl HostPipeline {
             let captured = frame.pts();
             let compressed = encoder.encode(&frame)?;
             let encoded_at = Instant::now();
+            if let Some(rate) = &mut rate {
+                rate.encoded(frame.size(), encoded_at);
+            }
             if compressed.keyframe {
                 keyframes.sent(encoded_at);
             }
@@ -300,6 +313,27 @@ impl HostPipeline {
         // A frame that was still held when the stream ended never went.
         tally.skipped += u64::from(matches!(held, Some(Held::Captured(_))));
         Ok(Ending::Finished)
+    }
+
+    /// Tells `encoder` what `rate` decides it should keep to now, by what
+    /// the connection carries, and notes it in `window`.
+    fn follow_the_connection(
+        &self,
+        rate: &mut RateControl,
+        encoder: &mut dyn Encoder,
+        window: &mut Window,
+    ) {
+        let carried = self.connection.sender.capacity();
+        if let Some(target) = rate.decide(Instant::now(), carried) {
+            tracing::debug!(
+                bitrate = target.bitrate,
+                frame_rate = target.frame_rate,
+                carried,
+                "the encoder is asked for another rate"
+            );
+            encoder.retarget(target);
+        }
+        window.asked(rate.asked(carried));
     }
 
     /// Takes what the client says until `deadline` and serves it: a request
