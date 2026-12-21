@@ -87,7 +87,7 @@ NiquinCast · 60 fps · 12.3 Mbit/s · 31 ms (host 5 + path 1 + queue 0 + decode
 its capture and encoding. The time on the way is in two parts: `path`, what
 the way takes at its fastest, half the shortest round trip to the host; and
 `queue`, what the frame took beyond that, waiting behind other data and being
-sent again where it was lost. `decode` is the time until its picture was
+sent again where it was lost, or waiting for a frame before it that was. `decode` is the time until its picture was
 ready and `show` the time until the window had it, with the wait for the
 display: the window shows a frame at a refresh of the display, so that the
 picture is never torn, and `--no-vsync` shows each one at once, sooner but
@@ -96,7 +96,9 @@ its part into capture, encoding and sending, and says what the encoder was
 asked for (`asked_mbit`, `asked_fps`) and what the connection was found to
 carry (`carried_mbit`, once it has found a limit). When the link cannot carry
 every frame even so, the host skips some instead of falling behind; the
-client does the same with frames that arrive faster than it can show them.
+client does the same with frames that arrive faster than it can show them,
+and leaves frames out when its decoder falls more than 100 ms behind. Both
+count as skipped; frames that never arrive count as lost.
 
 Each program also writes everything it logs, and the same numbers as one
 metric a line, to a file a day that programs can read (JSON lines):
@@ -109,6 +111,22 @@ metric a line, to a file a day that programs can read (JSON lines):
 `CAST_LOG` and `CAST_LOG_FILE` set what goes to the console and to the file,
 as in `CAST_LOG=debug`. The console leaves the metrics out unless it is
 asked for them: `CAST_LOG=info` shows them.
+
+Each program asks the system for socket buffers that hold a keyframe that
+arrives at once, and says when it starts what it asked for and what it got.
+Linux grants no more than `net.core.rmem_max` and `net.core.wmem_max`, which
+are 208 KiB before Linux 6.18; the program then warns, and a keyframe may
+lose packets on its way in. To raise the limits until the next restart:
+
+```bash
+sudo sysctl -w net.core.rmem_max=1572864 net.core.wmem_max=743424
+```
+
+and to keep them, put the same two settings, as `net.core.rmem_max =
+1572864` and `net.core.wmem_max = 743424`, in a file of `/etc/sysctl.d/`.
+When a client's connection ends, or a host stops, a program on Linux says
+how many datagrams its socket dropped for want of room. Windows counts them for the whole machine
+only: `netstat -s -p udp` shows them as "Receive Errors".
 
 Stop either program with Ctrl-C, or the client by closing its window. It
 closes the connection, so the other one sees the stream end at once; a
@@ -124,19 +142,22 @@ yet, so do this only on a network you trust. `--help` lists the other options.
 To try a stream over a link worse than the network, put `cast-link` between
 the two. It carries what they send each way at a chosen rate, delays it, and
 loses some of what the host sends, always at the same places, which
-`--in-bursts-of` makes come several in a row. With the host on its default
-address, on the same machine as the link:
+`--in-bursts-of` makes come several in a row. `--lose-one-in-to-host` loses
+some of what the client sends too. `--jitter` adds up to that many
+milliseconds more to each datagram's delay, the same every run, and
+`--reorder` lets one overtake another. With the host on its default address,
+on the same machine as the link:
 
 ```bash
 cargo run --release -p cast-link -- --listen 0.0.0.0:30000 --host 127.0.0.1:47800 \
-    --rate 20 --delay 20 --lose-one-in 50
+    --rate 20 --delay 20 --jitter 10 --lose-one-in 50 --lose-one-in-to-host 100
 ```
 
 The client connects to the link's address instead of the host's, with the
 host's fingerprint: `cast-client <link machine>:30000 --fingerprint
 <fingerprint>`. Allow UDP port 30000 through the firewall of the machine of
 the link. Once a second the link says what it forwarded each way, what it
-lost, and what its queue dropped (`--queue`, 128 KB each way by default),
+lost each way, and what its queue dropped (`--queue`, 128 KB each way by default),
 and when it stops, all of it. It serves one client, the last it heard
 from, and asks nobody who they are: use it on a network you trust.
 

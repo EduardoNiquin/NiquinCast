@@ -1470,6 +1470,52 @@ fn client_with_a_say(messages: &[Vec<u8>]) -> (ClientSummary, usize, Vec<Message
     )
 }
 
+/// Runs a client against a host that sends `before`, waits for the client
+/// to ask for a keyframe, and then sends `after` and closes. Returns how
+/// the client ended, how many frames it decoded, and what else it said to
+/// its host after its greeting, its pings aside.
+///
+/// A host that has closed the connection sends no keyframe, and its client
+/// asks it for none.
+fn client_that_asks_for_a_keyframe(
+    before: &[Vec<u8>],
+    after: &[Vec<u8>],
+) -> (ClientSummary, usize, Vec<Message>) {
+    let (mut host, client) = loopback::pair(capacity_for(before).saturating_add(after.len()));
+    let (report, frames_decoded) = mpsc::channel();
+    for message in before {
+        host.sender
+            .send(Delivery::Reliable, message.clone())
+            .unwrap();
+    }
+
+    let client = in_background(move || {
+        let decoder = ReportsFrames {
+            inner: RawDecoder,
+            decoded: report,
+        };
+        ClientPipeline::new(client, vec![Box::new(decoder)], Box::new(NullRenderer))
+            .run(&StopSignal::new())
+    });
+    assert!(matches!(
+        next_message(&mut host),
+        Some(Message::Hello { .. })
+    ));
+    assert_eq!(next_message(&mut host), Some(Message::KeyframeRequest));
+    for message in after {
+        host.sender
+            .send(Delivery::Reliable, message.clone())
+            .unwrap();
+    }
+    host.sender.close().unwrap();
+    let summary = client.finished().unwrap();
+    (
+        summary,
+        frames_decoded.try_iter().count(),
+        said_by(&mut host),
+    )
+}
+
 /// What the peer of `connection` has said on it and nobody has heard yet,
 /// its pings aside: a client asks what the clock reads whatever becomes of
 /// the stream.
@@ -1487,16 +1533,10 @@ fn a_client_that_misses_a_frame_asks_for_a_keyframe_and_decodes_nothing_until_it
     const KEY: bool = true;
     const DELTA: bool = false;
     // Frame 1 never arrives.
-    let stream = [
-        greeting(),
-        video(0, KEY),
-        video(2, DELTA),
-        video(3, DELTA),
-        video(4, KEY),
-        video(5, DELTA),
-    ];
+    let before = [greeting(), video(0, KEY), video(2, DELTA), video(3, DELTA)];
+    let after = [video(4, KEY), video(5, DELTA)];
 
-    let (summary, decoded, said) = client_with_a_say(&stream);
+    let (summary, decoded, said) = client_that_asks_for_a_keyframe(&before, &after);
 
     // Frames 0, 4 and 5.
     assert_eq!(decoded, 3);
@@ -1504,25 +1544,36 @@ fn a_client_that_misses_a_frame_asks_for_a_keyframe_and_decodes_nothing_until_it
     assert_eq!(summary.frames_lost, 3);
     // Asked once: the second frame it could not use came while the host
     // may still have been about to answer.
-    assert_eq!(said, [Message::KeyframeRequest]);
+    assert_eq!(said, []);
 }
 
 #[test]
 fn a_frame_that_cannot_be_decoded_asks_for_a_keyframe_instead_of_ending_the_session() {
-    let stream = [
+    let before = [
         greeting(),
         video(0, true),
         undecodable_delta(1),
         video(2, false),
-        video(3, true),
     ];
 
-    let (summary, decoded, said) = client_with_a_say(&stream);
+    let (summary, decoded, said) = client_that_asks_for_a_keyframe(&before, &[video(3, true)]);
 
     // Frames 0 and 3. The decoder was given frame 1 and failed on it.
     assert_eq!(decoded, 2);
     assert_eq!(summary.frames_lost, 2);
-    assert_eq!(said, [Message::KeyframeRequest]);
+    assert_eq!(said, []);
+}
+
+#[test]
+fn a_client_asks_a_host_that_has_closed_for_no_keyframe() {
+    // Frame 1 never arrives, and the host has closed before the client gets
+    // to frame 2: no keyframe will come.
+    let stream = [greeting(), video(0, true), video(2, false)];
+
+    let (summary, decoded, said) = client_with_a_say(&stream);
+
+    assert_eq!((decoded, summary.frames_lost), (1, 2));
+    assert_eq!(said, []);
 }
 
 #[test]

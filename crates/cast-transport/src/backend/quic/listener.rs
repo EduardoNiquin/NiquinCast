@@ -21,7 +21,7 @@ use crate::{Connection, ReceiveLimits, TransportError};
 /// that arrive later. Connections that were accepted live on.
 #[derive(Debug)]
 pub struct QuicListener {
-    endpoint: Arc<Endpoint>,
+    pub(super) endpoint: Arc<Endpoint>,
     local_address: SocketAddr,
     room: Arc<WaitingRoom>,
     limits: ReceiveLimits,
@@ -53,7 +53,7 @@ impl QuicListener {
         stall_timeout: Duration,
     ) -> Result<Self, TransportError> {
         let config = tls::server(identity, limits)?;
-        let endpoint = Endpoint::open(|| quinn::Endpoint::server(config, address))?;
+        let endpoint = Endpoint::open(address, Some(config))?;
         let local_address = endpoint.quic.local_addr().map_err(setup_error)?;
 
         let room = WaitingRoom::with_places(WAITING_CLIENTS);

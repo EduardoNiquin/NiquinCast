@@ -10,9 +10,11 @@
 //! that presents says how the stream went: in the metrics, in a line of the
 //! log and in the caption of the renderer.
 
+mod backlog;
 mod continuity;
 mod journey;
 mod reception;
+mod reorder;
 mod report;
 
 use std::thread;
@@ -46,8 +48,10 @@ pub struct ClientPipeline {
 pub struct ClientSummary {
     /// Number of frames handed to the renderer.
     pub frames_presented: u64,
-    /// Number of frames that arrived but were replaced by a newer one
-    /// before the renderer was free to show them.
+    /// Number of frames that arrived but were not shown because a newer
+    /// one was ready first: replaced by it before the renderer was free to
+    /// show them, or left out by a client that fell behind its host, with
+    /// the frames that depended on them.
     pub frames_skipped: u64,
     /// Number of frames the host sent that never arrived, arrived after a
     /// newer frame, or could not be decoded for want of an earlier one.
@@ -135,12 +139,12 @@ impl ClientPipeline {
         // A renderer that failed is why the stream ended, whatever the
         // other thread then had to say.
         let frames_presented = presented?;
-        let frames_lost = received?;
+        let tally = received?;
 
         let summary = ClientSummary {
             frames_presented,
-            frames_skipped: frames.replaced(),
-            frames_lost,
+            frames_skipped: frames.replaced().saturating_add(tally.skipped),
+            frames_lost: tally.lost,
             latency: meter.latency(),
             duration: started.elapsed(),
         };

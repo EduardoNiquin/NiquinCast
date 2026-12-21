@@ -101,6 +101,16 @@ receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
 
+That thread takes every frame that has arrived before it decodes the next.
+A frame that arrives before one it depends on waits for it, for a round trip
+and a half at most, instead of costing a keyframe; a keyframe waits for
+nothing. When the frame it is about to decode has waited more than 100 ms
+for the decoder, and a newer one waits behind it, it catches up: it goes on
+from the newest keyframe that waits, or leaves every frame out and asks its
+host for a keyframe. See
+[ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md) and
+[ADR 0026](adr/0026-frames-wait-their-turn.md).
+
 The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
 frame at once. Meanwhile the thread that presents waits with it, for up to
@@ -177,11 +187,25 @@ These gaps are deliberate and are closed by the step that first needs them.
   the stream fills, the host tries a higher rate now and then, up to every
   16 seconds. The transport's congestion controller goes by delay and takes
   a few lost packets for the path, not for a full queue; its limits were
-  set on one path. A frame that loses a packet waits for its retransmission
-  and may arrive too late to be shown. Error correction is a step of M3;
-  see [ADR 0006](adr/0006-real-time-flow.md),
-  [ADR 0019](adr/0019-congestion-control-for-video.md) and
+  set on one path. A frame that loses a packet waits a round trip for its
+  retransmission, and the frames after it wait with it: the picture stands
+  still meanwhile. Error correction is a step of M3; see
+  [ADR 0006](adr/0006-real-time-flow.md),
+  [ADR 0019](adr/0019-congestion-control-for-video.md),
+  [ADR 0026](adr/0026-frames-wait-their-turn.md) and
   [ADR 0027](adr/0027-rate-control.md).
+- **Slow decoders:** a client that decodes fewer frames than its host sends
+  cannot tell its host so. After a few catch-ups it asks for a keyframe
+  every 8 seconds of the stream, and in between frames wait for it up to
+  the limits of its backlog and the transport, more than a second. See
+  [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md).
+- **Sockets:** each one asks for buffers that hold a keyframe of up to
+  768 KiB that arrives at once. Linux before 6.18 grants 208 KiB of the
+  1.5 MiB asked unless its limit is raised, and Windows counts what a
+  socket drops only for the whole machine: the count of drops is logged on
+  Linux alone, when a socket closes, and is not in the report of every
+  second. See
+  [ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
   every few seconds holds a `send` or a `close`, and a request to stop
@@ -189,9 +213,7 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
-  keyframe, and ask what the clock of its host reads. A frame that arrives
-  out of order costs a keyframe: the client does not wait for the frame it
-  depends on.
+  keyframe, and ask what the clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host until the renderer of the client has taken it. What
   the two displays add is outside it, and so is the wait of a frame, once

@@ -173,12 +173,23 @@ Next, in order:
       instead of 1.6 ms, 4K 0.02 ms instead of 12.7 ms, and 54 frames a
       second instead of 10
       ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)) (#19)
-- [ ] A bound on how late a client lets its decoder fall. One that decodes
-      slower than its host sends keeps a delay of about 70 frames; the
-      `decode` stage measures it and nothing acts on it
-- [ ] A frame that arrives before the one it depends on waits for it a
+- [x] A bound on how late a client lets its decoder fall. One that decodes
+      slower than its host sends kept a delay of about 70 frames. A client
+      takes every frame that has arrived before it decodes the next, and
+      one that is more than 100 ms behind goes on from the newest keyframe
+      that waits, or leaves every frame out and asks for a keyframe, ever
+      more rarely while it keeps falling behind. A decoder of 20 ms a frame
+      behind a raw stream of 60: `decode` stays at 69 to 85 ms, where it
+      grew by 170 ms a second
+      ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)) (#23)
+- [x] A frame that arrives before the one it depends on waits for it a
       little, instead of costing a keyframe
-      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md))
+      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md)): for a
+      round trip and a half and 30 ms, at most 500 ms, 128 frames or
+      32 MiB; a keyframe waits for nothing. What it waits is in `queue`.
+      Over a link of 100 ms that loses one packet in 50, 60 frames a second
+      are shown where 16 were, and none is lost
+      ([ADR 0026](adr/0026-frames-wait-their-turn.md)) (#24)
 - [x] One more frame after a screen stops changing, so that a still picture
       reaches full quality and a decoder that is a frame late shows the
       last one: the host sends it again every 50 ms while the encoder can
@@ -203,8 +214,22 @@ Next, in order:
       card's rate control anew at every change, from a keyframe, which
       NVENC itself does not need; the host changes its rate seldom for it
       ([ADR 0027](adr/0027-rate-control.md))
-- [ ] Socket buffers sized for a keyframe that arrives at once, with a
-      count of what the client's socket drops before and after
+- [ ] A client whose decoder is slower than its stream says how many frames
+      it decodes, and its host sends it no more. Meanwhile it catches up
+      with a keyframe every 8 seconds of the stream and falls behind in
+      between ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)).
+      It needs a new message
+- [x] Socket buffers sized for a keyframe that arrives at once, with a
+      count of what the client's socket drops before and after. Each
+      socket asks for 1.5 MiB to receive and 726 KiB to send, and says
+      what it got; on Linux it counts what it dropped. A client kept from
+      reading for 16 ms as each keyframe arrived dropped 260 to 539
+      datagrams of 4K keyframes with a socket as small as Windows gives,
+      and none with the new one
+      ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md)) (#22)
+  - [ ] Counted on the laptop: "Receive Errors" of `netstat -s -p udp`
+        over a minute of a busy screen, with the client of `main` and with
+        this one, as the ADR says
 - [ ] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
@@ -228,10 +253,22 @@ Next, in order:
       tests, now the crate `cast-impair`, between a client and its host,
       with losses that can come in bursts and a queue it counts the drops
       of ([ADR 0023](adr/0023-a-link-made-worse-on-purpose.md)) (#18)
-- [ ] Losses on the way to the host, and a delay that varies, on the link
-      of `cast-impair`. It loses only what the host sends, at fixed
-      places, and delays everything alike: recovery without a keyframe
-      also depends on requests that are lost on their way
+- [x] Losses on the way to the host, and a delay that varies, on the link
+      of `cast-impair`. What the client sends is lost at places of its own,
+      and each datagram takes the delay and up to a chosen amount more,
+      fixed by its place so that a run can be repeated; datagrams keep
+      their order unless the link is told to let one overtake another.
+      `cast-link` has `--lose-one-in-to-host`, `--jitter` and `--reorder`,
+      and counts the losses each way
+      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
+      (#21)
+- [ ] Losses at places that do not fall in step with a regular stream.
+      One in N at fixed places loses the same packet of every frame when N
+      is a multiple of the packets in a frame, so forward error correction
+      would meet one pattern only; the mixing of places that varies the
+      delay can choose them instead, still the same every run.
+      Needed by video on QUIC datagrams
+      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
 - [ ] The display in the measured latency. A frame counts as shown when the
       renderer has taken it, and as captured when the desktop hands it
       over: what the two screens add is not measured, nor the wait of a
@@ -343,6 +380,10 @@ it is in the way, or between steps.
       an interrupt to an orderly close is checked by hand, and on Linux only
 - [ ] `--print-fingerprint` on the host, so the value does not depend on the
       log level
+- [ ] What a client's socket drops, in its report of every second: the
+      transport would hand the count up through the receiving contract. On
+      Windows only the machine's count exists
+      ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md))
 - [ ] `connect` binds to the loopback address when the host is on it, to
       avoid firewall prompts on Windows
 - [ ] Stop the share from the desktop's own controls and see the stream

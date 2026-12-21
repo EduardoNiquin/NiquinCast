@@ -41,6 +41,7 @@ mod link;
 mod listener;
 mod receiver;
 mod sender;
+mod socket;
 mod tls;
 mod waiting_room;
 
@@ -114,7 +115,7 @@ fn connect_to(
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
-    let endpoint = Endpoint::open(|| quinn::Endpoint::client(local_address))?;
+    let endpoint = Endpoint::open(local_address, None)?;
 
     let connect_error = |error: &dyn std::fmt::Display| {
         TransportError::Connect(match refused.get() {

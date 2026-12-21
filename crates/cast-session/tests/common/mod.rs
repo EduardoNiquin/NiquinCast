@@ -2,21 +2,24 @@
 
 #![allow(dead_code, reason = "each test file uses only part of these helpers")]
 
-use std::num::NonZeroU32;
+use std::collections::VecDeque;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig, test_pattern};
-use cast_codec::Encoder;
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
-use cast_frame::{Frame, FrameBuffer, PixelFormat, Size};
-use cast_proto::{Message, VideoPacket};
+use cast_codec::{CodecError, Decoder, Encoder};
+use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
+use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
+use cast_render::backend::null::NullRenderer;
 use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_session::{
     ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
 };
-use cast_transport::{Connection, Received};
+use cast_transport::backend::loopback;
+use cast_transport::{Connection, MessageReceiver, Received, TransportError};
 
 pub(crate) const SIZE: Size = Size::new(16, 9);
 /// High enough to keep the paced tests fast; one frame per millisecond.
@@ -262,4 +265,203 @@ pub(crate) fn eventually(mut condition: impl FnMut() -> bool) -> bool {
         thread::sleep(Duration::from_millis(1));
     }
     false
+}
+
+/// A message as the transport hands it over, and when it says the message
+/// arrived.
+pub(crate) type Arrived = (Vec<u8>, Instant);
+
+/// The receiving half of a client, to which its test hands messages a batch
+/// at a time: every message of a batch has arrived by the time the client
+/// looks, and arrived when the test says.
+///
+/// The stream ends in order when the test lets go of its end.
+pub(crate) struct Batches {
+    batches: mpsc::Receiver<Vec<Arrived>>,
+    arrived: VecDeque<Arrived>,
+}
+
+impl MessageReceiver for Batches {
+    fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
+        if self.arrived.is_empty() {
+            match self.batches.recv_timeout(timeout) {
+                Ok(batch) => self.arrived.extend(batch),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(Received::TimedOut),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Received::Ended),
+            }
+        }
+        Ok(match self.arrived.pop_front() {
+            Some((message, arrived)) => Received::Message(message, arrived),
+            None => Received::TimedOut,
+        })
+    }
+}
+
+/// A host played by a test, which hands its client messages a batch at a
+/// time, each arrived when the test says, and hears what the client says
+/// over a connection of its own.
+pub(crate) struct BatchingHost {
+    batches: mpsc::Sender<Vec<Arrived>>,
+    /// What the client says.
+    pub(crate) hears: Connection,
+}
+
+impl BatchingHost {
+    /// A host, and the connection its client uses.
+    pub(crate) fn with_client() -> (Self, Connection) {
+        let (batches, taken) = mpsc::channel();
+        let room = NonZeroUsize::new(1_024).unwrap();
+        let (hears, client) = loopback::pair(room);
+        let client = Connection {
+            sender: client.sender,
+            receiver: Box::new(Batches {
+                batches: taken,
+                arrived: VecDeque::new(),
+            }),
+        };
+        (Self { batches, hears }, client)
+    }
+
+    /// Hands the client `batch` at once.
+    pub(crate) fn hand(&self, batch: Vec<Arrived>) {
+        // Nobody is waiting if the client has already failed.
+        let _ = self.batches.send(batch);
+    }
+
+    /// Closes the stream in order.
+    pub(crate) fn close(self) -> Connection {
+        self.hears
+    }
+}
+
+/// A decoder of `codec` that makes the same small picture of every frame,
+/// and notes the timestamp of each.
+pub(crate) struct Noting {
+    pub(crate) codec: Codec,
+    pub(crate) decoded: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Decoder for Noting {
+    fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
+        let mut decoded = self.decoded.lock().unwrap();
+        assert!(
+            decoded.len() < MOST_FRAMES_RECORDED,
+            "the pipeline went on decoding after its test was over"
+        );
+        decoded.push(frame.pts);
+        let pixels = vec![0; 4];
+        Ok(Some(Frame::from_packed(
+            Size::new(1, 1),
+            PixelFormat::Bgrx8,
+            pixels,
+            frame.pts,
+        )?))
+    }
+}
+
+/// What the frames handed to a [`NotingClient`] are made of: not a
+/// picture, which its decoder does not look at.
+pub(crate) fn encoded(codec: Codec, keyframe: bool, pts: Duration) -> EncodedFrame {
+    EncodedFrame {
+        codec,
+        keyframe,
+        pts,
+        data: vec![0; 16].into(),
+    }
+}
+
+/// The frame numbered `sequence` of a stream of `codec`, captured `pts`
+/// into the stream, which arrived at `arrived`.
+pub(crate) fn video_frame(
+    codec: Codec,
+    sequence: u64,
+    keyframe: bool,
+    pts: Duration,
+    arrived: Instant,
+) -> Arrived {
+    let frame = encoded(codec, keyframe, pts);
+    let packet = VideoPacket {
+        sequence,
+        sent: pts,
+        frame,
+    };
+    (Message::Video(packet).encode(), arrived)
+}
+
+/// A moment `ago` before now.
+pub(crate) fn before_now(ago: Duration) -> Instant {
+    Instant::now().checked_sub(ago).unwrap()
+}
+
+/// A client of a stream of `codec` whose decoder notes what it decodes,
+/// and the host the test plays for it, which has greeted it.
+pub(crate) struct NotingClient {
+    pub(crate) codec: Codec,
+    pub(crate) host: BatchingHost,
+    decoded: Arc<Mutex<Vec<Duration>>>,
+    run: Background<Result<ClientSummary, SessionError>>,
+}
+
+impl NotingClient {
+    pub(crate) fn greeted(codec: Codec) -> Self {
+        let (mut host, connection) = BatchingHost::with_client();
+        let codecs = vec![codec];
+        let decoded = Arc::default();
+        let noting = Noting {
+            codec,
+            decoded: Arc::clone(&decoded),
+        };
+        let run = in_background(move || {
+            let decoders: Vec<Box<dyn Decoder>> = vec![Box::new(noting)];
+            ClientPipeline::new(connection, decoders, Box::new(NullRenderer))
+                .run(&StopSignal::new())
+        });
+        let hello = Message::Hello {
+            version: PROTOCOL_VERSION,
+            codecs,
+        };
+        host.hand(vec![(hello.encode(), Instant::now())]);
+        assert!(matches!(
+            next_message(&mut host.hears),
+            Some(Message::Hello { .. })
+        ));
+        Self {
+            codec,
+            host,
+            decoded,
+            run,
+        }
+    }
+
+    /// The timestamps of the frames decoded so far, in milliseconds.
+    pub(crate) fn decoded(&self) -> Vec<u128> {
+        let decoded = self.decoded.lock().unwrap();
+        decoded.iter().map(Duration::as_millis).collect()
+    }
+
+    /// Ends the stream. Returns how the client ended, and what it said
+    /// afterwards that the test has not heard, its pings aside.
+    pub(crate) fn closed(self) -> (ClientSummary, Vec<u128>, Vec<Message>) {
+        let mut hears = self.host.close();
+        let summary = self.run.finished().unwrap();
+        let mut said = Vec::new();
+        while let Ok(Received::Message(bytes, _)) = hears.receiver.recv(Duration::ZERO) {
+            said.push(Message::decode(bytes).unwrap());
+        }
+        said.retain(|message| !matches!(message, Message::Ping { .. }));
+        let decoded = self.decoded.lock().unwrap();
+        let decoded = decoded.iter().map(Duration::as_millis).collect();
+        (summary, decoded, said)
+    }
+
+    /// Waits for the client to ask for a keyframe, and for nothing else
+    /// but its pings.
+    pub(crate) fn asks_for_a_keyframe(&mut self) {
+        let said = next_message(&mut self.host.hears);
+        assert_eq!(said, Some(Message::KeyframeRequest));
+    }
 }

@@ -8,8 +8,10 @@ use cast_proto::{Message, VideoPacket};
 use cast_transport::Connection;
 
 use super::Ready;
+use super::backlog::{Backlog, Waiting};
 use super::continuity::{Continuity, Standing};
 use super::journey::{Arrival, InDecoder, Journey, Way};
+use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
 use crate::clock::ClockSync;
 use crate::handshake::{self, Outcome};
@@ -25,6 +27,17 @@ const KEYFRAME_PATIENCE: Duration = Duration::from_millis(500);
 pub(super) struct Reception {
     connection: Connection,
     decoders: Vec<Box<dyn Decoder>>,
+}
+
+/// What became of the frames of a stream that never reached the renderer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Tally {
+    /// Frames that never arrived, arrived after a newer one, or could not
+    /// be decoded for want of an earlier one.
+    pub(super) lost: u64,
+    /// Frames the client left out to catch up, and those it could not
+    /// decode for want of one it left out.
+    pub(super) skipped: u64,
 }
 
 /// How the stream of a client came to its end.
@@ -46,14 +59,14 @@ impl Reception {
 
     /// Greets the host and leaves every frame of its stream in `frames`,
     /// until the host closes the connection or `stop` is requested. What
-    /// it sees of the stream it counts in `meter`. Returns how many frames
-    /// were lost on the way.
+    /// it sees of the stream it counts in `meter`. Returns what became of
+    /// the frames that never reached `frames`.
     pub(super) fn run(
         mut self,
         frames: &Latest<Ready>,
         meter: &Meter,
         stop: &StopSignal,
-    ) -> Result<u64, SessionError> {
+    ) -> Result<Tally, SessionError> {
         let shown: Vec<Codec> = self
             .decoders
             .iter()
@@ -61,18 +74,18 @@ impl Reception {
             .collect();
         let limits = handshake::PROTOCOL_LIMITS;
         let greeted = handshake::perform(&mut self.connection, &shown, limits, stop)?;
-        let (ending, lost) = match greeted {
+        let (ending, tally) = match greeted {
             Outcome::Greeted(offered) => {
                 let mut decoder = self.decoder_for(&offered)?;
                 tracing::info!(codec = ?decoder.codec(), "client stream started");
                 self.receive(decoder.as_mut(), frames, meter, stop)?
             }
-            Outcome::Stopped => (Ending::Stopped, 0),
+            Outcome::Stopped => (Ending::Stopped, Tally::default()),
         };
         if ending == Ending::Stopped {
             self.connection.sender.close()?;
         }
-        Ok(lost)
+        Ok(tally)
     }
 
     /// Takes the decoder of the stream from a host that sends `offered`,
@@ -96,99 +109,118 @@ impl Reception {
     /// Leaves the frames that arrive in `frames`, decoded by `decoder`,
     /// until the stream ends. Meanwhile it asks the host what its clock
     /// reads, so that the frames can be told how old they are. Says how the
-    /// stream ended and how many frames were lost on the way.
+    /// stream ended and what became of the frames that were not decoded.
+    ///
+    /// Everything that has arrived is taken before a frame is decoded, so
+    /// that frames wait in a backlog of this side's, where it is known how
+    /// long they have waited, and not in the transport, where it is not.
+    /// A client that falls behind leaves frames of it out. A frame that
+    /// arrives before one it depends on waits for it a little before it
+    /// joins the backlog.
     fn receive(
         &mut self,
         decoder: &mut dyn Decoder,
         frames: &Latest<Ready>,
         meter: &Meter,
         stop: &StopSignal,
-    ) -> Result<(Ending, u64), SessionError> {
+    ) -> Result<(Ending, Tally), SessionError> {
         let mut stream = Continuity::starting();
         let mut clocks = ClockSync::starting_at(Instant::now());
         let mut in_decoder = InDecoder::default();
+        let mut reorder = Reorder::new();
+        let mut backlog = Backlog::new();
         // When the host was last asked for a keyframe that has not come.
         let mut asked = None;
+        // Whether the host has closed the connection. What arrived before
+        // it did is still shown.
+        let mut ended = false;
 
         loop {
             // Looked at before every wait: a host whose frames never stop
-            // waiting to be taken must not keep the pings from leaving.
-            if clocks.due().is_some_and(|due| due <= Instant::now()) {
+            // waiting to be taken must not keep the pings from leaving. A
+            // host that has closed the connection answers nothing.
+            if !ended && clocks.due().is_some_and(|due| due <= Instant::now()) {
                 let ping = clocks.ask(Instant::now());
                 messaging::send(self.connection.sender.as_mut(), &ping)?;
             }
-            let receiver = self.connection.receiver.as_mut();
-            let incoming = messaging::recv(receiver, clocks.due(), stop)?;
-            let (message, len, arrived_at) = match incoming {
-                Incoming::Message(message, len, arrived_at) => (message, len, arrived_at),
-                Incoming::Ended => return Ok((Ending::ClosedByHost, stream.lost)),
-                Incoming::Stopped => return Ok((Ending::Stopped, stream.lost)),
-                // The only deadline is that of the next ping.
-                Incoming::TimedOut => continue,
-            };
-            let packet = match message {
-                Message::Video(packet) => packet,
-                Message::Pong {
-                    asked,
-                    heard,
-                    answered,
-                } => {
-                    let host = (heard, answered);
-                    if clocks.answered(asked, host, arrived_at).is_err() {
-                        return Err(SessionError::UnexpectedMessage(message.kind()));
-                    }
-                    if let Some(round_trip) = clocks.round_trip() {
-                        meter.round_trip(round_trip);
-                    }
-                    continue;
-                }
-                Message::Hello { .. } | Message::KeyframeRequest | Message::Ping { .. } => {
-                    return Err(SessionError::UnexpectedMessage(message.kind()));
-                }
-            };
-            meter.arrived(len);
-
-            let keyframe = packet.frame.keyframe;
-            let lost_before = stream.lost;
-            let standing = stream.arrival(packet.sequence, keyframe);
-            meter.lost(stream.lost - lost_before);
-            let frame = match standing {
-                // A frame older than one already decoded would move the
-                // picture backwards. It was counted as lost when it was
-                // found missing.
-                Standing::Late => continue,
-                Standing::Undecodable => None,
-                Standing::Decodable => {
-                    in_decoder.took(packet.frame.pts, arrival_of(&packet, arrived_at, &clocks));
-                    match decode(decoder, packet) {
-                        // A decoder that is a frame late has nothing yet.
-                        // Nothing is wrong with the stream.
-                        Ok(None) => continue,
-                        Ok(Some(frame)) => Some(frame),
-                        Err(Undecodable::ForGood(failure)) => return Err(failure),
-                        Err(Undecodable::UntilAKeyframe(failure)) => {
-                            let failure = cast_core::app::chain(&failure);
-                            tracing::debug!(failure, "a frame could not be decoded");
-                            stream.broke();
-                            meter.lost(1);
-                            None
+            if !ended && !backlog.is_full() {
+                // A frame that waits is decoded once nothing more has
+                // arrived. With none, the deadlines are that of the next
+                // ping and that of the frames that wait for one before
+                // them.
+                let deadline = if backlog.is_empty() {
+                    let reordered = reorder.deadline(clocks.round_trip());
+                    clocks.due().into_iter().chain(reordered).min()
+                } else {
+                    Some(Instant::now())
+                };
+                let receiver = self.connection.receiver.as_mut();
+                match messaging::recv(receiver, deadline, stop)? {
+                    Incoming::Message(message, len, arrived_at) => {
+                        let heard = Heard { len, arrived_at };
+                        if let Some(frame) = heard.take(message, &mut clocks, meter)? {
+                            let in_order = reorder.arrive(frame, Instant::now());
+                            join(&mut backlog, in_order, &clocks);
                         }
+                        continue;
                     }
+                    Incoming::Ended => {
+                        ended = true;
+                        // No frame will come that they could wait for.
+                        join(&mut backlog, reorder.give_up(Instant::now()), &clocks);
+                    }
+                    Incoming::Stopped => return Ok((Ending::Stopped, tally(&stream))),
+                    Incoming::TimedOut => {}
                 }
-            };
-            let Some(frame) = frame else {
+            } else if stop.is_requested() {
+                return Ok((Ending::Stopped, tally(&stream)));
+            }
+
+            let given_up = reorder.expire(Instant::now(), clocks.round_trip());
+            if !given_up.is_empty() {
+                tracing::debug!(
+                    frames = given_up.len(),
+                    "frames waited for one before them that did not come"
+                );
+            }
+            join(&mut backlog, given_up, &clocks);
+            let (lost_before, skipped_before) = (stream.lost, stream.skipped);
+            let next = backlog.next(Instant::now(), clocks.round_trip());
+            for frame in &next.left_out {
+                stream.left_out(frame.sequence, frame.keyframe);
+            }
+            let mut needs_keyframe = next.needs_keyframe;
+            if !next.left_out.is_empty() {
+                tracing::debug!(
+                    frames = next.left_out.len(),
+                    keyframe_needed = needs_keyframe,
+                    "frames left out to catch up"
+                );
+            }
+
+            let finished = ended && next.frame.is_none() && backlog.is_empty();
+            let mut turn = Turn::default();
+            if let Some(frame) = next.frame {
+                turn = take_turn(frame, &mut stream, &mut in_decoder, decoder)?;
+                needs_keyframe |= turn.needs_keyframe;
+            }
+            meter.lost(stream.lost - lost_before);
+            meter.skipped(stream.skipped - skipped_before);
+            if finished {
+                return Ok((Ending::ClosedByHost, tally(&stream)));
+            }
+            // A host that has closed the connection sends no keyframe.
+            if needs_keyframe && !ended {
                 self.ask_for_a_keyframe(&mut asked)?;
+            }
+
+            let Some((ready, keyframe)) = turn.ready else {
                 continue;
             };
             if keyframe {
                 asked = None;
             }
-            let decoded_at = Instant::now();
-            let journey = in_decoder.gave(frame.pts()).map(|arrival| Journey {
-                arrival,
-                decoded: decoded_at,
-            });
-            frames.put(Ready { frame, journey });
+            frames.put(ready);
         }
     }
 
@@ -203,6 +235,134 @@ impl Reception {
         messaging::send(self.connection.sender.as_mut(), &Message::KeyframeRequest)?;
         *asked = Some(now);
         Ok(())
+    }
+}
+
+/// What came of the frame whose turn it was.
+#[derive(Default)]
+struct Turn {
+    /// The picture the decoder has ready, and whether the frame it was
+    /// given was a keyframe.
+    ready: Option<(Ready, bool)>,
+    /// Whether nothing can be decoded until a keyframe comes.
+    needs_keyframe: bool,
+}
+
+/// Gives `frame` to `decoder` if every frame it depends on was decoded, as
+/// `stream` knows. `in_decoder` keeps the arrivals of the frames the
+/// decoder holds.
+fn take_turn(
+    frame: Waiting,
+    stream: &mut Continuity,
+    in_decoder: &mut InDecoder,
+    decoder: &mut dyn Decoder,
+) -> Result<Turn, SessionError> {
+    let Waiting {
+        packet, arrival, ..
+    } = frame;
+    let keyframe = packet.frame.keyframe;
+    let mut turn = Turn::default();
+    match stream.arrival(packet.sequence, keyframe) {
+        // A frame older than one already decoded would move the picture
+        // backwards. It was counted as lost when it was found missing.
+        Standing::Late => {}
+        Standing::Undecodable => turn.needs_keyframe = true,
+        Standing::Decodable => {
+            in_decoder.took(packet.frame.pts, arrival);
+            match decode(decoder, packet) {
+                // A decoder that is a frame late has nothing yet. Nothing
+                // is wrong with the stream.
+                Ok(None) => {}
+                Ok(Some(frame)) => {
+                    let decoded_at = Instant::now();
+                    let journey = in_decoder.gave(frame.pts()).map(|arrival| Journey {
+                        arrival,
+                        decoded: decoded_at,
+                    });
+                    turn.ready = Some((Ready { frame, journey }, keyframe));
+                }
+                Err(Undecodable::ForGood(failure)) => return Err(failure),
+                Err(Undecodable::UntilAKeyframe(failure)) => {
+                    let failure = cast_core::app::chain(&failure);
+                    tracing::debug!(failure, "a frame could not be decoded");
+                    stream.broke();
+                    turn.needs_keyframe = true;
+                }
+            }
+        }
+    }
+    Ok(turn)
+}
+
+/// Lets `frames`, in order now, wait in `backlog` for the decoder.
+fn join(backlog: &mut Backlog, frames: Vec<Delivered>, clocks: &ClockSync) {
+    for frame in frames {
+        backlog.push(waiting(frame, clocks));
+    }
+}
+
+/// What became of the frames of `stream` that were not decoded.
+const fn tally(stream: &Continuity) -> Tally {
+    Tally {
+        lost: stream.lost,
+        skipped: stream.skipped,
+    }
+}
+
+/// A message from the host, as it came off the transport.
+struct Heard {
+    /// The bytes it took there.
+    len: usize,
+    /// When it had arrived whole.
+    arrived_at: Instant,
+}
+
+impl Heard {
+    /// Takes in `message`: an answer to a ping is noted in `clocks`, and a
+    /// frame is returned. What arrives is counted in `meter`.
+    fn take(
+        self,
+        message: Message,
+        clocks: &mut ClockSync,
+        meter: &Meter,
+    ) -> Result<Option<Delivered>, SessionError> {
+        let packet = match message {
+            Message::Video(packet) => packet,
+            Message::Pong {
+                asked,
+                heard,
+                answered,
+            } => {
+                let host = (heard, answered);
+                if clocks.answered(asked, host, self.arrived_at).is_err() {
+                    return Err(SessionError::UnexpectedMessage(message.kind()));
+                }
+                if let Some(round_trip) = clocks.round_trip() {
+                    meter.round_trip(round_trip);
+                }
+                return Ok(None);
+            }
+            Message::Hello { .. } | Message::KeyframeRequest | Message::Ping { .. } => {
+                return Err(SessionError::UnexpectedMessage(message.kind()));
+            }
+        };
+        meter.arrived(self.len);
+        Ok(Some(Delivered {
+            packet,
+            received: self.arrived_at,
+            bytes: self.len,
+        }))
+    }
+}
+
+/// `frame`, in order now, as it waits for the decoder. A frame that waited
+/// for one before it arrived, as far as the decoder is concerned, when its
+/// wait ended: what it waited is part of its way here.
+fn waiting(frame: Delivered, clocks: &ClockSync) -> Waiting {
+    Waiting {
+        arrival: arrival_of(&frame.packet, frame.received, clocks),
+        packet: frame.packet,
+        bytes: frame.bytes,
     }
 }
 

@@ -6,6 +6,8 @@ use std::time::Duration;
 /// What a link does to the datagrams it carries.
 ///
 /// Rate, delay and queue are the same each way, and each way has its own.
+/// A [`Link`] adds what the tests of the transport do without: losses on
+/// the way to the host, and a delay that varies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Conditions {
     /// What the link carries each second. A datagram holds the link for as
@@ -18,8 +20,7 @@ pub struct Conditions {
     /// does not fit behind those already waiting is dropped; one that
     /// finds nothing waiting always enters, however large.
     pub queue_bytes: usize,
-    /// Which of the datagrams the host sends the link loses, if any. What a
-    /// client sends is never lost.
+    /// Which of the datagrams the host sends the link loses, if any.
     pub loss: Option<Loss>,
 }
 
@@ -46,6 +47,73 @@ impl Loss {
         let period = self.one_in.get().saturating_mul(burst);
         taken % period >= period - burst
     }
+}
+
+/// A link in its [`Conditions`], and what else makes it worse.
+///
+/// Conditions alone make a link that loses nothing of what the client
+/// sends and delays every datagram alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Link {
+    /// Rate, delay and queue each way, and the losses of what the host
+    /// sends.
+    pub conditions: Conditions,
+    /// Which of the datagrams the client sends the link loses, if any:
+    /// its requests, acknowledgements and pings. They are counted apart
+    /// from those of the host, so that the losses of one way fall where
+    /// they would without the other.
+    pub loss_to_host: Option<Loss>,
+    /// How much the delay varies, each way, if it does.
+    pub jitter: Option<Jitter>,
+}
+
+impl From<Conditions> for Link {
+    fn from(conditions: Conditions) -> Self {
+        Self {
+            conditions,
+            loss_to_host: None,
+            jitter: None,
+        }
+    }
+}
+
+/// A delay that varies from one datagram to the next, by amounts fixed by
+/// their places, so that a run can be repeated.
+///
+/// Each datagram takes the link's delay and less than `up_to` more. How
+/// much more depends only on how many datagrams the link took before it
+/// that way: the same datagrams of a run take the same delays every time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Jitter {
+    /// What a datagram may take beyond the link's delay, and never reaches.
+    pub up_to: Duration,
+    /// Whether a datagram may overtake one the link took before it, as on
+    /// a real path. If not, one waits for those before it, as behind a
+    /// queue, and they arrive in the order they were taken.
+    pub reorders: bool,
+}
+
+impl Jitter {
+    /// What the datagram the link takes after taking `taken` others takes
+    /// beyond the link's delay.
+    pub(crate) fn extra(self, taken: u64) -> Duration {
+        let most = u64::try_from(self.up_to.as_nanos()).unwrap_or(u64::MAX);
+        // A share of `most` in proportion to where `scatter` falls among
+        // all 64-bit numbers, which is always less than all of it.
+        let share = (u128::from(most) * u128::from(scatter(taken))) >> 64;
+        Duration::from_nanos(u64::try_from(share).unwrap_or(most))
+    }
+}
+
+/// A number that looks unrelated to `place`, and is the same for the same
+/// place: the mixing function of `SplitMix64` (Steele, Lea and Flood, "Fast
+/// splittable pseudorandom number generators", 2014), which spreads
+/// neighbouring places over all of `u64` as if at random.
+fn scatter(place: u64) -> u64 {
+    let mut x = place.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }
 
 #[cfg(test)]
@@ -91,5 +159,53 @@ mod tests {
 
         assert_eq!(lost_among(rare, 1_000), Vec::<u64>::new());
         assert!(rare.loses(u64::MAX - 1));
+    }
+
+    fn jitter(up_to: Duration) -> Jitter {
+        Jitter {
+            up_to,
+            reorders: false,
+        }
+    }
+
+    #[test]
+    fn a_delay_varies_by_the_place_of_a_datagram_alone() {
+        let second = jitter(Duration::from_secs(1));
+
+        let extras: Vec<Duration> = (0..4).map(|taken| second.extra(taken)).collect();
+
+        // The same every run, and of every link that varies as much.
+        assert_eq!(
+            extras,
+            [883_310_808, 566_561_575, 591_189_734, 113_450_342].map(Duration::from_nanos)
+        );
+        assert_eq!(jitter(Duration::from_secs(1)).extra(3), extras[3]);
+    }
+
+    #[test]
+    fn a_delay_varies_by_less_than_its_bound_and_over_all_of_it() {
+        let bound = Duration::from_millis(100);
+        let extras: Vec<Duration> = (0..10_000)
+            .map(|taken| jitter(bound).extra(taken))
+            .collect();
+
+        assert!(extras.iter().all(|&extra| extra < bound));
+        // Every tenth of the bound is reached about as often as another.
+        let mut tenths = [0_u32; 10];
+        for extra in extras {
+            tenths[usize::try_from(extra.as_millis() / 10).unwrap()] += 1;
+        }
+        assert!(
+            tenths.iter().all(|&count| (900..1_100).contains(&count)),
+            "{tenths:?}"
+        );
+    }
+
+    #[test]
+    fn a_delay_that_varies_by_nothing_does_not_vary() {
+        let none = jitter(Duration::ZERO);
+
+        assert!((0..1_000).all(|taken| none.extra(taken).is_zero()));
+        assert!(jitter(Duration::MAX).extra(0) < Duration::MAX);
     }
 }

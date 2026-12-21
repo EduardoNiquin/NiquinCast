@@ -2,8 +2,8 @@
 
 - Status: accepted; refined by 0012 (a panic, and a window that is closed),
   0014 (what the receiving thread does when a frame is missing), 0017
-  (a device the two threads share) and 0022 (presentation paced to the
-  display)
+  (a device the two threads share), 0022 (presentation paced to the
+  display) and 0025 (a receiving thread that falls behind)
 - Date: 2026-12-16
 - Refines: 0002 (synchronous layer traits), 0007 (stopping a pipeline)
 
