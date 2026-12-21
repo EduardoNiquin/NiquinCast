@@ -6,6 +6,7 @@
 //! in the metrics and in a line of the log.
 
 mod report;
+mod still;
 
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, ReceiveLimits, TransportError};
 
 use self::report::{Stages, Window};
+use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
 use crate::handshake::{self, Outcome};
 use crate::messaging::{self, Incoming};
@@ -55,8 +57,11 @@ pub struct HostPipeline {
 /// What a finished [`HostPipeline`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostSummary {
-    /// Number of frames sent to the client.
+    /// Number of frames sent to the client, those sent again included.
     pub frames_sent: u64,
+    /// How many of those were a picture sent again because the screen
+    /// stood still.
+    pub frames_repeated: u64,
     /// Number of captured frames left out because the connection was
     /// falling behind.
     pub frames_skipped: u64,
@@ -95,6 +100,11 @@ impl HostPipeline {
     /// back, and left out when a newer one comes before there is room: the
     /// client is better served by the newest frame arriving on time than
     /// by every frame arriving late.
+    ///
+    /// Once the screen stops changing, the last picture is sent again
+    /// while the encoder can make it finer, and once more after that, for
+    /// a decoder that is a frame late to show it. A client that asks for a
+    /// keyframe meanwhile is sent the picture as one.
     ///
     /// A requested stop, and a client that left, take effect before the next
     /// frame is sent, and soon after they happen even if the source has no
@@ -136,16 +146,19 @@ impl HostPipeline {
 
         let summary = HostSummary {
             frames_sent: tally.sent,
+            frames_repeated: tally.repeated,
             frames_skipped: tally.skipped,
             duration: started.elapsed(),
         };
         tracing::info!(
             frames_sent = summary.frames_sent,
+            frames_repeated = summary.frames_repeated,
             frames_skipped = summary.frames_skipped,
             client_left = ending == Ending::ClientLeft,
             "host stream finished"
         );
         metrics::count("host.frames_sent", summary.frames_sent);
+        metrics::count("host.frames_repeated", summary.frames_repeated);
         metrics::count("host.frames_skipped", summary.frames_skipped);
         metrics::duration("host.stream_duration", summary.duration);
         Ok(summary)
@@ -180,19 +193,25 @@ impl HostPipeline {
         let mut window = Window::starting_at(Instant::now());
         let mut last_sent = Instant::now();
         let mut keyframes = Keyframes::default();
-        // The newest frame, while the connection has no room for it. It
-        // goes as soon as there is room, unless a newer one comes first: a
-        // screen that then stands still would otherwise be left showing an
-        // older picture for as long as it does.
-        let mut held: Option<Frame> = None;
+        let mut still = StillPicture::new(last_sent);
+        // The next frame to send, while the connection has no room for it.
+        // It goes as soon as there is room, unless a newer one comes first:
+        // a screen that then stands still would otherwise be left showing
+        // an older picture for as long as it does.
+        let mut held: Option<Held> = None;
         loop {
             // A source may have nothing new for long: a screen that does
             // not change. The wait is cut short so that the stop signal and
-            // the client are looked at meanwhile, and shorter still while a
-            // frame waits for the connection.
+            // the client are looked at meanwhile, shorter still while a
+            // frame waits for the connection, and so that a picture that
+            // stands is sent again in time.
             let wait = match held {
                 Some(_) => RETRY_INTERVAL,
-                None => StopSignal::CHECK_INTERVAL,
+                None => still
+                    .due_in(Instant::now())
+                    .map_or(StopSignal::CHECK_INTERVAL, |due| {
+                        due.min(StopSignal::CHECK_INTERVAL)
+                    }),
             };
             let captured = self.capturer.next_frame(wait)?;
             let taken = Instant::now();
@@ -201,65 +220,73 @@ impl HostPipeline {
             if stop.is_requested() {
                 break;
             }
-            match self.hear_client(taken)? {
-                Heard::Nothing => {}
-                Heard::Left => return Ok(Ending::ClientLeft),
-                Heard::KeyframeRequest => keyframes.ask(),
-                Heard::Ping { asked, arrived } => {
-                    let pong = Message::Pong {
-                        asked,
-                        heard: clock.at(arrived),
-                        answered: clock.at(Instant::now()),
-                    };
-                    if let Err(failure) = messaging::send(self.connection.sender.as_mut(), &pong) {
-                        return self.after(failure);
-                    }
-                }
+            if let Some(ending) = self.serve_client(taken, &clock, &mut keyframes)? {
+                return Ok(ending);
             }
             match captured {
                 Captured::Frame(frame) => {
                     // A frame that was still held is left out for good: the
-                    // newer one says more.
-                    if held.replace(frame).is_some() {
+                    // newer one says more. A picture that waited to go
+                    // again was no frame of the source, and is not counted.
+                    if let Some(Held::Captured(_)) = held.replace(Held::Captured(frame)) {
                         tally.skipped += 1;
                         if let Some(report) = window.skipped(taken) {
                             report.publish();
                         }
                     }
+                    still.changed();
                 }
                 Captured::TimedOut => {}
                 Captured::Ended => break,
             }
-            let Some(frame) = held.take() else { continue };
+            if held.is_none() {
+                let now = Instant::now();
+                held = still
+                    .take_if_due(now, keyframes.is_one_due(now))
+                    .map(|picture| Held::Again(picture.shown_at(clock.at(now))));
+            }
+            let Some(next) = held.take() else { continue };
 
             // Decided before encoding: later frames may depend on a
             // compressed frame, so it can no longer be left out.
             let waited_for_long = last_sent.elapsed() >= SKIPPING_PATIENCE;
             if self.connection.sender.is_congested() && !waited_for_long {
-                held = Some(frame);
+                held = Some(next);
                 continue;
             }
 
-            if keyframes.is_one_due(Instant::now()) {
+            let (frame, again) = match next {
+                Held::Captured(frame) => (frame, false),
+                Held::Again(frame) => (frame, true),
+            };
+            let keyframe_asked = keyframes.is_one_due(Instant::now());
+            if keyframe_asked {
                 encoder.request_keyframe();
             }
             let captured = frame.pts();
-            let frame = encoder.encode(&frame)?;
+            let compressed = encoder.encode(&frame)?;
             let encoded_at = Instant::now();
-            if frame.keyframe {
+            if compressed.keyframe {
                 keyframes.sent(encoded_at);
             }
             let message = Message::Video(VideoPacket {
                 sequence: tally.sent,
                 sent: clock.at(encoded_at),
-                frame,
+                frame: compressed,
             });
             let bytes = match messaging::send(self.connection.sender.as_mut(), &message) {
                 Ok(bytes) => bytes,
                 Err(failure) => return self.after(failure),
             };
             tally.sent += 1;
+            tally.repeated += u64::from(again);
             last_sent = Instant::now();
+            let sent = Sent {
+                again,
+                keyframe_asked,
+                refinable: encoder.can_refine(),
+            };
+            still.sent(frame, last_sent, sent);
             let stages = Stages {
                 // For a frame that was held, the time it waited as well.
                 capture: clock.at(taken).saturating_sub(captured),
@@ -271,8 +298,36 @@ impl HostPipeline {
             }
         }
         // A frame that was still held when the stream ended never went.
-        tally.skipped += u64::from(held.is_some());
+        tally.skipped += u64::from(matches!(held, Some(Held::Captured(_))));
         Ok(Ending::Finished)
+    }
+
+    /// Takes what the client says until `deadline` and serves it: a request
+    /// for a keyframe goes to `keyframes`, and a ping is answered with what
+    /// `clock` reads. Returns how the stream ends, if that is what the
+    /// client said.
+    fn serve_client(
+        &mut self,
+        deadline: Instant,
+        clock: &StreamClock,
+        keyframes: &mut Keyframes,
+    ) -> Result<Option<Ending>, SessionError> {
+        match self.hear_client(deadline)? {
+            Heard::Nothing => {}
+            Heard::Left => return Ok(Some(Ending::ClientLeft)),
+            Heard::KeyframeRequest => keyframes.ask(),
+            Heard::Ping { asked, arrived } => {
+                let pong = Message::Pong {
+                    asked,
+                    heard: clock.at(arrived),
+                    answered: clock.at(Instant::now()),
+                };
+                if let Err(failure) = messaging::send(self.connection.sender.as_mut(), &pong) {
+                    return self.after(failure).map(Some);
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// What the client says next, if it says anything until `deadline`.
@@ -396,10 +451,20 @@ impl Keyframes {
     }
 }
 
+/// A frame that waits for the connection to have room.
+#[derive(Debug)]
+enum Held {
+    /// A frame of the source.
+    Captured(Frame),
+    /// The picture sent last, to be sent again.
+    Again(Frame),
+}
+
 /// What became of the frames of a stream.
 #[derive(Debug, Default)]
 struct Tally {
     sent: u64,
+    repeated: u64,
     skipped: u64,
 }
 

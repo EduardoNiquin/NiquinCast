@@ -24,6 +24,15 @@ pub trait Encoder: Send {
     ///
     /// Returns a [`CodecError`] when the frame cannot be encoded.
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError>;
+
+    /// Whether the picture of the last frame would come out finer if it
+    /// were encoded again. A frame that had to keep to the bitrate may be
+    /// coarser than the finest this encoder makes, and the next frame of
+    /// the same picture then spends what it needs on the difference.
+    ///
+    /// False before the first frame, and when the last frame was as fine
+    /// as this encoder makes any.
+    fn can_refine(&self) -> bool;
 }
 
 /// Decompresses encoded frames.

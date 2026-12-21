@@ -52,6 +52,11 @@ impl Encoder for RawEncoder {
             data,
         })
     }
+
+    /// Every frame of this codec is the picture as it is.
+    fn can_refine(&self) -> bool {
+        false
+    }
 }
 
 /// Decoder for [`Codec::Raw`].
@@ -155,6 +160,17 @@ mod tests {
             assert_eq!(buffer.format(), format);
             assert_eq!(buffer.data(), [1, 2, 3, 4, 5, 6, 7, 8]);
         }
+    }
+
+    #[test]
+    fn a_raw_frame_is_as_fine_as_it_gets_at_once() {
+        let mut encoder = RawEncoder;
+        assert!(!encoder.can_refine(), "before the first frame");
+
+        let frame = Frame::from_packed(Size::new(1, 1), PixelFormat::Bgrx8, vec![1; 4], PTS);
+        encoder.encode(&frame.unwrap()).unwrap();
+
+        assert!(!encoder.can_refine(), "after a frame");
     }
 
     #[test]

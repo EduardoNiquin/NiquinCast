@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cast_capture::backend::synthetic::SyntheticCapturer;
+use cast_capture::backend::synthetic::{SyntheticCapturer, test_pattern};
 use cast_capture::{CaptureError, Captured, Capturer};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_codec::{CodecError, Decoder, Encoder};
@@ -33,9 +33,10 @@ use cast_transport::{
 };
 
 use crate::common::{
-    Background, PATIENCE, Presented, RecordingRenderer, assert_presented, assert_shows_the_stream,
-    eventually, in_background, messages_until_the_close, next_message, start_client, start_host,
-    start_stoppable_client, synthetic_capturer, synthetic_host, video_message,
+    Background, PATIENCE, Presented, RecordingRenderer, SIZE, assert_presented,
+    assert_shows_the_stream, eventually, in_background, messages_until_the_close, next_message,
+    start_client, start_host, start_stoppable_client, synthetic_capturer, synthetic_host,
+    video_message,
 };
 
 const FRAME_COUNT: u64 = 5;
@@ -457,6 +458,10 @@ impl Encoder for Labels {
             data: Vec::new(),
         })
     }
+
+    fn can_refine(&self) -> bool {
+        false
+    }
 }
 
 /// The sequence numbers of `messages`, which must all be video.
@@ -562,15 +567,203 @@ fn the_last_frame_before_a_screen_stands_still_goes_once_the_connection_has_room
         next_message(&mut client),
         Some(Message::Hello { .. })
     ));
-    let frames: Vec<_> = (0..3).map(|_| next_message(&mut client)).collect();
+    // The three frames, and the last picture once more once it has stood.
+    let messages: Vec<_> = (0..4).filter_map(|_| next_message(&mut client)).collect();
     client.sender.close().unwrap();
 
     let summary = host.finished().unwrap();
+    assert_eq!(video_sequences(&messages), [0, 1, 2, 3]);
+    let frames = frames(&messages);
+    assert_eq!(frames[3].data, frames[2].data, "another picture was sent");
+    assert!(frames[3].pts > frames[2].pts);
     assert_eq!(
-        video_sequences(&frames.into_iter().flatten().collect::<Vec<_>>()),
-        [0, 1, 2]
+        (
+            summary.frames_sent,
+            summary.frames_repeated,
+            summary.frames_skipped
+        ),
+        (4, 1, 0)
     );
-    assert_eq!((summary.frames_sent, summary.frames_skipped), (3, 0));
+}
+
+/// An encoder of raw pixels that says it could make a frame finer until it
+/// has made `finest_after` of them.
+struct Refines {
+    encoded: u32,
+    finest_after: u32,
+}
+
+impl Refines {
+    fn after(frames: u32) -> Box<dyn Encoder> {
+        Box::new(Self {
+            encoded: 0,
+            finest_after: frames,
+        })
+    }
+}
+
+impl Encoder for Refines {
+    fn codec(&self) -> Codec {
+        Codec::Raw
+    }
+
+    fn request_keyframe(&mut self) {}
+
+    fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
+        self.encoded += 1;
+        RawEncoder.encode(frame)
+    }
+
+    fn can_refine(&self) -> bool {
+        self.encoded < self.finest_after
+    }
+}
+
+/// Longer than a host waits before it sends a picture that stands again.
+const QUIET: Duration = Duration::from_millis(300);
+
+/// The video `connection` receives until nothing comes for [`QUIET`].
+fn video_until_quiet(connection: &mut Connection) -> Vec<VideoPacket> {
+    let deadline = Instant::now() + PATIENCE;
+    let mut video = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "the video never stopped");
+        match connection.receiver.recv(QUIET).unwrap() {
+            Received::Message(bytes, _) => match Message::decode(&bytes).unwrap() {
+                Message::Video(packet) => video.push(packet),
+                other => panic!("the host sent {other:?}"),
+            },
+            Received::TimedOut | Received::Ended => return video,
+        }
+    }
+}
+
+/// Streams a screen that changes once and then stands still, through
+/// `encoder`, to a client that the test plays and that takes nothing for a
+/// while. Returns the video it took once it did, and what the host says.
+fn still_screen_through(encoder: Box<dyn Encoder>) -> (Vec<VideoPacket>, HostSummary) {
+    let (host, mut client) = loopback::pair(CRAMPED);
+    let capturer = ThenStill {
+        frames: synthetic_capturer(Some(1)),
+        still: Still::screen(),
+    };
+    let host = start_host(HostPipeline::new(Box::new(capturer), vec![encoder], host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+
+    // Room for the greeting and two frames: what is sent again after them
+    // waits for the client.
+    thread::sleep(QUIET);
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    let video = video_until_quiet(&mut client);
+    client.sender.close().unwrap();
+    (video, host.finished().unwrap())
+}
+
+#[test]
+fn a_still_picture_is_sent_again_while_its_encoder_makes_it_finer_and_once_after() {
+    // Finer after the first frame and the first two sent again, as fine as
+    // it gets after the third: the fourth is for a decoder a frame late.
+    let (video, summary) = still_screen_through(Refines::after(3));
+
+    let sequences: Vec<u64> = video.iter().map(|packet| packet.sequence).collect();
+    assert_eq!(sequences, [0, 1, 2, 3]);
+    for again in &video[1..] {
+        assert_eq!(again.frame.data, video[0].frame.data);
+    }
+    assert!(video.is_sorted_by(|earlier, later| earlier.frame.pts < later.frame.pts));
+    // What waited for room to go again was no frame of the source.
+    assert_eq!(
+        (
+            summary.frames_sent,
+            summary.frames_repeated,
+            summary.frames_skipped
+        ),
+        (4, 3, 0)
+    );
+}
+
+#[test]
+fn a_still_picture_that_never_stops_getting_finer_is_sent_again_a_bounded_number_of_times() {
+    let (video, summary) = still_screen_through(Refines::after(u32::MAX));
+
+    // The most the host sends a picture again, by its own count.
+    assert_eq!(video.len(), 1 + 30);
+    assert_eq!(summary.frames_repeated, 30);
+}
+
+#[test]
+fn a_decoder_that_is_a_frame_late_shows_the_last_picture_before_a_screen_stands_still() {
+    let (host, client) = loopback::pair(ROOMY);
+    let capturer = ThenStill {
+        frames: synthetic_capturer(Some(3)),
+        still: Still::screen(),
+    };
+    let encoders: Vec<Box<dyn Encoder>> = vec![Box::new(RawEncoder)];
+    let host = start_host(HostPipeline::new(Box::new(capturer), encoders, host));
+    let renderer = RecordingRenderer::default();
+    let presented = Arc::clone(&renderer.presented);
+    let stop = StopSignal::new();
+    let client = in_background({
+        let stop = stop.clone();
+        move || {
+            let late = Late {
+                inner: RawDecoder,
+                held: None,
+            };
+            ClientPipeline::new(client, vec![Box::new(late)], Box::new(renderer)).run(&stop)
+        }
+    });
+
+    let last = test_pattern(SIZE, 2);
+    let shown = eventually(|| {
+        let presented = presented.lock().unwrap();
+        presented.iter().any(|frame| frame.pixels == last)
+    });
+    stop.request();
+
+    client.finished().unwrap();
+    host.finished().unwrap();
+    assert!(shown, "the last picture was never shown");
+}
+
+#[test]
+fn a_client_that_asks_for_a_keyframe_while_the_screen_stands_still_is_sent_the_picture_as_one() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let capturer = ThenStill {
+        frames: synthetic_capturer(Some(1)),
+        still: Still::screen(),
+    };
+    let host = start_host(HostPipeline::new(
+        Box::new(capturer),
+        vec![Labels::of(Codec::Raw)],
+        host,
+    ));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    // The picture, and once more for a decoder that is a frame late.
+    let before: Vec<bool> = video_until_quiet(&mut client)
+        .iter()
+        .map(|packet| packet.frame.keyframe)
+        .collect();
+
+    let request = Message::KeyframeRequest.encode();
+    client.sender.send(Delivery::Reliable, request).unwrap();
+    // A keyframe made of the picture, and once more after it.
+    let after: Vec<bool> = video_until_quiet(&mut client)
+        .iter()
+        .map(|packet| packet.frame.keyframe)
+        .collect();
+    client.sender.close().unwrap();
+
+    assert_eq!(before, [true, false]);
+    assert_eq!(after, [true, false]);
+    host.finished().unwrap();
 }
 
 /// A video message whose payload no decoder accepts.

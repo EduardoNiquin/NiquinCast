@@ -23,10 +23,10 @@ const OPTIONS: [(&CStr, &CStr); 8] = [
     // A rate that is capped, not constant: at a constant rate the card
     // fills a picture that does not change with padding up to the target.
     (c"rc", c"vbr"),
-    // No finer than the eye can tell. Without a floor the card goes on
-    // refining a picture that does not change, at megabits per second
-    // for as long as it stays.
-    (c"qmin", c"16"),
+    // No finer than the eye can tell: `FLOOR`. Without a floor the card
+    // goes on refining a picture that does not change, at megabits per
+    // second for as long as it stays.
+    (c"qmin", c"22"),
     // One frame out for every frame in.
     (c"zerolatency", c"1"),
     (c"delay", c"0"),
@@ -35,6 +35,10 @@ const OPTIONS: [(&CStr, &CStr); 8] = [
     // decoder needs to pick it up there.
     (c"forced-idr", c"1"),
 ];
+
+/// The finest quantizer the encoder is let use, which `OPTIONS` gives it as
+/// `qmin`. A frame made with it is as fine as this encoder makes any.
+const FLOOR: u32 = 22;
 
 /// The picture that tells whether the card encodes a codec at all.
 const TRIAL: Shape = Shape {
@@ -85,6 +89,8 @@ pub(in crate::backend) struct NvencEncoder {
     /// The encoder on the card, open for frames of one shape.
     session: Option<Session>,
     keyframe_wanted: bool,
+    /// Whether the last frame was coarser than the floor.
+    refinable: bool,
 }
 
 impl NvencEncoder {
@@ -96,6 +102,7 @@ impl NvencEncoder {
             target,
             session: None,
             keyframe_wanted: false,
+            refinable: false,
         })
     }
 
@@ -145,14 +152,26 @@ impl Encoder for NvencEncoder {
         if encoded.is_err() {
             // An encoder that failed is in no state to go on from.
             self.session = None;
+            self.refinable = false;
         }
-        let (data, keyframe) = encoded?;
+        let Encoded {
+            data,
+            keyframe,
+            quantizer,
+        } = encoded?;
+        // A frame the card says nothing of may be coarse. Taking it for one
+        // costs no more than what a host sends again before it gives up.
+        self.refinable = quantizer.is_none_or(|quantizer| quantizer > FLOOR);
         Ok(EncodedFrame {
             codec,
             keyframe,
             pts: frame.pts(),
             data,
         })
+    }
+
+    fn can_refine(&self) -> bool {
+        self.refinable
     }
 }
 
@@ -209,14 +228,13 @@ impl Session {
     }
 
     /// Encodes `pixels`, shown `pts` into the stream, as a keyframe if
-    /// `keyframe` says so. Returns the bytes of the encoded frame and
-    /// whether it is a keyframe.
+    /// `keyframe` says so.
     fn encode(
         &mut self,
         pixels: &CpuBuffer,
         pts: Duration,
         keyframe: bool,
-    ) -> Result<(Vec<u8>, bool), Failure> {
+    ) -> Result<Encoded, Failure> {
         self.picture
             .fill(pixels.rows(), micros(pts), keyframe)
             .map_err(Failure::Encode)?;
@@ -228,8 +246,26 @@ impl Session {
         if !made || self.packet.data().is_empty() {
             return Err(Failure::HeldBack);
         }
-        Ok((self.packet.data().to_vec(), self.packet.is_keyframe()))
+        Ok(Encoded {
+            data: self.packet.data().to_vec(),
+            keyframe: self.packet.is_keyframe(),
+            quantizer: self.packet.quantizer().map(quantizer_of),
+        })
     }
+}
+
+/// What a session made of one frame.
+struct Encoded {
+    data: Vec<u8>,
+    keyframe: bool,
+    /// The average quantizer of the frame, if the card said.
+    quantizer: Option<u32>,
+}
+
+/// The average quantizer of a frame, from the one FFmpeg reports for it:
+/// its NVENC encoder reports one less.
+const fn quantizer_of(reported: u32) -> u32 {
+    reported.saturating_add(1)
 }
 
 /// Bits the encoder may spend ahead of its rate: what one frame takes at

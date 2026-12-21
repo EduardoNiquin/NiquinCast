@@ -152,6 +152,22 @@ fn the_encoder_may_run_ahead_of_its_rate_by_what_one_frame_takes() {
 }
 
 #[test]
+fn the_floor_on_quality_is_the_one_the_card_is_given() {
+    let given: Vec<String> = OPTIONS
+        .iter()
+        .filter(|(name, _)| *name == c"qmin")
+        .map(|(_, value)| value.to_string_lossy().into_owned())
+        .collect();
+
+    assert_eq!(given, [FLOOR.to_string()]);
+}
+
+#[test]
+fn the_quantizer_of_a_frame_is_one_more_than_ffmpeg_reports() {
+    assert_eq!(quantizer_of(FLOOR - 1), FLOOR);
+}
+
+#[test]
 #[ignore = "needs an NVIDIA card"]
 fn the_card_of_this_machine_encodes_every_codec_nvenc_has() {
     assert_eq!(usable(), CODECS, "{NEEDS_A_CARD}");
@@ -280,6 +296,38 @@ fn desktop(x: u32, y: u32, _index: u32) -> [u8; 4] {
         [20, 20, 20, 0]
     } else {
         [60, 90, 120, 0]
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_still_picture_is_refined_until_it_is_as_fine_as_the_floor_lets_it_be() {
+    /// More than the card took at this rate when it was measured: 20 for a
+    /// screen four times as large.
+    const PATIENCE: u32 = 60;
+    for codec in CODECS {
+        // Little to spend on each frame: the first one has to be coarse.
+        let mut encoder = encoder(codec, 2_000_000);
+        assert!(!encoder.can_refine(), "{codec:?} before the first frame");
+
+        encoder.encode(&frame(SIZE, 0, desktop)).unwrap();
+        assert!(
+            encoder.can_refine(),
+            "the first frame of {codec:?} was fine"
+        );
+        let refined = (1..PATIENCE).find(|&index| {
+            encoder.encode(&frame(SIZE, index, desktop)).unwrap();
+            !encoder.can_refine()
+        });
+        let after: Vec<bool> = (PATIENCE..PATIENCE + 5)
+            .map(|index| {
+                encoder.encode(&frame(SIZE, index, desktop)).unwrap();
+                encoder.can_refine()
+            })
+            .collect();
+
+        assert!(refined.is_some(), "{codec:?} never got as fine as it may");
+        assert_eq!(after, [false; 5], "{codec:?} after it did");
     }
 }
 
