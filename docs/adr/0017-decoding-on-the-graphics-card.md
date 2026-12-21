@@ -1,6 +1,7 @@
 # 0017. Decoding on the graphics card of Windows
 
-- Status: accepted; refined by 0020 (a frame where it arrived)
+- Status: accepted; refined by 0020 (a frame where it arrived) and 0034
+  (the thread that presents waits for a refresh without the device)
 - Date: 2026-12-21
 - Refines: 0010 (client threads), 0014 (decoding on the client)
 

@@ -45,6 +45,8 @@ struct Window {
     queue: Span,
     decode: Span,
     present: Span,
+    /// Of the frames whose time to the screen is known.
+    screen: Span,
     latency: Span,
 }
 
@@ -115,6 +117,9 @@ impl Meter {
         measured.window.queue.add(stages.queue);
         measured.window.decode.add(stages.decode);
         measured.window.present.add(stages.present);
+        if let Some(screen) = stages.screen {
+            measured.window.screen.add(screen);
+        }
         measured.window.latency.add(stages.total());
         measured.latency.add(stages.total());
     }
@@ -137,6 +142,7 @@ impl Meter {
                 queue: window.queue.mean()?,
                 decode: window.decode.mean()?,
                 present: window.present.mean()?,
+                screen: window.screen.mean(),
             })
         };
         let skipped = replaced
@@ -182,6 +188,7 @@ impl Window {
             queue: Span::default(),
             decode: Span::default(),
             present: Span::default(),
+            screen: Span::default(),
             latency: Span::default(),
         }
     }
@@ -213,6 +220,9 @@ impl Report {
             metrics::duration("client.latency.queue", stages.queue);
             metrics::duration("client.latency.decode", stages.decode);
             metrics::duration("client.latency.present", stages.present);
+            if let Some(screen) = stages.screen {
+                metrics::duration("client.latency.screen", screen);
+            }
         }
         if let Some(round_trip) = self.round_trip {
             metrics::duration("client.round_trip", round_trip);
@@ -229,6 +239,10 @@ impl Report {
             queue_ms = self.stages.map(|stages| measure::millis(stages.queue)),
             decode_ms = self.stages.map(|stages| measure::millis(stages.decode)),
             present_ms = self.stages.map(|stages| measure::millis(stages.present)),
+            screen_ms = self
+                .stages
+                .and_then(|stages| stages.screen)
+                .map(measure::millis),
             round_trip_ms = self.round_trip.map(measure::millis),
             "client stream"
         );
@@ -246,14 +260,18 @@ impl fmt::Display for Report {
         let ms = |time: Duration| time.as_secs_f64() * 1_000.0;
         write!(
             f,
-            " \u{b7} {:.0} ms (host {:.0} + path {:.0} + queue {:.0} + decode {:.0} + show {:.0})",
+            " \u{b7} {:.0} ms (host {:.0} + path {:.0} + queue {:.0} + decode {:.0} + show {:.0}",
             ms(latency),
             ms(stages.host),
             ms(stages.path),
             ms(stages.queue),
             ms(stages.decode),
             ms(stages.present),
-        )
+        )?;
+        if let Some(screen) = stages.screen {
+            write!(f, " + screen {:.0}", ms(screen))?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -270,6 +288,16 @@ mod tests {
             queue: queue * MS,
             decode: decode * MS,
             present: present * MS,
+            screen: None,
+        }
+    }
+
+    /// Like [`stages`], on a system that said when the frame reached the
+    /// screen.
+    fn to_the_screen(stages: Stages, screen: u32) -> Stages {
+        Stages {
+            screen: Some(screen * MS),
+            ..stages
         }
     }
 
@@ -392,6 +420,50 @@ mod tests {
         assert_eq!(
             report.to_string(),
             "60 fps \u{b7} 2.3 Mbit/s \u{b7} 312 ms (host 9 + path 138 + queue 152 + decode 6 + show 7)"
+        );
+    }
+
+    #[test]
+    fn the_time_to_the_screen_is_of_the_frames_it_is_known_of() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        meter.presented(Some(to_the_screen(stages(1, 1, 1, 1, 1), 6)));
+        meter.presented(Some(to_the_screen(stages(1, 1, 1, 1, 1), 10)));
+        meter.presented(Some(stages(2, 2, 2, 2, 2)));
+
+        let report = meter.report_if_due(0, start + 1_000 * MS).unwrap();
+
+        let stages = report.stages.unwrap();
+        assert_eq!(stages.screen, Some(8 * MS));
+        assert_eq!(report.latency, Some((12 * MS, 15 * MS)));
+    }
+
+    #[test]
+    fn a_window_whose_system_says_nothing_of_the_screen_has_no_such_stage() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        meter.presented(Some(stages(1, 1, 1, 1, 1)));
+
+        let report = meter.report_if_due(0, start + 1_000 * MS).unwrap();
+
+        assert_eq!(report.stages.unwrap().screen, None);
+    }
+
+    #[test]
+    fn a_report_says_the_time_to_the_screen_where_it_is_known() {
+        let report = Report {
+            fps: 59.6,
+            bitrate: 2_340_000.0,
+            skipped: 0.0,
+            lost: 0.0,
+            stages: Some(to_the_screen(stages(9, 138, 152, 6, 7), 12)),
+            latency: Some((324 * MS, 400 * MS)),
+            round_trip: Some(276 * MS),
+        };
+
+        assert_eq!(
+            report.to_string(),
+            "60 fps \u{b7} 2.3 Mbit/s \u{b7} 324 ms (host 9 + path 138 + queue 152 + decode 6 + show 7 + screen 12)"
         );
     }
 
