@@ -243,7 +243,7 @@ Next, in order:
       frames a second are shown where 45 to 57 were, and 3 to 59 frames
       are lost in 30 seconds where 260 to 380 were. The host's report
       counts keyframes and its largest frame
-      ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md)) (#PR)
+      ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md)) (#30)
 - [ ] Recovery from a lost frame without a keyframe, through NVENC's own
       interface instead of FFmpeg's: the client says which frame it lost,
       and the host encodes the next one from a frame the client has, or
