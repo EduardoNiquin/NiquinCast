@@ -8,12 +8,18 @@
 //! The rate of a stream that runs is changed through FFmpeg, which hands it
 //! to the card and makes the next frame a keyframe: its NVENC encoder does
 //! so at every change of the rate, in version 9.0 (ADR 0027).
+//!
+//! A picture that is already on the card, in memory of the encoder's own
+//! context, is read where it is: it does not come back to memory and go to
+//! the card again (ADR 0031).
 
 use std::ffi::CStr;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use cast_frame::{Codec, CpuBuffer, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
+use cast_frame::{
+    Codec, CpuBuffer, EncodedFrame, Frame, FrameBuffer, GpuPicture, PixelFormat, Size,
+};
 
 use super::{CODECS, ffi, micros};
 use crate::{CodecError, Encoder, Target};
@@ -46,7 +52,7 @@ const FLOOR: u32 = 22;
 /// The picture that tells whether the card encodes a codec at all.
 const TRIAL: Shape = Shape {
     size: Size::new(1280, 720),
-    layout: ffi::Layout::Bgrx,
+    input: Input::Memory(ffi::Layout::Bgrx),
 };
 
 /// The stream a trial is opened for.
@@ -60,7 +66,7 @@ const TRIAL_TARGET: Target = Target {
 pub(in crate::backend) fn usable() -> Vec<Codec> {
     let usable = |codec: &Codec| {
         let name = name_of(*codec)?;
-        match Session::open(name, TRIAL, TRIAL_TARGET) {
+        match Session::open(name, TRIAL, TRIAL_TARGET, None) {
             Ok(_) => Some(*codec),
             Err(failure) => {
                 // A machine without such a card is nothing to report.
@@ -84,11 +90,13 @@ const fn name_of(codec: Codec) -> Option<&'static CStr> {
 /// Encodes on an NVIDIA card.
 ///
 /// It holds nothing of the card until its first frame, and opens the
-/// encoder anew when the size of the frames changes.
+/// encoder anew when the size of the frames changes, or where they are.
 pub(in crate::backend) struct NvencEncoder {
     codec: Codec,
     name: &'static CStr,
     target: Target,
+    /// The card whose pictures it takes where they are, if any.
+    card: Option<ffi::CardDevice>,
     /// The encoder on the card, open for frames of one shape.
     session: Option<Session>,
     keyframe_wanted: bool,
@@ -97,12 +105,18 @@ pub(in crate::backend) struct NvencEncoder {
 }
 
 impl NvencEncoder {
-    /// An encoder of `codec` for a stream of `target`, if NVENC has one.
-    pub(in crate::backend) fn of(codec: Codec, target: Target) -> Option<Self> {
+    /// An encoder of `codec` for a stream of `target`, if NVENC has one,
+    /// that takes pictures in memory, and on `card` if one is given.
+    pub(in crate::backend) fn of(
+        codec: Codec,
+        target: Target,
+        card: Option<ffi::CardDevice>,
+    ) -> Option<Self> {
         Some(Self {
             codec,
             name: name_of(codec)?,
             target,
+            card,
             session: None,
             keyframe_wanted: false,
             refinable: false,
@@ -123,7 +137,12 @@ impl NvencEncoder {
         }
         match &mut self.session {
             Some(session) => Ok(session),
-            vacant => Ok(vacant.insert(Session::open(self.name, shape, self.target)?)),
+            vacant => Ok(vacant.insert(Session::open(
+                self.name,
+                shape,
+                self.target,
+                self.card.as_ref(),
+            )?)),
         }
     }
 }
@@ -138,20 +157,28 @@ impl Encoder for NvencEncoder {
     }
 
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
-        let FrameBuffer::Cpu(pixels) = frame.buffer() else {
-            return Err(CodecError::UnsupportedFrame(
-                "the hardware encoder takes packed pixels and no others",
-            ));
+        let pixels = match frame.buffer() {
+            FrameBuffer::Cpu(pixels) => Pixels::Memory(pixels),
+            FrameBuffer::Gpu(picture)
+                if self.card.as_ref().is_some_and(|card| card.holds(picture)) =>
+            {
+                Pixels::Card(picture)
+            }
+            FrameBuffer::Gpu(_) | FrameBuffer::Yuv420(_) => {
+                return Err(CodecError::UnsupportedFrame(
+                    "the hardware encoder takes packed pixels, in memory or on its own card",
+                ));
+            }
         };
         let codec = self.codec;
         let keyframe = std::mem::take(&mut self.keyframe_wanted);
         let shape = Shape {
             size: frame.size(),
-            layout: layout_of(pixels.format()),
+            input: pixels.input(),
         };
         let session = self.session_for(shape)?;
 
-        let encoded = session.encode(pixels, frame.pts(), keyframe);
+        let encoded = session.encode(&pixels, frame.pts(), keyframe);
         if encoded.is_err() {
             // An encoder that failed is in no state to go on from.
             self.session = None;
@@ -187,13 +214,42 @@ impl Encoder for NvencEncoder {
             session.retarget(target);
         }
     }
+
+    fn takes_gpu_pictures(&self) -> bool {
+        self.card.is_some()
+    }
 }
 
-/// What a session is open for: frames of one size and layout.
+/// The pixels of a frame, where they are.
+enum Pixels<'a> {
+    Memory(&'a CpuBuffer),
+    Card(&'a GpuPicture),
+}
+
+impl Pixels<'_> {
+    /// What a session has to be open for to take them.
+    const fn input(&self) -> Input {
+        match self {
+            Self::Memory(pixels) => Input::Memory(layout_of(pixels.format())),
+            Self::Card(_) => Input::Card,
+        }
+    }
+}
+
+/// What a session is open for: frames of one size, from one place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shape {
     size: Size,
-    layout: ffi::Layout,
+    input: Input,
+}
+
+/// Where the pictures of a session come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Input {
+    /// Memory, with pixels laid out so.
+    Memory(ffi::Layout),
+    /// The encoder's own card.
+    Card,
 }
 
 /// How FFmpeg calls the layout of packed pixels.
@@ -214,37 +270,63 @@ struct Session {
     bitrate: u32,
     encoder: ffi::Encoder,
     /// Where each frame is laid out for the encoder.
-    picture: ffi::Picture,
+    picture: Picture,
     /// Where the encoder leaves each encoded frame.
     packet: ffi::Packet,
 }
 
+/// Where a session lays out each frame for the encoder.
+enum Picture {
+    /// A copy in memory, which FFmpeg copies to the card.
+    Memory(ffi::Picture),
+    /// The frame's own picture on the card, pointed at.
+    Card(ffi::CardPicture),
+}
+
 impl Session {
-    fn open(name: &CStr, shape: Shape, target: Target) -> Result<Self, Failure> {
+    fn open(
+        name: &CStr,
+        shape: Shape,
+        target: Target,
+        card: Option<&ffi::CardDevice>,
+    ) -> Result<Self, Failure> {
         let Size { width, height } = shape.size;
+        let failed = |cause| Failure::Open {
+            size: shape.size,
+            cause,
+        };
+        let picture = match shape.input {
+            Input::Memory(layout) => {
+                Picture::Memory(ffi::Picture::new(layout, width, height).map_err(failed)?)
+            }
+            Input::Card => {
+                // Only a frame on the encoder's own card is taken that way.
+                let card = card.ok_or(Failure::NoCard)?;
+                Picture::Card(ffi::CardPicture::new(card, width, height).map_err(failed)?)
+            }
+        };
+        let input = match &picture {
+            Picture::Memory(in_memory) => ffi::Input::Memory(in_memory.layout()),
+            Picture::Card(on_card) => ffi::Input::Card(on_card),
+        };
         let config = ffi::Config {
             name,
             width,
             height,
-            layout: shape.layout,
+            input,
             frame_rate: target.frame_rate.get(),
             bitrate: target.bitrate.get(),
             buffer: buffer_of(target),
             options: &OPTIONS,
         };
-        let open = || {
-            Ok(Self {
-                shape,
-                frame_rate: target.frame_rate,
-                bitrate: target.bitrate.get(),
-                encoder: ffi::Encoder::open(&config)?,
-                picture: ffi::Picture::new(shape.layout, width, height)?,
-                packet: ffi::Packet::new()?,
-            })
-        };
-        open().map_err(|cause| Failure::Open {
-            size: shape.size,
-            cause,
+        let encoder = ffi::Encoder::open(&config).map_err(failed)?;
+        Ok(Self {
+            shape,
+            frame_rate: target.frame_rate,
+            bitrate: target.bitrate.get(),
+            encoder,
+            picture,
+            packet: ffi::Packet::new().map_err(failed)?,
         })
     }
 
@@ -272,18 +354,29 @@ impl Session {
     /// `keyframe` says so.
     fn encode(
         &mut self,
-        pixels: &CpuBuffer,
+        pixels: &Pixels<'_>,
         pts: Duration,
         keyframe: bool,
     ) -> Result<Encoded, Failure> {
-        self.picture
-            .fill(pixels.rows(), micros(pts), keyframe)
-            .map_err(Failure::Encode)?;
-
-        let made = self
-            .encoder
-            .encode(&self.picture, &mut self.packet)
-            .map_err(Failure::Encode)?;
+        let made = match (&mut self.picture, pixels) {
+            (Picture::Memory(picture), Pixels::Memory(pixels)) => {
+                picture
+                    .fill(pixels.rows(), micros(pts), keyframe)
+                    .map_err(Failure::Encode)?;
+                self.encoder.encode(picture, &mut self.packet)
+            }
+            (Picture::Card(picture), Pixels::Card(pixels)) => {
+                picture
+                    .fill(pixels, micros(pts), keyframe)
+                    .map_err(Failure::Encode)?;
+                self.encoder.encode_card(picture, &mut self.packet)
+            }
+            // A session is opened for where its frames are.
+            (Picture::Memory(_), Pixels::Card(_)) | (Picture::Card(_), Pixels::Memory(_)) => {
+                return Err(Failure::Elsewhere);
+            }
+        }
+        .map_err(Failure::Encode)?;
         if !made || self.packet.data().is_empty() {
             return Err(Failure::HeldBack);
         }
@@ -338,6 +431,10 @@ enum Failure {
     Encode(#[source] ffi::Error),
     #[error("the hardware encoder kept a frame back instead of encoding it at once")]
     HeldBack,
+    #[error("the hardware encoder was given a picture on the card without a card to take it on")]
+    NoCard,
+    #[error("the hardware encoder was given a frame from another place than it was opened for")]
+    Elsewhere,
 }
 
 impl From<Failure> for CodecError {

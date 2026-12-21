@@ -227,6 +227,7 @@ dependencies = [
  "ashpd",
  "cast-frame",
  "futures-util",
+ "libloading",
  "pipewire",
  "tempfile",
  "thiserror",

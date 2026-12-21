@@ -1,7 +1,7 @@
 # 0011. Screen capture on Linux
 
 - Status: accepted; refined by 0012 (the buffers asked for, and the end of
-  a stream)
+  a stream) and 0031 (pictures on the graphics card)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0007 (bounded waits), 0009 (native
   backends)

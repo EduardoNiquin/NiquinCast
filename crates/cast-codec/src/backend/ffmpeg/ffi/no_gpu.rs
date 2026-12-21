@@ -7,9 +7,14 @@ use ffmpeg_sys_next as av;
 
 use super::Error;
 
-/// Never reached: there is no device on this system.
-pub(super) const fn device_context(device: &GpuDevice) -> Result<NonNull<av::AVBufferRef>, Error> {
-    match *device {}
+/// Refuses: what a device is on this system is for an encoder (ADR 0031),
+/// and no decoder here decodes onto one. The decoder decodes on the
+/// processor instead.
+pub(super) fn device_context(_device: &GpuDevice) -> Result<NonNull<av::AVBufferRef>, Error> {
+    Err(Error {
+        doing: "sharing the graphics card with a decoder",
+        code: av::AVERROR(av::ENOSYS),
+    })
 }
 
 /// None: a decoder on this system leaves every picture in memory.
