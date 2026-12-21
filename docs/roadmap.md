@@ -189,9 +189,13 @@ Next, in order:
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
 - [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
-- [ ] Presentation paced to the display. A frame is shown the moment it
-      arrives, which can tear
-      ([ADR 0010](adr/0010-client-threads.md))
+- [x] Presentation paced to the display. The window waits for the display
+      to refresh, so that a picture is not torn, and `--no-vsync` shows
+      each frame at once; what the wait costs is in `show`
+      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md)) (#PR)
+  - [ ] Checked on the laptop by eye: no tearing by default, tearing or
+        none with `--no-vsync`, and `show` and `decode` with and without
+        it
 - [ ] The newest frame shown just before each refresh, instead of at the
       first refresh after the frame before: a stream as fast as its display
       then keeps no frame waiting behind another, and a frame waits half a
