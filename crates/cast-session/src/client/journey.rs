@@ -42,7 +42,7 @@ impl Way {
         let path = (round_trip / 2).min(network);
         Self {
             path,
-            queue: network - path,
+            queue: network.saturating_sub(path),
         }
     }
 }
