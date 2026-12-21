@@ -1,6 +1,7 @@
 # 0019. Congestion control for video
 
-- Status: accepted
+- Status: accepted; refined by 0023 (the relay of the tests becomes a
+  program too)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow)
 

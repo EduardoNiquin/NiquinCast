@@ -192,9 +192,15 @@ Next, in order:
 - [ ] Presentation paced to the display. A frame is shown the moment it
       arrives, which can tear
       ([ADR 0010](adr/0010-client-threads.md))
-- [ ] A tool that adds loss and delay to a link between two machines, to
-      test all of the above. The relay of the transport's tests does it in
-      one process ([ADR 0019](adr/0019-congestion-control-for-video.md))
+- [x] A tool that adds loss and delay to a link between two machines, to
+      test all of the above. `cast-link` puts the relay of the transport's
+      tests, now the crate `cast-impair`, between a client and its host,
+      with losses that can come in bursts and a queue it counts the drops
+      of ([ADR 0023](adr/0023-a-link-made-worse-on-purpose.md)) (#PR)
+- [ ] Losses on the way to the host, and a delay that varies, on the link
+      of `cast-impair`. It loses only what the host sends, at fixed
+      places, and delays everything alike: recovery without a keyframe
+      also depends on requests that are lost on their way
 - [ ] The display in the measured latency. A frame counts as shown when the
       renderer has taken it, and as captured when the desktop hands it
       over: what the two screens add is not measured
