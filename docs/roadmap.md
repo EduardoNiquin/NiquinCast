@@ -22,12 +22,17 @@ whoever finishes a step ticks it here, in the same pull request.
 | Milestone | Goal | Exit criterion | Status |
 |---|---|---|---|
 | M0 Foundations | Workspace, CI, hardware-free backends, protocol skeleton | Synthetic host to null client over loopback, green on Linux and Windows | done |
-| M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | **in progress** |
+| M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | exit check left |
 | M2 Interaction | Input, gamepads, audio | Playable on a LAN | |
-| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | |
+| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | **in progress** |
 | M4 Symmetry | Windows host, Linux client | All four host and client combinations work | |
 | M5 Internet | Signaling, pairing, NAT traversal, relay | Connects outside the LAN without opening ports | |
 | M6 Product | Graphical interface, installers, updates, unattended access | Installable by a third party | |
+
+M3 is the current milestone by the user's decision of 2026-12-21. The exit
+check of M1 waits for both machines to be on one network, and M2 comes after
+M3. Steps of M3 that do not touch the same code are worked on side by side,
+each on its own branch and pull request.
 
 ## M0 Foundations
 
@@ -191,16 +196,35 @@ Next, in order:
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
 - [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
-- [ ] Presentation paced to the display. A frame is shown the moment it
-      arrives, which can tear
-      ([ADR 0010](adr/0010-client-threads.md))
-- [ ] A tool that adds loss and delay to a link between two machines, to
-      test all of the above. The relay of the transport's tests does it in
-      one process ([ADR 0019](adr/0019-congestion-control-for-video.md))
+- [x] Presentation paced to the display. The window waits for the display
+      to refresh, so that a picture is not torn, and `--no-vsync` shows
+      each frame at once; what the wait costs is in `show`
+      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md)) (#17)
+  - [ ] Checked on the laptop by eye: no tearing by default, tearing or
+        none with `--no-vsync`, and `show` and `decode` with and without
+        it
+- [ ] The newest frame shown just before each refresh, instead of at the
+      first refresh after the frame before: a stream as fast as its display
+      then keeps no frame waiting behind another, and a frame waits half a
+      refresh on average. Needs when each refresh comes and how long
+      drawing takes, which the display in the measured latency brings; on
+      Windows, a wait that does not hold the device the decoder shares
+      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md))
+- [x] A tool that adds loss and delay to a link between two machines, to
+      test all of the above. `cast-link` puts the relay of the transport's
+      tests, now the crate `cast-impair`, between a client and its host,
+      with losses that can come in bursts and a queue it counts the drops
+      of ([ADR 0023](adr/0023-a-link-made-worse-on-purpose.md)) (#18)
+- [ ] Losses on the way to the host, and a delay that varies, on the link
+      of `cast-impair`. It loses only what the host sends, at fixed
+      places, and delays everything alike: recovery without a keyframe
+      also depends on requests that are lost on their way
 - [ ] The display in the measured latency. A frame counts as shown when the
       renderer has taken it, and as captured when the desktop hands it
-      over: what the two screens add is not measured
-      ([ADR 0015](adr/0015-measured-latency.md))
+      over: what the two screens add is not measured, nor the wait of a
+      frame for the refresh that shows it
+      ([ADR 0015](adr/0015-measured-latency.md),
+      [ADR 0022](adr/0022-presentation-paced-to-the-display.md))
 
 ## M4 Symmetry
 
@@ -217,8 +241,17 @@ Next, in order:
 - [ ] A floor on the pace of a peer. One that takes or acknowledges a little
       now and then is never given up on
       ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md))
-- [ ] Signaling service (`cast-signal`)
-- [ ] NAT traversal, and a relay when it fails
+- [ ] Signaling service (`cast-signal`): host and client reach it over
+      HTTPS, and it hands each the addresses of the other
+- [ ] NAT traversal, as asked for by the user on 2026-12-21 after the way
+      Parsec connects: each side learns its public address from a STUN
+      server, the signaling service exchanges them, and both send to each
+      other at once so that each router takes the other's packets for
+      answers. Measure first what it gains: on 2026-12-21 the path to the
+      laptop was already direct through Tailscale, which connects the
+      same way, and it takes 260 ms
+- [ ] A relay both sides connect out to when traversal fails: symmetric
+      NAT, or a carrier's
 
 ## M6 Product
 

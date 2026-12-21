@@ -1,0 +1,19 @@
+[package]
+name = "cast-link"
+description = "Stands between a NiquinCast client and its host as a link that is as slow, distant and lossy as chosen."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cast-core.workspace = true
+cast-impair.workspace = true
+clap.workspace = true
+tracing.workspace = true

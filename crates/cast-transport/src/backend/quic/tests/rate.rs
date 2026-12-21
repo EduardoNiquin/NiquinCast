@@ -1,11 +1,11 @@
 //! How soon a stream that heeds congestion reaches the rate of its link,
 //! and whether it keeps it.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::slow_link::{Conditions, SlowLink};
+use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
 use super::{LOCALHOST, ROOMY, accept, connect, next};
 use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, Delivery};
@@ -19,9 +19,13 @@ use crate::{Connection, Delivery};
 /// real one is worse in ways this relay does not copy. Five in a thousand
 /// bring Cubic here to what it did there, or below.
 const DISTANT: Conditions = Conditions {
-    bytes_per_second: 600_000,
+    bytes_per_second: NonZeroU32::new(600_000).unwrap(),
     delay: Duration::from_millis(135),
-    lose_one_in: NonZeroUsize::new(200),
+    queue_bytes: QUEUE_BYTES,
+    loss: Some(Loss {
+        one_in: NonZeroU64::new(200).unwrap(),
+        in_bursts_of: NonZeroU64::MIN,
+    }),
 };
 
 /// A source like a host's: a message every frame, of a size that adds up
@@ -144,7 +148,7 @@ fn a_stream_finds_the_rate_of_a_distant_link_that_loses_packets_and_keeps_it() {
 fn a_stream_through_a_link_narrower_than_it_keeps_its_frames_current() {
     // Room for five frames in eight.
     let narrow = Conditions {
-        bytes_per_second: 300_000,
+        bytes_per_second: NonZeroU32::new(300_000).unwrap(),
         ..DISTANT
     };
     let run = Run::through(narrow);

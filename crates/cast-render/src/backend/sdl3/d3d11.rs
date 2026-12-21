@@ -169,8 +169,8 @@ mod tests {
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
-    use super::super::Sdl3Renderer;
     use super::super::tests::SDL;
+    use super::super::{Pacing, Sdl3Renderer};
     use super::*;
     use crate::Renderer;
 
@@ -190,7 +190,8 @@ mod tests {
     ];
 
     /// A window that draws with Direct3D 11, on the card that draws in
-    /// software, which every machine has.
+    /// software, which every machine has. It waits for the display, as a
+    /// client's window does unless it is told otherwise.
     struct Window {
         renderer: Sdl3Renderer,
         /// Keeps the other tests away from SDL, until SDL has shut down.
@@ -204,7 +205,12 @@ mod tests {
             sdl3::hint::set("SDL_RENDER_DRIVER", "direct3d11");
             sdl3::hint::set("SDL_RENDER_DIRECT3D11_WARP", "1");
             Self {
-                renderer: Sdl3Renderer::open_with_size("test", Size::new(SIDE, SIDE)).unwrap(),
+                renderer: Sdl3Renderer::open_with_size(
+                    "test",
+                    Size::new(SIDE, SIDE),
+                    Pacing::Display,
+                )
+                .unwrap(),
                 _alone: alone,
             }
         }

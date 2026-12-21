@@ -45,11 +45,13 @@ Crates are created when their first real code is written.
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
+| `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
 
 | App | Responsibility | Status |
 |---|---|---|
 | `cast-host` | Streams this machine's display | streams the screen on Linux, a test pattern anywhere |
 | `cast-client` | Displays a host's stream | shows it in a window |
+| `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
 | `cast-signal` | Signaling and pairing service | planned |
 
 ## Dependency rules
@@ -61,11 +63,14 @@ Every workspace package has a role, and the role decides what it may depend on.
 | Foundation | `cast-core`, `cast-frame` | Foundation crates listed before it |
 | Layer | Every other crate in `crates/` | Foundation |
 | Assembler | `cast-session` | Foundation, layers |
-| App | Everything in `apps/` | Foundation, layers, assembler |
+| Test equipment | `cast-impair` | Foundation |
+| App | Everything in `apps/` | Foundation, layers, assembler, test equipment |
 | Tool | `xtask` | No workspace package |
 
 `cargo xtask arch` enforces this table on every run of the quality gates.
-Development dependencies are exempt. Three consequences worth spelling out:
+Development dependencies are exempt: the tests of the transport stand on test
+equipment, which no shipped library does. Three consequences worth spelling
+out:
 
 1. Layers never depend on each other; they meet only through `cast-frame`.
 2. `cast-session` receives every stage already built, as a trait object, and
@@ -95,6 +100,13 @@ makes its first, and attends to the renderer between frames. A second thread
 receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
+
+The window waits for the display to refresh before it shows a frame, so
+that a picture is never torn, unless the user of the client asks for each
+frame at once. Meanwhile the thread that presents waits with it, for up to
+a refresh, and frames that arrive then replace one another in the slot.
+What that costs a frame is in the `present` stage of the report. See
+[ADR 0022](adr/0022-presentation-paced-to-the-display.md).
 
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
@@ -166,7 +178,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   depends on.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host until the renderer of the client has taken it. What
-  the two displays add is outside it. The clocks are related as if the way
+  the two displays add is outside it, and so is the wait of a frame, once
+  taken, for the refresh that shows it. The clocks are related as if the way
   to the host were as long as the way back; where it is not, the time on
   the way is off by half the difference.
 - **Codec:** the bitrate of an encoder is set when it is made. Hardware
@@ -185,9 +198,12 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Frame:** a picture lives on the graphics card on Windows only, as a
   texture of Direct3D 11 that a decoder made. Nothing captures to the card
   or encodes from it yet.
-- **Window:** opens at a fixed size and has no full-screen mode. A frame is
-  shown the moment it is presented, without waiting for the display, so a
-  screen may tear.
+- **Window:** opens at a fixed size and has no full-screen mode. Waiting for
+  the display, a frame is shown at the first refresh after the one that
+  shows the frame before: a stream as fast as its display may keep each
+  frame a refresh behind another. Showing the newest frame just before each
+  refresh would not; see
+  [ADR 0022](adr/0022-presentation-paced-to-the-display.md).
 - **Capture:** one screen, picked by the user of the host, on Linux only,
   from a desktop that draws in BGRX or BGRA. Every frame is copied once out
   of the memory PipeWire lends. If the remembered answer is lost, the
