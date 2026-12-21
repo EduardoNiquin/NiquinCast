@@ -46,7 +46,7 @@ const HEADROOM: u64 = 2;
 /// How far the smoothed round trip may be above the shortest one before
 /// packets are taken to queue. Less than a frame of a slow link takes to go
 /// through it is not a queue.
-const QUEUE_LIMIT: Duration = Duration::from_millis(30);
+pub(super) const QUEUE_LIMIT: Duration = Duration::from_millis(30);
 
 /// The share of lost bytes in a round trip, as a fraction, that is taken
 /// for a full queue: one in ten. Fewer are the path, not the stream.
