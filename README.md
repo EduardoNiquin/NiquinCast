@@ -85,7 +85,10 @@ its capture and encoding. The time on the way is in two parts: `path`, what
 the way takes at its fastest, half the shortest round trip to the host; and
 `queue`, what the frame took beyond that, waiting behind other data and being
 sent again where it was lost. `decode` is the time until its picture was
-ready and `show` the time until the window had it. The host's own line splits
+ready and `show` the time until the window had it, with the wait for the
+display: the window shows a frame at a refresh of the display, so that the
+picture is never torn, and `--no-vsync` shows each one at once, sooner but
+where the screen may tear. The host's own line splits
 its part into capture, encoding and sending. When the link cannot carry
 every frame, the host skips some instead of falling behind; the client does
 the same with frames that arrive faster than it can show them.
