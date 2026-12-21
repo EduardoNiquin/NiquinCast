@@ -3,8 +3,9 @@
 - Status: accepted; refined by 0014 (FFmpeg on Windows, decoding, and
   keyframes on request in place of one every two seconds), 0021 (the
   floor on quality and the preset, measured), 0027 (a bitrate that
-  changes while a stream runs) and 0033 (what else NVENC can do through
-  FFmpeg after a lost frame, and intra-refresh, which stays off)
+  changes while a stream runs), 0031 (pictures already on the card) and
+  0033 (what else NVENC can do through FFmpeg after a lost frame, and
+  intra-refresh, which stays off)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0003 (wire format), 0009 (native
   backends)

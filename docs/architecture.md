@@ -12,7 +12,9 @@ audio from host to client.
 
 Today host and client run as separate programs connected over QUIC. The host
 captures the screen on Linux, or generates a test pattern anywhere, and
-encodes the stream on an NVIDIA card, in HEVC or H.264. The client decodes it
+encodes the stream on an NVIDIA card, in HEVC or H.264. Where the desktop
+lends its screen on that card, the picture stays there from the desktop to
+the encoder. The client decodes it
 and shows it in a window: on a Windows machine on the graphics card the
 window draws with, where the card takes the stream, and in software
 otherwise. Where either side lacks a codec the
@@ -35,10 +37,10 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card, on Windows |
+| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request |
-| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) |
-| `cast-codec` | Video encoding and decoding | exists: raw; through FFmpeg, NVENC encoding, and decoding on the graphics card (Windows) or in software |
+| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
+| `cast-codec` | Video encoding and decoding | exists: raw; through FFmpeg, NVENC encoding from memory or from the graphics card (Linux), and decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
@@ -136,6 +138,15 @@ two take turns. Where the first one waits for a refresh, it waits without
 the device. See
 [ADR 0017](adr/0017-decoding-on-the-graphics-card.md) and
 [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
+
+On Linux the host's capturer and its encoder share a card the same way,
+where the host is started with `--on-card`:
+the app hands the capturer the context of CUDA its hardware encodes with,
+and the capturer copies each picture the desktop lends on the card into
+memory of that context, on the thread of PipeWire. A host that streams to
+a client with an encoder that takes nothing on the card tells its source
+to keep to memory before the first frame. See
+[ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -245,8 +256,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   back; where it is not, the time on the way is off by half the
   difference. See
   [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
-- **Codec:** hardware encodes on NVIDIA cards alone, and the host copies a frame twice on its
-  way to the card. Through FFmpeg, NVENC reaches neither a refresh of the
+- **Codec:** hardware encodes on NVIDIA cards alone. A frame captured in
+  memory is copied twice on its way to the card, one captured on the card
+  not at all. Through FFmpeg, NVENC reaches neither a refresh of the
   picture on request nor reference invalidation, and a refresh that runs
   all the time costs more than it saves, so a stream recovers from a lost
   frame with a keyframe alone
@@ -263,9 +275,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0013](adr/0013-hardware-encoding.md),
   [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md) and
   [ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md).
-- **Frame:** a picture lives on the graphics card on Windows only, as a
-  texture of Direct3D 11 that a decoder made. Nothing captures to the card
-  or encodes from it yet.
+- **Frame:** a picture on the graphics card is, on Windows, a texture of
+  Direct3D 11 that a decoder made, and on Linux memory of CUDA that a
+  capturer filled: NVIDIA's alone, so that no other vendor's encoder could
+  take it as it is. Nothing captures to the card or encodes from it on
+  Windows yet. See
+  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
 - **Window:** opens at a fixed size and has no full-screen mode. Where the
   system does not say when the display refreshes, as on Linux, a frame
   that waits for the display is shown at the first refresh after the one
@@ -277,11 +292,16 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
   [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 - **Capture:** one screen, picked by the user of the host, on Linux only,
-  from a desktop that draws in BGRX or BGRA. Every frame is copied once out
-  of the memory PipeWire lends. If the remembered answer is lost, the
-  desktop asks its user again when a client connects, and that client gives
-  up after five seconds. See
-  [ADR 0011](adr/0011-screen-capture-on-linux.md).
+  from a desktop that draws in BGRX or BGRA. With an NVIDIA card and its
+  driver, every frame is copied once on the card, out of the DMA-BUF the
+  desktop lends; elsewhere, or when the desktop lends none, once out of
+  the memory PipeWire lends. A desktop that offers explicit
+  synchronization is not asked for it: what the card reads is what its
+  implicit synchronization gives, which nobody has looked at on the real
+  screen yet. If the remembered answer is lost, the desktop asks its user
+  again when a client connects, and that client gives up after five
+  seconds. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
+  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A capturer that waits for the user's answer about
   the screen does not look at the stop signal.
@@ -312,8 +332,9 @@ crates/cast-render/src/
   [ADR 0009](adr/0009-native-backends.md).
 - `#[cfg(target_os)]` keeps a backend to the platforms it exists on.
 - `cast-frame`, a foundation crate, has a `backend/` too: what a picture on
-  the graphics card is on each system, which the decoder and the renderer
-  of that system share.
+  the graphics card is on each system, which the stages that make and take
+  such pictures there share: the decoder and the renderer on Windows
+  (`d3d11.rs`), the capturer and the encoder on Linux (`cuda.rs`).
 - A layer whose backends differ by platform offers one function that opens
   the one this system has, as `cast_capture::backend::screen` does, so that
   an app chooses a backend without naming a platform.
