@@ -22,12 +22,17 @@ whoever finishes a step ticks it here, in the same pull request.
 | Milestone | Goal | Exit criterion | Status |
 |---|---|---|---|
 | M0 Foundations | Workspace, CI, hardware-free backends, protocol skeleton | Synthetic host to null client over loopback, green on Linux and Windows | done |
-| M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | **in progress** |
+| M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | exit check left |
 | M2 Interaction | Input, gamepads, audio | Playable on a LAN | |
-| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | |
+| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | **in progress** |
 | M4 Symmetry | Windows host, Linux client | All four host and client combinations work | |
 | M5 Internet | Signaling, pairing, NAT traversal, relay | Connects outside the LAN without opening ports | |
 | M6 Product | Graphical interface, installers, updates, unattended access | Installable by a third party | |
+
+M3 is the current milestone by the user's decision of 2026-12-21. The exit
+check of M1 waits for both machines to be on one network, and M2 comes after
+M3. Steps of M3 that do not touch the same code are worked on side by side,
+each on its own branch and pull request.
 
 ## M0 Foundations
 
@@ -215,8 +220,17 @@ Next, in order:
 - [ ] A floor on the pace of a peer. One that takes or acknowledges a little
       now and then is never given up on
       ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md))
-- [ ] Signaling service (`cast-signal`)
-- [ ] NAT traversal, and a relay when it fails
+- [ ] Signaling service (`cast-signal`): host and client reach it over
+      HTTPS, and it hands each the addresses of the other
+- [ ] NAT traversal, as asked for by the user on 2026-12-21 after the way
+      Parsec connects: each side learns its public address from a STUN
+      server, the signaling service exchanges them, and both send to each
+      other at once so that each router takes the other's packets for
+      answers. Measure first what it gains: on 2026-12-21 the path to the
+      laptop was already direct through Tailscale, which connects the
+      same way, and it takes 260 ms
+- [ ] A relay both sides connect out to when traversal fails: symmetric
+      NAT, or a carrier's
 
 ## M6 Product
 
