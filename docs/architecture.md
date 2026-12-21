@@ -189,6 +189,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   every 8 seconds of the stream, and in between frames wait for it up to
   the limits of its backlog and the transport, more than a second. See
   [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md).
+- **Sockets:** each one asks for buffers that hold a keyframe of up to
+  768 KiB that arrives at once. Linux before 6.18 grants 208 KiB of the
+  1.5 MiB asked unless its limit is raised, and Windows counts what a
+  socket drops only for the whole machine: the count of drops is logged on
+  Linux alone, when a socket closes, and is not in the report of every
+  second. See
+  [ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
   every few seconds holds a `send` or a `close`, and a request to stop

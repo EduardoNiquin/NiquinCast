@@ -19,6 +19,7 @@ quinn-proto.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 rustls.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

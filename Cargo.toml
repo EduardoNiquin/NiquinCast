@@ -40,6 +40,9 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "rin
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sdl3 = { version = "0.23", features = ["unsafe_textures"] }
+# Only for the sizes of the buffers of a UDP socket, which `quinn` takes as
+# it is given. The same version as `quinn`'s.
+socket2 = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

@@ -1,16 +1,18 @@
 //! One QUIC connection, the socket it runs on and the way it ends.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use quinn::{ConnectionError, VarInt};
+use quinn::{ConnectionError, EndpointConfig, ServerConfig, TokioRuntime, VarInt};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use super::config::{DRAIN_TIMEOUT, RECEIVE_QUEUE_CAPACITY};
 use super::receiver::{self, QuicReceiver};
 use super::sender::QuicSender;
+use super::socket::{Buffers, Drops, Sizes, Socket};
 use crate::{Connection, ReceiveLimits, TransportError};
 
 /// First byte of the stream that carries every reliable message.
@@ -36,11 +38,17 @@ pub(super) type Violation = &'static str;
 pub(super) struct Endpoint {
     pub(super) quic: quinn::Endpoint,
     pub(super) runtime: Runtime,
+    /// The buffers of the socket, as the system granted them.
+    pub(super) buffers: Buffers,
+    drops: Drops,
 }
 
 impl Endpoint {
+    /// Opens an endpoint on a socket bound to `address`, which accepts
+    /// connections if it has a `server` configuration.
     pub(super) fn open(
-        bind: impl FnOnce() -> std::io::Result<quinn::Endpoint>,
+        address: SocketAddr,
+        server: Option<ServerConfig>,
     ) -> Result<Arc<Self>, TransportError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -48,12 +56,24 @@ impl Endpoint {
             .enable_all()
             .build()
             .map_err(setup_error)?;
-        // The socket registers itself with the runtime it is created in.
+        let Socket {
+            udp,
+            buffers,
+            drops,
+        } = Socket::bind(address, Sizes::WANTED).map_err(setup_error)?;
+        // QUIC registers the socket with the runtime that is entered here.
         let quic = {
             let _context = runtime.enter();
-            bind().map_err(setup_error)?
+            let config = EndpointConfig::default();
+            quinn::Endpoint::new(config, server, udp, Arc::new(TokioRuntime))
+                .map_err(setup_error)?
         };
-        Ok(Arc::new(Self { quic, runtime }))
+        Ok(Arc::new(Self {
+            quic,
+            runtime,
+            buffers,
+            drops,
+        }))
     }
 }
 
@@ -69,6 +89,16 @@ impl Drop for Endpoint {
         self.runtime.block_on(async {
             let _ = tokio::time::timeout(DRAIN_TIMEOUT, quic.wait_idle()).await;
         });
+
+        // What arrived while the socket was full never reached QUIC, which
+        // took it for a loss on the path.
+        if let Some(dropped) = self.drops.count() {
+            tracing::info!(
+                dropped,
+                receive_buffer = self.buffers.receive.granted,
+                "datagrams the socket dropped for want of room"
+            );
+        }
     }
 }
 
