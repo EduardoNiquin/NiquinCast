@@ -187,16 +187,22 @@ Next, in order:
       measurements on the card
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
       (#20)
-- [ ] Rate control: the encoder follows what the connection can carry, so
-      frames get smaller instead of fewer. The encoder contract gains a way
-      to change the bitrate of a stream that runs, and the encoder is told
-      the rate its source really has: it spends by the frame, so a source
-      that is slower than it was told of gets less than its bitrate, and a
-      desktop that ignores the limit on its rate gets more
-      ([ADR 0016](adr/0016-second-audit.md)). A still picture is sent again
-      every 50 ms whatever the rate, which spends a third of it at 60
-      frames a second
-      ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
+- [x] Rate control: the encoder follows what the connection can carry, so
+      frames get smaller instead of fewer. The transport says what a
+      connection carries, and its controller grows while the sender uses
+      half of it; the host asks its encoder for four fifths of it, in
+      steps, up to `--bitrate`, and tells it the frames a second it is
+      really given. Over a link of 2.5 Mbit/s and 260 ms, a 1080p60 test
+      pattern showed 52 frames a second instead of 16, and arrived 165 ms
+      after its capture instead of 272
+      ([ADR 0027](adr/0027-rate-control.md)) (#PR)
+  - [ ] Checked on the real link to the laptop: frames shown a second, how
+        often the bitrate changes, and the picture by eye, with a desktop
+        and with the test pattern
+- [ ] A change of NVENC's rate without a keyframe. FFmpeg 9.0 starts the
+      card's rate control anew at every change, from a keyframe, which
+      NVENC itself does not need; the host changes its rate seldom for it
+      ([ADR 0027](adr/0027-rate-control.md))
 - [ ] Socket buffers sized for a keyframe that arrives at once, with a
       count of what the client's socket drops before and after
 - [ ] Video on QUIC datagrams with fragmentation and forward error
@@ -292,6 +298,10 @@ it is in the way, or between steps.
       in a layer crate; no dependency for one platform outside a layer;
       `std::env::consts::OS`, `std::os::fd` and the like count as naming a
       platform; `unsafe` outside `backend/` is reported
+- [ ] A rate of `cast-impair` that changes while the relay runs. The tests
+      of rate control narrow a link by dropping what goes beyond a rate,
+      where a real link would queue it
+      ([ADR 0027](adr/0027-rate-control.md))
 - [ ] A gate that builds each layer without its features
 - [ ] `cargo xtask hardware`, for the tests that need the card or a node of
       PipeWire: ten are ignored and no gate runs them

@@ -1,7 +1,8 @@
 # 0019. Congestion control for video
 
 - Status: accepted; refined by 0023 (the relay of the tests becomes a
-  program too)
+  program too) and 0027 (the rate grows while the sender uses half of it,
+  and is what the connection says it carries)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow)
 

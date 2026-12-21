@@ -1,8 +1,9 @@
 # 0013. Hardware encoding through FFmpeg
 
 - Status: accepted; refined by 0014 (FFmpeg on Windows, decoding, and
-  keyframes on request in place of one every two seconds) and 0021 (the
-  floor on quality and the preset, measured)
+  keyframes on request in place of one every two seconds), 0021 (the
+  floor on quality and the preset, measured) and 0027 (a bitrate that
+  changes while a stream runs)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0003 (wire format), 0009 (native
   backends)

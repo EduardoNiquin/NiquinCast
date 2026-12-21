@@ -129,11 +129,16 @@ and its listener spends nothing on a client before the client has proved its
 address and has a place to wait. See
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 
-The host works in real time: before encoding a frame it asks the transport
-whether the connection is congested. If it is, the frame is held back until
-there is room, and left out when a newer one comes first. See
-[ADR 0006](adr/0006-real-time-flow.md) and
-[ADR 0016](adr/0016-second-audit.md).
+The host works in real time. The transport says what the connection is
+found to carry, and an encoder that keeps to a bitrate is asked for four
+fifths of it, up to what the user of the host allows, and told how many
+frames a second it is really given: on a slower link the frames get
+smaller instead of fewer. Before encoding a frame the host still asks the
+transport whether the connection is congested. If it is, the frame is held
+back until there is room, and left out when a newer one comes first. See
+[ADR 0006](adr/0006-real-time-flow.md),
+[ADR 0016](adr/0016-second-audit.md) and
+[ADR 0027](adr/0027-rate-control.md).
 
 Once the screen stops changing, the host sends its last picture again every
 50 ms: while the encoder can make it finer, and once more after that, for a
@@ -164,14 +169,19 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Host:** serves one client at a time. One that connects meanwhile is
   kept waiting, and gives up after five seconds without a greeting: it is
   only served if the stream before it ends in that time.
-- **Flow:** the host skips whole frames while the connection is congested, so
-  a slow link lowers the frame rate instead of the quality. The transport's
-  congestion controller goes by delay and takes a few lost packets for the
-  path, not for a full queue; its limits were set on one path. A frame that
-  loses a packet waits for its retransmission and may arrive too late to be
-  shown. Rate control and error correction are steps of M3; see
-  [ADR 0006](adr/0006-real-time-flow.md) and
-  [ADR 0019](adr/0019-congestion-control-for-video.md).
+- **Flow:** the host asks its encoder for what the connection carries, in
+  steps, and NVENC through FFmpeg makes a keyframe at every change. It still
+  skips frames where the encoder cannot make them as small as it is asked,
+  as for a 1080p picture that moves everywhere over 2.5 Mbit/s, and below a
+  floor of 1/128 of a bit a pixel, which was set without looking. On a link
+  the stream fills, the host tries a higher rate now and then, up to every
+  16 seconds. The transport's congestion controller goes by delay and takes
+  a few lost packets for the path, not for a full queue; its limits were
+  set on one path. A frame that loses a packet waits for its retransmission
+  and may arrive too late to be shown. Error correction is a step of M3;
+  see [ADR 0006](adr/0006-real-time-flow.md),
+  [ADR 0019](adr/0019-congestion-control-for-video.md) and
+  [ADR 0027](adr/0027-rate-control.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
   every few seconds holds a `send` or a `close`, and a request to stop
@@ -188,8 +198,7 @@ These gaps are deliberate and are closed by the step that first needs them.
   taken, for the refresh that shows it. The clocks are related as if the way
   to the host were as long as the way back; where it is not, the time on
   the way is off by half the difference.
-- **Codec:** the bitrate of an encoder is set when it is made. Hardware
-  encodes on NVIDIA cards alone, and the host copies a frame twice on its
+- **Codec:** hardware encodes on NVIDIA cards alone, and the host copies a frame twice on its
   way to the card. The client copies an encoded frame once, out of the
   packets it arrived in, and a picture decoded on the processor once more,
   out of FFmpeg's memory
