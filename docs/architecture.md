@@ -45,11 +45,13 @@ Crates are created when their first real code is written.
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
+| `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
 
 | App | Responsibility | Status |
 |---|---|---|
 | `cast-host` | Streams this machine's display | streams the screen on Linux, a test pattern anywhere |
 | `cast-client` | Displays a host's stream | shows it in a window |
+| `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
 | `cast-signal` | Signaling and pairing service | planned |
 
 ## Dependency rules
@@ -61,11 +63,14 @@ Every workspace package has a role, and the role decides what it may depend on.
 | Foundation | `cast-core`, `cast-frame` | Foundation crates listed before it |
 | Layer | Every other crate in `crates/` | Foundation |
 | Assembler | `cast-session` | Foundation, layers |
-| App | Everything in `apps/` | Foundation, layers, assembler |
+| Test equipment | `cast-impair` | Foundation |
+| App | Everything in `apps/` | Foundation, layers, assembler, test equipment |
 | Tool | `xtask` | No workspace package |
 
 `cargo xtask arch` enforces this table on every run of the quality gates.
-Development dependencies are exempt. Three consequences worth spelling out:
+Development dependencies are exempt: the tests of the transport stand on test
+equipment, which no shipped library does. Three consequences worth spelling
+out:
 
 1. Layers never depend on each other; they meet only through `cast-frame`.
 2. `cast-session` receives every stage already built, as a trait object, and
