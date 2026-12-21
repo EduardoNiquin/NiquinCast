@@ -172,6 +172,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   shown. Rate control and error correction are steps of M3; see
   [ADR 0006](adr/0006-real-time-flow.md) and
   [ADR 0019](adr/0019-congestion-control-for-video.md).
+- **Sockets:** each one asks for buffers that hold a keyframe of up to
+  768 KiB that arrives at once. Linux before 6.18 grants 208 KiB of the
+  1.5 MiB asked unless its limit is raised, and Windows counts what a
+  socket drops only for the whole machine: the count of drops is logged on
+  Linux alone, when a socket closes, and is not in the report of every
+  second. See
+  [ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
   every few seconds holds a `send` or a `close`, and a request to stop
