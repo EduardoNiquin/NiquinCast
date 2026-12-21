@@ -196,7 +196,7 @@ Next, in order:
       test all of the above. `cast-link` puts the relay of the transport's
       tests, now the crate `cast-impair`, between a client and its host,
       with losses that can come in bursts and a queue it counts the drops
-      of ([ADR 0023](adr/0023-a-link-made-worse-on-purpose.md)) (#PR)
+      of ([ADR 0023](adr/0023-a-link-made-worse-on-purpose.md)) (#18)
 - [ ] Losses on the way to the host, and a delay that varies, on the link
       of `cast-impair`. It loses only what the host sends, at fixed
       places, and delays everything alike: recovery without a keyframe
