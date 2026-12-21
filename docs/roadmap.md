@@ -222,10 +222,22 @@ Next, in order:
       tests, now the crate `cast-impair`, between a client and its host,
       with losses that can come in bursts and a queue it counts the drops
       of ([ADR 0023](adr/0023-a-link-made-worse-on-purpose.md)) (#18)
-- [ ] Losses on the way to the host, and a delay that varies, on the link
-      of `cast-impair`. It loses only what the host sends, at fixed
-      places, and delays everything alike: recovery without a keyframe
-      also depends on requests that are lost on their way
+- [x] Losses on the way to the host, and a delay that varies, on the link
+      of `cast-impair`. What the client sends is lost at places of its own,
+      and each datagram takes the delay and up to a chosen amount more,
+      fixed by its place so that a run can be repeated; datagrams keep
+      their order unless the link is told to let one overtake another.
+      `cast-link` has `--lose-one-in-to-host`, `--jitter` and `--reorder`,
+      and counts the losses each way
+      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
+      (#PR)
+- [ ] Losses at places that do not fall in step with a regular stream.
+      One in N at fixed places loses the same packet of every frame when N
+      is a multiple of the packets in a frame, so forward error correction
+      would meet one pattern only; the mixing of places that varies the
+      delay can choose them instead, still the same every run.
+      Needed by video on QUIC datagrams
+      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
 - [ ] The display in the measured latency. A frame counts as shown when the
       renderer has taken it, and as captured when the desktop hands it
       over: what the two screens add is not measured, nor the wait of a

@@ -1,6 +1,7 @@
 # 0023. A link made worse on purpose
 
-- Status: accepted
+- Status: accepted; refined by 0029 (losses on the way to the host, and a
+  delay that varies)
 - Date: 2026-12-21
 - Refines: 0019 (the relay of the transport's tests, which delays and
   loses packets)
