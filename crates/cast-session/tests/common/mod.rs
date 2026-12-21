@@ -12,7 +12,8 @@ use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig, test_
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_codec::{CodecError, Decoder, Encoder};
 use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
-use cast_proto::{Message, VideoPacket};
+use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
+use cast_render::backend::null::NullRenderer;
 use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_session::{
     ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
@@ -359,5 +360,108 @@ impl Decoder for Noting {
             pixels,
             frame.pts,
         )?))
+    }
+}
+
+/// What the frames handed to a [`NotingClient`] are made of: not a
+/// picture, which its decoder does not look at.
+pub(crate) fn encoded(codec: Codec, keyframe: bool, pts: Duration) -> EncodedFrame {
+    EncodedFrame {
+        codec,
+        keyframe,
+        pts,
+        data: vec![0; 16].into(),
+    }
+}
+
+/// The frame numbered `sequence` of a stream of `codec`, captured `pts`
+/// into the stream, which arrived at `arrived`.
+pub(crate) fn video_frame(
+    codec: Codec,
+    sequence: u64,
+    keyframe: bool,
+    pts: Duration,
+    arrived: Instant,
+) -> Arrived {
+    let frame = encoded(codec, keyframe, pts);
+    let packet = VideoPacket {
+        sequence,
+        sent: pts,
+        frame,
+    };
+    (Message::Video(packet).encode(), arrived)
+}
+
+/// A moment `ago` before now.
+pub(crate) fn before_now(ago: Duration) -> Instant {
+    Instant::now().checked_sub(ago).unwrap()
+}
+
+/// A client of a stream of `codec` whose decoder notes what it decodes,
+/// and the host the test plays for it, which has greeted it.
+pub(crate) struct NotingClient {
+    pub(crate) codec: Codec,
+    pub(crate) host: BatchingHost,
+    decoded: Arc<Mutex<Vec<Duration>>>,
+    run: Background<Result<ClientSummary, SessionError>>,
+}
+
+impl NotingClient {
+    pub(crate) fn greeted(codec: Codec) -> Self {
+        let (mut host, connection) = BatchingHost::with_client();
+        let codecs = vec![codec];
+        let decoded = Arc::default();
+        let noting = Noting {
+            codec,
+            decoded: Arc::clone(&decoded),
+        };
+        let run = in_background(move || {
+            let decoders: Vec<Box<dyn Decoder>> = vec![Box::new(noting)];
+            ClientPipeline::new(connection, decoders, Box::new(NullRenderer))
+                .run(&StopSignal::new())
+        });
+        let hello = Message::Hello {
+            version: PROTOCOL_VERSION,
+            codecs,
+        };
+        host.hand(vec![(hello.encode(), Instant::now())]);
+        assert!(matches!(
+            next_message(&mut host.hears),
+            Some(Message::Hello { .. })
+        ));
+        Self {
+            codec,
+            host,
+            decoded,
+            run,
+        }
+    }
+
+    /// The timestamps of the frames decoded so far, in milliseconds.
+    pub(crate) fn decoded(&self) -> Vec<u128> {
+        let decoded = self.decoded.lock().unwrap();
+        decoded.iter().map(Duration::as_millis).collect()
+    }
+
+    /// Ends the stream. Returns how the client ended, and what it said
+    /// afterwards that the test has not heard, its pings aside.
+    pub(crate) fn closed(self) -> (ClientSummary, Vec<u128>, Vec<Message>) {
+        let mut hears = self.host.close();
+        let summary = self.run.finished().unwrap();
+        let mut said = Vec::new();
+        while let Ok(Received::Message(bytes, _)) = hears.receiver.recv(Duration::ZERO) {
+            said.push(Message::decode(bytes).unwrap());
+        }
+        said.retain(|message| !matches!(message, Message::Ping { .. }));
+        let decoded = self.decoded.lock().unwrap();
+        let decoded = decoded.iter().map(Duration::as_millis).collect();
+        (summary, decoded, said)
+    }
+
+    /// Waits for the client to ask for a keyframe, and for nothing else
+    /// but its pings.
+    pub(crate) fn asks_for_a_keyframe(&mut self) {
+        let said = next_message(&mut self.host.hears);
+        assert_eq!(said, Some(Message::KeyframeRequest));
     }
 }
