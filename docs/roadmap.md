@@ -123,10 +123,10 @@ Next, in order:
       second, stage by stage: in the metrics, in a line of the log, and the
       client in the title of its window (protocol version 7)
       ([ADR 0015](adr/0015-measured-latency.md)) (#11)
-- [ ] **7b. The way of a frame, split in two.** `network` becomes `path`,
+- [x] **7b. The way of a frame, split in two.** `network` becomes `path`,
       half the shortest round trip, and `queue`, what a frame took beyond
       it. Asked for by the user on 2026-12-21, before the exit check
-      ([ADR 0018](adr/0018-the-way-split-in-two.md))
+      ([ADR 0018](adr/0018-the-way-split-in-two.md)) (#14)
 - [ ] **Exit check:** 1080p60 from the Fedora host to the Windows client on
       the same network, stable for ten minutes, with latency reported.
 
