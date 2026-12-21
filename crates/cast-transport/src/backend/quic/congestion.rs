@@ -10,7 +10,10 @@
 //! twice what that rate carries in the shortest round trip. A lost packet
 //! alone does not lower it: it goes down by a little once per round trip
 //! while packets queue, or while many are lost, and it goes up while the
-//! window is what holds the sender back.
+//! window is what holds the sender back, or while the sender uses half the
+//! rate or more. A sender that follows the rate, as a host does, never
+//! fills the window, and finds out that the path carries more by using
+//! what it is given (ADR 0027).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -62,6 +65,12 @@ const BACK_OFF: (u64, u64) = (85, 100);
 /// What it is multiplied by after a round trip in which the window held the
 /// sender back, once it has been too high.
 const GROWTH: (u64, u64) = (105, 100);
+
+/// The share of the rate, as a fraction, that a sender has to use in a
+/// round trip for the rate to grow without the window holding it back. The
+/// rate then stays within twice what the sender uses, so that it never runs
+/// far ahead of what the path was shown to carry.
+const USED_TO_GROW: (u64, u64) = (1, 2);
 
 /// The shortest a round of measuring lasts. On a local network a round
 /// trip is a millisecond, too short to grow or back off by.
@@ -167,6 +176,8 @@ impl Estimate {
                 > acknowledged
                     .saturating_add(lost)
                     .saturating_mul(LOSS_LIMIT.0);
+        let used = per_second(acknowledged, lasted).saturating_mul(USED_TO_GROW.1)
+            >= self.rate.saturating_mul(USED_TO_GROW.0);
         if queued || losing || marked {
             let mut rate = scale(self.rate, BACK_OFF);
             // A rate that doubled until the window it gave was too much for
@@ -176,7 +187,7 @@ impl Estimate {
                 rate = rate.min(per_second(acknowledged, lasted));
             }
             self.rate = rate.max(LEAST_RATE);
-        } else if held_back {
+        } else if held_back || used {
             let growth = if self.starting { (2, 1) } else { GROWTH };
             self.rate = scale(self.rate, growth);
         }
@@ -230,6 +241,15 @@ pub(super) struct RealTimeController {
     mtu: u64,
     /// Bytes acknowledged by the batch of acknowledgements in progress.
     batch: u64,
+}
+
+impl RealTimeController {
+    /// Bits a second the path is found to carry: the rate, once it has
+    /// been too high for the path. Until then it is a guess that grows.
+    pub(super) fn carried(&self) -> Option<u64> {
+        let Estimate { rate, starting, .. } = self.estimate;
+        (!starting).then(|| rate.saturating_mul(8))
+    }
 }
 
 impl Controller for RealTimeController {
@@ -396,6 +416,67 @@ mod tests {
         assert_eq!(path.rate(), INITIAL_RATE);
     }
 
+    /// A round trip's worth of the rate, as a share `numerator` of
+    /// `denominator`.
+    fn share_of_a_round(rate: u64, (numerator, denominator): (u64, u64)) -> u64 {
+        rate * u64::try_from(FAR.as_millis()).unwrap() / 1_000 * numerator / denominator
+    }
+
+    #[test]
+    fn a_sender_that_uses_half_the_rate_makes_it_grow_without_filling_the_window() {
+        let mut path = Path::new(FAR);
+        path.round(10_000, FAR + 40 * MS, true);
+        let found = path.rate();
+
+        path.round(share_of_a_round(found, (11, 20)), FAR, false);
+
+        assert_eq!(path.rate(), found * 105 / 100);
+    }
+
+    #[test]
+    fn a_sender_that_uses_less_than_half_the_rate_leaves_it_as_it_is() {
+        let mut path = Path::new(FAR);
+        path.round(10_000, FAR + 40 * MS, true);
+        let found = path.rate();
+
+        path.round(share_of_a_round(found, (2, 5)), FAR, false);
+
+        assert_eq!(path.rate(), found);
+    }
+
+    #[test]
+    fn a_sender_that_uses_the_rate_while_packets_queue_still_slows_it_down() {
+        let mut path = Path::new(FAR);
+        path.round(10_000, FAR + 40 * MS, true);
+        let found = path.rate();
+
+        path.round(share_of_a_round(found, (1, 1)), FAR + 40 * MS, false);
+
+        assert_eq!(path.rate(), found * 85 / 100);
+    }
+
+    #[test]
+    fn what_the_path_carries_is_known_once_the_rate_was_too_high() {
+        let controller = Arc::new(RealTimeControllers).build(Instant::now(), 1_200);
+        let path = Path::new(FAR);
+        let mut found = Path::new(FAR);
+        found.round(10_000, FAR + 40 * MS, true);
+        let carried = |estimate: &Estimate| {
+            RealTimeController {
+                estimate: estimate.clone(),
+                mtu: MTU,
+                batch: 0,
+            }
+            .carried()
+        };
+
+        assert_eq!(carried(&path.estimate), None);
+        assert_eq!(carried(&found.estimate), Some(found.rate() * 8));
+        // What QUIC is given is the same controller.
+        let controller = controller.into_any().downcast::<RealTimeController>();
+        assert_eq!(controller.unwrap().carried(), None);
+    }
+
     #[test]
     fn a_few_lost_packets_change_nothing() {
         let mut path = Path::new(FAR);
@@ -522,8 +603,10 @@ mod tests {
     fn the_rate_never_falls_below_the_least() {
         let mut path = Path::new(FAR);
 
+        // Long enough for the shortest round trip to be forgotten, from
+        // a sender that uses too little of the rate to make it grow then.
         for _ in 0..100 {
-            path.round(10_000, FAR + 100 * MS, false);
+            path.round(1_000, FAR + 100 * MS, false);
         }
 
         assert_eq!(path.rate(), LEAST_RATE);

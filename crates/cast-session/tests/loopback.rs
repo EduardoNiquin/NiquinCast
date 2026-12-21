@@ -273,6 +273,10 @@ impl MessageSender for ScriptedLink {
         self.congested
     }
 
+    fn capacity(&self) -> Option<u64> {
+        None
+    }
+
     fn close(&mut self) -> Result<(), TransportError> {
         Ok(())
     }

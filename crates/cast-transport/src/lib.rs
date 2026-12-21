@@ -47,6 +47,19 @@ pub trait MessageSender: Send {
     /// [`send`](Self::send) reports how it ended.
     fn is_congested(&mut self) -> bool;
 
+    /// Bits per second the connection is found to carry now without a
+    /// queue building on its way: what a source of real-time data can
+    /// keep to and stay clear of [`is_congested`](Self::is_congested).
+    ///
+    /// None while no limit has been found: the connection has carried all
+    /// it was given, or has only begun, or the transport has none.
+    ///
+    /// It is an estimate, which rises only while the connection is used:
+    /// a sender that keeps well below it does not learn that the
+    /// connection carries more. Some of it is taken by what else the
+    /// connection carries, and by sending a lost packet again.
+    fn capacity(&self) -> Option<u64>;
+
     /// Ends the connection in an orderly way.
     ///
     /// Blocks until the messages already sent have been delivered, however

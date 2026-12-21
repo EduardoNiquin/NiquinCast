@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod capacity;
 mod hostile;
 mod rate;
 mod raw_peer;

@@ -90,6 +90,10 @@ impl MessageSender for Sink {
         false
     }
 
+    fn capacity(&self) -> Option<u64> {
+        None
+    }
+
     fn close(&mut self) -> Result<(), TransportError> {
         Ok(())
     }

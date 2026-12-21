@@ -3,7 +3,8 @@
 //! It connects a host and a client pipeline living in the same process, which
 //! is what tests and CI need: no sockets, no ports, no flakiness.
 //! Both delivery classes behave as reliable: nothing is ever lost or
-//! reordered. A direction is congested while its queue is full.
+//! reordered. A direction is congested while its queue is full, and has
+//! no limit on the bytes it carries.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -88,6 +89,12 @@ impl MessageSender for LoopbackSender {
     fn is_congested(&mut self) -> bool {
         !self.state.receiver_gone.load(Ordering::Relaxed)
             && self.state.unread.load(Ordering::Relaxed) >= self.capacity
+    }
+
+    /// A queue in memory carries messages of any size as fast as they
+    /// come: it has no limit in bytes to find.
+    fn capacity(&self) -> Option<u64> {
+        None
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -264,6 +271,17 @@ mod tests {
         drop(client);
 
         assert!(matches!(host.sender.close(), Err(TransportError::Lost(_))));
+    }
+
+    #[test]
+    fn a_connection_in_memory_has_no_limit_on_its_rate() {
+        let (mut host, _client) = pair(ONE);
+        assert_eq!(host.sender.capacity(), None);
+
+        send(&mut host, &vec![0; 100_000]).unwrap();
+
+        assert!(host.sender.is_congested());
+        assert_eq!(host.sender.capacity(), None);
     }
 
     #[test]
