@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::Yuv420Buffer;
+use crate::{GpuPicture, Yuv420Buffer};
 
 /// Dimensions of a frame in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +148,22 @@ impl Frame {
         })
     }
 
+    /// Wraps a picture held on the graphics card, of `size`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FrameError::EmptySize`] when `size` is empty.
+    pub fn from_gpu(size: Size, picture: GpuPicture, pts: Duration) -> Result<Self, FrameError> {
+        if size.is_empty() {
+            return Err(FrameError::EmptySize);
+        }
+        Ok(Self {
+            size,
+            pts,
+            buffer: FrameBuffer::Gpu(picture),
+        })
+    }
+
     /// Bytes that [`from_yuv420`](Self::from_yuv420) needs for a picture of
     /// `size`.
     ///
@@ -210,6 +226,9 @@ pub enum FrameBuffer {
     /// A picture in three planes in system memory: what a video codec
     /// decodes to.
     Yuv420(Yuv420Buffer),
+    /// A picture held on the graphics card: what a video codec decodes to
+    /// there, for a renderer that draws with the same card.
+    Gpu(GpuPicture),
 }
 
 /// Pixels in system memory, stored row by row from top to bottom.
