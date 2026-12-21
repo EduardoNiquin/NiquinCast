@@ -1,6 +1,6 @@
 //! NiquinCast link: stands between a client and its host as a link with a
-//! chosen rate, delay and loss, so that a stream can be tried over a
-//! network worse than the one there is.
+//! chosen rate, delay, variation of the delay and loss, so that a stream
+//! can be tried over a network worse than the one there is.
 //!
 //! The client connects to this program instead of to the host, with the
 //! host's fingerprint, and the host sees this program as its client.
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use cast_core::app;
-use cast_impair::{Conditions, Loss, Relay};
+use cast_impair::{Conditions, Jitter, Link, Loss, Relay};
 use clap::Parser;
 
 /// Bytes in the kilobyte of `--queue`.
@@ -46,8 +46,19 @@ struct Cli {
     #[arg(long, value_name = "KB", default_value_t = 128)]
     queue: usize,
 
+    /// Milliseconds more than `--delay` that a datagram may take, each way:
+    /// each takes less, by an amount fixed by its place, the same every
+    /// run.
+    #[arg(long, value_name = "MS")]
+    jitter: Option<u64>,
+
+    /// Let a datagram that `--jitter` delays less overtake one sent before
+    /// it, as on a real path. Without it, each waits for those before it.
+    #[arg(long, requires = "jitter")]
+    reorder: bool,
+
     /// Lose one datagram in this many of those the host sends, always at
-    /// the same places. What the client sends is never lost.
+    /// the same places.
     #[arg(long, value_name = "N")]
     lose_one_in: Option<NonZeroU64>,
 
@@ -55,17 +66,43 @@ struct Cli {
     /// share that `--lose-one-in` gives.
     #[arg(long, value_name = "N", default_value = "1", requires = "lose_one_in")]
     in_bursts_of: NonZeroU64,
+
+    /// Lose one datagram in this many of those the client sends, its
+    /// requests and acknowledgements, always at the same places, counted
+    /// apart from those of the host.
+    #[arg(long, value_name = "N")]
+    lose_one_in_to_host: Option<NonZeroU64>,
+
+    /// Lose them this many in a row, keeping the share that
+    /// `--lose-one-in-to-host` gives.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value = "1",
+        requires = "lose_one_in_to_host"
+    )]
+    in_bursts_of_to_host: NonZeroU64,
 }
 
 impl Cli {
-    fn conditions(&self) -> Conditions {
-        Conditions {
-            bytes_per_second: self.rate,
-            delay: Duration::from_millis(self.delay),
-            queue_bytes: self.queue.saturating_mul(KILOBYTE),
-            loss: self.lose_one_in.map(|one_in| Loss {
+    fn link(&self) -> Link {
+        let loss = |one_in: Option<NonZeroU64>, in_bursts_of| {
+            one_in.map(|one_in| Loss {
                 one_in,
-                in_bursts_of: self.in_bursts_of,
+                in_bursts_of,
+            })
+        };
+        Link {
+            conditions: Conditions {
+                bytes_per_second: self.rate,
+                delay: Duration::from_millis(self.delay),
+                queue_bytes: self.queue.saturating_mul(KILOBYTE),
+                loss: loss(self.lose_one_in, self.in_bursts_of),
+            },
+            loss_to_host: loss(self.lose_one_in_to_host, self.in_bursts_of_to_host),
+            jitter: self.jitter.map(|jitter| Jitter {
+                up_to: Duration::from_millis(jitter),
+                reorders: self.reorder,
             }),
         }
     }
@@ -99,8 +136,9 @@ fn main() -> ExitCode {
 /// Relays between a client and the host until the process is asked to
 /// stop.
 fn relay(cli: &Cli) -> anyhow::Result<()> {
-    let conditions = cli.conditions();
-    let relay = Relay::start(cli.listen, cli.host, conditions)
+    let link = cli.link();
+    let conditions = link.conditions;
+    let relay = Relay::start(cli.listen, cli.host, link)
         .with_context(|| format!("could not relay from {} to {}", cli.listen, cli.host))?;
     let (stop, stopped) = mpsc::channel();
     app::on_interrupt(move || {
@@ -113,9 +151,13 @@ fn relay(cli: &Cli) -> anyhow::Result<()> {
         host = %cli.host,
         bytes_per_second = conditions.bytes_per_second,
         delay_ms = cli.delay,
+        jitter_ms = cli.jitter,
+        reorder = cli.reorder,
         queue_bytes = conditions.queue_bytes,
         lose_one_in = cli.lose_one_in,
         in_bursts_of = cli.lose_one_in.map(|_| cli.in_bursts_of),
+        lose_one_in_to_host = cli.lose_one_in_to_host,
+        in_bursts_of_to_host = cli.lose_one_in_to_host.map(|_| cli.in_bursts_of_to_host),
         "relaying: a client connects to this address, with the fingerprint of the host"
     );
     // It says what it did, once a second and at the end.
@@ -145,24 +187,68 @@ mod tests {
         assert!(megabits("fast").is_err());
     }
 
+    const BASE: &str = "cast-link --listen 0.0.0.0:30000 --host 127.0.0.1:47800 --rate 2.4";
+
+    fn parse(options: &str) -> Result<Link, clap::Error> {
+        let line = format!("{BASE} {options}");
+        Cli::try_parse_from(line.split_whitespace()).map(|cli| cli.link())
+    }
+
+    fn loss(one_in: u64, in_bursts_of: u64) -> Loss {
+        Loss {
+            one_in: NonZeroU64::new(one_in).unwrap(),
+            in_bursts_of: NonZeroU64::new(in_bursts_of).unwrap(),
+        }
+    }
+
     #[test]
     fn a_link_loses_only_when_asked_to() {
-        let parse = |line: &str| Cli::try_parse_from(line.split(' ')).map(|cli| cli.conditions());
-        let base = "cast-link --listen 0.0.0.0:30000 --host 127.0.0.1:47800 --rate 2.4";
+        let clean = parse("").unwrap();
+        assert_eq!((clean.conditions.loss, clean.loss_to_host), (None, None));
+        assert_eq!(clean.conditions.queue_bytes, 128 * KILOBYTE);
 
-        let clean = parse(base).unwrap();
-        assert_eq!(clean.loss, None);
-        assert_eq!(clean.queue_bytes, 128 * KILOBYTE);
+        let lossy = parse("--lose-one-in 50 --in-bursts-of 5").unwrap();
+        assert_eq!(lossy.conditions.loss, Some(loss(50, 5)));
+        assert_eq!(lossy.loss_to_host, None);
 
-        let lossy = parse(&format!("{base} --lose-one-in 50 --in-bursts-of 5")).unwrap();
+        assert!(parse("--in-bursts-of 5").is_err());
+    }
+
+    #[test]
+    fn a_link_loses_on_the_way_to_the_host_apart_from_the_other() {
+        let both = parse("--lose-one-in 50 --lose-one-in-to-host 20 --in-bursts-of-to-host 2");
+        let both = both.unwrap();
+        assert_eq!(both.conditions.loss, Some(loss(50, 1)));
+        assert_eq!(both.loss_to_host, Some(loss(20, 2)));
+
+        let to_host = parse("--lose-one-in-to-host 7").unwrap();
+        assert_eq!(to_host.loss_to_host, Some(loss(7, 1)));
+        assert!(parse("--in-bursts-of-to-host 2").is_err());
+    }
+
+    #[test]
+    fn a_delay_varies_only_when_asked_to() {
+        assert_eq!(parse("--delay 20").unwrap().jitter, None);
+
+        let in_order = parse("--delay 20 --jitter 15").unwrap();
+        assert_eq!(in_order.conditions.delay, Duration::from_millis(20));
+        let up_to = Duration::from_millis(15);
         assert_eq!(
-            lossy.loss,
-            Some(Loss {
-                one_in: NonZeroU64::new(50).unwrap(),
-                in_bursts_of: NonZeroU64::new(5).unwrap(),
+            in_order.jitter,
+            Some(Jitter {
+                up_to,
+                reorders: false
             })
         );
 
-        assert!(parse(&format!("{base} --in-bursts-of 5")).is_err());
+        let reordered = parse("--jitter 15 --reorder").unwrap();
+        assert_eq!(
+            reordered.jitter,
+            Some(Jitter {
+                up_to,
+                reorders: true
+            })
+        );
+        assert!(parse("--reorder").is_err());
     }
 }

@@ -131,6 +131,7 @@ impl Totals {
             to_client_overflowed = self.to_client.overflowed,
             to_host = self.to_host.forwarded,
             to_host_mbit = mbit(&self.to_host),
+            to_host_lost = self.to_host.lost,
             to_host_overflowed = self.to_host.overflowed,
             "link"
         );
@@ -148,6 +149,7 @@ impl Totals {
             to_client_overflowed = self.to_client.overflowed,
             to_host = self.to_host.forwarded,
             to_host_bytes = self.to_host.forwarded_bytes,
+            to_host_lost = self.to_host.lost,
             to_host_overflowed = self.to_host.overflowed,
             "the link stopped"
         );
