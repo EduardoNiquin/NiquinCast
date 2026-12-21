@@ -1,6 +1,6 @@
 # 0015. Measured latency
 
-- Status: accepted
+- Status: accepted; refined by 0018 (the way of a frame, split in two)
 - Date: 2026-12-16
 - Refines: 0003 (wire format), 0004 (transport contract), 0010 (client
   threads), 0011 (screen capture on Linux)

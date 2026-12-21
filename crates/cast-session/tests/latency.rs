@@ -94,9 +94,17 @@ impl Host {
     /// Waits for the next ping of the client and answers it at once.
     /// Returns what the client stamped it with.
     fn answer_a_ping(&mut self) -> Duration {
+        self.answer_a_ping_after(Duration::ZERO)
+    }
+
+    /// Waits for the next ping of the client and answers it `wait` after
+    /// it arrived, as a host whose way takes that long would seem to.
+    /// Returns what the client stamped it with.
+    fn answer_a_ping_after(&mut self, wait: Duration) -> Duration {
         let Some(Message::Ping { asked }) = next_message_or_ping(&mut self.connection) else {
             panic!("the client said something other than a ping");
         };
+        thread::sleep(wait);
         let pong = self.pong_after(asked, Duration::ZERO);
         send(&mut self.connection, &pong);
         asked
@@ -327,10 +335,14 @@ fn a_report_says_in_which_stage_the_time_went() {
         ClientPipeline::new(client, vec![decoder], Box::new(renderer)).run(&StopSignal::new())
     });
     let mut host = Host::greeting(host);
-    host.answer_a_ping();
+    // A round trip of 80 ms, which the client takes to be 40 ms each way.
+    // The answer was in fact on its way back for no time at all.
+    host.answer_a_ping_after(80 * MS);
 
     // Frames that spent 100 ms with their host and as long on the way,
-    // for longer than a client measures before it reports.
+    // for longer than a client measures before it reports. The way from
+    // the host is taken to be 40 ms at its fastest, and the frames to have
+    // waited for all the 100 ms they took beyond the answer.
     for _ in 0..13 {
         host.send_a_frame(200 * MS, 100 * MS);
         thread::sleep(100 * MS);
@@ -343,7 +355,11 @@ fn a_report_says_in_which_stage_the_time_went() {
     let slack = u64::try_from(SLACK.as_millis()).unwrap();
     assert_eq!(stage(caption, "host"), 100, "`{caption}`");
     assert!(
-        (99..100 + slack).contains(&stage(caption, "network")),
+        (40..40 + slack).contains(&stage(caption, "path")),
+        "`{caption}`"
+    );
+    assert!(
+        (99..100 + slack).contains(&stage(caption, "queue")),
         "`{caption}`"
     );
     assert!(
