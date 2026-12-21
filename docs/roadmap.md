@@ -127,6 +127,12 @@ Next, in order:
       half the shortest round trip, and `queue`, what a frame took beyond
       it. Asked for by the user on 2026-12-21, before the exit check
       ([ADR 0018](adr/0018-the-way-split-in-two.md)) (#14)
+- [ ] **7c. Congestion control for video.** Moved from M3 by the user on
+      2026-12-21, ahead of the exit check, while the laptop is on another
+      network. The transport's own controller goes by delay, takes a few
+      lost packets for the path, and grows only while the window holds the
+      sender back. The relay of the tests delays and loses packets
+      ([ADR 0019](adr/0019-congestion-control-for-video.md))
 - [ ] **Exit check:** 1080p60 from the Fedora host to the Windows client on
       the same network, stable for ten minutes, with latency reported.
 
@@ -160,15 +166,6 @@ Next, in order:
       before its payload, the receive path reserves the padding FFmpeg
       needs, and the stream window fits the largest frame. Worth it for the
       raw codec, and for 4K
-- [ ] A congestion controller made for real-time video. Cubic collapses on
-      every lost packet and BBR as shipped overdrives the link
-      ([ADR 0006](adr/0006-real-time-flow.md)). Measured: one lost packet
-      in the first second, then 15 seconds to reach 2.5 Mbit/s at a round
-      trip of 272 ms. The way the host asks whether the connection is
-      congested keeps the window from growing, and the window starts at
-      12 kB whatever the stream needs. A test that times how long a stream
-      takes to reach its rate comes first
-      ([audit 0002](audits/0002-after-the-first-stream.md))
 - [ ] A bound on how late a client lets its decoder fall. One that decodes
       slower than its host sends keeps a delay of about 70 frames; the
       `decode` stage measures it and nothing acts on it
@@ -195,7 +192,9 @@ Next, in order:
 - [ ] Presentation paced to the display. A frame is shown the moment it
       arrives, which can tear
       ([ADR 0010](adr/0010-client-threads.md))
-- [ ] A tool that adds loss and delay to a link, to test all of the above
+- [ ] A tool that adds loss and delay to a link between two machines, to
+      test all of the above. The relay of the transport's tests does it in
+      one process ([ADR 0019](adr/0019-congestion-control-for-video.md))
 - [ ] The display in the measured latency. A frame counts as shown when the
       renderer has taken it, and as captured when the desktop hands it
       over: what the two screens add is not measured
