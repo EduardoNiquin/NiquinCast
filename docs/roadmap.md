@@ -275,7 +275,7 @@ Next, in order:
       they do not date is not measured. SDL says nothing elsewhere, and
       there the stage is absent. The host's screen is not on the way of a
       stream, and nothing is built on the host
-      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md)) (#PR)
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md)) (#27)
   - [ ] Checked on the laptop: that the caption has `screen`, and what it
         reads with and without `--no-vsync`
 - [ ] A capture dated by the desktop: KWin writes into the header of each
