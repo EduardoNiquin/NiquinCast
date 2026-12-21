@@ -160,7 +160,7 @@ impl Reception {
                 Standing::Undecodable => None,
                 Standing::Decodable => {
                     in_decoder.took(packet.frame.pts, arrival_of(&packet, arrived_at, &clocks));
-                    match decode(decoder, &packet) {
+                    match decode(decoder, packet) {
                         // A decoder that is a frame late has nothing yet.
                         // Nothing is wrong with the stream.
                         Ok(None) => continue,
@@ -232,8 +232,9 @@ enum Undecodable {
 }
 
 /// Decodes the frame of `packet`, which has to be of the decoder's codec,
-/// and returns the picture the decoder has ready.
-fn decode(decoder: &mut dyn Decoder, packet: &VideoPacket) -> Result<Option<Frame>, Undecodable> {
+/// and returns the picture the decoder has ready. The decoder takes the
+/// frame, in the memory it arrived in.
+fn decode(decoder: &mut dyn Decoder, packet: VideoPacket) -> Result<Option<Frame>, Undecodable> {
     let agreed = decoder.codec();
     let sent = packet.frame.codec;
     if sent != agreed {
@@ -242,8 +243,9 @@ fn decode(decoder: &mut dyn Decoder, packet: &VideoPacket) -> Result<Option<Fram
             sent,
         }));
     }
-    decoder.decode(&packet.frame).map_err(|failure| {
-        if packet.frame.keyframe {
+    let keyframe = packet.frame.keyframe;
+    decoder.decode(packet.frame).map_err(|failure| {
+        if keyframe {
             Undecodable::ForGood(failure.into())
         } else {
             Undecodable::UntilAKeyframe(failure.into())

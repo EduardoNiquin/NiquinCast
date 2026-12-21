@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame};
+use cast_frame::{Codec, EncodedFrame, Payload};
 
 use crate::{Message, PROTOCOL_VERSION, ProtoError, VideoPacket};
 
@@ -85,8 +85,8 @@ fn micros(time: Duration) -> [u8; 8] {
         .to_le_bytes()
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
-    let mut reader = Reader { remaining: bytes };
+pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
+    let mut reader = Reader { remaining: &bytes };
 
     match reader.u8()? {
         TAG_HELLO => {
@@ -113,11 +113,13 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message, ProtoError> {
             let sent = reader.time()?;
             let keyframe = reader.u8()? & FLAG_KEYFRAME != 0;
             let codec = codec_from_id(reader.u8()?)?;
+            // The rest is the payload, which stays in the message.
+            let header = bytes.len() - reader.remaining.len();
             let frame = EncodedFrame {
                 codec,
                 keyframe,
                 pts,
-                data: reader.remaining.to_vec(),
+                data: Payload::after(bytes, header),
             };
             Ok(Message::Video(VideoPacket {
                 sequence,
@@ -207,7 +209,7 @@ mod tests {
             codec: Codec::Raw,
             keyframe,
             pts,
-            data,
+            data: data.into(),
         };
         Message::Video(VideoPacket {
             sequence: 0x0102_0304_0506_0708,
@@ -226,7 +228,7 @@ mod tests {
     #[test]
     fn hello_round_trips() {
         for message in [hello(&[Codec::Hevc, Codec::H264, Codec::Raw]), hello(&[])] {
-            assert_eq!(decode(&encode(&message)), Ok(message));
+            assert_eq!(decode(encode(&message)), Ok(message));
         }
     }
 
@@ -235,8 +237,8 @@ mod tests {
         let bytes = encode(&Message::KeyframeRequest);
 
         assert_eq!(bytes, [0x03]);
-        assert_eq!(decode(&bytes), Ok(Message::KeyframeRequest));
-        assert_eq!(decode(&[0x03, 0x00]), Err(ProtoError::TrailingBytes));
+        assert_eq!(decode(bytes), Ok(Message::KeyframeRequest));
+        assert_eq!(decode(vec![0x03, 0x00]), Err(ProtoError::TrailingBytes));
     }
 
     #[test]
@@ -265,8 +267,8 @@ mod tests {
         ];
         assert_eq!(encode(&question), expected_question);
         assert_eq!(encode(&answer), expected_answer);
-        assert_eq!(decode(&expected_question), Ok(question));
-        assert_eq!(decode(&expected_answer), Ok(answer));
+        assert_eq!(decode(expected_question.to_vec()), Ok(question));
+        assert_eq!(decode(expected_answer.to_vec()), Ok(answer));
     }
 
     #[test]
@@ -281,11 +283,11 @@ mod tests {
             let bytes = encode(&message);
 
             assert_eq!(
-                decode(&bytes[..bytes.len() - 1]),
+                decode(bytes[..bytes.len() - 1].to_vec()),
                 Err(ProtoError::Truncated)
             );
             assert_eq!(
-                decode(&[&bytes[..], &[0]].concat()),
+                decode([&bytes[..], &[0]].concat()),
                 Err(ProtoError::TrailingBytes)
             );
         }
@@ -294,8 +296,25 @@ mod tests {
     #[test]
     fn video_round_trips() {
         for message in [video(true, vec![9, 8, 7]), video(false, Vec::new())] {
-            assert_eq!(decode(&encode(&message)), Ok(message));
+            assert_eq!(decode(encode(&message)), Ok(message));
         }
+    }
+
+    #[test]
+    fn the_payload_of_a_video_message_stays_where_it_lies_in_the_message() {
+        let bytes = encode(&video(true, vec![1, 2, 3]));
+        let payload_at = bytes.as_ptr().wrapping_add(VIDEO_HEADER_LEN);
+
+        let Ok(Message::Video(packet)) = decode(bytes) else {
+            panic!("a video message must decode as video");
+        };
+
+        assert_eq!(*packet.frame.data, [1, 2, 3]);
+        assert_eq!(
+            packet.frame.data.as_ptr(),
+            payload_at,
+            "the payload was copied"
+        );
     }
 
     #[test]
@@ -312,7 +331,7 @@ mod tests {
             let mut bytes = encode(&video(false, vec![1]));
             bytes[flags_at] = flags;
 
-            assert_eq!(decode(&bytes), Ok(video(keyframe, vec![1])));
+            assert_eq!(decode(bytes), Ok(video(keyframe, vec![1])));
         }
     }
 
@@ -344,7 +363,7 @@ mod tests {
         for rest in [&[][..], &[0x09, 0xFF, 0xFF][..]] {
             let bytes = [&other[..], rest].concat();
 
-            assert_eq!(decode(&bytes), Ok(expected.clone()));
+            assert_eq!(decode(bytes), Ok(expected.clone()));
         }
     }
 
@@ -354,7 +373,7 @@ mod tests {
 
         let bytes = encode(&hello(&many));
 
-        assert_eq!(decode(&bytes), Ok(hello(&many[..usize::from(u8::MAX)])));
+        assert_eq!(decode(bytes), Ok(hello(&many[..usize::from(u8::MAX)])));
     }
 
     #[test]
@@ -389,7 +408,7 @@ mod tests {
             codec: Codec::Raw,
             keyframe: true,
             pts,
-            data: Vec::new(),
+            data: Vec::new().into(),
         };
         let message = Message::Video(VideoPacket {
             sequence: 0,
@@ -397,7 +416,7 @@ mod tests {
             frame,
         });
 
-        let Ok(Message::Video(packet)) = decode(&encode(&message)) else {
+        let Ok(Message::Video(packet)) = decode(encode(&message)) else {
             panic!("a video message must decode as video");
         };
         assert_eq!(packet.frame.pts, Duration::from_micros(1));
@@ -409,28 +428,28 @@ mod tests {
         let hello = encode(&hello(&[Codec::Raw]));
         let video = encode(&video(true, Vec::new()));
 
-        assert_eq!(decode(&[]), Err(ProtoError::Truncated));
-        assert_eq!(decode(&[0x7F]), Err(ProtoError::UnknownMessage(0x7F)));
+        assert_eq!(decode(Vec::new()), Err(ProtoError::Truncated));
+        assert_eq!(decode(vec![0x7F]), Err(ProtoError::UnknownMessage(0x7F)));
         assert_eq!(
-            decode(&hello[..hello.len() - 1]),
+            decode(hello[..hello.len() - 1].to_vec()),
             Err(ProtoError::Truncated)
         );
         assert_eq!(
-            decode(&[&hello[..], &[0]].concat()),
+            decode([&hello[..], &[0]].concat()),
             Err(ProtoError::TrailingBytes)
         );
         assert_eq!(
-            decode(&video[..video.len() - 1]),
+            decode(video[..video.len() - 1].to_vec()),
             Err(ProtoError::Truncated)
         );
 
         let mut wrong_magic = hello.clone();
         wrong_magic[1] = b'X';
-        assert_eq!(decode(&wrong_magic), Err(ProtoError::BadMagic));
+        assert_eq!(decode(wrong_magic), Err(ProtoError::BadMagic));
 
         for mut wrong_codec in [video, hello] {
             *wrong_codec.last_mut().unwrap() = 0xFF;
-            assert_eq!(decode(&wrong_codec), Err(ProtoError::UnknownCodec(0xFF)));
+            assert_eq!(decode(wrong_codec), Err(ProtoError::UnknownCodec(0xFF)));
         }
     }
 }

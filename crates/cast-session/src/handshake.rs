@@ -126,7 +126,7 @@ mod tests {
             codec: Codec::Raw,
             keyframe: true,
             pts: Duration::ZERO,
-            data: Vec::new(),
+            data: Vec::new().into(),
         };
         let packet = VideoPacket {
             sequence: 0,

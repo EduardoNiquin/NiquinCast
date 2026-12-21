@@ -82,7 +82,7 @@ pub(super) fn stream(codec: Codec) -> Option<Vec<EncodedFrame>> {
             codec,
             keyframe: keyframe != 0,
             pts: pts_of(u32::try_from(frames.len()).unwrap()),
-            data: data.to_vec(),
+            data: data.to_vec().into(),
         });
         rest = after;
     }

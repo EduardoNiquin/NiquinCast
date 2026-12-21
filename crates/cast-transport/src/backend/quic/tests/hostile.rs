@@ -127,6 +127,7 @@ fn a_client_that_nobody_has_accepted_cannot_have_megabytes_held_for_it() {
     let limits = ReceiveLimits {
         reliable: 64 * 1024,
         unreliable: 0,
+        tailroom: 0,
     };
     let identity = Identity::generate().unwrap();
     let listener = QuicListener::bind(LOCALHOST, &identity, limits).unwrap();
