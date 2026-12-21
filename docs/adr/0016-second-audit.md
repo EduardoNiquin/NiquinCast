@@ -1,6 +1,6 @@
 # 0016. Second audit: what a first stream between two machines showed
 
-- Status: accepted
+- Status: accepted; refined by 0021 (a picture held to be sent again)
 - Date: 2026-12-16
 - Refines: 0006 (real-time flow), 0011 (screen capture on Linux)
 

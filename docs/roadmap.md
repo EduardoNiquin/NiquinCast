@@ -172,17 +172,24 @@ Next, in order:
 - [ ] A frame that arrives before the one it depends on waits for it a
       little, instead of costing a keyframe
       ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md))
-- [ ] One more frame after a screen stops changing, so that a still picture
+- [x] One more frame after a screen stops changing, so that a still picture
       reaches full quality and a decoder that is a frame late shows the
-      last one. The floor on quality and the preset of the encoder, set
-      with measurements: 51 dB for a desktop says the floor can rise
+      last one: the host sends it again every 50 ms while the encoder can
+      make it finer, and once more. The floor on quality rises from a
+      quantizer of 16 to 22, and the preset stays the fastest, by
+      measurements on the card
+      ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
+      (#PR)
 - [ ] Rate control: the encoder follows what the connection can carry, so
       frames get smaller instead of fewer. The encoder contract gains a way
       to change the bitrate of a stream that runs, and the encoder is told
       the rate its source really has: it spends by the frame, so a source
       that is slower than it was told of gets less than its bitrate, and a
       desktop that ignores the limit on its rate gets more
-      ([ADR 0016](adr/0016-second-audit.md))
+      ([ADR 0016](adr/0016-second-audit.md)). A still picture is sent again
+      every 50 ms whatever the rate, which spends a third of it at 60
+      frames a second
+      ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
 - [ ] Socket buffers sized for a keyframe that arrives at once, with a
       count of what the client's socket drops before and after
 - [ ] Video on QUIC datagrams with fragmentation and forward error
@@ -257,6 +264,9 @@ it is in the way, or between steps.
       keeps only the reason for its code
       ([ADR 0013](adr/0013-hardware-encoding.md))
 - [ ] Hardware encoders of cards that are not NVIDIA's
+- [ ] The floor on quality looked at on a real desktop, in colour: it was
+      set by the brightness of one made for the purpose
+      ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
 - [ ] A client on Linux that decodes HEVC, and H.264 without being a frame
       late: Fedora's FFmpeg does neither
 - [ ] One suite of contract tests shared by every transport backend; today
