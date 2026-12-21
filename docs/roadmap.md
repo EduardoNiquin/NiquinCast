@@ -110,8 +110,13 @@ Next, in order:
         Fedora host over the internet, on 2026-12-16.
   - [x] The decoder decodes on the device of the window and falls back to
         the processor; the window copies the picture on the card.
-  - [ ] Checked by hand on the laptop: it decodes on the card, and what
-        that changes in the report against the processor.
+  - [x] Checked on the laptop on 2026-12-21: a 1080p60 test pattern from
+        the Fedora host over the internet, at 2 Mbit/s, which the link
+        carried at about 33 frames a second. HEVC is decoded on the card.
+        Medians over 45 seconds, against the client of `main`: processor
+        time per frame 2.8 ms instead of 13.0 ms, `decode` 0.6 ms instead
+        of 7.0 ms, latency 161 ms instead of 172 ms.
+  - [ ] The picture looked at on the laptop by the user.
 - [x] **7. Measured latency.** A frame says when it was captured and when
       it was sent, a client asks its host what its clock reads, and the
       transport says when each message arrived. Both programs report once a
