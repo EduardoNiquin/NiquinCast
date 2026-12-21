@@ -1,4 +1,9 @@
 //! What a PipeWire buffer holds, and how it becomes a frame.
+//!
+//! A desktop lends a picture in memory this process can read, or on the
+//! graphics card as a DMA-BUF. This side asks for the second where it can
+//! copy such a picture on the card for its encoder, and for the first in
+//! any case, after it (ADR 0031).
 
 use std::time::Duration;
 
@@ -8,8 +13,9 @@ use pipewire::spa::param::ParamType;
 use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::format_utils::parse_format;
 use pipewire::spa::param::video::{VideoFormat, VideoInfoRaw};
+use pipewire::spa::pod::deserialize::PodDeserializer;
 use pipewire::spa::pod::serialize::PodSerializer;
-use pipewire::spa::pod::{self, ChoiceValue, Object, Property, Value};
+use pipewire::spa::pod::{self, ChoiceValue, Object, Property, PropertyFlags, Value};
 use pipewire::spa::sys::SPA_PARAM_BUFFERS_dataType;
 use pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, Rectangle, SpaTypes};
 
@@ -22,6 +28,13 @@ const LAYOUTS: [(VideoFormat, PixelFormat); 2] = [
     (VideoFormat::BGRx, PixelFormat::Bgrx8),
     (VideoFormat::BGRA, PixelFormat::Bgra8),
 ];
+
+/// The layouts of [`LAYOUTS`], by the names they have here.
+pub(super) const FORMATS: [PixelFormat; LAYOUTS.len()] = [LAYOUTS[0].1, LAYOUTS[1].1];
+
+/// The modifiers this side reads on the graphics card, of each layout of
+/// [`LAYOUTS`] in its order.
+pub(super) type Readable = [Vec<u64>; LAYOUTS.len()];
 
 /// Why something a stream says or sends cannot be used.
 #[derive(Debug, thiserror::Error)]
@@ -44,6 +57,9 @@ pub(super) enum Unusable {
     /// A buffer came in memory this process cannot read.
     #[error("a buffer came in memory that cannot be read")]
     NotMapped,
+    /// A buffer on the card holds its picture in more than one piece.
+    #[error("a buffer on the graphics card comes in {0} planes, where one was expected")]
+    Planes(usize),
     /// What a buffer holds does not make a frame of the announced layout.
     #[error("a buffer does not hold a picture of the announced layout")]
     Frame(#[from] FrameError),
@@ -52,11 +68,24 @@ pub(super) enum Unusable {
     Unwritable(String),
 }
 
-/// The size and pixel layout of the pictures of a stream.
+/// The size and pixel layout of the pictures of a stream, and where they
+/// are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Layout {
     pub(super) size: Size,
     pub(super) format: PixelFormat,
+    pub(super) place: Place,
+}
+
+/// Where the pictures of a stream are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// In memory this process can read.
+    Memory,
+    /// On the graphics card, laid out as the modifier says, once the
+    /// desktop has settled on one: it says what it can choose from first,
+    /// and then what it chose.
+    Card { modifier: Option<u64> },
 }
 
 /// The part of a buffer that holds a picture, as PipeWire describes it.
@@ -92,6 +121,13 @@ pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
                 .collect(),
         },
     );
+    written(described(Value::Choice(ChoiceValue::Id(layouts)), None))
+}
+
+/// An offer of raw video in `layouts`, laid out as `modifier` says if it
+/// says anything, of any size, and no more than [`SCREEN_FRAME_RATE`]
+/// pictures a second.
+fn described(layouts: Value, modifier: Option<Property>) -> Object {
     let any_size = pod::property!(
         FormatProperties::VideoSize,
         Choice,
@@ -138,27 +174,60 @@ pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
         Fraction { num: 0, denom: 1 },
         at_most
     );
-    let offer = pod::object!(
+    let mut offer = pod::object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
         pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
         pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
-        Property::new(
-            FormatProperties::VideoFormat.as_raw(),
-            Value::Choice(ChoiceValue::Id(layouts))
-        ),
+        Property::new(FormatProperties::VideoFormat.as_raw(), layouts),
         any_size,
         any_rate,
         no_faster,
     );
-    written(offer)
+    offer.properties.extend(modifier);
+    offer
 }
 
-/// What this side tells the desktop about the buffers it can read: memory
-/// of this process or memory that can be mapped into it, and not buffers of
-/// the graphics card.
-pub(super) fn readable_buffers() -> Result<Vec<u8>, Unusable> {
-    let readable = (1 << DataType::MemPtr.as_raw()) | (1 << DataType::MemFd.as_raw());
+/// What this side tells the desktop it can take on the graphics card: raw
+/// video in each of [`LAYOUTS`] that it reads some modifier of, laid out
+/// as one of those, the most wanted first; then what [`offer`] says, for a
+/// desktop that lends nothing on the card or none of those.
+///
+/// The modifier is left for the desktop to choose: it knows which of them
+/// it can draw in.
+pub(super) fn offers(readable: &Readable) -> Result<Vec<Vec<u8>>, Unusable> {
+    let mut offers = Vec::new();
+    for ((layout, _), modifiers) in LAYOUTS.iter().zip(readable) {
+        let Some(&preferred) = modifiers.first() else {
+            continue;
+        };
+        let as_number = |modifier: u64| i64::from_ne_bytes(modifier.to_ne_bytes());
+        let modifiers = Property {
+            key: FormatProperties::VideoModifier.as_raw(),
+            flags: PropertyFlags::MANDATORY | PropertyFlags::DONT_FIXATE,
+            value: Value::Choice(ChoiceValue::Long(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Enum {
+                    default: as_number(preferred),
+                    alternatives: modifiers.iter().copied().map(as_number).collect(),
+                },
+            ))),
+        };
+        let offer = described(Value::Id(Id(layout.as_raw())), Some(modifiers));
+        offers.push(written(offer)?);
+    }
+    offers.push(offer()?);
+    Ok(offers)
+}
+
+/// What this side tells the desktop about the buffers it can read: for
+/// pictures on the graphics card, DMA-BUFs; for those in memory, memory of
+/// this process or memory that can be mapped into it.
+pub(super) fn buffers_for(place: Place) -> Result<Vec<u8>, Unusable> {
+    let readable = match place {
+        Place::Memory => (1 << DataType::MemPtr.as_raw()) | (1 << DataType::MemFd.as_raw()),
+        Place::Card { .. } => 1 << DataType::DmaBuf.as_raw(),
+    };
     let kinds = Choice(
         ChoiceFlags::empty(),
         ChoiceEnum::Flags {
@@ -201,10 +270,50 @@ pub(super) fn announced(format: &pod::Pod) -> Result<(Layout, Fraction), Unusabl
     video
         .parse(format)
         .map_err(|error| Unusable::Unreadable(error.to_string()))?;
-    Ok((layout(video.format(), video.size())?, video.max_framerate()))
+    let layout = layout(video.format(), video.size(), place_of(format)?)?;
+    Ok((layout, video.max_framerate()))
 }
 
-fn layout(format: VideoFormat, size: Rectangle) -> Result<Layout, Unusable> {
+/// The layout of DRM, which names the layouts of DMA-BUFs, for `format`.
+pub(super) const fn fourcc_of(format: PixelFormat) -> u32 {
+    /// Spelt in four letters, the first in the lowest byte.
+    const fn fourcc(name: [u8; 4]) -> u32 {
+        u32::from_le_bytes(name)
+    }
+    // DRM names the bytes of a pixel from the last to the first.
+    match format {
+        PixelFormat::Bgrx8 => fourcc(*b"XR24"),
+        PixelFormat::Bgra8 => fourcc(*b"AR24"),
+    }
+}
+
+/// Where the pictures of a stream described by `format` are: on the card
+/// if it names a modifier, the one it settled on if it has.
+fn place_of(format: &pod::Pod) -> Result<Place, Unusable> {
+    let (_, described) = PodDeserializer::deserialize_any_from(format.as_bytes())
+        .map_err(|error| Unusable::Unreadable(format!("{error:?}")))?;
+    let Value::Object(described) = described else {
+        return Err(Unusable::Unreadable("it is not an object".to_owned()));
+    };
+    let modifier = described
+        .properties
+        .into_iter()
+        .find(|property| property.key == FormatProperties::VideoModifier.as_raw());
+    let Some(modifier) = modifier else {
+        return Ok(Place::Memory);
+    };
+    let settled = match modifier.value {
+        Value::Long(modifier)
+        | Value::Choice(ChoiceValue::Long(Choice(_, ChoiceEnum::None(modifier)))) => {
+            Some(u64::from_ne_bytes(modifier.to_ne_bytes()))
+        }
+        // A choice that is still open.
+        _ => None,
+    };
+    Ok(Place::Card { modifier: settled })
+}
+
+fn layout(format: VideoFormat, size: Rectangle, place: Place) -> Result<Layout, Unusable> {
     let (_, format) = LAYOUTS
         .into_iter()
         .find(|(theirs, _)| *theirs == format)
@@ -212,6 +321,7 @@ fn layout(format: VideoFormat, size: Rectangle) -> Result<Layout, Unusable> {
     Ok(Layout {
         size: Size::new(size.width, size.height),
         format,
+        place,
     })
 }
 
@@ -262,9 +372,14 @@ mod tests {
     use super::*;
 
     const PTS: Duration = Duration::from_millis(40);
+    /// What `KWin` settles on with the NVIDIA driver: tiles of the card,
+    /// compressed.
+    const MODIFIER: u64 = 0x0300_0000_00e0_8014;
+    const ANOTHER: u64 = 0x0300_0000_0060_6014;
     const TWO_BY_TWO: Layout = Layout {
         size: Size::new(2, 2),
         format: PixelFormat::Bgrx8,
+        place: Place::Memory,
     };
 
     /// Two rows of two pixels, twelve bytes apart, after three bytes that
@@ -363,7 +478,7 @@ mod tests {
             (VideoFormat::BGRx, PixelFormat::Bgrx8),
             (VideoFormat::BGRA, PixelFormat::Bgra8),
         ] {
-            let layout = layout(theirs, size).unwrap();
+            let layout = layout(theirs, size, Place::Memory).unwrap();
 
             assert_eq!(layout.format, ours, "{theirs:?}");
             assert_eq!(layout.size, Size::new(1920, 1080));
@@ -377,7 +492,7 @@ mod tests {
             height: 1,
         };
 
-        let refused = layout(VideoFormat::NV12, size).unwrap_err();
+        let refused = layout(VideoFormat::NV12, size, Place::Memory).unwrap_err();
 
         assert!(
             matches!(refused, Unusable::NotOffered(_)),
@@ -479,18 +594,188 @@ mod tests {
         assert_eq!(default, known[0]);
     }
 
-    #[test]
-    fn only_memory_that_can_be_read_is_asked_for() {
-        let buffers = readable_buffers().unwrap();
-
+    /// Whether the buffers `place` asks for include those of `kind`.
+    fn asks_for(place: Place) -> impl Fn(DataType) -> bool {
+        let buffers = buffers_for(place).unwrap();
         let kinds = property(&buffers, SPA_PARAM_BUFFERS_dataType);
-
         let Value::Choice(ChoiceValue::Int(Choice(_, ChoiceEnum::Flags { default, .. }))) = kinds
         else {
             panic!("the kinds of buffer are not a set of flags: {kinds:?}");
         };
-        let asked = |kind: DataType| default & (1 << kind.as_raw()) != 0;
+        move |kind: DataType| default & (1 << kind.as_raw()) != 0
+    }
+
+    #[test]
+    fn pictures_in_memory_come_in_memory_that_can_be_read() {
+        let asked = asks_for(Place::Memory);
+
         assert!(asked(DataType::MemPtr) && asked(DataType::MemFd));
         assert!(!asked(DataType::DmaBuf), "buffers of the graphics card");
+    }
+
+    #[test]
+    fn pictures_on_the_card_come_in_dma_bufs_alone() {
+        let asked = asks_for(Place::Card {
+            modifier: Some(MODIFIER),
+        });
+
+        assert!(asked(DataType::DmaBuf));
+        assert!(!asked(DataType::MemPtr) && !asked(DataType::MemFd));
+    }
+
+    /// The layout and the modifiers an offer names.
+    fn offered(offer: &[u8]) -> (Value, Option<Property>) {
+        let (_, value) = PodDeserializer::deserialize_any_from(offer).unwrap();
+        let Value::Object(object) = value else {
+            panic!("not an object: {value:?}");
+        };
+        let find = |key: FormatProperties| {
+            object
+                .properties
+                .iter()
+                .find(|property| property.key == key.as_raw())
+                .cloned()
+        };
+        let layout = find(FormatProperties::VideoFormat)
+            .expect("no layout")
+            .value;
+        (layout, find(FormatProperties::VideoModifier))
+    }
+
+    #[test]
+    fn the_card_is_offered_first_with_the_modifiers_it_reads_and_memory_after() {
+        let readable: Readable = [vec![MODIFIER, ANOTHER], vec![ANOTHER]];
+
+        let offers = offers(&readable).unwrap();
+
+        assert_eq!(offers.len(), 3);
+        let number = |modifier: u64| i64::from_ne_bytes(modifier.to_ne_bytes());
+        for (offer, (layout, modifiers)) in offers.iter().zip([
+            (VideoFormat::BGRx, vec![MODIFIER, ANOTHER]),
+            (VideoFormat::BGRA, vec![ANOTHER]),
+        ]) {
+            let (offered, modifier) = offered(offer);
+            assert_eq!(offered, Value::Id(Id(layout.as_raw())));
+            let modifier = modifier.expect("an offer on the card names no modifier");
+            // The desktop chooses among them, and has to choose one.
+            assert_eq!(
+                modifier.flags,
+                PropertyFlags::MANDATORY | PropertyFlags::DONT_FIXATE
+            );
+            let Value::Choice(ChoiceValue::Long(Choice(
+                _,
+                ChoiceEnum::Enum {
+                    default,
+                    alternatives,
+                },
+            ))) = modifier.value
+            else {
+                panic!("the modifiers are not a list: {:?}", modifier.value);
+            };
+            assert_eq!(default, number(modifiers[0]));
+            let expected: Vec<i64> = modifiers.iter().copied().map(number).collect();
+            assert_eq!(alternatives, expected);
+        }
+        // Memory comes last, as the offer of a capturer without a card.
+        assert_eq!(offers[2], offer().unwrap());
+    }
+
+    #[test]
+    fn a_layout_the_card_reads_no_modifier_of_is_offered_in_memory_alone() {
+        let readable: Readable = [vec![], vec![MODIFIER]];
+
+        let offers = offers(&readable).unwrap();
+
+        assert_eq!(offers.len(), 2);
+        assert_eq!(
+            offered(&offers[0]).0,
+            Value::Id(Id(VideoFormat::BGRA.as_raw()))
+        );
+        assert_eq!(offers[1], offer().unwrap());
+    }
+
+    /// A format of 64 by 36 pixels in `BGRx`, as a desktop settles on it,
+    /// with `modifier` among its properties if there is one.
+    fn format_with(modifier: Option<Property>) -> Vec<u8> {
+        let mut format = pod::object!(
+            SpaTypes::ObjectParamFormat,
+            ParamType::Format,
+            pod::property!(FormatProperties::MediaType, Id, MediaType::Video),
+            pod::property!(FormatProperties::MediaSubtype, Id, MediaSubtype::Raw),
+            pod::property!(FormatProperties::VideoFormat, Id, VideoFormat::BGRx),
+            pod::property!(
+                FormatProperties::VideoSize,
+                Rectangle,
+                Rectangle {
+                    width: 64,
+                    height: 36
+                }
+            ),
+        );
+        format.properties.extend(modifier);
+        written(format).unwrap()
+    }
+
+    fn place_announced(format: &[u8]) -> Place {
+        let (layout, _) = announced(Pod::from_bytes(format).unwrap()).unwrap();
+        layout.place
+    }
+
+    #[test]
+    fn a_format_that_names_no_modifier_is_in_memory() {
+        assert_eq!(place_announced(&format_with(None)), Place::Memory);
+    }
+
+    #[test]
+    fn a_format_on_the_card_is_settled_once_it_names_one_modifier() {
+        let number = i64::from_ne_bytes(MODIFIER.to_ne_bytes());
+        let settled = |value| Property {
+            key: FormatProperties::VideoModifier.as_raw(),
+            flags: PropertyFlags::MANDATORY,
+            value,
+        };
+        // KWin says it as a choice of one; it may be said as a number.
+        let one_choice = Value::Choice(ChoiceValue::Long(Choice(
+            ChoiceFlags::empty(),
+            ChoiceEnum::None(number),
+        )));
+
+        for value in [one_choice, Value::Long(number)] {
+            let place = place_announced(&format_with(Some(settled(value))));
+
+            assert_eq!(
+                place,
+                Place::Card {
+                    modifier: Some(MODIFIER)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_format_on_the_card_whose_modifier_is_still_open_is_not_settled() {
+        let open = Property {
+            key: FormatProperties::VideoModifier.as_raw(),
+            flags: PropertyFlags::MANDATORY | PropertyFlags::DONT_FIXATE,
+            value: Value::Choice(ChoiceValue::Long(Choice(
+                ChoiceFlags::empty(),
+                ChoiceEnum::Enum {
+                    default: 1,
+                    alternatives: vec![1, 2],
+                },
+            ))),
+        };
+
+        let place = place_announced(&format_with(Some(open)));
+
+        assert_eq!(place, Place::Card { modifier: None });
+    }
+
+    #[test]
+    fn each_layout_has_the_name_drm_gives_it() {
+        // Spelt out, not worked out: the wrong name reads the wrong bytes
+        // as red.
+        assert_eq!(fourcc_of(PixelFormat::Bgrx8), 0x3432_5258);
+        assert_eq!(fourcc_of(PixelFormat::Bgra8), 0x3432_5241);
     }
 }

@@ -12,9 +12,11 @@
 //!
 //! PipeWire calls back on a thread of this capturer that runs its loop.
 //! There each picture is copied out of the memory PipeWire lends and left
-//! for the next call to `next_frame`. Only the newest picture waits. A
-//! second thread carries the few messages exchanged with the portal.
+//! for the next call to `next_frame`: in memory, or, given an encoder's
+//! card, on that card (ADR 0031). Only the newest picture waits. A second
+//! thread carries the few messages exchanged with the portal.
 
+mod card;
 mod frames;
 mod picture;
 mod portal;
@@ -23,6 +25,8 @@ mod stream;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use cast_frame::GpuDevice;
 
 use self::frames::Frames;
 use self::portal::Shared;
@@ -37,12 +41,14 @@ pub(super) struct PipewireCapturer {
     epoch: Instant,
     // Declared in the order they have to end: first the thread that reads
     // the stream, then the session that feeds it.
-    _following: Following,
+    following: Following,
     _shared: Shared,
 }
 
 impl PipewireCapturer {
-    /// Asks the desktop for a screen and starts to capture it.
+    /// Asks the desktop for a screen and starts to capture it: onto
+    /// `device` where the desktop lends its screen on that card, in memory
+    /// otherwise.
     ///
     /// The desktop asks its user which screen to share, and this call waits
     /// for the answer. The answer is remembered in the file `memory`, so
@@ -52,15 +58,15 @@ impl PipewireCapturer {
     ///
     /// Returns [`CaptureError::Refused`] when the user says no, and another
     /// [`CaptureError`] when the portal or PipeWire cannot be reached.
-    pub(super) fn open(memory: &Path) -> Result<Self, CaptureError> {
+    pub(super) fn open(memory: &Path, device: Option<&GpuDevice>) -> Result<Self, CaptureError> {
         let frames = Arc::new(Frames::new());
         let (shared, source) = Shared::ask(memory, Arc::clone(&frames))?;
         let epoch = Instant::now();
-        let following = Following::start(source, Arc::clone(&frames), epoch)?;
+        let following = Following::start(source, Arc::clone(&frames), epoch, device.cloned())?;
         Ok(Self {
             frames,
             epoch,
-            _following: following,
+            following,
             _shared: shared,
         })
     }
@@ -73,6 +79,10 @@ impl Capturer for PipewireCapturer {
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         self.frames.take(timeout)
+    }
+
+    fn keep_to_memory(&mut self) {
+        self.following.keep_to_memory();
     }
 }
 
@@ -106,7 +116,8 @@ mod tests {
             .expect("CAST_PIPEWIRE_NODE is not a node id");
         let frames = Arc::new(Frames::new());
         let source = Source { remote: None, node };
-        let _following = Following::start(source, Arc::clone(&frames), Instant::now()).unwrap();
+        let _following =
+            Following::start(source, Arc::clone(&frames), Instant::now(), None).unwrap();
 
         let mut last = None;
         for _ in 0..3 {

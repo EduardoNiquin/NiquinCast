@@ -139,6 +139,12 @@ impl HostPipeline {
         let mut ending = match greeted {
             Outcome::Greeted(shown) => {
                 let mut encoder = self.encoder_for(&shown)?;
+                // A source that puts its pictures on the graphics card
+                // keeps them in memory for an encoder that takes none
+                // there (ADR 0031).
+                if !encoder.takes_gpu_pictures() {
+                    self.capturer.keep_to_memory();
+                }
                 tracing::info!(codec = ?encoder.codec(), "host stream started");
                 self.stream(encoder.as_mut(), stop, &mut tally)?
             }

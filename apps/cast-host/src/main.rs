@@ -17,7 +17,7 @@ use cast_codec::Target;
 use cast_codec::backend::Hardware;
 use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
-use cast_frame::Size;
+use cast_frame::{GpuDevice, Size};
 use cast_session::{HostPipeline, SessionError, StopSignal};
 use cast_transport::backend::quic::{Identity, QuicListener};
 use clap::Parser;
@@ -105,10 +105,11 @@ impl Source {
         }
     }
 
-    /// Opens the source for one stream.
-    fn open(&self) -> anyhow::Result<Box<dyn Capturer>> {
+    /// Opens the source for one stream, with its pictures on `device`
+    /// where it can put them there.
+    fn open(&self, device: Option<&GpuDevice>) -> anyhow::Result<Box<dyn Capturer>> {
         match self {
-            Self::Screen(memory) => cast_capture::backend::screen(memory).context(
+            Self::Screen(memory) => cast_capture::backend::screen(memory, device).context(
                 "the screen cannot be captured; `--test-pattern` streams a test pattern instead",
             ),
             Self::TestPattern(config) => {
@@ -137,6 +138,12 @@ impl Encoders {
             tracing::info!(codecs = ?hardware.codecs(), "hardware encoders found");
         }
         Self { hardware, target }
+    }
+
+    /// The graphics card the hardware's encoders take pictures on, if they
+    /// take any.
+    fn gpu_device(&self) -> Option<GpuDevice> {
+        self.hardware.gpu_device()
     }
 
     /// The encoders for one stream, most wanted first. The last one needs
@@ -176,15 +183,18 @@ fn main() -> ExitCode {
 /// Serves clients one after another until the process is asked to stop.
 fn serve(cli: &Cli) -> anyhow::Result<()> {
     let source = Source::chosen_by(cli)?;
-    // Opened once before listening: a host that cannot stream must say so
-    // when it starts, not when its first client arrives. It is also when
-    // the user of this machine is asked for the screen, while they are
-    // there to answer.
-    drop(source.open()?);
     let encoders = Encoders::found_for(Target {
         bitrate: cli.bitrate,
         frame_rate: source.frame_rate(),
     });
+    // Pictures go straight to the card the encoders take them on, where
+    // there is one (ADR 0031).
+    let device = encoders.gpu_device();
+    // Opened once before listening: a host that cannot stream must say so
+    // when it starts, not when its first client arrives. It is also when
+    // the user of this machine is asked for the screen, while they are
+    // there to answer.
+    drop(source.open(device.as_ref())?);
 
     let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
     let identity = Identity::load_or_generate(&identity_directory)
@@ -215,7 +225,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
         };
 
         // A stream that fails must not take the host down with it.
-        let outcome = source.open().and_then(|capturer| {
+        let outcome = source.open(device.as_ref()).and_then(|capturer| {
             let pipeline = HostPipeline::new(capturer, encoders.for_a_stream(), connection);
             Ok(pipeline.run(&stop)?)
         });

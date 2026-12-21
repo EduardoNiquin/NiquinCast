@@ -1,22 +1,32 @@
 //! The thread that follows a screen: it runs the loop of PipeWire, which
 //! calls back with every picture the desktop sends.
+//!
+//! Given the card of an encoder, it asks the desktop for pictures on the
+//! card first and copies each there; it falls back to memory, for good,
+//! when the desktop lends none, when a picture cannot be copied, or when
+//! it is told that the encoder takes none (ADR 0031).
 
+use std::cell::Cell;
 use std::os::fd::OwnedFd;
+use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use cast_frame::{Frame, GpuDevice};
+
 use pipewire::context::ContextRc;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::properties::properties;
-use pipewire::spa::buffer::ChunkFlags;
+use pipewire::spa::buffer::{ChunkFlags, DataType};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 use pipewire::spa::utils::{Direction, Fraction};
 use pipewire::stream::{Stream, StreamFlags, StreamListener, StreamRc, StreamState};
 
+use super::card::{Copier, DmaBuf};
 use super::frames::Frames;
-use super::picture::{self, Chunk, Layout, Unusable};
+use super::picture::{self, Chunk, Layout, Place, Readable, Unusable};
 use crate::CaptureError;
 
 /// A stream of PipeWire that shows a screen.
@@ -31,15 +41,22 @@ pub(super) struct Source {
 
 /// A thread that follows a screen. Dropping it ends the thread.
 pub(super) struct Following {
-    stop: pipewire::channel::Sender<Stop>,
+    commands: pipewire::channel::Sender<Command>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// Tells the loop of PipeWire to end.
-struct Stop;
+/// What the loop of PipeWire is told.
+enum Command {
+    /// Take pictures in memory alone from now on.
+    KeepToMemory,
+    /// End.
+    Stop,
+}
 
 impl Following {
-    /// Starts to follow `source`, leaving each of its pictures in `frames`.
+    /// Starts to follow `source`, leaving each of its pictures in `frames`:
+    /// on `device` where the desktop lends it on the card and a device is
+    /// given, in memory otherwise.
     ///
     /// Returns once the stream is being set up by the desktop. What happens
     /// to it later is reported through `frames`, where each frame is
@@ -53,16 +70,17 @@ impl Following {
         source: Source,
         frames: Arc<Frames>,
         epoch: Instant,
+        device: Option<GpuDevice>,
     ) -> Result<Self, CaptureError> {
-        let (stop, stops) = pipewire::channel::channel();
+        let (commands, commanded) = pipewire::channel::channel();
         let (started, starting) = mpsc::channel();
 
         let thread = thread::Builder::new()
             .name("cast-capture".to_owned())
-            .spawn(move || follow(source, &frames, epoch, stops, &started))
+            .spawn(move || follow(source, &frames, epoch, device, commanded, &started))
             .map_err(backend)?;
         let following = Self {
-            stop,
+            commands,
             thread: Some(thread),
         };
 
@@ -78,6 +96,14 @@ impl Following {
     }
 }
 
+impl Following {
+    /// Takes pictures in memory alone from now on, and none on the card.
+    pub(super) fn keep_to_memory(&self) {
+        // Nobody listens if the thread has already ended.
+        let _ = self.commands.send(Command::KeepToMemory);
+    }
+}
+
 impl std::fmt::Debug for Following {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -90,7 +116,7 @@ impl std::fmt::Debug for Following {
 impl Drop for Following {
     fn drop(&mut self) {
         // Nobody listens if the thread has already ended.
-        let _ = self.stop.send(Stop);
+        let _ = self.commands.send(Command::Stop);
         if let Some(thread) = self.thread.take() {
             // A panic of that thread has been logged; there is nothing to
             // add to it here.
@@ -104,10 +130,11 @@ fn follow(
     source: Source,
     frames: &Arc<Frames>,
     epoch: Instant,
-    stops: pipewire::channel::Receiver<Stop>,
+    device: Option<GpuDevice>,
+    commanded: pipewire::channel::Receiver<Command>,
     started: &mpsc::Sender<Result<(), CaptureError>>,
 ) {
-    let connected = match connect(source, frames, epoch) {
+    let connected = match connect(source, frames, epoch, device) {
         Ok(connected) => connected,
         Err(refused) => {
             // Nobody waits if the capturer is already gone.
@@ -116,9 +143,15 @@ fn follow(
         }
     };
 
-    let _stops = stops.attach(connected.main_loop.loop_(), {
+    let _commanded = commanded.attach(connected.main_loop.loop_(), {
         let main_loop = connected.main_loop.clone();
-        move |Stop| main_loop.quit()
+        let stream = connected.stream.clone();
+        let in_memory = Rc::clone(&connected.in_memory);
+        let frames = Arc::clone(frames);
+        move |command| match command {
+            Command::Stop => main_loop.quit(),
+            Command::KeepToMemory => keep_to_memory(&stream, &in_memory, &frames),
+        }
     });
     let _ = started.send(Ok(()));
     connected.main_loop.run();
@@ -132,14 +165,17 @@ fn follow(
 /// stream in turn needs the loop it runs on.
 struct Connected {
     _listener: StreamListener<Watcher>,
-    _stream: StreamRc,
+    stream: StreamRc,
     main_loop: MainLoopRc,
+    /// Set once pictures are taken in memory alone.
+    in_memory: Rc<Cell<bool>>,
 }
 
 fn connect(
     source: Source,
     frames: &Arc<Frames>,
     epoch: Instant,
+    device: Option<GpuDevice>,
 ) -> Result<Connected, CaptureError> {
     let main_loop = MainLoopRc::new(None).map_err(backend)?;
     let context = ContextRc::new(&main_loop, None).map_err(backend)?;
@@ -159,31 +195,92 @@ fn connect(
         },
     )
     .map_err(backend)?;
+    // Made on this thread, which its context of OpenGL is current on.
+    let copier = device.and_then(|device| match Copier::onto(&device) {
+        Ok(copier) => Some(copier),
+        Err(failure) => {
+            tracing::warn!(%failure, "the screen cannot be copied on the graphics card: it is captured in memory");
+            None
+        }
+    });
+    let readable = copier
+        .as_ref()
+        .map(readable_by)
+        .filter(|readable| readable.iter().any(|modifiers| !modifiers.is_empty()));
+    let copier = copier.filter(|_| readable.is_some());
+    let in_memory = Rc::new(Cell::new(copier.is_none()));
+    let watcher = Watcher {
+        frames: Arc::clone(frames),
+        layout: None,
+        epoch,
+        connected: false,
+        copier,
+        in_memory: Rc::clone(&in_memory),
+    };
     let listener = stream
-        .add_local_listener_with_user_data(Watcher::leaving_frames_in(frames, epoch))
+        .add_local_listener_with_user_data(watcher)
         .state_changed(|_, watcher, _, state| watcher.state_changed(state))
         .param_changed(|stream, watcher, id, param| watcher.param_changed(stream, id, param))
         .process(|stream, watcher| watcher.process(stream))
         .register()
         .map_err(backend)?;
 
-    let offer = picture::offer().map_err(backend)?;
+    let offers = match &readable {
+        Some(readable) => picture::offers(readable),
+        None => picture::offer().map(|offer| vec![offer]),
+    }
+    .map_err(backend)?;
+    let mut offers = offers
+        .iter()
+        .map(|offer| description(offer))
+        .collect::<Result<Vec<_>, _>>()?;
     stream
         .connect(
             Direction::Input,
             Some(source.node),
             // PipeWire maps the memory of each buffer, so its pictures can
-            // be read as they are.
+            // be read as they are. A buffer on the card is not mapped.
             StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS,
-            &mut [description(&offer)?],
+            &mut offers,
         )
         .map_err(backend)?;
 
     Ok(Connected {
         _listener: listener,
-        _stream: stream,
+        stream,
         main_loop,
+        in_memory,
     })
+}
+
+/// The modifiers `copier` reads, of each layout a desktop is asked for. A
+/// layout whose modifiers cannot be listed has none.
+fn readable_by(copier: &Copier) -> Readable {
+    picture::FORMATS.map(|format| {
+        copier
+            .modifiers(picture::fourcc_of(format))
+            .unwrap_or_else(|failure| {
+                tracing::warn!(?format, %failure, "the modifiers of a layout cannot be listed");
+                Vec::new()
+            })
+    })
+}
+
+/// Takes pictures in memory alone from now on: tells the desktop so, which
+/// starts the stream anew, and leaves out every picture on the card meanwhile.
+fn keep_to_memory(stream: &Stream, in_memory: &Cell<bool>, frames: &Frames) {
+    frames.drop_any_on_the_card();
+    if in_memory.replace(true) {
+        return;
+    }
+    let renegotiated = picture::offer().map_err(backend).and_then(|offer| {
+        stream
+            .update_params(&mut [description(&offer)?])
+            .map_err(backend)
+    });
+    if let Err(failure) = renegotiated {
+        frames.fail(failure);
+    }
 }
 
 /// The description that PipeWire reads from `bytes`.
@@ -204,18 +301,13 @@ struct Watcher {
     epoch: Instant,
     /// Set once the stream has been joined to the screen.
     connected: bool,
+    /// What copies a picture on the card, while pictures may be there.
+    copier: Option<Copier>,
+    /// Set once pictures are taken in memory alone.
+    in_memory: Rc<Cell<bool>>,
 }
 
 impl Watcher {
-    fn leaving_frames_in(frames: &Arc<Frames>, epoch: Instant) -> Self {
-        Self {
-            frames: Arc::clone(frames),
-            layout: None,
-            epoch,
-            connected: false,
-        }
-    }
-
     fn state_changed(&mut self, state: StreamState) {
         tracing::debug!(?state, "the screen stream changed state");
         match state {
@@ -239,6 +331,7 @@ impl Watcher {
                     width = layout.size.width,
                     height = layout.size.height,
                     format = ?layout.format,
+                    place = ?layout.place,
                     at_most = %format_args!("{}/{} a second", at_most.num, at_most.denom),
                     "the desktop shares a screen"
                 );
@@ -259,12 +352,24 @@ impl Watcher {
         if self.frames.is_over() {
             return;
         }
+        if self.in_memory.get() {
+            // Its resources go with it, on the thread they belong to.
+            self.copier = None;
+        }
         let (Some(mut buffer), Some(layout)) = (newest, self.layout) else {
             return;
         };
-        let Some(data) = buffer.datas_mut().first_mut() else {
+        let datas = buffer.datas_mut();
+        let planes = datas.len();
+        let Some(data) = datas.first_mut() else {
             return;
         };
+        if data.type_() == DataType::DmaBuf {
+            if let Some(frame) = self.on_the_card(stream, layout, data, planes) {
+                self.frames.put(frame);
+            }
+            return;
+        }
 
         let chunk = Chunk {
             offset: data.chunk().offset(),
@@ -289,13 +394,68 @@ impl Watcher {
             Err(unusable) => self.frames.fail(unusable),
         }
     }
+
+    /// The picture of a buffer on the card, copied there for the encoder;
+    /// none for a buffer that holds no picture or is not to be read, and
+    /// none, from now on, when it cannot be copied.
+    fn on_the_card(
+        &mut self,
+        stream: &Stream,
+        layout: Layout,
+        data: &pipewire::spa::buffer::Data,
+        planes: usize,
+    ) -> Option<Frame> {
+        // Before the desktop has settled on a modifier, and once pictures
+        // are taken in memory alone, there is nothing to read.
+        let Place::Card {
+            modifier: Some(modifier),
+        } = layout.place
+        else {
+            return None;
+        };
+        let copier = self.copier.as_mut()?;
+        let chunk = data.chunk();
+        if chunk.size() == 0 || chunk.flags().contains(ChunkFlags::CORRUPTED) {
+            return None;
+        }
+        let buffer = DmaBuf {
+            fd: data.fd(),
+            offset: chunk.offset(),
+            // A negative stride would mean rows stored from the bottom up.
+            stride: u32::try_from(chunk.stride()).ok()?,
+            fourcc: picture::fourcc_of(layout.format),
+            modifier,
+            width: layout.size.width,
+            height: layout.size.height,
+        };
+        let on_card = if planes == 1 {
+            copier.copy(&buffer).map_err(|failure| failure.to_string())
+        } else {
+            Err(Unusable::Planes(planes).to_string())
+        };
+        let pts = self.epoch.elapsed();
+        let frame = on_card.and_then(|picture| {
+            Frame::from_gpu(layout.size, picture, pts).map_err(|failure| failure.to_string())
+        });
+        match frame {
+            Ok(frame) => Some(frame),
+            Err(failure) => {
+                tracing::warn!(
+                    %failure,
+                    "a picture on the graphics card cannot be copied: the screen is captured in memory from now on"
+                );
+                keep_to_memory(stream, &self.in_memory, &self.frames);
+                None
+            }
+        }
+    }
 }
 
 /// Reads the `format` the desktop settled on, and answers with the kinds of
 /// buffer this side can read.
 fn settle(stream: &Stream, format: &Pod) -> Result<(Layout, Fraction), CaptureError> {
     let announced = picture::announced(format).map_err(backend)?;
-    let readable = picture::readable_buffers().map_err(backend)?;
+    let readable = picture::buffers_for(announced.0.place).map_err(backend)?;
     stream
         .update_params(&mut [description(&readable)?])
         .map_err(backend)?;
