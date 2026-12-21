@@ -204,7 +204,7 @@ Next, in order:
       reading for 16 ms as each keyframe arrived dropped 260 to 539
       datagrams of 4K keyframes with a socket as small as Windows gives,
       and none with the new one
-      ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md)) (#PR)
+      ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md)) (#22)
   - [ ] Counted on the laptop: "Receive Errors" of `netstat -s -p udp`
         over a minute of a busy screen, with the client of `main` and with
         this one, as the ADR says
