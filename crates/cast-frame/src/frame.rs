@@ -232,6 +232,13 @@ impl Frame {
     pub const fn buffer(&self) -> &FrameBuffer {
         &self.buffer
     }
+
+    /// The same picture at another moment of the stream: a screen that
+    /// still shows it at `pts`.
+    #[must_use]
+    pub fn shown_at(self, pts: Duration) -> Self {
+        Self { pts, ..self }
+    }
 }
 
 /// Storage holding the pixels of a [`Frame`].
@@ -413,6 +420,21 @@ mod tests {
         assert_eq!(rows, [[1, 2, 3, 4], [5, 6, 7, 8]]);
         assert_eq!(frame.size(), size);
         assert_eq!(frame.pts(), PTS);
+    }
+
+    #[test]
+    fn a_picture_shown_at_another_moment_is_the_same_picture() {
+        let frame = Frame::from_packed(Size::new(1, 1), FORMAT, vec![1, 2, 3, 4], PTS).unwrap();
+        let later = PTS * 3;
+
+        let again = frame.shown_at(later);
+
+        assert_eq!(again.pts(), later);
+        assert_eq!(again.size(), Size::new(1, 1));
+        let FrameBuffer::Cpu(buffer) = again.buffer() else {
+            panic!("packed pixels became something else");
+        };
+        assert_eq!(buffer.data(), [1, 2, 3, 4]);
     }
 
     #[test]

@@ -545,6 +545,10 @@ impl Encoder for SlowEncoder {
         thread::sleep(self.0);
         RawEncoder.encode(frame)
     }
+
+    fn can_refine(&self) -> bool {
+        false
+    }
 }
 
 /// The first video message a host sends to a client that only greets it.

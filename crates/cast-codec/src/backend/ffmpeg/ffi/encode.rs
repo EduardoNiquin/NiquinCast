@@ -300,6 +300,34 @@ impl Packet {
         raw.flags & av::AV_PKT_FLAG_KEY != 0
     }
 
+    /// The quantizer the encoder says it made the frame with, in FFmpeg's
+    /// measure: the smaller, the finer. None where the encoder says
+    /// nothing of it.
+    pub(crate) fn quantizer(&self) -> Option<u32> {
+        let mut len = 0;
+        // SAFETY: the packet is allocated and not shared, and `len` is a
+        // place for the size of what is found.
+        let data = unsafe {
+            av::av_packet_get_side_data(
+                self.packet.0.as_ptr(),
+                av::AVPacketSideDataType::AV_PKT_DATA_QUALITY_STATS,
+                &raw mut len,
+            )
+        };
+        if data.is_null() {
+            return None;
+        }
+        // SAFETY: FFmpeg says `len` bytes are at `data`. They stay until
+        // the packet is cleared, which takes `&mut self`.
+        let stats = unsafe { std::slice::from_raw_parts(data, len) };
+        // The first field of these statistics is the quality, in four
+        // bytes of little-endian order: a lambda, which is the quantizer
+        // times a factor of FFmpeg's.
+        let (lambda, _) = stats.split_first_chunk::<4>()?;
+        let per_step = u32::try_from(av::FF_QP2LAMBDA).ok()?;
+        Some(u32::from_le_bytes(*lambda) / per_step)
+    }
+
     /// Gives up what the packet holds.
     fn clear(&mut self) {
         // SAFETY: the packet is allocated, and `&mut self` shows that
@@ -394,5 +422,6 @@ mod tests {
 
         assert_eq!(packet.data(), [0_u8; 0]);
         assert!(!packet.is_keyframe());
+        assert_eq!(packet.quantizer(), None);
     }
 }

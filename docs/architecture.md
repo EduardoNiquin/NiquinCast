@@ -116,7 +116,7 @@ two take turns. See
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
-one for a frame: a screen that stands still sends nothing. A pipeline runs with a
+one for a frame: a screen that stands still gives none. A pipeline runs with a
 stop signal, which it looks at between two such calls; the programs raise it
 when they are interrupted, and the pipeline then closes its connection in an
 orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
@@ -134,6 +134,12 @@ whether the connection is congested. If it is, the frame is held back until
 there is room, and left out when a newer one comes first. See
 [ADR 0006](adr/0006-real-time-flow.md) and
 [ADR 0016](adr/0016-second-audit.md).
+
+Once the screen stops changing, the host sends its last picture again every
+50 ms: while the encoder can make it finer, and once more after that, for a
+decoder that is a frame late to show it. Then it sends nothing until the
+screen changes. See
+[ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md).
 
 Both pipelines measure their stream. A capture source has an epoch that the
 timestamps of its frames count from, which makes it the clock of the stream;
@@ -191,10 +197,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   graphics card on Windows only, where the card takes the stream;
   elsewhere it is in software, on one thread: 6 ms a frame at 1080p. What
   a client decodes depends on the FFmpeg of its system. Fedora's has no
-  HEVC, and its H.264 is a frame late: the last frame before a screen
-  stops changing is shown when it changes again. See
-  [ADR 0013](adr/0013-hardware-encoding.md) and
-  [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md).
+  HEVC, and its H.264 is a frame late. The floor on quality was set by the
+  brightness of a desktop made for the purpose, not by eye on a real
+  screen. See
+  [ADR 0013](adr/0013-hardware-encoding.md),
+  [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md) and
+  [ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md).
 - **Frame:** a picture lives on the graphics card on Windows only, as a
   texture of Direct3D 11 that a decoder made. Nothing captures to the card
   or encodes from it yet.
