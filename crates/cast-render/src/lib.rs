@@ -55,6 +55,19 @@ pub trait Renderer {
     fn on_screen(&mut self) -> OnScreen {
         OnScreen::Untold
     }
+
+    /// When to present the next frame for it to reach the screen soonest
+    /// and be the newest there is by then: the latest moment, from `now`
+    /// on, at which a frame presented is still shown at the next refresh
+    /// of the display it can make.
+    ///
+    /// None where one moment is as good as another: the surface does not
+    /// wait for the display, or its system does not say when the display
+    /// refreshes. A frame is then best presented as soon as it is ready,
+    /// and that is what a renderer says unless it says otherwise.
+    fn next_handover(&mut self, _now: Instant) -> Option<Instant> {
+        None
+    }
 }
 
 /// What a renderer knows of when its frames reached the screen.

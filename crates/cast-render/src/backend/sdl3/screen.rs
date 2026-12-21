@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use super::pacing::Refreshes;
 use crate::{OnScreen, Shown};
 
 /// How many frames presented are followed to the screen at most. A system
@@ -96,6 +97,12 @@ impl Screen {
         } else {
             OnScreen::Untold
         }
+    }
+
+    /// When the display refreshes, once the system has said when two
+    /// refreshes came.
+    pub(super) fn refreshes(&self) -> Option<Refreshes> {
+        Refreshes::new(self.last?.refreshed, self.refresh?)
     }
 
     /// Learns how long a refresh lasts from two refreshes the system said
@@ -270,6 +277,22 @@ mod tests {
         screen.observe(said(2, 1, 3, start + 2 * REFRESH));
 
         assert_eq!(screen.on_screen(), OnScreen::Told(None));
+    }
+
+    #[test]
+    fn the_refreshes_are_known_once_two_were_timed() {
+        let start = Instant::now();
+        let mut screen = Screen::default();
+        assert_eq!(screen.refreshes(), None);
+        screen.observe(said(0, 10, 10, start));
+        assert_eq!(screen.refreshes(), None);
+
+        screen.observe(said(0, 10, 13, start + 3 * REFRESH));
+
+        assert_eq!(
+            screen.refreshes(),
+            Refreshes::new(start + 3 * REFRESH, REFRESH)
+        );
     }
 
     #[test]
