@@ -192,7 +192,7 @@ Next, in order:
 - [x] Presentation paced to the display. The window waits for the display
       to refresh, so that a picture is not torn, and `--no-vsync` shows
       each frame at once; what the wait costs is in `show`
-      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md)) (#PR)
+      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md)) (#17)
   - [ ] Checked on the laptop by eye: no tearing by default, tearing or
         none with `--no-vsync`, and `show` and `decode` with and without
         it
