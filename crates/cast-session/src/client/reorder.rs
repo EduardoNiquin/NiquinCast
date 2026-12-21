@@ -1,10 +1,12 @@
-//! Frames that arrive before one they depend on, waiting for it a little.
+//! Frames that arrive before one they depend on, waiting for it.
 //!
 //! Frames may arrive out of order: one whose packet was lost comes after
 //! the frames sent after it, once its packet has been sent again. A frame
-//! that arrives early waits for those before it, for about as long as that
-//! takes, instead of costing a keyframe. A keyframe depends on nothing, and
-//! waits for nothing.
+//! that arrives early waits for those before it instead of costing a
+//! keyframe. Once it has waited about as long as a packet sent again takes,
+//! a keyframe is worth asking for, but the frame waits on: whichever comes
+//! first, the frame before it or the keyframe, lets the stream go on. A
+//! keyframe depends on nothing, and waits for nothing.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -12,15 +14,16 @@ use std::time::{Duration, Instant};
 use cast_proto::VideoPacket;
 
 /// What a frame waits beyond a round trip and a half for the ones before
-/// it: the time a peer may take to acknowledge a packet, which is 25 ms in
-/// QUIC, and some jitter.
+/// it, before a keyframe is asked for: the time a peer may take to
+/// acknowledge a packet, which is 25 ms in QUIC, and some jitter.
 const SLACK: Duration = Duration::from_millis(30);
 
 /// The round trip a frame waits by while none is known.
 const UNKNOWN_ROUND_TRIP: Duration = Duration::from_millis(100);
 
-/// The longest a frame waits for the ones before it. A keyframe asked for
-/// then comes about as soon as a frame sent again would.
+/// The longest a frame waits for the ones before it before a keyframe is
+/// asked for. A keyframe asked for then comes about as soon as a frame sent
+/// again would.
 const LONGEST_WAIT: Duration = Duration::from_millis(500);
 
 /// Frames that may wait at once.
@@ -93,33 +96,22 @@ impl Reorder {
         in_order
     }
 
-    /// When the frame that has waited longest stops waiting, given the
-    /// `round_trip` to the host if it is known.
+    /// When the frame that has waited longest has waited its time, given
+    /// the `round_trip` to the host if it is known: a keyframe is then
+    /// worth asking for.
     pub(crate) fn deadline(&self, round_trip: Option<Duration>) -> Option<Instant> {
         let (_, oldest) = self.waiting.first_key_value()?;
         Some(oldest.received + wait(round_trip))
     }
 
-    /// Gives up the wait at `now` for the frames that have waited their
-    /// time, and returns them with those that follow them in order. The
-    /// frames before them are missing for good.
-    pub(crate) fn expire(&mut self, now: Instant, round_trip: Option<Duration>) -> Vec<Delivered> {
-        let mut released = Vec::new();
-        while self
-            .deadline(round_trip)
-            .is_some_and(|deadline| deadline <= now)
-        {
-            let Some((&oldest, _)) = self.waiting.first_key_value() else {
-                break;
-            };
-            self.next = oldest;
-            self.release_in_order(&mut released, now);
-        }
-        released
+    /// The number of the frame that the frames which wait are waiting for,
+    /// if any wait.
+    pub(crate) fn awaited(&self) -> Option<u64> {
+        (!self.waiting.is_empty()).then_some(self.next)
     }
 
     /// Gives up the wait at `now` for every frame, and returns them all,
-    /// oldest first.
+    /// oldest first. The frames before them are missing for good.
     pub(crate) fn give_up(&mut self, now: Instant) -> Vec<Delivered> {
         let mut released = Vec::new();
         while let Some((&oldest, _)) = self.waiting.first_key_value() {
@@ -141,8 +133,8 @@ impl Reorder {
     }
 }
 
-/// How long a frame waits for the ones before it, when a round trip to the
-/// host takes `round_trip`, if that is known.
+/// How long a frame waits for the ones before it before a keyframe is asked
+/// for, when a round trip to the host takes `round_trip`, if that is known.
 ///
 /// A packet that was lost is sent again once later ones are acknowledged,
 /// and arrives a round trip after them; a frame that waits a round trip
@@ -289,27 +281,20 @@ mod tests {
     }
 
     #[test]
-    fn frames_that_waited_their_time_go_on_without_the_ones_before_them() {
+    fn a_frame_that_has_waited_its_time_waits_on_for_the_one_before_it() {
         let now = Instant::now();
-        let round_trip = Some(100 * MS);
         let mut reorder = Reorder::new();
         in_order(&mut reorder, &[(0, KEY), (2, DELTA), (3, DELTA)], now);
-        // Each frame waits from when it arrived.
-        let later = now + 50 * MS;
-        in_order(&mut reorder, &[(5, DELTA), (7, DELTA)], later);
+        assert_eq!(reorder.awaited(), Some(1));
 
-        let released = reorder.expire(now + 179 * MS, round_trip);
-        assert_eq!(numbers(&released), Vec::<u64>::new());
+        // Long after a keyframe has been asked for, the frame they wait for
+        // comes first, and the stream goes on from it without one.
+        let late = now + 10 * LONGEST_WAIT;
+        let released = reorder.arrive(frame(1, DELTA, late), late);
 
-        let released = reorder.expire(now + 180 * MS, round_trip);
-        assert_eq!(numbers(&released), [2, 3]);
-        assert!(
-            released
-                .iter()
-                .all(|frame| frame.received == now + 180 * MS)
-        );
-        let released = reorder.expire(later + 180 * MS, round_trip);
-        assert_eq!(numbers(&released), [5, 7]);
+        assert_eq!(numbers(&released), [1, 2, 3]);
+        assert!(released.iter().all(|frame| frame.received == late));
+        assert_eq!(reorder.awaited(), None);
     }
 
     #[test]
@@ -317,7 +302,7 @@ mod tests {
         let now = Instant::now();
         let mut reorder = Reorder::new();
         in_order(&mut reorder, &[(0, KEY), (2, DELTA)], now);
-        reorder.expire(now + LONGEST_WAIT, None);
+        reorder.give_up(now);
 
         assert_eq!(
             in_order(&mut reorder, &[(1, DELTA), (3, DELTA)], now),
@@ -339,6 +324,7 @@ mod tests {
 
         assert_eq!(numbers(&released), [2, 4, 5]);
         assert_eq!(reorder.deadline(None), None);
+        assert_eq!(reorder.awaited(), None);
     }
 
     #[test]
