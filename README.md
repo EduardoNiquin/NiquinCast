@@ -121,19 +121,22 @@ yet, so do this only on a network you trust. `--help` lists the other options.
 To try a stream over a link worse than the network, put `cast-link` between
 the two. It carries what they send each way at a chosen rate, delays it, and
 loses some of what the host sends, always at the same places, which
-`--in-bursts-of` makes come several in a row. With the host on its default
-address, on the same machine as the link:
+`--in-bursts-of` makes come several in a row. `--lose-one-in-to-host` loses
+some of what the client sends too. `--jitter` adds up to that many
+milliseconds more to each datagram's delay, the same every run, and
+`--reorder` lets one overtake another. With the host on its default address,
+on the same machine as the link:
 
 ```bash
 cargo run --release -p cast-link -- --listen 0.0.0.0:30000 --host 127.0.0.1:47800 \
-    --rate 20 --delay 20 --lose-one-in 50
+    --rate 20 --delay 20 --jitter 10 --lose-one-in 50 --lose-one-in-to-host 100
 ```
 
 The client connects to the link's address instead of the host's, with the
 host's fingerprint: `cast-client <link machine>:30000 --fingerprint
 <fingerprint>`. Allow UDP port 30000 through the firewall of the machine of
 the link. Once a second the link says what it forwarded each way, what it
-lost, and what its queue dropped (`--queue`, 128 KB each way by default),
+lost each way, and what its queue dropped (`--queue`, 128 KB each way by default),
 and when it stops, all of it. It serves one client, the last it heard
 from, and asks nobody who they are: use it on a network you trust.
 
