@@ -1,7 +1,8 @@
 # 0019. Congestion control for video
 
 - Status: accepted; refined by 0023 (the relay of the tests becomes a
-  program too) and 0026 (what a lost packet costs the frames after it)
+  program too), 0024 (a run of the tests that the machine paused is
+  measured again) and 0026 (what a lost packet costs the frames after it)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow)
 
