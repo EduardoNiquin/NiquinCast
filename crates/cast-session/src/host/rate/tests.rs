@@ -34,6 +34,8 @@ struct Host {
     frame_rate: u32,
     /// When the next frame comes.
     next_frame: Instant,
+    /// How many times what it is asked to the encoder spends on a frame.
+    overspent: u32,
 }
 
 impl Host {
@@ -50,6 +52,7 @@ impl Host {
             start: now,
             frame_rate: most.frame_rate.get(),
             next_frame: now,
+            overspent: 1,
         }
     }
 
@@ -60,7 +63,9 @@ impl Host {
         while self.now < end {
             self.now += MS;
             if self.frame_rate > 0 && self.now >= self.next_frame {
-                self.rate.encoded(SCREEN, self.now);
+                let budget = self.rate.current.bitrate.get() / self.rate.current.frame_rate;
+                let bytes = usize::try_from(budget / 8 * self.overspent).unwrap();
+                self.rate.encoded(SCREEN, bytes, false, self.now);
                 self.next_frame += Duration::from_secs(1) / self.frame_rate;
             }
             if let Some(target) = self.rate.decide(self.now, carried) {
@@ -110,9 +115,9 @@ fn a_connection_that_carries_a_little_less_or_more_changes_nothing() {
     let mut host = Host::new();
     host.run(MS, Some(2_500_000));
 
-    // Up to nine tenths of the connection, the stream stays, and below a
-    // step more of room it does too.
-    for carried in [1_960_000, 2_100_000, 2_400_000, 2_600_000, 2_000_000] {
+    // While the connection carries all of the stream, the stream stays,
+    // and below a step more of room it does too.
+    for carried in [1_770_000, 2_100_000, 2_400_000, 2_600_000, 2_000_000] {
         host.run(2_000 * MS, Some(carried));
     }
 
@@ -125,10 +130,10 @@ fn a_connection_that_carries_less_than_the_stream_takes_brings_it_down_again() {
     let mut host = Host::new();
     host.run(MS, Some(2_500_000));
 
-    let bitrate = host.run(MS, Some(1_950_000));
+    let bitrate = host.run(MS, Some(1_750_000));
 
-    assert!(bitrate < STEP_1_76);
-    assert_eq!(bitrate, 1_482_686);
+    // Four fifths of it, and the step below.
+    assert_eq!(bitrate, 1_246_756);
 }
 
 #[test]
@@ -138,8 +143,10 @@ fn the_stream_takes_more_room_once_the_connection_has_had_it_for_a_second() {
 
     // The room is first seen a millisecond in.
     assert_eq!(host.run(1_000 * MS, Some(5 * MBIT)), STEP_1_76);
+    // Two steps up: half as much again, and the step below.
+    assert_eq!(host.run(MS, Some(5 * MBIT)), STEP_2_49);
     // Four fifths of 5 Mbit/s, and the step below.
-    assert_eq!(host.run(MS, Some(5 * MBIT)), STEP_3_53);
+    assert_eq!(host.run(1_001 * MS, Some(5 * MBIT)), STEP_3_53);
 }
 
 #[test]
@@ -155,12 +162,19 @@ fn room_that_comes_and_goes_is_not_taken() {
     assert_eq!(host.bitrate(), STEP_1_76);
 }
 
-#[test]
-fn a_bitrate_the_connection_could_not_carry_is_not_asked_for_again_for_a_while() {
+/// A host that came down from the most and went up again to 3.53 Mbit/s,
+/// more than two seconds ago.
+fn at_3_53() -> Host {
     let mut host = Host::new();
     host.run(MS, Some(2_500_000));
-    host.run(1_001 * MS, Some(5 * MBIT));
+    host.run(2_002 * MS, Some(5 * MBIT));
     assert_eq!(host.bitrate(), STEP_3_53);
+    host
+}
+
+#[test]
+fn a_bitrate_the_connection_could_not_carry_is_not_asked_for_again_for_a_while() {
+    let mut host = at_3_53();
 
     // Too much: down at once.
     host.run(MS, Some(3_500_000));
@@ -173,9 +187,7 @@ fn a_bitrate_the_connection_could_not_carry_is_not_asked_for_again_for_a_while()
 
 #[test]
 fn a_bitrate_that_is_too_much_again_waits_twice_as_long_each_time() {
-    let mut host = Host::new();
-    host.run(MS, Some(2_500_000));
-    host.run(1_001 * MS, Some(5 * MBIT));
+    let mut host = at_3_53();
 
     // The link carries a little less than the step it is at, which the
     // stream tries again and again.
@@ -193,15 +205,74 @@ fn a_bitrate_that_is_too_much_again_waits_twice_as_long_each_time() {
 }
 
 #[test]
+fn a_stream_still_coming_down_from_a_bitrate_that_was_too_much_waits_for_that_one() {
+    let mut host = at_3_53();
+    host.run(MS, Some(3_500_000));
+    assert_eq!(host.bitrate(), STEP_2_49);
+
+    // The connection's estimate goes on falling, and the stream with it.
+    host.run(100 * MS, Some(2_300_000));
+    assert_eq!(host.bitrate(), STEP_1_76);
+
+    // It is 3.53 that was too much, and waits; 2.49 does not.
+    assert_eq!(host.run(1_001 * MS, Some(5 * MBIT)), STEP_2_49);
+}
+
+#[test]
+fn a_higher_bitrate_that_is_too_much_soon_after_keeps_the_lower_one_waiting_longer() {
+    let mut host = at_3_53();
+    // Down to 2.49, and up to 2.97, all a connection of 3.8 Mbit/s lets
+    // it take.
+    host.run(MS, Some(3_200_000));
+    assert_eq!(host.run(3_000 * MS, Some(3_800_000)), STEP_2_97);
+
+    // 2.97 is too much, and then 3.53, as soon as it may be tried.
+    host.run(MS, Some(2_900_000));
+    assert_eq!(host.run(2_002 * MS, Some(5 * MBIT)), STEP_3_53);
+    host.run(MS, Some(3_000_000));
+    let fell = host.now;
+    while host.bitrate() < STEP_2_97 {
+        host.run(MS, Some(5 * MBIT));
+    }
+
+    // It is 2.97 that waits, for twice as long.
+    assert_eq!((host.now - fell).as_secs(), 4);
+}
+
+#[test]
+fn a_bitrate_too_much_long_after_the_last_waits_as_the_first_did() {
+    let mut host = at_3_53();
+    host.run(MS, Some(3_500_000));
+    host.run(60_000 * MS, Some(5 * MBIT));
+    assert_eq!(host.bitrate(), STEP_3_53);
+
+    host.run(MS, Some(3_500_000));
+    let fell = host.now;
+    while host.bitrate() < STEP_3_53 {
+        host.run(MS, Some(5 * MBIT));
+    }
+
+    assert_eq!((host.now - fell).as_secs(), 2);
+}
+
+#[test]
 fn a_connection_that_finds_no_limit_any_more_has_the_stream_go_back_to_the_most() {
     let mut host = Host::new();
     host.run(MS, Some(2_500_000));
 
-    // The most is what was too much: the step below it waits for none,
-    // and the most for two seconds, and the room after the step for one.
-    assert_eq!(host.run(1_500 * MS, None), 19_948_109);
-    assert_eq!(host.run(500 * MS, None), 19_948_109);
-    assert_eq!(host.run(10 * MS, None), 20 * MBIT);
+    assert_eq!(host.run(9_000 * MS, None), 20 * MBIT);
+    // Two steps up at a time, once a second.
+    let told: Vec<u64> = host.told[1..]
+        .iter()
+        .map(|(_, target)| u64::from(target.bitrate.get()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            STEP_2_49, STEP_3_53, 4_987_027, 7_054_819, 9_974_054, 14_109_638, 19_948_109,
+            20_000_000
+        ]
+    );
 }
 
 #[test]
@@ -324,4 +395,45 @@ fn the_steps_of_the_bitrate_are_four_to_a_doubling() {
         steps,
         [881_852, 1_048_576, STEP_1_76, 2_097_152, STEP_2_97, 1, 0]
     );
+}
+
+#[test]
+fn an_encoder_that_spends_more_than_it_is_asked_for_is_asked_for_less() {
+    let mut host = Host::new();
+    host.run(MS, Some(5 * MBIT));
+    assert_eq!(host.bitrate(), STEP_3_53);
+
+    // Twice what it is asked for, as a picture that does not get smaller
+    // makes an encoder spend: it takes 7 Mbit/s of the 5, and is asked for
+    // the step below half of four fifths of them.
+    host.overspent = 2;
+    host.run(500 * MS, Some(5 * MBIT));
+
+    assert_eq!(host.bitrate(), STEP_1_76);
+}
+
+#[test]
+fn what_an_encoder_spends_is_judged_by_frames_of_the_rate_it_was_last_told() {
+    let mut host = Host::new();
+    host.run(MS, Some(5 * MBIT));
+    host.overspent = 2;
+
+    // The first frames after a change are not enough to judge by.
+    host.run(150 * MS, Some(5 * MBIT));
+    assert_eq!(host.bitrate(), STEP_3_53);
+    host.run(30 * MS, Some(5 * MBIT));
+    assert_eq!(host.bitrate(), STEP_1_76);
+}
+
+#[test]
+fn keyframes_do_not_count_as_spending_more() {
+    let mut rate = RateControl::new(target(20 * MBIT, 60));
+    let now = Instant::now();
+    for frame in 0..60 {
+        let at = now + 16 * MS * frame;
+        rate.encoded(SCREEN, 1_000_000, true, at);
+        rate.encoded(SCREEN, 1_000, false, at);
+    }
+
+    assert_eq!(rate.overspending(now + 960 * MS), (1, 1));
 }

@@ -277,7 +277,8 @@ impl HostPipeline {
             let compressed = encoder.encode(&frame)?;
             let encoded_at = Instant::now();
             if let Some(rate) = &mut rate {
-                rate.encoded(frame.size(), encoded_at);
+                let bytes = compressed.data.len();
+                rate.encoded(frame.size(), bytes, compressed.keyframe, encoded_at);
             }
             if compressed.keyframe {
                 keyframes.sent(encoded_at);

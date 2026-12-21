@@ -6,6 +6,11 @@
 //! frames get smaller instead of fewer, and a source that gives more or
 //! fewer frames than it was asked for spends what it is allowed.
 //!
+//! An encoder may spend more than it is asked for, on a picture that does
+//! not get smaller: what it spends on a frame is measured, and the bitrate
+//! asked for is what keeps what it really spends to the share of the
+//! connection.
+//!
 //! Every change costs a keyframe where the encoder cannot change its rate
 //! otherwise, as NVENC through FFmpeg cannot. So the bitrate moves in
 //! steps, comes down at once when the connection carries less, and goes up
@@ -27,8 +32,11 @@ use super::still::STILL_AFTER;
 const SHARE: (u64, u64) = (4, 5);
 
 /// The share of what the connection carries above which a stream comes
-/// down at once. Between the two, it stays where it is.
-const CEILING: (u64, u64) = (9, 10);
+/// down at once: all of it. Between the two, it stays where it is. The
+/// connection's estimate falls by 15% at a time, so that a queue that is
+/// gone in a round trip, as one that a keyframe makes, moves nothing; one
+/// that is there for two round trips brings the stream down.
+const CEILING: (u64, u64) = (1, 1);
 
 /// The bitrates a stream is asked for, as fractions of a power of two:
 /// four to a doubling, each about a fifth above the one before.
@@ -43,13 +51,20 @@ const STEPS: [(u64, u64); 4] = [
 /// the stream is asked for it.
 const ROOM_FOR: Duration = Duration::from_secs(1);
 
+/// The most a step up raises the bitrate, as a fraction: by half, two
+/// steps. The room the connection shows is not all tried: it grows while
+/// the stream uses half of it, and a step up is how the stream finds out
+/// whether the link carries it.
+const MOST_UP: (u64, u64) = (3, 2);
+
 /// How long a bitrate that the connection could not carry is not asked
-/// for again. Below it the stream goes up as it would. Each time the same
-/// bitrate turns out to be too much again, it waits twice as long, up to
-/// [`LONGEST_RETRY`]: on a link the stream fills, that is how often it
-/// finds out whether the link got better.
+/// for again. Below it the stream goes up as it would. Each time it, or
+/// one above it, turns out to be too much again within [`REMEMBERED`], it
+/// waits twice as long, up to [`LONGEST_RETRY`]: on a link the stream
+/// fills, that is how often it finds out whether the link got better.
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const LONGEST_RETRY: Duration = Duration::from_secs(16);
+const REMEMBERED: Duration = Duration::from_secs(30);
 
 /// Bits a pixel of a frame needs, as a fraction, below which a picture
 /// smears: 1/128, about 1 Mbit/s for 1080p at 60 frames a second. The
@@ -72,6 +87,11 @@ const SLOWER_FOR: Duration = Duration::from_secs(2);
 /// The most frames counted: a second of a screen far faster than any.
 const MOST_COUNTED: usize = 1_000;
 
+/// The fewest frames, made since the encoder was last told a rate, by which
+/// what it spends is judged. A keyframe is no such frame: the encoder may
+/// run ahead of its rate on one, and catches up on those after it.
+const FEWEST_JUDGED: usize = 10;
+
 /// What a host asks of its encoder, and when to ask for something else.
 #[derive(Debug)]
 pub(crate) struct RateControl {
@@ -83,6 +103,9 @@ pub(crate) struct RateControl {
     /// When each frame of the last [`MEASURED_OVER`] was given to the
     /// encoder.
     frames: VecDeque<Instant>,
+    /// When each frame but a keyframe of the last [`MEASURED_OVER`] was
+    /// encoded, and its bits, since the encoder was last told a rate.
+    spent: VecDeque<(Instant, u64)>,
     /// The size of the last frame given to the encoder.
     picture: Option<Size>,
     /// Since when the connection has had room for a higher bitrate.
@@ -119,6 +142,7 @@ impl RateControl {
             most,
             current: most,
             frames: VecDeque::new(),
+            spent: VecDeque::new(),
             picture: None,
             room_since: None,
             slower_since: None,
@@ -126,14 +150,22 @@ impl RateControl {
         }
     }
 
-    /// Takes note that a frame of `size` was given to the encoder at `now`:
-    /// one of the source, or a picture sent again.
-    pub(crate) fn encoded(&mut self, size: Size, now: Instant) {
+    /// Takes note that a frame of `size` was given to the encoder at `now`,
+    /// one of the source or a picture sent again, and that the encoder made
+    /// of it `bytes`, a keyframe or not.
+    pub(crate) fn encoded(&mut self, size: Size, bytes: usize, keyframe: bool, now: Instant) {
         self.picture = Some(size);
         if self.frames.len() >= MOST_COUNTED {
             self.frames.pop_front();
         }
         self.frames.push_back(now);
+        if !keyframe {
+            if self.spent.len() >= MOST_COUNTED {
+                self.spent.pop_front();
+            }
+            let bits = u64::try_from(bytes).unwrap_or(u64::MAX).saturating_mul(8);
+            self.spent.push_back((now, bits));
+        }
     }
 
     /// What the encoder should be told from `now` on, when the connection
@@ -147,6 +179,7 @@ impl RateControl {
         };
         (decided != self.current).then(|| {
             self.current = decided;
+            self.spent.clear();
             decided
         })
     }
@@ -206,25 +239,36 @@ impl RateControl {
                 .and_then(NonZeroU32::new)
                 .unwrap_or(most)
         };
-        // A connection that has not found a limit is taken to have none.
+        // What the encoder spends for each bit it is asked for, when that
+        // is more than one: the connection carries what it spends. A
+        // connection that has not found a limit is taken to have none.
+        let spends = self.overspending(now);
+        let asked_for = |bits: u64| bits.saturating_mul(spends.1) / spends.0;
         let (allowed, ceiling) = match carried {
             None => (most, most),
             Some(carried) => (
-                within(step_below(scale(carried, SHARE))),
-                within(scale(carried, CEILING)),
+                within(step_below(asked_for(scale(carried, SHARE)))),
+                within(asked_for(scale(carried, CEILING))),
             ),
         };
 
         if current > ceiling {
             self.room_since = None;
-            let wait = match self.too_much {
-                Some(last) if last.bitrate == current => (last.wait * 2).min(LONGEST_RETRY),
-                _ => FIRST_RETRY,
-            };
-            self.too_much = Some(TooMuch {
-                bitrate: current,
-                at: now,
-                wait,
+            let since = |last: &TooMuch| now.saturating_duration_since(last.at);
+            self.too_much = Some(match self.too_much {
+                // Still coming down from the last: the connection's
+                // estimate falls a little at a time.
+                Some(last) if since(&last) < last.wait => last,
+                Some(last) if current >= last.bitrate && since(&last) < REMEMBERED => TooMuch {
+                    at: now,
+                    wait: (last.wait * 2).min(LONGEST_RETRY),
+                    ..last
+                },
+                _ => TooMuch {
+                    bitrate: current,
+                    at: now,
+                    wait: FIRST_RETRY,
+                },
             });
             return allowed;
         }
@@ -242,11 +286,35 @@ impl RateControl {
             ),
             _ => allowed,
         };
-        let raised = allowed.min(up_to);
+        let most_up = within(step_below(scale(u64::from(current.get()), MOST_UP)));
+        let raised = allowed.min(up_to).min(most_up);
         if raised > current {
             self.room_since = None;
         }
         raised.max(current)
+    }
+
+    /// The bits the encoder has spent on a frame lately, and the bits it is
+    /// asked to spend on one, if it spent more; one and one otherwise, or
+    /// before it has made [`FEWEST_JUDGED`] frames that are not keyframes
+    /// since it was last told a rate.
+    fn overspending(&mut self, now: Instant) -> (u64, u64) {
+        while self
+            .spent
+            .front()
+            .is_some_and(|&(frame, _)| now.saturating_duration_since(frame) >= MEASURED_OVER)
+        {
+            self.spent.pop_front();
+        }
+        let frames = u64::try_from(self.spent.len()).unwrap_or(u64::MAX);
+        let spent: u64 = self.spent.iter().map(|&(_, bits)| bits).sum();
+        let asked =
+            u64::from(self.current.bitrate.get()) / u64::from(self.current.frame_rate.get());
+        let per_frame = spent / frames.max(1);
+        if self.spent.len() < FEWEST_JUDGED || per_frame <= asked || asked == 0 {
+            return (1, 1);
+        }
+        (per_frame, asked)
     }
 
     /// The least bitrate worth asking for frames at `frame_rate` of the
