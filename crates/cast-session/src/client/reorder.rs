@@ -4,9 +4,10 @@
 //! the frames sent after it, once its packet has been sent again. A frame
 //! that arrives early waits for those before it instead of costing a
 //! keyframe. Once it has waited about as long as a packet sent again takes,
-//! a keyframe is worth asking for, but the frame waits on: whichever comes
-//! first, the frame before it or the keyframe, lets the stream go on. A
-//! keyframe depends on nothing, and waits for nothing.
+//! the host is worth asking for a frame that does not depend on the one
+//! awaited, but the frame waits on: whichever comes first, the frame
+//! before it or one independent of it, lets the stream go on. A keyframe
+//! depends on nothing, and waits for nothing.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -65,16 +66,18 @@ impl Reorder {
     /// order now, oldest first.
     ///
     /// A frame that arrives after a newer one is not waited for: it is
-    /// returned at once, for whoever follows the stream to discard. A
-    /// keyframe ends the wait of the frames before it, which are no longer
-    /// of use: they are dropped. When more frames wait than may, the wait
-    /// is given up.
+    /// returned at once, for whoever follows the stream to discard. A frame
+    /// that does not depend on the one awaited, as a keyframe depends on
+    /// none, ends the wait of the frames before it, which are no longer of
+    /// use: they are dropped. When more frames wait than may, the wait is
+    /// given up.
     pub(crate) fn arrive(&mut self, frame: Delivered, now: Instant) -> Vec<Delivered> {
         let sequence = frame.packet.sequence;
         if sequence < self.next {
             return vec![frame];
         }
-        if sequence > self.next && !frame.packet.frame.keyframe {
+        let independent = frame.packet.frame.keyframe || frame.packet.independent_from <= self.next;
+        if sequence > self.next && !independent {
             // A host that keeps to the protocol numbers each frame once.
             if !self.waiting.contains_key(&sequence) {
                 self.bytes = self.bytes.saturating_add(frame.bytes);
@@ -97,8 +100,8 @@ impl Reorder {
     }
 
     /// When the frame that has waited longest has waited its time, given
-    /// the `round_trip` to the host if it is known: a keyframe is then
-    /// worth asking for.
+    /// the `round_trip` to the host if it is known: a frame independent of
+    /// the one awaited is then worth asking for.
     pub(crate) fn deadline(&self, round_trip: Option<Duration>) -> Option<Instant> {
         let (_, oldest) = self.waiting.first_key_value()?;
         Some(oldest.received + wait(round_trip))
@@ -164,6 +167,7 @@ mod tests {
         Delivered {
             packet: VideoPacket {
                 sequence,
+                independent_from: if keyframe { 0 } else { sequence },
                 sent: frame.pts,
                 frame,
             },
@@ -243,6 +247,32 @@ mod tests {
         assert_eq!(
             in_order(&mut reorder, &[(1, DELTA), (4, DELTA)], now),
             [1, 4]
+        );
+    }
+
+    #[test]
+    fn a_frame_independent_of_the_one_awaited_ends_the_wait_as_a_keyframe_does() {
+        let now = Instant::now();
+        let mut reorder = Reorder::new();
+        in_order(
+            &mut reorder,
+            &[(0, KEY), (1, DELTA), (3, DELTA), (4, DELTA)],
+            now,
+        );
+        assert_eq!(reorder.awaited(), Some(2));
+
+        // Independent of frame 3 and those after it, but not of frame 2.
+        let mut not_enough = frame(5, DELTA, now);
+        not_enough.packet.independent_from = 3;
+        assert_eq!(numbers(&reorder.arrive(not_enough, now)), Vec::<u64>::new());
+        // Independent of frame 2: those that waited are dropped.
+        let mut mending = frame(6, DELTA, now);
+        mending.packet.independent_from = 2;
+        assert_eq!(numbers(&reorder.arrive(mending, now)), [6]);
+        assert_eq!(reorder.awaited(), None);
+        assert_eq!(
+            in_order(&mut reorder, &[(2, DELTA), (7, DELTA)], now),
+            [2, 7]
         );
     }
 

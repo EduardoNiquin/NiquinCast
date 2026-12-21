@@ -30,6 +30,9 @@ pub(crate) struct Window {
     bytes: u64,
     skipped: u64,
     keyframes: u64,
+    /// Frames sent that recovered from frames the client lost, without a
+    /// keyframe.
+    recoveries: u64,
     /// Bytes of the largest frame sent.
     largest: usize,
     capture: Span,
@@ -52,6 +55,9 @@ pub(crate) struct Report {
     pub(crate) skipped: f64,
     /// Keyframes sent each second.
     pub(crate) keyframes: f64,
+    /// Frames sent each second that recovered from frames the client
+    /// lost, without a keyframe.
+    pub(crate) recoveries: f64,
     /// Bytes of the largest frame sent, if any was.
     pub(crate) largest: Option<usize>,
     /// What each stage took on average, if any frame was sent.
@@ -71,6 +77,7 @@ impl Window {
             bytes: 0,
             skipped: 0,
             keyframes: 0,
+            recoveries: 0,
             largest: 0,
             capture: Span::default(),
             encode: Span::default(),
@@ -110,6 +117,14 @@ impl Window {
         self.close_if_due(now)
     }
 
+    /// Counts a frame that is sent, with [`frame`](Self::frame), as one that
+    /// recovers from frames the client lost if `recovered` says so; and
+    /// says so again.
+    pub(crate) fn recovered(&mut self, recovered: bool) -> bool {
+        self.recoveries += u64::from(recovered);
+        recovered
+    }
+
     /// Counts a frame that was left out at `now`. Returns the report of the
     /// window when this frame closes it.
     pub(crate) fn skipped(&mut self, now: Instant) -> Option<Report> {
@@ -135,6 +150,7 @@ impl Window {
             bitrate: measure::per_second(self.bytes.saturating_mul(8), elapsed),
             skipped: measure::per_second(self.skipped, elapsed),
             keyframes: measure::per_second(self.keyframes, elapsed),
+            recoveries: measure::per_second(self.recoveries, elapsed),
             largest: (self.frames > 0).then_some(self.largest),
             stages: stages(),
             latency: self.latency.mean().zip(self.latency.longest()),
@@ -156,6 +172,7 @@ impl Report {
         metrics::record("host.bitrate", self.bitrate, Unit::BitsPerSecond);
         metrics::record("host.skipped", self.skipped, Unit::FramesPerSecond);
         metrics::record("host.keyframes", self.keyframes, Unit::FramesPerSecond);
+        metrics::record("host.recoveries", self.recoveries, Unit::FramesPerSecond);
         if let Some((mean, longest)) = self.latency {
             metrics::duration("host.latency", mean);
             metrics::duration("host.latency.max", longest);
@@ -182,6 +199,7 @@ impl Report {
             mbit = measure::tenths(self.bitrate / 1e6),
             skipped = measure::tenths(self.skipped),
             keyframes = measure::tenths(self.keyframes),
+            recoveries = measure::tenths(self.recoveries),
             largest_kb = self.largest.map(kilobytes),
             asked_mbit = target.map(|target| megabits(u64::from(target.bitrate.get()))),
             asked_fps = target.map(|target| target.frame_rate.get()),
@@ -240,6 +258,8 @@ mod tests {
         let frame = stages(1, 2, 3);
         assert_eq!(window.frame(3_000, true, frame, start + 400 * MS), None);
         assert_eq!(window.skipped(start + 600 * MS), None);
+        window.recovered(true);
+        window.recovered(false);
         assert_eq!(window.frame(1_000, false, frame, start + 800 * MS), None);
         let report = window.frame(2_000, false, stages(4, 5, 12), start + 2_000 * MS);
 
@@ -248,6 +268,7 @@ mod tests {
             bitrate: 24_000.0,
             skipped: 0.5,
             keyframes: 0.5,
+            recoveries: 0.5,
             largest: Some(3_000),
             stages: Some(stages(2, 3, 6)),
             latency: Some((11 * MS, 21 * MS)),

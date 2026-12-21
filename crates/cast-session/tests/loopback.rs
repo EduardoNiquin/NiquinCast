@@ -872,6 +872,7 @@ fn undecodable_video() -> Vec<u8> {
     };
     Message::Video(VideoPacket {
         sequence: 0,
+        independent_from: 0,
         sent: Duration::ZERO,
         frame,
     })
@@ -1281,6 +1282,192 @@ fn a_host_sends_a_keyframe_to_a_client_that_asks_for_one_and_no_other() {
     let _ = host.finished();
 }
 
+/// An encoder that puts a name on its frames, as [`Labels`] does, and
+/// leaves frames out of what later ones refer to when it is asked, where it
+/// can: it says which frames it was asked to.
+struct Forgets {
+    labels: Labels,
+    can: bool,
+    asked: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Forgets {
+    fn asked_to(can: bool) -> (Box<dyn Encoder>, Arc<Mutex<Vec<Duration>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let encoder = Self {
+            labels: Labels {
+                codec: Codec::Raw,
+                keyframe_asked: false,
+            },
+            can,
+            asked: Arc::clone(&asked),
+        };
+        (Box::new(encoder), asked)
+    }
+}
+
+impl Encoder for Forgets {
+    fn codec(&self) -> Codec {
+        self.labels.codec()
+    }
+
+    fn request_keyframe(&mut self) {
+        self.labels.request_keyframe();
+    }
+
+    fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
+        self.labels.encode(frame)
+    }
+
+    fn can_refine(&self) -> bool {
+        false
+    }
+
+    fn target(&self) -> Option<Target> {
+        None
+    }
+
+    fn retarget(&mut self, _target: Target) {}
+
+    fn forget(&mut self, lost: Duration) -> bool {
+        self.asked.lock().unwrap().push(lost);
+        self.can
+    }
+}
+
+/// The next video message, of a host that sends nothing else.
+fn next_packet(client: &mut Connection) -> VideoPacket {
+    match next_message(client) {
+        Some(Message::Video(packet)) => packet,
+        other => panic!("the host sent {other:?} in place of a frame"),
+    }
+}
+
+#[test]
+fn a_host_sends_a_client_that_lacks_frames_one_that_depends_on_none_of_them() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let (encoder, asked) = Forgets::asked_to(true);
+    let capturer = Box::new(synthetic_capturer(None));
+    let host = start_host(HostPipeline::new(capturer, vec![encoder], host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    let before: Vec<VideoPacket> = (0..4).map(|_| next_packet(&mut client)).collect();
+
+    // Frame 2 never reached the client.
+    let missing = Message::Missing { since: 2 }.encode();
+    client.sender.send(Delivery::Reliable, missing).unwrap();
+    let answer = (0..10_000)
+        .map(|_| next_packet(&mut client))
+        .find(|packet| packet.independent_from < packet.sequence)
+        .expect("no frame answered the report");
+    let after: Vec<VideoPacket> = (0..3).map(|_| next_packet(&mut client)).collect();
+    client.sender.close().unwrap();
+
+    // The encoder was asked to leave out the frame the client lacks, known
+    // by the time it was shown at, and the next frame says it depends on
+    // none from it on. No keyframe was needed.
+    assert_eq!(*asked.lock().unwrap(), [before[2].frame.pts]);
+    assert_eq!(answer.independent_from, 2);
+    assert!(!answer.frame.keyframe);
+    // Every other frame may depend on every one before it.
+    assert_eq!(before[0].independent_from, 0);
+    for packet in before[1..].iter().chain(&after) {
+        assert_eq!(packet.independent_from, packet.sequence);
+        assert!(!packet.frame.keyframe);
+    }
+    let summary = host.finished().unwrap();
+    assert_eq!(summary.frames_recovering, 1);
+}
+
+#[test]
+fn a_host_whose_encoder_cannot_leave_frames_out_sends_a_keyframe_in_their_place() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let (encoder, asked) = Forgets::asked_to(false);
+    let capturer = Box::new(synthetic_capturer(None));
+    let host = start_host(HostPipeline::new(capturer, vec![encoder], host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    let before: Vec<VideoPacket> = (0..4).map(|_| next_packet(&mut client)).collect();
+
+    let missing = Message::Missing { since: 2 }.encode();
+    client.sender.send(Delivery::Reliable, missing).unwrap();
+    // The keyframe waits until the first one is old enough.
+    let answer = (0..10_000)
+        .map(|_| next_packet(&mut client))
+        .find(|packet| packet.independent_from < packet.sequence)
+        .expect("no frame answered the report");
+    client.sender.close().unwrap();
+
+    assert_eq!(*asked.lock().unwrap(), [before[2].frame.pts]);
+    assert!(answer.frame.keyframe);
+    assert_eq!(answer.independent_from, 0);
+    let summary = host.finished().unwrap();
+    assert_eq!(summary.frames_recovering, 0);
+}
+
+#[test]
+fn a_report_of_frames_never_sent_costs_a_keyframe_at_most_and_asks_nothing_of_the_encoder() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let (encoder, asked) = Forgets::asked_to(true);
+    let capturer = Box::new(synthetic_capturer(None));
+    let host = start_host(HostPipeline::new(capturer, vec![encoder], host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    next_packet(&mut client);
+
+    let missing = Message::Missing { since: u64::MAX }.encode();
+    client.sender.send(Delivery::Reliable, missing).unwrap();
+    let answer = (0..10_000)
+        .map(|_| next_packet(&mut client))
+        .find(|packet| packet.independent_from < packet.sequence)
+        .expect("no frame answered the report");
+    drop(client);
+
+    assert!(answer.frame.keyframe);
+    assert_eq!(*asked.lock().unwrap(), Vec::<Duration>::new());
+    let _ = host.finished();
+}
+
+#[test]
+fn a_client_that_lacks_frames_while_the_screen_stands_still_is_sent_the_picture_again() {
+    let (host, mut client) = loopback::pair(ROOMY);
+    let capturer = ThenStill {
+        frames: synthetic_capturer(Some(3)),
+        still: Still::screen(),
+    };
+    let (encoder, asked) = Forgets::asked_to(true);
+    let host = start_host(HostPipeline::new(Box::new(capturer), vec![encoder], host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    // The three pictures, and the last once more.
+    let before = video_until_quiet(&mut client);
+
+    let missing = Message::Missing { since: 1 }.encode();
+    client.sender.send(Delivery::Reliable, missing).unwrap();
+    let after = video_until_quiet(&mut client);
+    client.sender.close().unwrap();
+
+    assert_eq!(before.len(), 4);
+    assert_eq!(*asked.lock().unwrap(), [before[1].frame.pts]);
+    // The picture again, independent of frame 1 on, and once more after
+    // it, for a decoder that is a frame late.
+    let independence: Vec<u64> = after.iter().map(|packet| packet.independent_from).collect();
+    assert_eq!(independence, [1, 5]);
+    host.finished().unwrap();
+}
+
 #[test]
 fn host_does_not_stream_to_a_client_that_never_greets() {
     let error = host_outcome(&[], Ending::Closes).unwrap_err();
@@ -1397,6 +1584,7 @@ fn a_client_refuses_a_frame_of_a_codec_other_than_the_one_of_its_stream() {
     };
     let video = Message::Video(VideoPacket {
         sequence: 0,
+        independent_from: 0,
         sent: Duration::ZERO,
         frame,
     })
@@ -1423,6 +1611,17 @@ fn video(sequence: u64, keyframe: bool) -> Vec<u8> {
         panic!("a video message did not decode as one");
     };
     packet.frame.keyframe = keyframe;
+    packet.independent_from = if keyframe { 0 } else { sequence };
+    Message::Video(packet).encode()
+}
+
+/// A video message numbered `sequence` that depends on no frame from
+/// `independent_from` on.
+fn independent_video(sequence: u64, independent_from: u64) -> Vec<u8> {
+    let Ok(Message::Video(mut packet)) = Message::decode(video(sequence, false)) else {
+        panic!("a video message did not decode as one");
+    };
+    packet.independent_from = independent_from;
     Message::Video(packet).encode()
 }
 
@@ -1433,6 +1632,7 @@ fn undecodable_delta(sequence: u64) -> Vec<u8> {
         panic!("a video message did not decode as one");
     };
     packet.sequence = sequence;
+    packet.independent_from = sequence;
     packet.frame.keyframe = false;
     Message::Video(packet).encode()
 }
@@ -1481,6 +1681,18 @@ fn client_that_asks_for_a_keyframe(
     before: &[Vec<u8>],
     after: &[Vec<u8>],
 ) -> (ClientSummary, usize, Vec<Message>) {
+    client_that_asks_for(before, &Message::KeyframeRequest, after)
+}
+
+/// Runs a client against a host that sends `before`, waits for the client
+/// to ask for `asked`, sends `after` and closes. Returns how the client
+/// ended, how many frames it decoded, and what it said that the host has
+/// not heard.
+fn client_that_asks_for(
+    before: &[Vec<u8>],
+    asked: &Message,
+    after: &[Vec<u8>],
+) -> (ClientSummary, usize, Vec<Message>) {
     let (mut host, client) = loopback::pair(capacity_for(before).saturating_add(after.len()));
     let (report, frames_decoded) = mpsc::channel();
     for message in before {
@@ -1501,7 +1713,7 @@ fn client_that_asks_for_a_keyframe(
         next_message(&mut host),
         Some(Message::Hello { .. })
     ));
-    assert_eq!(next_message(&mut host), Some(Message::KeyframeRequest));
+    assert_eq!(next_message(&mut host).as_ref(), Some(asked));
     for message in after {
         host.sender
             .send(Delivery::Reliable, message.clone())
@@ -1529,14 +1741,15 @@ fn said_by(connection: &mut Connection) -> Vec<Message> {
 }
 
 #[test]
-fn a_client_that_misses_a_frame_asks_for_a_keyframe_and_decodes_nothing_until_it_comes() {
+fn a_client_that_misses_a_frame_says_so_and_decodes_nothing_until_a_keyframe_comes() {
     const KEY: bool = true;
     const DELTA: bool = false;
     // Frame 1 never arrives.
     let before = [greeting(), video(0, KEY), video(2, DELTA), video(3, DELTA)];
     let after = [video(4, KEY), video(5, DELTA)];
 
-    let (summary, decoded, said) = client_that_asks_for_a_keyframe(&before, &after);
+    let (summary, decoded, said) =
+        client_that_asks_for(&before, &Message::Missing { since: 1 }, &after);
 
     // Frames 0, 4 and 5.
     assert_eq!(decoded, 3);
@@ -1544,6 +1757,30 @@ fn a_client_that_misses_a_frame_asks_for_a_keyframe_and_decodes_nothing_until_it
     assert_eq!(summary.frames_lost, 3);
     // Asked once: the second frame it could not use came while the host
     // may still have been about to answer.
+    assert_eq!(said, []);
+}
+
+#[test]
+fn a_client_that_misses_frames_goes_on_from_one_that_depends_on_none_of_them() {
+    const DELTA: bool = false;
+    // Frames 2 and 3 never arrive.
+    let before = [greeting(), video(0, true), video(1, DELTA), video(4, DELTA)];
+    // Frame 5 depends on frame 3, which never came; frame 6 on none of the
+    // missing ones, and frame 7 on frame 6.
+    let after = [
+        independent_video(5, 3),
+        independent_video(6, 2),
+        video(7, DELTA),
+    ];
+
+    let (summary, decoded, said) =
+        client_that_asks_for(&before, &Message::Missing { since: 2 }, &after);
+
+    // Frames 0, 1, 6 and 7, without a keyframe.
+    assert_eq!(decoded, 4);
+    // The two that never came, and the two that were of no use without
+    // them.
+    assert_eq!(summary.frames_lost, 4);
     assert_eq!(said, []);
 }
 
@@ -1631,6 +1868,7 @@ fn a_client_decodes_with_the_decoder_of_the_codec_its_host_wants_most() {
         greeting_with(&[Codec::Hevc, Codec::H264, Codec::Raw]),
         Message::Video(VideoPacket {
             sequence: 0,
+            independent_from: 0,
             sent: Duration::ZERO,
             frame,
         })

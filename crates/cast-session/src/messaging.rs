@@ -100,6 +100,7 @@ const fn delivery_of(message: &Message) -> Delivery {
     match message {
         Message::Hello { .. }
         | Message::KeyframeRequest
+        | Message::Missing { .. }
         | Message::Ping { .. }
         | Message::Pong { .. } => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.

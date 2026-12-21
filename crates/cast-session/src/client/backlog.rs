@@ -245,6 +245,7 @@ mod tests {
         Waiting {
             packet: VideoPacket {
                 sequence,
+                independent_from: if keyframe { 0 } else { sequence },
                 sent: pts,
                 frame,
             },

@@ -11,6 +11,7 @@ const TAG_VIDEO: u8 = 0x02;
 const TAG_KEYFRAME_REQUEST: u8 = 0x03;
 const TAG_PING: u8 = 0x04;
 const TAG_PONG: u8 = 0x05;
+const TAG_MISSING: u8 = 0x06;
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 const MAGIC: [u8; 4] = *b"NQCT";
@@ -21,8 +22,9 @@ const CODEC_RAW: u8 = 0x00;
 const CODEC_H264: u8 = 0x01;
 const CODEC_HEVC: u8 = 0x02;
 
-/// Bytes before the payload: tag, sequence, the two times, flags and codec.
-const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 8 + 1 + 1;
+/// Bytes before the payload: tag, sequence, the frame it is independent
+/// from, the two times, flags and codec.
+const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 8 + 8 + 1 + 1;
 
 pub(crate) fn encode(message: &Message) -> Vec<u8> {
     match message {
@@ -47,6 +49,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
         Message::Video(packet) => {
             let VideoPacket {
                 sequence,
+                independent_from,
                 sent,
                 frame,
             } = packet;
@@ -55,6 +58,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             let mut bytes = Vec::with_capacity(VIDEO_HEADER_LEN + frame.data.len());
             bytes.push(TAG_VIDEO);
             bytes.extend_from_slice(&sequence.to_le_bytes());
+            bytes.extend_from_slice(&independent_from.to_le_bytes());
             bytes.extend_from_slice(&micros(frame.pts));
             bytes.extend_from_slice(&micros(*sent));
             bytes.push(flags);
@@ -63,6 +67,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             bytes
         }
         Message::KeyframeRequest => vec![TAG_KEYFRAME_REQUEST],
+        Message::Missing { since } => [&[TAG_MISSING][..], &since.to_le_bytes()].concat(),
         Message::Ping { asked } => [&[TAG_PING][..], &micros(*asked)].concat(),
         Message::Pong {
             asked,
@@ -109,6 +114,10 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
         }
         TAG_VIDEO => {
             let sequence = u64::from_le_bytes(reader.array()?);
+            let independent_from = u64::from_le_bytes(reader.array()?);
+            if independent_from > sequence {
+                return Err(ProtoError::IndependentOfLaterFrames);
+            }
             let pts = reader.time()?;
             let sent = reader.time()?;
             let keyframe = reader.u8()? & FLAG_KEYFRAME != 0;
@@ -123,11 +132,16 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
             };
             Ok(Message::Video(VideoPacket {
                 sequence,
+                independent_from,
                 sent,
                 frame,
             }))
         }
         TAG_KEYFRAME_REQUEST => reader.finished(Message::KeyframeRequest),
+        TAG_MISSING => {
+            let since = u64::from_le_bytes(reader.array()?);
+            reader.finished(Message::Missing { since })
+        }
         TAG_PING => {
             let asked = reader.time()?;
             reader.finished(Message::Ping { asked })
@@ -213,6 +227,7 @@ mod tests {
         };
         Message::Video(VideoPacket {
             sequence: 0x0102_0304_0506_0708,
+            independent_from: 0x0102_0304_0506_0700,
             sent: Duration::from_millis(20),
             frame,
         })
@@ -239,6 +254,50 @@ mod tests {
         assert_eq!(bytes, [0x03]);
         assert_eq!(decode(bytes), Ok(Message::KeyframeRequest));
         assert_eq!(decode(vec![0x03, 0x00]), Err(ProtoError::TrailingBytes));
+    }
+
+    #[test]
+    fn a_report_of_missing_frames_is_its_tag_and_the_first_one() {
+        let message = Message::Missing {
+            since: 0x0102_0304_0506_0708,
+        };
+
+        let bytes = encode(&message);
+
+        #[rustfmt::skip]
+        let expected = [
+            0x06, // tag
+            0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // since
+        ];
+        assert_eq!(bytes, expected);
+        assert_eq!(decode(bytes.clone()), Ok(message));
+        assert_eq!(decode(bytes[..8].to_vec()), Err(ProtoError::Truncated));
+        assert_eq!(
+            decode([&bytes[..], &[0]].concat()),
+            Err(ProtoError::TrailingBytes)
+        );
+    }
+
+    #[test]
+    fn a_frame_independent_of_frames_after_itself_is_an_error() {
+        let mut bytes = encode(&video(false, vec![1]));
+        // Independent from one past its own number.
+        bytes[9..17].copy_from_slice(&0x0102_0304_0506_0709_u64.to_le_bytes());
+
+        assert_eq!(decode(bytes), Err(ProtoError::IndependentOfLaterFrames));
+    }
+
+    #[test]
+    fn a_frame_may_be_independent_from_its_own_number_or_any_before_it() {
+        for independent_from in [0, 1, 0x0102_0304_0506_0708] {
+            let mut bytes = encode(&video(false, vec![1]));
+            bytes[9..17].copy_from_slice(&u64::to_le_bytes(independent_from));
+
+            let Ok(Message::Video(packet)) = decode(bytes) else {
+                panic!("a video message must decode as video");
+            };
+            assert_eq!(packet.independent_from, independent_from);
+        }
     }
 
     #[test]
@@ -321,7 +380,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 7);
+        assert_eq!(PROTOCOL_VERSION, 9);
     }
 
     #[test]
@@ -342,7 +401,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x07, 0x00, // version
+            0x09, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];
@@ -383,6 +442,7 @@ mod tests {
         let expected = [
             0x02, // tag
             0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // sequence
+            0x00, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // independent from
             0x1B, 0x41, 0, 0, 0, 0, 0, 0, // captured: 16,667 µs
             0x20, 0x4E, 0, 0, 0, 0, 0, 0,    // sent: 20,000 µs
             0x01, // flags: keyframe
@@ -412,6 +472,7 @@ mod tests {
         };
         let message = Message::Video(VideoPacket {
             sequence: 0,
+            independent_from: 0,
             sent: Duration::from_nanos(2_999),
             frame,
         });
