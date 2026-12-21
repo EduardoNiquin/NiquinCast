@@ -86,6 +86,8 @@ struct Partial {
     due: Instant,
     /// How many times it was asked for.
     requests: u8,
+    /// When it was first known to lack fragments that were sent.
+    short_since: Option<Instant>,
 }
 
 impl Assembly {
@@ -159,6 +161,17 @@ impl Assembly {
                 .remove(place)
                 .expect("the message being put together is in the list");
             self.forget(&partial);
+            if partial.requests > 0 {
+                let waited = partial
+                    .short_since
+                    .map(|since| now.saturating_duration_since(since).as_millis());
+                tracing::debug!(
+                    number,
+                    requests = partial.requests,
+                    waited_ms = waited,
+                    "a message was put together from what was sent again"
+                );
+            }
             let message = code::rebuild(shape, &partial.fragments, self.limits.tailroom);
             return message.map(Some).ok_or(MALFORMED);
         }
@@ -195,6 +208,11 @@ impl Assembly {
                     .partial
                     .remove(index)
                     .expect("the message being looked at is in the list");
+                tracing::debug!(
+                    number = given_up.number,
+                    requests = given_up.requests,
+                    "a message was given up after its requests"
+                );
                 self.forget(&given_up);
             }
         }
@@ -266,6 +284,10 @@ impl Assembly {
 
     fn give_up_oldest(&mut self) {
         if let Some(oldest) = self.partial.pop_front() {
+            tracing::debug!(
+                number = oldest.number,
+                "a message was given up to make room"
+            );
             self.forget(&oldest);
         }
     }
@@ -308,12 +330,14 @@ impl Partial {
             known_short: false,
             due: now + timing.retry,
             requests: 0,
+            short_since: None,
         }
     }
 
     /// Takes note at `now` that what the message lacks was sent: it is
     /// asked for once the path has had a moment to deliver it.
     fn short(&mut self, now: Instant, timing: Timing) {
+        self.short_since.get_or_insert(now);
         if !self.known_short {
             self.known_short = true;
             self.due = self.due.min(now + timing.reorder);

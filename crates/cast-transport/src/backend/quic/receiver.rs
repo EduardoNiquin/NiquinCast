@@ -242,6 +242,12 @@ fn answer(
     let mut kept = repairs.kept.lock().unwrap_or_else(PoisonError::into_inner);
     let datagrams = kept.answer(&request, now, keep)?;
     drop(kept);
+    tracing::debug!(
+        number = request.message,
+        asked = request.places.len(),
+        sent = datagrams.len(),
+        "fragments were asked for again"
+    );
     if !datagrams.is_empty() {
         repairs.outgoing.repair(datagrams);
     }
