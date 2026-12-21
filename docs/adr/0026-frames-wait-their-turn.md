@@ -1,6 +1,7 @@
 # 0026. Frames wait their turn
 
-- Status: accepted
+- Status: accepted; refined by 0030 (a frame is not sent again: one that
+  lost more datagrams than its parity never comes)
 - Date: 2026-12-21
 - Refines: 0014 (a frame that arrives out of order), 0018 (what `queue`
   holds), 0019 (what a lost packet costs), 0025 (when a frame that waited

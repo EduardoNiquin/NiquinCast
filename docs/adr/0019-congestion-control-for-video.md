@@ -1,9 +1,10 @@
 # 0019. Congestion control for video
 
 - Status: accepted; refined by 0023 (the relay of the tests becomes a
-  program too), 0026 (what a lost packet costs the frames after it) and
-  0027 (the rate grows while the sender uses half of it, and is what the
-  connection says it carries)
+  program too), 0026 (what a lost packet costs the frames after it), 0027
+  (the rate grows while the sender uses half of it, and is what the
+  connection says it carries) and 0030 (a lost packet is not sent again,
+  and parity takes some of the rate)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow)
 

@@ -315,8 +315,9 @@ with a header:
 - `m` is the least with which a message is lost no more than once in
   10,000 times, were the fragments lost independently at the share of its
   packets the sender found lost over the last one to two seconds, taken
-  as 1/4 at the most; and no more than `k`. A sender that found nothing
-  lost sends no parity.
+  as 1/4 at the most, and as 1/100 at the least until the connection has
+  sent 500 packets; and no more than `k`, nor more than the code supports
+  with `k`. A sender that found nothing lost sends no parity.
 
 A receiver hands a message on as soon as `k` different fragments of it
 have arrived; it has arrived when the last of them did. It ignores what

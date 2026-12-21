@@ -1,6 +1,7 @@
 # 0027. Rate control
 
-- Status: accepted
+- Status: accepted; refined by 0030 (parity comes out of what a
+  connection carries, and the tests narrow a link by its rate)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow), 0013 (a bitrate set when an encoder is
   made), 0016 (the rate a desktop gives), 0019 (a controller that grows

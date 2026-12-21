@@ -39,7 +39,7 @@ Crates are created when their first real code is written.
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) |
 | `cast-codec` | Video encoding and decoding | exists: raw; through FFmpeg, NVENC encoding, and decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video |
+| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, and unreliable messages in datagrams rebuilt by parity |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
@@ -139,6 +139,12 @@ and its listener spends nothing on a client before the client has proved its
 address and has a place to wait. See
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 
+Video travels in QUIC datagrams, which are never sent again. Each frame
+carries parity, as much as the losses the connection has lately seen call
+for, so that one that lost some of its datagrams is rebuilt at once; what
+the parity takes of the connection is not counted in what it carries. See
+[ADR 0030](adr/0030-video-on-datagrams.md).
+
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
 fifths of it, up to what the user of the host allows, and told how many
@@ -187,13 +193,22 @@ These gaps are deliberate and are closed by the step that first needs them.
   the stream fills, the host tries a higher rate now and then, up to every
   16 seconds. The transport's congestion controller goes by delay and takes
   a few lost packets for the path, not for a full queue; its limits were
-  set on one path. A frame that loses a packet waits a round trip for its
-  retransmission, and the frames after it wait with it: the picture stands
-  still meanwhile. Error correction is a step of M3; see
+  set on one path. See
   [ADR 0006](adr/0006-real-time-flow.md),
-  [ADR 0019](adr/0019-congestion-control-for-video.md),
-  [ADR 0026](adr/0026-frames-wait-their-turn.md) and
+  [ADR 0019](adr/0019-congestion-control-for-video.md) and
   [ADR 0027](adr/0027-rate-control.md).
+- **Losses:** nothing is sent again. The parity of a frame is sized for
+  losses that fall independently of each other, at the share the
+  connection saw over the last second or two: a frame that loses more of
+  its datagrams than its parity, as in a burst longer than that, is lost,
+  and the frames after it wait a round trip and a half for it before the
+  client asks for a keyframe, since the client is not told the transport
+  gave it up. Losses that begin on a clean path meet frames without
+  parity. Parity is at most as much as the frame, and takes its share of
+  the rate from the encoder: at 2% of losses, about two fifths of what a
+  720p stream sends. See
+  [ADR 0026](adr/0026-frames-wait-their-turn.md) and
+  [ADR 0030](adr/0030-video-on-datagrams.md).
 - **Slow decoders:** a client that decodes fewer frames than its host sends
   cannot tell its host so. After a few catch-ups it asks for a keyframe
   every 8 seconds of the stream, and in between frames wait for it up to

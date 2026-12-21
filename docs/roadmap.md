@@ -230,8 +230,30 @@ Next, in order:
   - [ ] Counted on the laptop: "Receive Errors" of `netstat -s -p udp`
         over a minute of a busy screen, with the client of `main` and with
         this one, as the ADR says
-- [ ] Video on QUIC datagrams with fragmentation and forward error
-      correction, as a new version of the QUIC mapping
+- [x] Video on QUIC datagrams with fragmentation and forward error
+      correction, as a new version of the QUIC mapping. An unreliable
+      message is cut into datagrams, which are never sent again, and a
+      Reed-Solomon code over all of them adds the parity that the losses
+      of the last second or two call for (QUIC mapping 3). Over a link of
+      100 ms that loses one packet in 50, a 720p stream showed 60 frames a
+      second, lost none, and took 73 ms from capture to the client instead
+      of 111, with parity two fifths of what it sent; over 260 ms, 153 ms
+      instead of 318. In bursts of five it lost a third of its frames
+      ([ADR 0030](adr/0030-video-on-datagrams.md)) (#PR)
+  - [ ] Checked on the real link to the laptop: frames shown and lost,
+        `queue`, and what the parity costs, with a desktop and with the
+        test pattern
+- [ ] Losses in bursts survived: parity sized for the runs of lost
+      datagrams that the receiver sees, which it would have to tell its
+      sender, or what the parity could not rebuild sent again. A 720p
+      stream over a link that loses one packet in 50 in bursts of five
+      loses a frame at nearly every burst, and a keyframe's worth after it
+      ([ADR 0030](adr/0030-video-on-datagrams.md))
+- [ ] A client told when the transport gave up a frame, so that the frames
+      after it wait no longer for it: they wait a round trip and a half,
+      for a frame that is no longer sent again
+      ([ADR 0026](adr/0026-frames-wait-their-turn.md),
+      [ADR 0030](adr/0030-video-on-datagrams.md))
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
 - [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
 - [x] Presentation paced to the display. The window waits for the display
@@ -262,13 +284,14 @@ Next, in order:
       and counts the losses each way
       ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
       (#21)
-- [ ] Losses at places that do not fall in step with a regular stream.
+- [x] Losses at places that do not fall in step with a regular stream.
       One in N at fixed places loses the same packet of every frame when N
       is a multiple of the packets in a frame, so forward error correction
-      would meet one pattern only; the mixing of places that varies the
-      delay can choose them instead, still the same every run.
-      Needed by video on QUIC datagrams
-      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
+      would meet one pattern only. With `--scatter-losses` the burst of
+      each period falls at a place that the mixing function of the delay
+      chooses, still the same every run
+      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md),
+      [ADR 0030](adr/0030-video-on-datagrams.md)) (#PR)
 - [ ] The display in the measured latency. A frame counts as shown when the
       renderer has taken it, and as captured when the desktop hands it
       over: what the two screens add is not measured, nor the wait of a
@@ -325,9 +348,10 @@ it is in the way, or between steps.
 - [ ] A limit on the size of a picture a decoder accepts, and a capture
       that survives one buffer that does not add up
 - [ ] Limits of a client that follow its stream instead of the protocol:
-      it accepts messages of up to 64 MiB, and its windows let its host
-      have it hold about 1 GiB
-      ([ADR 0020](adr/0020-a-frame-where-it-arrived.md))
+      it accepts messages of up to 64 MiB, and its host can have it hold
+      about 640 MiB, eight such messages waiting and two being put
+      together ([ADR 0020](adr/0020-a-frame-where-it-arrived.md),
+      [ADR 0030](adr/0030-video-on-datagrams.md))
 - [ ] A picture decoded on the processor handed to the renderer in
       FFmpeg's memory, as one on the card is, instead of copied out of it:
       0.06 ms at 1080p ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md))
@@ -335,10 +359,12 @@ it is in the way, or between steps.
       in a layer crate; no dependency for one platform outside a layer;
       `std::env::consts::OS`, `std::os::fd` and the like count as naming a
       platform; `unsafe` outside `backend/` is reported
-- [ ] A rate of `cast-impair` that changes while the relay runs. The tests
-      of rate control narrow a link by dropping what goes beyond a rate,
-      where a real link would queue it
-      ([ADR 0027](adr/0027-rate-control.md))
+- [x] A rate of `cast-impair` that changes while the relay runs. The tests
+      of rate control narrowed a link by dropping what goes beyond a rate,
+      where a real link would queue it, and parity took the drops for
+      losses of the path
+      ([ADR 0027](adr/0027-rate-control.md),
+      [ADR 0030](adr/0030-video-on-datagrams.md)) (#PR)
 - [ ] A gate that builds each layer without its features
 - [ ] `cargo xtask hardware`, for the tests that need the card or a node of
       PipeWire: ten are ignored and no gate runs them
