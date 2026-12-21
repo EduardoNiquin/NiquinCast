@@ -126,7 +126,8 @@ into the window. The device is protected for it, so that the calls of the
 two take turns. See
 [ADR 0017](adr/0017-decoding-on-the-graphics-card.md).
 
-On Linux the host's capturer and its encoder share a card the same way:
+On Linux the host's capturer and its encoder share a card the same way,
+where the host is started with `--on-card`:
 the app hands the capturer the context of CUDA its hardware encodes with,
 and the capturer copies each picture the desktop lends on the card into
 memory of that context, on the thread of PipeWire. A host that streams to

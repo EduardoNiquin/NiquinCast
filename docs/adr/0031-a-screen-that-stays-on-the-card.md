@@ -124,6 +124,19 @@ card**
   of CUDA, in `cast-capture`'s `backend/pipewire/card/`; FFmpeg's frames of
   CUDA in `cast-codec`'s `ffi/card.rs`.
 
+**A host does it when asked, until it has been seen on a real screen**
+
+- `cast-host --on-card` hands the card to the capturer; without it the
+  screen comes through memory, as before this record.
+- The way was proven on buffers made as KWin makes them, not on KWin's
+  own: the portal asked its user again each time it was opened for the
+  step, and nobody was there to answer. A copy that fails falls back to
+  memory by itself; a picture that is copied while the desktop still draws
+  it does not, and the desktop offers no explicit synchronization. What a
+  host does by default must not rest on that unseen.
+- Once the picture has been looked at, the option goes and the card is the
+  default: the roadmap keeps the check.
+
 **Alternatives ruled out**
 
 - A frame that is the DMA-BUF itself, imported by the encoder. It would
