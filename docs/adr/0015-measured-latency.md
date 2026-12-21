@@ -1,8 +1,9 @@
 # 0015. Measured latency
 
 - Status: accepted; refined by 0018 (the way of a frame, split in two),
-  0022 (`present` includes waiting for the display) and 0025 (`decode`
-  includes the whole wait for the decoder)
+  0022 (`present` includes waiting for the display), 0025 (`decode`
+  includes the whole wait for the decoder) and 0032 (a frame's way ends
+  on the screen, where the system says when)
 - Date: 2026-12-16
 - Refines: 0003 (wire format), 0004 (transport contract), 0010 (client
   threads), 0011 (screen capture on Linux)

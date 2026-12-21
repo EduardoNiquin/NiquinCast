@@ -531,7 +531,13 @@ fn a_side_that_accepts_nothing_of_a_class_does_not_take_an_empty_message_either(
     ] {
         let (mut host, mut client) = connected_to_a_host_accepting(limits);
 
-        client.sender.send(refused, Vec::new()).unwrap();
+        // The host may refuse the message before the client is done
+        // sending it. The client then learns why at once.
+        match client.sender.send(refused, Vec::new()) {
+            Ok(()) => {}
+            Err(TransportError::Lost(reason)) if reason.contains("size limit") => {}
+            Err(other) => panic!("sending a message as {refused:?} failed with {other:?}"),
+        }
 
         let at_host = recv(&mut host);
         assert!(

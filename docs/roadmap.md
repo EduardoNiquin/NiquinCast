@@ -243,18 +243,31 @@ Next, in order:
   - [ ] Checked on the real link to the laptop: frames shown and lost,
         `queue`, and what the parity costs, with a desktop and with the
         test pattern
-- [ ] Losses in bursts survived: parity sized for the runs of lost
-      datagrams that the receiver sees, which it would have to tell its
-      sender, or what the parity could not rebuild sent again. A 720p
-      stream over a link that loses one packet in 50 in bursts of five
-      loses a frame at nearly every burst, and a keyframe's worth after it
-      ([ADR 0030](adr/0030-video-on-datagrams.md))
-- [ ] A client told when the transport gave up a frame, so that the frames
-      after it wait no longer for it: they wait a round trip and a half,
-      for a frame that is no longer sent again
-      ([ADR 0026](adr/0026-frames-wait-their-turn.md),
-      [ADR 0030](adr/0030-video-on-datagrams.md))
-- [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
+- [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
+      looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
+      all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
+      where it took 0.04 to 0.7, and a desktop whose text changes 5 to
+      8 dB at 2 Mbit/s: it stays off. It reaches neither a refresh on
+      request nor reference invalidation. A frame that comes after a
+      keyframe was asked for in its place now lets the stream go on: at
+      1080p over a link of 100 ms that loses one packet in 50, 60
+      frames a second are shown where 45 to 57 were, and 3 to 59 frames
+      are lost in 30 seconds where 260 to 380 were. The host's report
+      counts keyframes and its largest frame
+      ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md)) (#30)
+- [ ] Recovery from a lost frame without a keyframe, through NVENC's own
+      interface instead of FFmpeg's: the client says which frame it lost,
+      and the host encodes the next one from a frame the client has, or
+      starts a refresh of the picture then. The video message then says
+      from which frame on a picture is whole, which FFmpeg's decoders do
+      not tell. The same interface would change the rate without a
+      keyframe ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
+- [ ] The time a frame waits for the one before it until a keyframe is
+      asked for, by the round trip frames see then and not the shortest:
+      on a path that queued, 39 of 45 keyframes asked for at 1080p were
+      for frames that came 18 to 21 ms later. Together with video on
+      QUIC datagrams, where a frame lost for good would then cost as much
+      longer ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
 - [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
 - [x] Presentation paced to the display. The window waits for the display
       to refresh, so that a picture is not torn, and `--no-vsync` shows
@@ -263,13 +276,20 @@ Next, in order:
   - [ ] Checked on the laptop by eye: no tearing by default, tearing or
         none with `--no-vsync`, and `show` and `decode` with and without
         it
-- [ ] The newest frame shown just before each refresh, instead of at the
-      first refresh after the frame before: a stream as fast as its display
-      then keeps no frame waiting behind another, and a frame waits half a
-      refresh on average. Needs when each refresh comes and how long
-      drawing takes, which the display in the measured latency brings; on
-      Windows, a wait that does not hold the device the decoder shares
-      ([ADR 0022](adr/0022-presentation-paced-to-the-display.md))
+- [x] The newest frame shown just before each refresh, where the system
+      says when the display refreshes (Windows), instead of at the first
+      refresh after the frame before: a stream as fast as its display
+      keeps no frame waiting behind another. The renderer names the latest
+      moment a frame can be handed over for the next refresh, as long
+      before it as presenting took over the last 8 frames and 2 ms more,
+      and the thread that presents sleeps until then, without the device
+      the decoder shares, and takes the newest frame. Elsewhere, and with
+      `--no-vsync`, nothing changes
+      ([ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
+      (#28)
+  - [ ] Checked on the laptop with a stream as fast as its display, with
+        the client of before and this one: `show` and `screen` together,
+        `decode`, and the picture by eye
 - [x] A tool that adds loss and delay to a link between two machines, to
       test all of the above. `cast-link` puts the relay of the transport's
       tests, now the crate `cast-impair`, between a client and its host,
@@ -292,18 +312,32 @@ Next, in order:
       chooses, still the same every run
       ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md),
       [ADR 0030](adr/0030-video-on-datagrams.md)) (#PR)
-- [ ] The display in the measured latency. A frame counts as shown when the
-      renderer has taken it, and as captured when the desktop hands it
-      over: what the two screens add is not measured, nor the wait of a
-      frame for the refresh that shows it
-      ([ADR 0015](adr/0015-measured-latency.md),
-      [ADR 0022](adr/0022-presentation-paced-to-the-display.md))
+- [x] The display of the client in the measured latency. On Windows a
+      frame's way ends at the refresh that began to show it, which the
+      statistics of the swap chain say, in the new stage `screen`; a frame
+      they do not date is not measured. SDL says nothing elsewhere, and
+      there the stage is absent. The host's screen is not on the way of a
+      stream, and nothing is built on the host
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md)) (#27)
+  - [ ] Checked on the laptop: that the caption has `screen`, and what it
+        reads with and without `--no-vsync`
+- [ ] A capture dated by the desktop: KWin writes into the header of each
+      PipeWire buffer the refresh at which it recorded the picture, a
+      little before the capturer has it. With zero-copy capture, which
+      rewrites the capturer
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md))
 
 ## M4 Symmetry
 
 - [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
       WASAPI capture
 - [ ] Linux client: hardware decoding and presentation
+- [ ] The Linux client says when a frame reached the screen and when the
+      display refreshes, as the Windows one does, and so shows the newest
+      frame just before each refresh: Wayland's `wp_presentation`, which
+      SDL does not use
+      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
+      [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
 - [ ] Run-time choice among the backends compiled in (`probe()`)
 - [ ] All four combinations tested
 
@@ -400,6 +434,15 @@ it is in the way, or between steps.
       `systemd-run --user --scope -p MemoryMax=8G` contains it meanwhile
 - [ ] A way to shorten the idle timeout in tests; one test waits the full
       five seconds
+- [ ] A congestion controller that tells a machine that pauses from a
+      queue: one that pauses for more than 30 ms, often, slows its stream
+      down. The shortest round trip of a round, instead of the smoothed
+      one, kept the rate of a distant link but lost the queue of a narrow
+      one ([ADR 0024](adr/0024-a-link-on-time-and-a-machine-that-pauses.md))
+- [ ] The relay on Windows with a delay that varies: it waits on a channel
+      with a timeout, and such a wait lasts at least 15.6 ms there, so a
+      datagram may leave that much after it is due
+      ([ADR 0024](adr/0024-a-link-on-time-and-a-machine-that-pauses.md))
 - [ ] A client that tries several addresses waits five seconds on each one
       that does not answer
 - [ ] A test that runs the two programs and interrupts them. The path from

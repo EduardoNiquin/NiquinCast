@@ -1,12 +1,23 @@
 //! How soon a stream that heeds congestion reaches the rate of its link,
 //! and whether it keeps it.
+//!
+//! The stream, its link and both of its ends run on this machine, which
+//! sometimes holds them all up at once: the Windows runner of CI was seen
+//! to, for 40 to 430 ms several times a second, for seconds on end. Every
+//! packet it holds up comes back late, and a round trip later by more than
+//! [`QUEUE_LIMIT`] is what the controller takes for a queue. A run that the
+//! machine held up for that long and that fails is measured again
+//! (ADR 0024).
 
 use std::num::{NonZeroU32, NonZeroU64};
-use std::thread;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
 use super::{LOCALHOST, ROOMY, accept, connect, next};
+use crate::backend::quic::congestion::QUEUE_LIMIT;
 use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, Delivery};
 
@@ -44,6 +55,12 @@ const KEYFRAME_LEN: usize = 16 * MESSAGE_LEN;
 const DURATION: Duration = Duration::from_secs(8);
 const RAMP: Duration = Duration::from_secs(3);
 
+/// How many runs a stream is given, at most, while the machine holds it up.
+const ATTEMPTS: usize = 3;
+
+/// How often the thread that watches the machine wakes.
+const TICK: Duration = Duration::from_millis(1);
+
 /// What a source saw of its stream, and the age of each message that
 /// arrived.
 struct Run {
@@ -52,12 +69,15 @@ struct Run {
     offered: Vec<(Duration, bool)>,
     /// When each message that arrived was sent, and how old it was then.
     arrived: Vec<(Duration, Duration)>,
+    /// The longest this machine held the run up.
+    longest_pause: Duration,
 }
 
 impl Run {
     /// Streams through a link in `conditions` for [`DURATION`].
     fn through(conditions: Conditions) -> Self {
         let (mut host, client, _link) = connected_through(conditions);
+        let pauses = Pauses::watch();
         let started = Instant::now();
         let reader = thread::spawn(move || ages(client, started));
 
@@ -83,7 +103,11 @@ impl Run {
         }
         host.sender.close().unwrap();
         let arrived = reader.join().unwrap();
-        Self { offered, arrived }
+        Self {
+            offered,
+            arrived,
+            longest_pause: pauses.longest(),
+        }
     }
 
     /// The share of the messages offered after `since` that were sent.
@@ -108,6 +132,61 @@ impl Run {
             .collect();
         ages.sort();
         ages[ages.len() / 2]
+    }
+}
+
+/// Streams through a link in `conditions` until a run passes `check`, and
+/// fails with what `check` found wrong otherwise.
+///
+/// A run that fails is measured again only if the machine held it up for
+/// longer than [`QUEUE_LIMIT`], and at most [`ATTEMPTS`] runs are made.
+fn measure(conditions: Conditions, check: impl Fn(&Run) -> Result<(), String>) {
+    let mut failures = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let run = Run::through(conditions);
+        let Err(failure) = check(&run) else {
+            return;
+        };
+        let pause = run.longest_pause;
+        failures.push(format!(
+            "{failure}, and the machine held the run up for {pause:?}"
+        ));
+        if pause <= QUEUE_LIMIT {
+            break;
+        }
+    }
+    panic!("{}", failures.join("; then "));
+}
+
+/// A thread that sees how long this machine holds it up: it sleeps for a
+/// [`TICK`] at a time and notes how late it wakes.
+struct Pauses {
+    watching: Arc<AtomicBool>,
+    thread: JoinHandle<Duration>,
+}
+
+impl Pauses {
+    fn watch() -> Self {
+        let watching = Arc::new(AtomicBool::new(true));
+        let thread = {
+            let watching = Arc::clone(&watching);
+            thread::spawn(move || {
+                let mut longest = Duration::ZERO;
+                while watching.load(Ordering::Relaxed) {
+                    let asleep = Instant::now();
+                    thread::sleep(TICK);
+                    longest = longest.max(asleep.elapsed().saturating_sub(TICK));
+                }
+                longest
+            })
+        };
+        Self { watching, thread }
+    }
+
+    /// Stops watching, and returns the longest the thread was held up.
+    fn longest(self) -> Duration {
+        self.watching.store(false, Ordering::Relaxed);
+        self.thread.join().unwrap()
     }
 }
 
@@ -139,14 +218,23 @@ fn count(items: usize) -> f64 {
     items as f64
 }
 
+/// Whether the share `sent` of the frames is at least `least`, and what it
+/// was if not.
+fn sent_at_least(sent: f64, least: f64) -> Result<(), String> {
+    if sent >= least {
+        Ok(())
+    } else {
+        Err(format!("{:.0}% of the frames were sent", sent * 100.0))
+    }
+}
+
 #[test]
 fn a_stream_finds_the_rate_of_a_distant_link_that_loses_packets_and_keeps_it() {
-    let run = Run::through(DISTANT);
-
-    // The link has room for all of it, and a fifth more. Cubic sent a
-    // third.
-    let sent = run.sent_share_after(RAMP);
-    assert!(sent >= 0.9, "{:.0}% of the frames were sent", sent * 100.0);
+    measure(DISTANT, |run| {
+        // The link has room for all of it, and a fifth more. Cubic sent a
+        // third.
+        sent_at_least(run.sent_share_after(RAMP), 0.9)
+    });
 }
 
 #[test]
@@ -156,15 +244,15 @@ fn a_stream_through_a_link_narrower_than_it_keeps_its_frames_current() {
         bytes_per_second: NonZeroU32::new(300_000).unwrap(),
         ..DISTANT
     };
-    let run = Run::through(narrow);
-
-    // Cubic sent two frames in five. A controller that overdrives the
-    // link sends many, and they wait long.
-    let sent = run.sent_share_after(RAMP);
-    let age = run.median_age_after(RAMP);
-    assert!(sent >= 0.45, "{:.0}% of the frames were sent", sent * 100.0);
-    assert!(
-        age < narrow.delay + Duration::from_millis(115),
-        "a frame took {age:?} to arrive"
-    );
+    measure(narrow, |run| {
+        // Cubic sent two frames in five. A controller that overdrives the
+        // link sends many, and they wait long.
+        sent_at_least(run.sent_share_after(RAMP), 0.45)?;
+        let age = run.median_age_after(RAMP);
+        if age < narrow.delay + Duration::from_millis(115) {
+            Ok(())
+        } else {
+            Err(format!("a frame took {age:?} to arrive"))
+        }
+    });
 }
