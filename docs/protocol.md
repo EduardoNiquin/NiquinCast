@@ -289,9 +289,16 @@ The first byte of a stream says what it carries:
 
 ### Unreliable messages in datagrams
 
+The first byte of a datagram says what it carries:
+
+| First byte | Datagram |
+|---|---|
+| `0x00` | A fragment of an unreliable message |
+| `0x01` | A request for fragments of a message, from its receiver |
+
 An unreliable message is cut into fragments, each in a datagram of its
-own: `k` of data, which hold the message, then `m` of parity. Each starts
-with a header:
+own: `k` of data, which hold the message, then `m` of parity. After its
+first byte each has a header:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -316,30 +323,58 @@ with a header:
   rules.
 - A sender sends the fragments of a message in order, data then parity,
   and every fragment of one message before any of the next.
-- `m` is the least with which a message is lost no more than once in
-  10,000 times, were the fragments lost independently at the share of its
+- `m` is the least with which a message has to be asked for no more than
+  once in 100 times, were the fragments lost independently at the share of its
   packets the sender found lost over the last one to two seconds, taken
   as 1/4 at the most, and as 1/100 at the least until the connection has
   sent 500 packets; and no more than `k`, nor more than the code supports
   with `k`. A sender that found nothing lost sends no parity.
 
+A **request** asks the sender of message `message` for the fragments at
+`places`, or for every fragment of data when there is none:
+
+| Field | Type | Meaning |
+|---|---|---|
+| message | `u32` | Number of the message |
+| count | `u16` | How many places follow, at most 512 |
+| places | `count` × `u16` | Places of fragments, each below `k + m` |
+
 A receiver hands a message on as soon as `k` different fragments of it
 have arrived; it has arrived when the last of them did. It ignores what
 arrives of a message it has handed on or given up, and of one more than
-1,024 numbers older than the newest it has heard of. It gives up a message:
+1,024 numbers older than the newest it has heard of. It asks for a message
+it cannot put together from what came:
 
-- when nothing of it has arrived for three times a round trip and 25 ms,
-  and 50 ms more: a sender stops between two fragments of a message for a
-  probe timeout at the most, twice when the probe is lost too;
-- when 64 others are being put together, the oldest first;
-- when the fragments of incomplete messages would hold more than twice the
-  largest unreliable message it accepts, the oldest first.
+- once a fragment of a later message, or the last fragment of this one,
+  has arrived, an eighth of a round trip and 10 ms later; a later message
+  that skips numbers makes the messages in between known, and nothing of
+  them having come, they are asked for whole;
+- once nothing of it has come for a retry time: a round trip, 25 ms, and an
+  eighth of a round trip and 10 ms;
+- for as many fragments as it lacks, those it lacks first in order, and as
+  many again for each time it asked for it before;
+- again after each retry time while it is still short, five times in all.
+  The next retry time after the fifth, it gives the message up.
 
-A side closes the connection when a datagram is shorter than a header,
-breaks a rule of the header, disagrees with another fragment of the same
-message on `L`, `k`, `m` or `S`, or announces a message larger than the
-side accepts; a side that accepts no unreliable message closes it on any
-datagram.
+It also gives up a message when 64 others are being put together, or when
+the fragments of incomplete messages would hold more than twice the
+largest unreliable message it accepts, the oldest first.
+
+A sender keeps the datagrams of the last 64 messages it sent, of 8 MiB in
+all at the most, each for seven retry times by its own round trip. It
+answers a request for a message it keeps with the fragments named, at most
+six times for one message, ahead of the messages that wait to leave and
+within the congestion window. A request for a message it no longer keeps,
+or asked for more often, is ignored. A side closes the connection when a
+request names a message it never sent, or a place past the last fragment
+of the message.
+
+A side closes the connection when a datagram of a kind not in the table,
+shorter than a header, or a request whose count does not match what
+follows arrives; when a fragment breaks a rule of the header, disagrees
+with another fragment of the same message on `L`, `k`, `m` or `S`, or
+announces a message larger than the side accepts; a side that accepts no
+unreliable message closes it on any fragment.
 
 ### Pace, stalls and the end
 

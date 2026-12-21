@@ -152,10 +152,11 @@ and its listener spends nothing on a client before the client has proved its
 address and has a place to wait. See
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 
-Video travels in QUIC datagrams, which are never sent again. Each frame
-carries parity, as much as the losses the connection has lately seen call
-for, so that one that lost some of its datagrams is rebuilt at once; what
-the parity takes of the connection is not counted in what it carries. See
+Video travels in QUIC datagrams. Each frame carries parity, as much as the
+losses the connection has lately seen call for, so that one that lost some
+of its datagrams is rebuilt at once; one that lost more is asked for by
+the client's transport and sent again. What parity and repairs take of the
+connection is not counted in what it carries. See
 [ADR 0030](adr/0030-video-on-datagrams.md).
 
 The host works in real time. The transport says what the connection is
@@ -216,16 +217,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0019](adr/0019-congestion-control-for-video.md),
   [ADR 0027](adr/0027-rate-control.md) and
   [ADR 0033](adr/0033-recovery-from-a-lost-frame.md).
-- **Losses:** nothing is sent again. The parity of a frame is sized for
-  losses that fall independently of each other, at the share the
-  connection saw over the last second or two: a frame that loses more of
-  its datagrams than its parity, as in a burst longer than that, is lost,
-  and the frames after it wait a round trip and a half for it before the
-  client asks for a keyframe, since the client is not told the transport
-  gave it up. Losses that begin on a clean path meet frames without
-  parity. Parity is at most as much as the frame, and takes its share of
-  the rate from the encoder: at 2% of losses, about two fifths of what a
-  720p stream sends. See
+- **Losses:** parity is sized for losses that fall apart, at the share the
+  connection saw over the last second or two, and leaves one frame in a
+  hundred short of what it lost. Such a frame, and one hit by a burst
+  longer than its parity, is asked for again: it waits a round trip and
+  a little more, and the frames after it wait with it. Losses that begin
+  on a clean path meet frames without parity. Parity is at most as much
+  as the frame, and takes its share of the rate from the encoder: at 2%
+  of losses, about a fifth of what a 720p stream sends. See
   [ADR 0026](adr/0026-frames-wait-their-turn.md) and
   [ADR 0030](adr/0030-video-on-datagrams.md).
 - **Slow decoders:** a client that decodes fewer frames than its host sends

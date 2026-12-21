@@ -232,17 +232,24 @@ Next, in order:
         this one, as the ADR says
 - [x] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping. An unreliable
-      message is cut into datagrams, which are never sent again, and a
-      Reed-Solomon code over all of them adds the parity that the losses
-      of the last second or two call for (QUIC mapping 3). Over a link of
-      100 ms that loses one packet in 50, a 720p stream showed 60 frames a
-      second, lost none, and took 73 ms from capture to the client instead
-      of 111, with parity two fifths of what it sent; over 260 ms, 153 ms
-      instead of 318. In bursts of five it lost a third of its frames
+      message is cut into datagrams, a Reed-Solomon code over all of them
+      adds the parity that the losses of the last second or two call for,
+      and the receiver asks for what parity could not rebuild (QUIC
+      mapping 3). Over a link of 100 ms that loses one packet in 50, a
+      720p stream showed 60 frames a second, lost none, and took 74 ms
+      from capture to the client instead of 108, for three tenths more on
+      the wire; in bursts of five, none lost either, as before
       ([ADR 0030](adr/0030-video-on-datagrams.md)) (#PR)
   - [ ] Checked on the real link to the laptop: frames shown and lost,
         `queue`, and what the parity costs, with a desktop and with the
         test pattern
+- [ ] No frame lost where a stream sent again lost none, when a narrow
+      link overflows: over 2.5 Mbit/s and 260 ms that loses one packet in
+      500, 10 to 32 frames in 32 seconds where 8 or 9 were. A repair goes
+      through the full link and a keyframe the client asked for comes
+      first; the client could wait on a frame it was told was asked for
+      ([ADR 0030](adr/0030-video-on-datagrams.md),
+      [ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
 - [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
       looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
       all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
