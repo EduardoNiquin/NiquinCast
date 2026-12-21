@@ -385,6 +385,15 @@ it is in the way, or between steps.
       `systemd-run --user --scope -p MemoryMax=8G` contains it meanwhile
 - [ ] A way to shorten the idle timeout in tests; one test waits the full
       five seconds
+- [ ] A congestion controller that tells a machine that pauses from a
+      queue: one that pauses for more than 30 ms, often, slows its stream
+      down. The shortest round trip of a round, instead of the smoothed
+      one, kept the rate of a distant link but lost the queue of a narrow
+      one ([ADR 0024](adr/0024-a-link-on-time-and-a-machine-that-pauses.md))
+- [ ] The relay on Windows with a delay that varies: it waits on a channel
+      with a timeout, and such a wait lasts at least 15.6 ms there, so a
+      datagram may leave that much after it is due
+      ([ADR 0024](adr/0024-a-link-on-time-and-a-machine-that-pauses.md))
 - [ ] A client that tries several addresses waits five seconds on each one
       that does not answer
 - [ ] A test that runs the two programs and interrupts them. The path from
