@@ -10,6 +10,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -20,7 +21,7 @@ use cast_capture::backend::synthetic::{SyntheticCapturer, test_pattern};
 use cast_capture::{CaptureError, Captured, Capturer};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_codec::{CodecError, Decoder, Encoder};
-use cast_frame::{Codec, EncodedFrame, Frame};
+use cast_frame::{Codec, EncodedFrame, Frame, PixelFormat};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
 use cast_render::backend::null::NullRenderer;
 use cast_render::{RenderError, Renderer, SurfaceState};
@@ -692,6 +693,82 @@ fn a_still_picture_that_never_stops_getting_finer_is_sent_again_a_bounded_number
     // The most the host sends a picture again, by its own count.
     assert_eq!(video.len(), 1 + 30);
     assert_eq!(summary.frames_repeated, 30);
+}
+
+/// A screen that changes at each of its moments, counted from the start
+/// of its stream, stands still in between, and ends at the last one.
+struct ChangesAt {
+    epoch: Instant,
+    changes: VecDeque<Duration>,
+    end: Duration,
+    shown: u64,
+}
+
+impl ChangesAt {
+    fn moments(changes: &[Duration], end: Duration) -> Self {
+        Self {
+            epoch: Instant::now(),
+            changes: changes.iter().copied().collect(),
+            end,
+            shown: 0,
+        }
+    }
+}
+
+impl Capturer for ChangesAt {
+    fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        let now = self.epoch.elapsed();
+        let next = self.changes.front().copied().unwrap_or(self.end);
+        if now < next {
+            thread::sleep(timeout.min(next.saturating_sub(now)));
+            return Ok(Captured::TimedOut);
+        }
+        if self.changes.pop_front().is_none() {
+            return Ok(Captured::Ended);
+        }
+        let pixels = test_pattern(SIZE, self.shown);
+        self.shown += 1;
+        let frame = Frame::from_packed(SIZE, PixelFormat::Bgra8, pixels, next)?;
+        Ok(Captured::Frame(frame))
+    }
+}
+
+#[test]
+fn a_picture_that_waits_to_go_again_is_no_frame_left_out_when_the_screen_changes() {
+    let (host, mut client) = loopback::pair(CRAMPED);
+    let changes = [Duration::ZERO, Duration::from_millis(300)];
+    let capturer = ChangesAt::moments(&changes, Duration::from_millis(600));
+    let encoders = vec![Refines::after(u32::MAX)];
+    let host = start_host(HostPipeline::new(Box::new(capturer), encoders, host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+
+    // The client takes nothing until the screen has changed again: the
+    // picture that waits to go again then gives way to the change.
+    thread::sleep(Duration::from_millis(450));
+    let messages = messages_until_the_close(&mut client);
+
+    let summary = host.finished().unwrap();
+    assert_eq!(summary.frames_skipped, 0);
+    let change = RawEncoder
+        .encode(
+            &Frame::from_packed(
+                SIZE,
+                PixelFormat::Bgra8,
+                test_pattern(SIZE, 1),
+                Duration::ZERO,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let frames = frames(&messages[1..]);
+    assert!(
+        frames.iter().any(|frame| frame.data == change.data),
+        "the change never went"
+    );
 }
 
 #[test]
