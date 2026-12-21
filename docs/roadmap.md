@@ -172,7 +172,7 @@ Next, in order:
       three times. A raw 1080p stream on one machine: `decode` 0.02 ms
       instead of 1.6 ms, 4K 0.02 ms instead of 12.7 ms, and 54 frames a
       second instead of 10
-      ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)) (#PR)
+      ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)) (#19)
 - [ ] A bound on how late a client lets its decoder fall. One that decodes
       slower than its host sends keeps a delay of about 70 frames; the
       `decode` stage measures it and nothing acts on it
