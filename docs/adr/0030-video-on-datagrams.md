@@ -317,13 +317,42 @@ three; a run differs from another of the same by a few frames lost:
 - With jitter the controller takes the varying delay for a queue
   ([ADR 0019](0019-congestion-control-for-video.md)): frames of 1.1 Mbit/s
   before, 0.7 after, where the parity, at its most, took half.
-- On the narrow links the frames lost come in episodes, before and after:
-  when the host tries a higher rate ([ADR 0027](0027-rate-control.md)) the
-  link's queue overflows and drops a run of packets. A stream sent them
-  again; this one asks for them, through the same full link, and a
-  keyframe the client asked for in the meantime
-  ([ADR 0033](0033-recovery-from-a-lost-frame.md)) sometimes comes first,
-  which drops the frames that waited.
+**The user's link, run by run.** 1080p at `--bitrate 20`, 2.5 Mbit/s,
+130 ms each way, one packet in 500 lost at scattered places, the same
+places every run. "Main" is the client and host of `main` without this
+step, which ask for a keyframe and wait on as ADR 0033 says; "before" is
+the commit this step started from. The debug lines this step adds count
+what was asked for again, how many requests it took, how long from the
+moment a message was known short to the moment it was whole, and what
+was given up:
+
+| Run | Frames lost | Frames shown a second | `queue` | Capture to client | Rate changes, keyframes | Repairs: messages, requests each, time | Given up |
+|---|---|---|---|---|---|---|---|
+| before 1 to 5 | 8, 9, 21, 45, 26 | 59.5, 58.9, 59.7, 59.6, 59.4 | 21.1, 14.3, 18.8, 16.1, 22.7 ms | 177.6, 187.5, 175.5, 172.6, 187.6 ms | 17 to 22 | packets sent again by QUIC | |
+| main 1 to 3 | 28, 12, 24 | 58.8, 58.7, 59.7 | 19.4, 35.7, 12.8 ms | 183.1, 195.3, 169.5 ms | 17 to 20; 18 to 21 | packets sent again by QUIC | |
+| **after 1 to 3** | **7, 5, 22** | **59.4, 58.6, 59.5** | **23.8, 20.9, 19.5 ms** | **185.0, 187.6, 176.6 ms** | **17 to 18; 18 to 19** | **12, 11 and 16 messages; 1 request, 2 for two of them; 305 to 353 ms, 541 once** | **1, 1, 0** |
+| after, without the field renamed in the log | 26, 17, 22 | 59.6, 58.9, 59.5 | 14.6, 13.8, 10.8 ms | 170.5, 170.3, 166.5 ms | 18 to 22 | 9, 7 and 9; 305 to 462 ms, 653 once | 0 |
+
+**Where the frames are lost there, both sides.** The host changes its
+rate every second or two between about 1 and 2 Mbit/s
+([ADR 0027](0027-rate-control.md)), as many times before this step as
+after it, and every change is a keyframe through FFmpeg. A frame that lost
+a packet waits for it, a round trip and a little more: sent again by QUIC
+before, asked for and sent again now, in one request almost always, 305
+to 350 ms after it was known short, within the round trip and a half and
+30 ms after which the client asks for a keyframe. When a keyframe of a
+change of rate comes in that time, it waits for nothing, and the frames
+that waited are dropped and counted lost
+([ADR 0026](0026-frames-wait-their-turn.md)): each of the six episodes of
+loss of the three runs without the renamed field came within a second and
+a half after a change of rate and with a repair that completed in it.
+Repairs that met no change cost nothing. No message took more than two
+requests, so repairs were not lost to an overflow they made. The client's wait
+is not what loses frames: it asked for a keyframe on its own once or not
+at all in a run. So the loss is the rate control's and FFmpeg's, as
+before this step: a change of NVENC's rate without a keyframe, in the
+roadmap, is what would remove it, and the rate control is not retuned
+here.
 
 **The exit criterion.** At 2% of losses that fall apart, regularly,
 scattered or in pairs, each way or towards the client alone, over 100 and
@@ -331,11 +360,13 @@ scattered or in pairs, each way or towards the client alone, over 100 and
 of a clean link, and at 2% in bursts of five every frame is shown as well,
 waiting for its repair as a stream waited for a packet sent again: that is
 "holds 2% packet loss without visible artifacts", for a fifth to three
-tenths more on the wire. It is not yet no worse than before everywhere:
-on a link of 2.5 Mbit/s and 260 ms that loses one packet in 500, as the
-user's, the episodes in which the link overflows cost 10 to 32 frames in
-32 seconds where the stream before lost 8 or 9, and, in pairs, `queue`
-is higher than before.
+tenths more on the wire. Rerun with the last code, clean, one in 50
+scattered and in fives at 100 and 260 ms, and the 2.5 Mbit/s link at one
+in 50, held: no frame lost, 60 frames a second, `queue` 1.5 ms but in
+fives (12.8 and 56.1 ms) and on the narrow link (7.8 ms). On the user's
+link the stream loses no more frames than before or than `main`, within
+what runs of one side differ by, at the same rate of frames and latency;
+the frames lost there are not this step's.
 
 **What the code costs**, on this machine, in one thread, release build,
 datagrams of 1,424 bytes of payload, parity for 2%:

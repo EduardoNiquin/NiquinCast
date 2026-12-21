@@ -213,7 +213,11 @@ Next, in order:
 - [ ] A change of NVENC's rate without a keyframe. FFmpeg 9.0 starts the
       card's rate control anew at every change, from a keyframe, which
       NVENC itself does not need; the host changes its rate seldom for it
-      ([ADR 0027](adr/0027-rate-control.md))
+      ([ADR 0027](adr/0027-rate-control.md)). Over a link of 2.5 Mbit/s
+      and 260 ms it still changes it 17 to 22 times in 30 seconds, and a
+      keyframe of a change that comes while frames wait for one sent
+      again drops them: 5 to 45 frames lost in 30 seconds, with or without
+      video on datagrams ([ADR 0030](adr/0030-video-on-datagrams.md))
 - [ ] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more. Meanwhile it catches up
       with a keyframe every 8 seconds of the stream and falls behind in
@@ -243,13 +247,6 @@ Next, in order:
   - [ ] Checked on the real link to the laptop: frames shown and lost,
         `queue`, and what the parity costs, with a desktop and with the
         test pattern
-- [ ] No frame lost where a stream sent again lost none, when a narrow
-      link overflows: over 2.5 Mbit/s and 260 ms that loses one packet in
-      500, 10 to 32 frames in 32 seconds where 8 or 9 were. A repair goes
-      through the full link and a keyframe the client asked for comes
-      first; the client could wait on a frame it was told was asked for
-      ([ADR 0030](adr/0030-video-on-datagrams.md),
-      [ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
 - [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
       looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
       all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
