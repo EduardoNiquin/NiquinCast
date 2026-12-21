@@ -428,12 +428,14 @@ impl Watcher {
             width: layout.size.width,
             height: layout.size.height,
         };
+        // Stamped before it is copied, as a picture in memory is: the copy
+        // counts in the time it takes to capture.
+        let pts = self.epoch.elapsed();
         let on_card = if planes == 1 {
             copier.copy(&buffer).map_err(|failure| failure.to_string())
         } else {
             Err(Unusable::Planes(planes).to_string())
         };
-        let pts = self.epoch.elapsed();
         let frame = on_card.and_then(|picture| {
             Frame::from_gpu(layout.size, picture, pts).map_err(|failure| failure.to_string())
         });
