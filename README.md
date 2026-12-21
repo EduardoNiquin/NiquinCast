@@ -105,6 +105,22 @@ metric a line, to a file a day that programs can read (JSON lines):
 as in `CAST_LOG=debug`. The console leaves the metrics out unless it is
 asked for them: `CAST_LOG=info` shows them.
 
+Each program asks the system for socket buffers that hold a keyframe that
+arrives at once, and says when it starts what it asked for and what it got.
+Linux grants no more than `net.core.rmem_max` and `net.core.wmem_max`, which
+are 208 KiB before Linux 6.18; the program then warns, and a keyframe may
+lose packets on its way in. To raise the limits until the next restart:
+
+```bash
+sudo sysctl -w net.core.rmem_max=1572864 net.core.wmem_max=743424
+```
+
+and to keep them, put the same two settings, as `net.core.rmem_max =
+1572864` and `net.core.wmem_max = 743424`, in a file of `/etc/sysctl.d/`.
+When a client's connection ends, or a host stops, a program on Linux says
+how many datagrams its socket dropped for want of room. Windows counts them for the whole machine
+only: `netstat -s -p udp` shows them as "Receive Errors".
+
 Stop either program with Ctrl-C, or the client by closing its window. It
 closes the connection, so the other one sees the stream end at once; a
 second Ctrl-C ends the program without waiting for that. On a machine

@@ -363,6 +363,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rustls",
+ "socket2",
  "tempfile",
  "thiserror",
  "tokio",
