@@ -225,7 +225,7 @@ Next, in order:
       a second, to a decoder held to 20: 166 ms from capture to
       presentation instead of 1.6 s, 15 to 17 frames shown a second instead
       of 19 to 20 that were late
-      ([ADR 0035](adr/0035-a-client-says-what-it-decodes.md)) (#PR)
+      ([ADR 0035](adr/0035-a-client-says-what-it-decodes.md)) (#31)
   - [ ] Checked on the laptop, whose decoder is on the card: whether it
         ever says anything, and what it says with `--no-vsync` at a size
         it decodes slowly
