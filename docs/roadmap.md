@@ -127,12 +127,12 @@ Next, in order:
       half the shortest round trip, and `queue`, what a frame took beyond
       it. Asked for by the user on 2026-12-21, before the exit check
       ([ADR 0018](adr/0018-the-way-split-in-two.md)) (#14)
-- [ ] **7c. Congestion control for video.** Moved from M3 by the user on
+- [x] **7c. Congestion control for video.** Moved from M3 by the user on
       2026-12-21, ahead of the exit check, while the laptop is on another
       network. The transport's own controller goes by delay, takes a few
       lost packets for the path, and grows only while the window holds the
       sender back. The relay of the tests delays and loses packets
-      ([ADR 0019](adr/0019-congestion-control-for-video.md))
+      ([ADR 0019](adr/0019-congestion-control-for-video.md)) (#15)
 - [ ] **Exit check:** 1080p60 from the Fedora host to the Windows client on
       the same network, stable for ten minutes, with latency reported.
 
