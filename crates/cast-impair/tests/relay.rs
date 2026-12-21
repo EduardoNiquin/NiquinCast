@@ -92,11 +92,12 @@ fn datagrams_cross_the_relay_both_ways() {
     assert_eq!(answer, b"hi there");
     assert_eq!(sender, relay.address());
 
-    let totals = relay.totals();
-    assert_eq!(
-        (totals.to_host.forwarded, totals.to_host.forwarded_bytes),
-        (1, 5)
-    );
+    // A datagram is counted once it was sent on: whoever it was sent to may
+    // have it before the count does.
+    assert!(eventually(|| {
+        let to_host = relay.totals().to_host;
+        (to_host.forwarded, to_host.forwarded_bytes) == (1, 5)
+    }));
     assert!(eventually(|| relay.totals().to_client.forwarded_bytes == 8));
 }
 
@@ -202,6 +203,8 @@ fn a_filter_keeps_from_the_link_what_it_refuses() {
     host.send_to(&[1], relay_seen_by_host).unwrap();
 
     assert_eq!(receive(&client).0, [1]);
+    // The count follows the datagram, which the client may have first.
+    assert!(eventually(|| relay.totals().to_client.forwarded == 1));
     let to_client = relay.totals().to_client;
     assert_eq!((to_client.forwarded, to_client.lost), (1, 0));
 }
