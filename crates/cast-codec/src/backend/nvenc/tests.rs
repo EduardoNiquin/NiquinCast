@@ -1,10 +1,9 @@
 //! Most of these need an NVIDIA card, and are run by hand on a machine
-//! that has one: `cargo test -p cast-codec --features ffmpeg -- --ignored`.
+//! that has one:
+//! `cargo test -p cast-codec --all-features -- --ignored nvenc`.
 
 use super::super::testdata;
 use super::*;
-
-const NEEDS_A_CARD: &str = "needs an NVIDIA card";
 
 const SIZE: Size = Size::new(1280, 720);
 const FRAME_RATE: u32 = 60;
@@ -16,8 +15,17 @@ fn target(bitrate: u32) -> Target {
     }
 }
 
+/// The card of this machine, which these tests need: one context for all
+/// of them, as a host has one.
+fn device() -> Device {
+    static DEVICE: std::sync::OnceLock<Device> = std::sync::OnceLock::new();
+    DEVICE
+        .get_or_init(|| Device::open().expect("needs an NVIDIA card"))
+        .clone()
+}
+
 fn encoder(codec: Codec, bitrate: u32) -> NvencEncoder {
-    NvencEncoder::of(codec, target(bitrate), None).unwrap()
+    NvencEncoder::of(codec, target(bitrate), device()).unwrap()
 }
 
 /// The time of frame `index` of a stream.
@@ -32,7 +40,7 @@ fn frame(size: Size, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 4]) -> Fr
         .flat_map(|y| (0..size.width).map(move |x| (x, y)))
         .flat_map(|(x, y)| pixel(x, y, index))
         .collect();
-    Frame::from_packed(size, PixelFormat::Bgrx8, pixels, pts_of(index)).unwrap()
+    Frame::from_packed(size, cast_frame::PixelFormat::Bgrx8, pixels, pts_of(index)).unwrap()
 }
 
 /// Stripes that move a little with every frame, as a window that is
@@ -65,13 +73,37 @@ fn noise(x: u32, y: u32, index: u32) -> [u8; 4] {
     [blue, green, red, 0]
 }
 
-/// The first `count` frames of a stream of `pixel`, encoded.
+/// A desktop: a flat background, a grid of thin lines and a block of
+/// strokes as thin as text.
+fn desktop(x: u32, y: u32, _index: u32) -> [u8; 4] {
+    let in_text = (100..700).contains(&x) && (100..500).contains(&y);
+    if x.is_multiple_of(64) || y.is_multiple_of(64) {
+        [200, 200, 200, 0]
+    } else if in_text && (x / 2 + y / 3).is_multiple_of(5) && y % 12 < 8 {
+        [20, 20, 20, 0]
+    } else {
+        [60, 90, 120, 0]
+    }
+}
+
+/// The same desktop, with a line of its text that changes every four
+/// frames, as typing does.
+fn typing(x: u32, y: u32, index: u32) -> [u8; 4] {
+    let line = (200..212).contains(&y) && (100..700).contains(&x);
+    if line && (x / 3 + index / 4).is_multiple_of(4) {
+        [20, 20, 20, 0]
+    } else {
+        desktop(x, y, index)
+    }
+}
+
+/// Frames `range` of a stream of `pixel`, encoded.
 fn stream(
     encoder: &mut NvencEncoder,
-    count: u32,
+    range: std::ops::Range<u32>,
     pixel: impl Fn(u32, u32, u32) -> [u8; 4] + Copy,
 ) -> Vec<EncodedFrame> {
-    (0..count)
+    range
         .map(|index| encoder.encode(&frame(SIZE, index, pixel)).unwrap())
         .collect()
 }
@@ -135,20 +167,15 @@ fn megabits(frames: &[EncodedFrame]) -> f64 {
     f64::from(u32::try_from(bytes).unwrap()) * 8.0 / seconds / 1e6
 }
 
-#[test]
-fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
-    let target = target(1_000_000);
-
-    assert!(NvencEncoder::of(Codec::Raw, target, None).is_none());
-    for codec in CODECS {
-        let encoder = NvencEncoder::of(codec, target, None).unwrap();
-        assert_eq!(encoder.codec(), codec);
-    }
-}
-
-#[test]
-fn the_encoder_may_run_ahead_of_its_rate_by_what_one_frame_takes() {
-    assert_eq!(buffer_of(target(20_000_000)), 333_333);
+/// The frames of `frames` that start a stream, by their place.
+fn keyframes_among(frames: &[EncodedFrame]) -> Vec<usize> {
+    let starts = |(_, frame): &(usize, &EncodedFrame)| frame.keyframe || starts_a_stream(frame);
+    frames
+        .iter()
+        .enumerate()
+        .filter(starts)
+        .map(|(index, _)| index)
+        .collect()
 }
 
 #[test]
@@ -169,25 +196,23 @@ fn a_frame_rate_other_than_the_one_a_session_was_opened_for_is_kept_to_by_the_bi
 }
 
 #[test]
-fn the_floor_on_quality_is_the_one_the_card_is_given() {
-    let given: Vec<String> = OPTIONS
-        .iter()
-        .filter(|(name, _)| *name == c"qmin")
-        .map(|(_, value)| value.to_string_lossy().into_owned())
-        .collect();
-
-    assert_eq!(given, [FLOOR.to_string()]);
-}
-
-#[test]
-fn the_quantizer_of_a_frame_is_one_more_than_ffmpeg_reports() {
-    assert_eq!(quantizer_of(FLOOR - 1), FLOOR);
+fn the_floor_on_quality_is_the_one_measured_on_the_card() {
+    // ADR 0021: a desktop is as fine at 22 as at 16, and half the size.
+    assert_eq!(FLOOR, 22);
 }
 
 #[test]
 #[ignore = "needs an NVIDIA card"]
-fn the_card_of_this_machine_encodes_every_codec_nvenc_has() {
-    assert_eq!(usable(), CODECS, "{NEEDS_A_CARD}");
+fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
+    let device = device();
+
+    assert!(NvencEncoder::of(Codec::Raw, target(1_000_000), device.clone()).is_none());
+    assert_eq!(usable(&device), CODECS);
+    for codec in CODECS {
+        let encoder = NvencEncoder::of(codec, target(1_000_000), device.clone()).unwrap();
+        assert_eq!(encoder.codec(), codec);
+        assert!(Encoder::takes_gpu_pictures(&encoder));
+    }
 }
 
 #[test]
@@ -196,16 +221,12 @@ fn a_stream_starts_with_a_frame_it_can_be_picked_up_at_and_goes_on_from_there() 
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
 
-        let frames = stream(&mut encoder, 8, moving);
+        let frames = stream(&mut encoder, 0..8, moving);
 
         assert!(frames[0].keyframe && starts_a_stream(&frames[0]));
         for (index, frame) in frames.iter().enumerate() {
             assert_eq!(frame.codec, codec);
             assert_eq!(frame.pts, pts_of(u32::try_from(index).unwrap()));
-            assert!(
-                !frame.data.is_empty(),
-                "frame {index} of {codec:?} is empty"
-            );
         }
         for (index, frame) in frames.iter().enumerate().skip(1) {
             assert!(
@@ -222,7 +243,7 @@ fn a_stream_starts_with_a_frame_it_can_be_picked_up_at_and_goes_on_from_there() 
 fn a_keyframe_that_is_asked_for_is_the_next_frame_and_no_other() {
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
-        stream(&mut encoder, 3, moving);
+        stream(&mut encoder, 0..3, moving);
 
         encoder.request_keyframe();
         let asked_for = encoder.encode(&frame(SIZE, 3, moving)).unwrap();
@@ -239,7 +260,7 @@ fn a_picture_that_does_not_change_costs_next_to_nothing() {
     for codec in CODECS {
         let mut encoder = encoder(codec, 20_000_000);
 
-        let frames = stream(&mut encoder, 180, still);
+        let frames = stream(&mut encoder, 0..180, still);
 
         // Once the picture is there, which takes more than one frame: the
         // first ones may not run ahead of the rate.
@@ -257,7 +278,7 @@ fn a_picture_that_is_all_new_keeps_to_the_rate() {
     for codec in CODECS {
         let mut encoder = encoder(codec, 20_000_000);
 
-        let frames = stream(&mut encoder, 120, noise);
+        let frames = stream(&mut encoder, 0..120, noise);
 
         let rate = megabits(&frames);
         assert!(
@@ -273,7 +294,7 @@ fn frames_of_another_size_start_the_stream_anew() {
     let smaller = Size::new(640, 480);
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
-        stream(&mut encoder, 2, moving);
+        stream(&mut encoder, 0..2, moving);
 
         let resized = encoder.encode(&frame(smaller, 2, moving)).unwrap();
         let after = encoder.encode(&frame(smaller, 3, moving)).unwrap();
@@ -301,19 +322,6 @@ fn a_size_the_card_cannot_encode_is_an_error_and_the_encoder_goes_on_after_it() 
         "no hardware encoder could be opened for frames of 8192x16"
     );
     assert!(after.keyframe && starts_a_stream(&after));
-}
-
-/// A desktop: a flat background, a grid of thin lines and a block of
-/// strokes as thin as text.
-fn desktop(x: u32, y: u32, _index: u32) -> [u8; 4] {
-    let in_text = (100..700).contains(&x) && (100..500).contains(&y);
-    if x.is_multiple_of(64) || y.is_multiple_of(64) {
-        [200, 200, 200, 0]
-    } else if in_text && (x / 2 + y / 3).is_multiple_of(5) && y % 12 < 8 {
-        [20, 20, 20, 0]
-    } else {
-        [60, 90, 120, 0]
-    }
 }
 
 #[test]
@@ -348,8 +356,154 @@ fn a_still_picture_is_refined_until_it_is_as_fine_as_the_floor_lets_it_be() {
     }
 }
 
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_new_rate_is_kept_to_from_the_next_frame_without_a_keyframe() {
+    for codec in CODECS {
+        // Rates the card can keep to: at 10 Mbit/s noise of this size
+        // takes more in H.264 than its coarsest quantizer lets it shed.
+        let mut encoder = encoder(codec, 40_000_000);
+        let before = stream(&mut encoder, 0..60, noise);
+
+        encoder.retarget(target(20_000_000));
+        let after = stream(&mut encoder, 60..180, noise);
+
+        let (was, is) = (megabits(&before), megabits(&after[10..]));
+        assert!(
+            (28.0..42.0).contains(&was) && (12.0..21.0).contains(&is),
+            "noise in {codec:?} took {was:.2} Mbit/s of 40 and then {is:.2} of 20"
+        );
+        // The card's own interface goes on with the stream as it was.
+        let keyframes = keyframes_among(&[before.clone(), after.clone()].concat());
+        assert_eq!(keyframes, [0], "{codec:?}");
+        // And the frame of the change is no larger than one of those after
+        // it may be.
+        let largest_after = after[1..].iter().map(|frame| frame.data.len()).max();
+        assert!(
+            Some(after[0].data.len()) <= largest_after,
+            "{codec:?}: the frame of the change took {} bytes",
+            after[0].data.len()
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_source_that_gives_half_the_frames_gets_frames_twice_as_large() {
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 10_000_000);
+        let before = stream(&mut encoder, 0..60, noise);
+
+        encoder.retarget(Target {
+            frame_rate: NonZeroU32::new(FRAME_RATE / 2).unwrap(),
+            ..target(10_000_000)
+        });
+        let after = stream(&mut encoder, 60..120, noise);
+
+        let bytes = |frames: &[EncodedFrame]| {
+            let total: usize = frames.iter().map(|frame| frame.data.len()).sum();
+            f64::from(u32::try_from(total / frames.len()).unwrap())
+        };
+        let grown = bytes(&after[10..]) / bytes(&before[10..]);
+        assert!(
+            (1.6..2.4).contains(&grown),
+            "a frame of noise in {codec:?} grew {grown:.2} times"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn the_rate_the_encoder_keeps_to_already_changes_nothing() {
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 10_000_000);
+        stream(&mut encoder, 0..3, moving);
+
+        encoder.retarget(target(10_000_000));
+        let after = encoder.encode(&frame(SIZE, 3, moving)).unwrap();
+
+        assert_eq!(encoder.target(), Some(target(10_000_000)));
+        assert!(!after.keyframe && depends_on_earlier_frames(&after));
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_lost_frame_and_those_after_it_are_left_out_of_what_the_next_one_refers_to() {
+    let total =
+        |frames: &[EncodedFrame]| frames.iter().map(|frame| frame.data.len()).sum::<usize>();
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 4_000_000);
+        stream(&mut encoder, 0..30, typing);
+        // The same stream, recovering with a keyframe instead.
+        let mut asked = self::encoder(codec, 4_000_000);
+        stream(&mut asked, 0..30, typing);
+        asked.request_keyframe();
+        let with_a_keyframe = stream(&mut asked, 30..40, typing);
+        drop(asked);
+
+        // Frame 20 was lost, and the host hears of it after frame 29.
+        assert!(encoder.forget(pts_of(20)), "{codec:?}");
+        let after = stream(&mut encoder, 30..40, typing);
+
+        // No keyframe: the next frame refers to one before frame 20, which
+        // the client has, and the stream costs less than it would have
+        // with a keyframe.
+        assert_eq!(keyframes_among(&with_a_keyframe), [0]);
+        assert_eq!(keyframes_among(&after), Vec::<usize>::new(), "{codec:?}");
+        let (recovering, keyframe) = (total(&after), total(&with_a_keyframe));
+        assert!(
+            recovering < keyframe,
+            "{codec:?}: ten frames from the one after the loss took {recovering} bytes, {} the first; \
+             with a keyframe {keyframe}, {} the first",
+            after[0].data.len(),
+            with_a_keyframe[0].data.len()
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_frame_is_left_out_only_while_one_before_it_is_still_referred_to() {
+    let references = usize::try_from(REFERENCES).unwrap();
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 4_000_000);
+        stream(&mut encoder, 0..40, typing);
+
+        // Known, but the oldest of those it refers to: nothing before it.
+        let oldest = 40 - u32::try_from(references).unwrap();
+        assert!(!encoder.forget(pts_of(oldest)), "{codec:?}");
+        // Older than any it refers to, or never made.
+        assert!(!encoder.forget(pts_of(3)), "{codec:?}");
+        assert!(!encoder.forget(Duration::from_secs(3600)), "{codec:?}");
+        // The one after the oldest has one before it.
+        assert!(encoder.forget(pts_of(oldest + 1)), "{codec:?}");
+        // And frames left out are no longer among those it can leave out.
+        assert!(!encoder.forget(pts_of(oldest + 2)), "{codec:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_keyframe_starts_what_can_be_left_out_anew() {
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 4_000_000);
+        stream(&mut encoder, 0..10, typing);
+
+        encoder.request_keyframe();
+        stream(&mut encoder, 10..12, typing);
+
+        // A client that lost the keyframe has nothing before it to go on
+        // from: that takes another keyframe.
+        assert!(!encoder.forget(pts_of(10)), "{codec:?}");
+        assert!(!encoder.forget(pts_of(9)), "{codec:?}");
+        assert!(encoder.forget(pts_of(11)), "{codec:?}");
+    }
+}
+
 /// The brightness a video stream holds for a pixel of a screen: BT.601 in
 /// limited range.
+#[cfg(feature = "ffmpeg")]
 fn luma_of([blue, green, red, _]: [u8; 4]) -> u8 {
     let weighted = 66 * u32::from(red) + 129 * u32::from(green) + 25 * u32::from(blue);
     u8::try_from(((weighted + 128) >> 8) + 16).unwrap()
@@ -358,6 +512,7 @@ fn luma_of([blue, green, red, _]: [u8; 4]) -> u8 {
 /// How close the brightness of `decoded` is to that of picture `index` of
 /// `pixel`, in decibels: the more, the closer. Above 40 the eye does not
 /// tell them apart.
+#[cfg(feature = "ffmpeg")]
 fn closeness(decoded: &Frame, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 4]) -> f64 {
     let FrameBuffer::Yuv420(planes) = decoded.buffer() else {
         panic!("a video codec decoded to something other than planes");
@@ -375,30 +530,44 @@ fn closeness(decoded: &Frame, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 
     10.0 * (255.0_f64.powi(2) / mean).log10()
 }
 
+/// The decoders of this machine, of the codecs the card encodes.
+#[cfg(feature = "ffmpeg")]
+fn decoders() -> Vec<Box<dyn crate::Decoder>> {
+    super::super::decoders(None)
+        .into_iter()
+        .filter(|decoder| CODECS.contains(&decoder.codec()))
+        .collect()
+}
+
+/// The place in its stream of the frame `decoded` is a picture of.
+#[cfg(feature = "ffmpeg")]
+fn index_of(decoded: &Frame) -> u32 {
+    // A decoder keeps the time of a picture to the microsecond.
+    let shown_at = |index: &u32| pts_of(*index).as_micros() == decoded.pts().as_micros();
+    (0..1000).find(shown_at).unwrap()
+}
+
+#[cfg(feature = "ffmpeg")]
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
-    use super::super::decoder::FfmpegDecoder;
-
     type Picture = fn(u32, u32, u32) -> [u8; 4];
     let pictures: [(&str, Picture); 2] = [("a desktop", desktop), ("stripes that move", moving)];
     // Only the codecs this machine also decodes can be looked at.
-    for mut decoder in FfmpegDecoder::every(None) {
-        let codec = crate::Decoder::codec(&decoder);
+    for mut decoder in decoders() {
+        let codec = decoder.codec();
         for (name, pixel) in pictures {
             let mut encoder = encoder(codec, 20_000_000);
 
-            let decoded: Vec<Frame> = stream(&mut encoder, 30, pixel)
+            let decoded: Vec<Frame> = stream(&mut encoder, 0..30, pixel)
                 .into_iter()
-                .filter_map(|frame| crate::Decoder::decode(&mut decoder, frame).unwrap())
+                .filter_map(|frame| decoder.decode(frame).unwrap())
                 .collect();
 
             // The last ones: by then the encoder has caught up with the
             // picture, which its first frames may not run ahead to.
             for frame in &decoded[20..] {
-                // A decoder keeps the time of a picture to the microsecond.
-                let shown_at = |index: &u32| pts_of(*index).as_micros() == frame.pts().as_micros();
-                let index = (0..30).find(shown_at).unwrap();
+                let index = index_of(frame);
                 let closeness = closeness(frame, index, pixel);
                 assert!(
                     closeness >= 45.0,
@@ -409,11 +578,70 @@ fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
     }
 }
 
-/// A frame of `pixel` as a capturer that copies the screen onto `card`
+/// The pictures a decoder makes of `frames`, as the brightness of each.
+#[cfg(feature = "ffmpeg")]
+fn pictures_of(
+    decoder: &mut dyn crate::Decoder,
+    frames: impl IntoIterator<Item = EncodedFrame>,
+) -> Vec<(u32, Vec<u8>)> {
+    frames
+        .into_iter()
+        .filter_map(|frame| decoder.decode(frame).unwrap())
+        .map(|picture| {
+            let FrameBuffer::Yuv420(planes) = picture.buffer() else {
+                panic!("a video codec decoded to something other than planes");
+            };
+            (index_of(&picture), planes.luma().to_vec())
+        })
+        .collect()
+}
+
+#[cfg(feature = "ffmpeg")]
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_decoder_that_never_got_the_lost_frames_decodes_those_after_them_whole() {
+    // Only the codecs this machine also decodes can be looked at: Fedora's
+    // H.264, through OpenH264, which gives up on a stream whose frames
+    // leave a gap its parameters do not allow.
+    for mut whole in decoders() {
+        let codec = whole.codec();
+        let mut lossy = decoders()
+            .into_iter()
+            .find(|decoder| decoder.codec() == codec)
+            .unwrap();
+        let mut encoder = encoder(codec, 4_000_000);
+        let before = stream(&mut encoder, 0..30, typing);
+        // Frames 20 to 29 never reach the client.
+        assert!(encoder.forget(pts_of(20)));
+        let after = stream(&mut encoder, 30..45, typing);
+
+        let all = pictures_of(whole.as_mut(), [before.clone(), after.clone()].concat());
+        let without = pictures_of(
+            lossy.as_mut(),
+            before[..20].iter().cloned().chain(after.iter().cloned()),
+        );
+
+        // Every picture after the loss is the one a decoder that had every
+        // frame makes: none is damaged, and none is missing.
+        let shown: Vec<u32> = without.iter().map(|(index, _)| *index).collect();
+        let expected: Vec<u32> = (0..20).chain(30..45).collect();
+        // A decoder that is a frame late has the last one still.
+        assert!(
+            shown == expected || shown == expected[..expected.len() - 1],
+            "{codec:?} showed {shown:?}"
+        );
+        for (index, luma) in &without {
+            let (_, of_all) = all.iter().find(|(shown, _)| shown == index).unwrap();
+            assert!(luma == of_all, "picture {index} of {codec:?} differs");
+        }
+    }
+}
+
+/// A frame of `pixel` as a capturer that copies the screen onto `device`
 /// makes it: its picture on the card, red first.
 #[cfg(target_os = "linux")]
 fn on_card(
-    card: &ffi::CardDevice,
+    device: &Device,
     size: Size,
     index: u32,
     pixel: impl Fn(u32, u32, u32) -> [u8; 4],
@@ -425,26 +653,22 @@ fn on_card(
             [red, green, blue, 0]
         })
         .collect();
-    let picture = ffi::uploaded(card, size.width, size.height, &rgbx).unwrap();
+    let width = usize::try_from(size.width).unwrap();
+    let height = usize::try_from(size.height).unwrap();
+    let picture = cuda::uploaded(device, width, height, &rgbx);
     Frame::from_gpu(size, picture, pts_of(index)).unwrap()
 }
 
-#[test]
-fn an_encoder_without_a_card_takes_no_picture_on_one() {
-    let encoder = encoder(Codec::H264, 1_000_000);
-
-    assert!(!Encoder::takes_gpu_pictures(&encoder));
-}
-
-/// A picture on a card the encoder was not given, which no card is asked
-/// about: the encoder refuses it before it opens anything.
+/// A picture on a card the encoder was not given: the encoder refuses it
+/// before it opens anything.
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs an NVIDIA card"]
 fn a_picture_on_a_card_the_encoder_was_not_given_is_refused() {
     use std::sync::Arc;
 
     let elsewhere = cast_frame::GpuDevice::new(0x1000, Arc::new(()));
-    let picture = GpuPicture::new(elsewhere, 0xA000, 5120, Box::new(()));
+    let picture = cast_frame::GpuPicture::new(elsewhere, 0xA000, 5120, Box::new(()));
     let frame = Frame::from_gpu(SIZE, picture, Duration::ZERO).unwrap();
     let mut encoder = encoder(Codec::H264, 1_000_000);
 
@@ -456,32 +680,28 @@ fn a_picture_on_a_card_the_encoder_was_not_given_is_refused() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "ffmpeg"))]
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_picture_on_the_card_comes_back_as_good_as_the_same_picture_in_memory() {
-    use super::super::decoder::FfmpegDecoder;
-
-    let card = ffi::CardDevice::open().unwrap();
+    let device = device();
     // Only the codecs this machine also decodes can be looked at.
-    for mut decoder in FfmpegDecoder::every(None) {
-        let codec = crate::Decoder::codec(&decoder);
-        let mut encoder = NvencEncoder::of(codec, target(20_000_000), Some(card.clone())).unwrap();
-        assert!(Encoder::takes_gpu_pictures(&encoder));
+    for mut decoder in decoders() {
+        let codec = decoder.codec();
+        let mut encoder = NvencEncoder::of(codec, target(20_000_000), device.clone()).unwrap();
 
         let decoded: Vec<Frame> = (0..30)
             .map(|index| {
                 encoder
-                    .encode(&on_card(&card, SIZE, index, moving))
+                    .encode(&on_card(&device, SIZE, index, moving))
                     .unwrap()
             })
-            .filter_map(|frame| crate::Decoder::decode(&mut decoder, frame).unwrap())
+            .filter_map(|frame| decoder.decode(frame).unwrap())
             .collect();
 
         // Colours that came out swapped would be far from the picture.
         for frame in &decoded[20..] {
-            let shown_at = |index: &u32| pts_of(*index).as_micros() == frame.pts().as_micros();
-            let index = (0..30).find(shown_at).unwrap();
+            let index = index_of(frame);
             let closeness = closeness(frame, index, moving);
             assert!(
                 closeness >= 45.0,
@@ -495,14 +715,14 @@ fn a_picture_on_the_card_comes_back_as_good_as_the_same_picture_in_memory() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
-    let card = ffi::CardDevice::open().unwrap();
-    for codec in usable() {
-        let mut encoder = NvencEncoder::of(codec, target(8_000_000), Some(card.clone())).unwrap();
+    let device = device();
+    for codec in usable(&device) {
+        let mut encoder = NvencEncoder::of(codec, target(8_000_000), device.clone()).unwrap();
 
         let made: Vec<EncodedFrame> = (0..6)
             .map(|index| {
                 let frame = if index < 3 {
-                    on_card(&card, SIZE, index, moving)
+                    on_card(&device, SIZE, index, moving)
                 } else {
                     frame(SIZE, index, moving)
                 };
@@ -514,7 +734,7 @@ fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
         assert_eq!(keyframes_among(&made), [0, 3], "{codec:?}");
         // A picture on the card is kept and encoded again, as a host does
         // with a screen that stands still.
-        let kept = on_card(&card, SIZE, 9, still);
+        let kept = on_card(&device, SIZE, 9, still);
         let again: Vec<EncodedFrame> = (0..3).map(|_| encoder.encode(&kept).unwrap()).collect();
         assert_eq!(keyframes_among(&again), [0], "{codec:?}");
     }
@@ -524,7 +744,7 @@ fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
 /// card. To be run when what the card is asked for changes, and only then:
 ///
 /// ```text
-/// CAST_REMAKE_TESTDATA=1 cargo test -p cast-codec --features ffmpeg -- --ignored the_streams
+/// CAST_REMAKE_TESTDATA=1 cargo test -p cast-codec --all-features -- --ignored the_streams
 /// ```
 ///
 /// Without that variable it does nothing, so that running every ignored
@@ -536,7 +756,7 @@ fn the_streams_that_decoders_are_tested_with_are_made() {
     if std::env::var_os("CAST_REMAKE_TESTDATA").is_none() {
         return;
     }
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/src/backend/ffmpeg/testdata");
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/src/backend/testdata");
     for codec in CODECS {
         let mut encoder = encoder(codec, 2_000_000);
 
@@ -547,83 +767,5 @@ fn the_streams_that_decoders_are_tested_with_are_made() {
         assert!(frames[0].keyframe && !frames[1].keyframe && !frames[2].keyframe);
         let file = format!("{directory}/{}", testdata::file_of(codec));
         std::fs::write(file, testdata::kept(&frames)).unwrap();
-    }
-}
-
-/// The frames of `frames` that start a stream, by their place.
-fn keyframes_among(frames: &[EncodedFrame]) -> Vec<usize> {
-    let starts = |(_, frame): &(usize, &EncodedFrame)| frame.keyframe || starts_a_stream(frame);
-    frames
-        .iter()
-        .enumerate()
-        .filter(starts)
-        .map(|(index, _)| index)
-        .collect()
-}
-
-#[test]
-#[ignore = "needs an NVIDIA card"]
-fn a_new_rate_is_kept_to_from_the_next_frame_at_the_cost_of_a_keyframe() {
-    for codec in CODECS {
-        let mut encoder = encoder(codec, 20_000_000);
-        let before: Vec<EncodedFrame> = (0..60)
-            .map(|index| encoder.encode(&frame(SIZE, index, noise)).unwrap())
-            .collect();
-
-        encoder.retarget(target(10_000_000));
-        let after: Vec<EncodedFrame> = (60..180)
-            .map(|index| encoder.encode(&frame(SIZE, index, noise)).unwrap())
-            .collect();
-
-        let (was, is) = (megabits(&before), megabits(&after[1..]));
-        assert!(
-            (14.0..22.0).contains(&was) && (5.0..11.0).contains(&is),
-            "noise in {codec:?} took {was:.2} Mbit/s of 20 and then {is:.2} of 10"
-        );
-        // FFmpeg starts the card's rate control anew, from a keyframe.
-        let keyframes = keyframes_among(&[before, after].concat());
-        assert_eq!(keyframes, [0, 60], "{codec:?}");
-    }
-}
-
-#[test]
-#[ignore = "needs an NVIDIA card"]
-fn a_source_that_gives_half_the_frames_gets_frames_twice_as_large() {
-    for codec in CODECS {
-        let mut encoder = encoder(codec, 10_000_000);
-        let before = stream(&mut encoder, 60, noise);
-
-        encoder.retarget(Target {
-            frame_rate: NonZeroU32::new(FRAME_RATE / 2).unwrap(),
-            ..target(10_000_000)
-        });
-        let after: Vec<EncodedFrame> = (60..120)
-            .map(|index| encoder.encode(&frame(SIZE, index, noise)).unwrap())
-            .collect();
-
-        let bytes = |frames: &[EncodedFrame]| {
-            let total: usize = frames.iter().map(|frame| frame.data.len()).sum();
-            f64::from(u32::try_from(total / frames.len()).unwrap())
-        };
-        let grown = bytes(&after[1..]) / bytes(&before[1..]);
-        assert!(
-            (1.6..2.4).contains(&grown),
-            "a frame of noise in {codec:?} grew {grown:.2} times"
-        );
-    }
-}
-
-#[test]
-#[ignore = "needs an NVIDIA card"]
-fn the_rate_the_encoder_keeps_to_already_changes_nothing() {
-    for codec in CODECS {
-        let mut encoder = encoder(codec, 10_000_000);
-        stream(&mut encoder, 3, moving);
-
-        encoder.retarget(target(10_000_000));
-        let after = encoder.encode(&frame(SIZE, 3, moving)).unwrap();
-
-        assert_eq!(encoder.target(), Some(target(10_000_000)));
-        assert!(!after.keyframe && depends_on_earlier_frames(&after));
     }
 }

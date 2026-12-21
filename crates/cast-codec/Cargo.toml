@@ -12,13 +12,20 @@ publish.workspace = true
 workspace = true
 
 [features]
-# The codecs of FFmpeg: the encoders of this machine's hardware, and
-# decoders, which on Windows decode on the graphics card through Direct3D 11.
+# The decoders of FFmpeg, which on Windows decode on the graphics card
+# through Direct3D 11.
 ffmpeg = ["dep:ffmpeg-sys-next", "dep:tracing", "dep:windows"]
+# The encoder of NVIDIA's cards, through its own interface (ADR 0036).
+nvenc = ["dep:libloading", "dep:tracing"]
 
 [dependencies]
 cast-frame.workspace = true
 ffmpeg-sys-next = { workspace = true, optional = true }
+# NVENC's library and the CUDA driver are those of the card's driver,
+# loaded when a host looks for its encoders: a build needs no package of
+# theirs, and a host without them starts and streams uncompressed
+# (ADR 0031, ADR 0036).
+libloading = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }
 

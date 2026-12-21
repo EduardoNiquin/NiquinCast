@@ -256,6 +256,7 @@ version = "0.1.0"
 dependencies = [
  "cast-frame",
  "ffmpeg-sys-next",
+ "libloading",
  "thiserror",
  "tracing",
  "windows",
