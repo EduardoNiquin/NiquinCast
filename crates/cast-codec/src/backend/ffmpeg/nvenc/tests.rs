@@ -152,6 +152,23 @@ fn the_encoder_may_run_ahead_of_its_rate_by_what_one_frame_takes() {
 }
 
 #[test]
+fn a_frame_rate_other_than_the_one_a_session_was_opened_for_is_kept_to_by_the_bitrate() {
+    let opened = NonZeroU32::new(60).unwrap();
+    let at = |bitrate, frame_rate| Target {
+        bitrate: NonZeroU32::new(bitrate).unwrap(),
+        frame_rate: NonZeroU32::new(frame_rate).unwrap(),
+    };
+
+    assert_eq!(for_frame_rate(at(2_000_000, 60), opened), 2_000_000);
+    // Half the frames, each twice as large.
+    assert_eq!(for_frame_rate(at(2_000_000, 30), opened), 4_000_000);
+    // A desktop at 165 frames a second: each one smaller.
+    assert_eq!(for_frame_rate(at(2_000_000, 240), opened), 500_000);
+    assert_eq!(for_frame_rate(at(u32::MAX, 1), opened), u32::MAX);
+    assert_eq!(for_frame_rate(at(1, 240), opened), 1);
+}
+
+#[test]
 fn the_floor_on_quality_is_the_one_the_card_is_given() {
     let given: Vec<String> = OPTIONS
         .iter()
@@ -419,5 +436,83 @@ fn the_streams_that_decoders_are_tested_with_are_made() {
         assert!(frames[0].keyframe && !frames[1].keyframe && !frames[2].keyframe);
         let file = format!("{directory}/{}", testdata::file_of(codec));
         std::fs::write(file, testdata::kept(&frames)).unwrap();
+    }
+}
+
+/// The frames of `frames` that start a stream, by their place.
+fn keyframes_among(frames: &[EncodedFrame]) -> Vec<usize> {
+    let starts = |(_, frame): &(usize, &EncodedFrame)| frame.keyframe || starts_a_stream(frame);
+    frames
+        .iter()
+        .enumerate()
+        .filter(starts)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_new_rate_is_kept_to_from_the_next_frame_at_the_cost_of_a_keyframe() {
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 20_000_000);
+        let before: Vec<EncodedFrame> = (0..60)
+            .map(|index| encoder.encode(&frame(SIZE, index, noise)).unwrap())
+            .collect();
+
+        encoder.retarget(target(10_000_000));
+        let after: Vec<EncodedFrame> = (60..180)
+            .map(|index| encoder.encode(&frame(SIZE, index, noise)).unwrap())
+            .collect();
+
+        let (was, is) = (megabits(&before), megabits(&after[1..]));
+        assert!(
+            (14.0..22.0).contains(&was) && (5.0..11.0).contains(&is),
+            "noise in {codec:?} took {was:.2} Mbit/s of 20 and then {is:.2} of 10"
+        );
+        // FFmpeg starts the card's rate control anew, from a keyframe.
+        let keyframes = keyframes_among(&[before, after].concat());
+        assert_eq!(keyframes, [0, 60], "{codec:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_source_that_gives_half_the_frames_gets_frames_twice_as_large() {
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 10_000_000);
+        let before = stream(&mut encoder, 60, noise);
+
+        encoder.retarget(Target {
+            frame_rate: NonZeroU32::new(FRAME_RATE / 2).unwrap(),
+            ..target(10_000_000)
+        });
+        let after: Vec<EncodedFrame> = (60..120)
+            .map(|index| encoder.encode(&frame(SIZE, index, noise)).unwrap())
+            .collect();
+
+        let bytes = |frames: &[EncodedFrame]| {
+            let total: usize = frames.iter().map(|frame| frame.data.len()).sum();
+            f64::from(u32::try_from(total / frames.len()).unwrap())
+        };
+        let grown = bytes(&after[1..]) / bytes(&before[1..]);
+        assert!(
+            (1.6..2.4).contains(&grown),
+            "a frame of noise in {codec:?} grew {grown:.2} times"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn the_rate_the_encoder_keeps_to_already_changes_nothing() {
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 10_000_000);
+        stream(&mut encoder, 3, moving);
+
+        encoder.retarget(target(10_000_000));
+        let after = encoder.encode(&frame(SIZE, 3, moving)).unwrap();
+
+        assert_eq!(encoder.target(), Some(target(10_000_000)));
+        assert!(!after.keyframe && depends_on_earlier_frames(&after));
     }
 }

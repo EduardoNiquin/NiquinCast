@@ -2,7 +2,9 @@
 
 - Status: accepted; refined by 0023 (the relay of the tests becomes a
   program too), 0024 (a run of the tests that the machine paused is
-  measured again) and 0026 (what a lost packet costs the frames after it)
+  measured again), 0026 (what a lost packet costs the frames after it) and
+  0027 (the rate grows while the sender uses half of it, and is what the
+  connection says it carries)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow)
 

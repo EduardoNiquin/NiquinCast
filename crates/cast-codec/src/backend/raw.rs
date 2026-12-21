@@ -13,7 +13,7 @@
 
 use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, FrameError, Payload, PixelFormat, Size};
 
-use crate::{CodecError, Decoder, Encoder};
+use crate::{CodecError, Decoder, Encoder, Target};
 
 const HEADER_LEN: usize = 9;
 const FORMAT_TAG_BGRA8: u8 = 0;
@@ -57,6 +57,15 @@ impl Encoder for RawEncoder {
     fn can_refine(&self) -> bool {
         false
     }
+
+    /// A frame of this codec takes what its pixels take, whatever the
+    /// rate: it keeps to none.
+    fn target(&self) -> Option<Target> {
+        None
+    }
+
+    /// Nothing to keep to: frames stay the pixels they were.
+    fn retarget(&mut self, _target: Target) {}
 }
 
 /// Decoder for [`Codec::Raw`].
@@ -143,6 +152,23 @@ mod tests {
             pts: PTS,
             data: data.into(),
         }
+    }
+
+    #[test]
+    fn a_raw_frame_keeps_to_no_rate_however_low_it_is_told() {
+        let frame = Frame::from_packed(Size::new(2, 2), PixelFormat::Bgrx8, (0..16).collect(), PTS)
+            .unwrap();
+        let before = RawEncoder.encode(&frame).unwrap();
+        let mut encoder = RawEncoder;
+
+        encoder.retarget(Target {
+            bitrate: std::num::NonZeroU32::MIN,
+            frame_rate: std::num::NonZeroU32::MIN,
+        });
+        let after = encoder.encode(&frame).unwrap();
+
+        assert_eq!(encoder.target(), None);
+        assert_eq!(after, before);
     }
 
     #[test]

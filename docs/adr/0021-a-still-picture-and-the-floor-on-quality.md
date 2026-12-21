@@ -1,6 +1,7 @@
 # 0021. A still picture, and the floor on quality
 
-- Status: accepted
+- Status: accepted; refined by 0027 (a picture sent again counts among the
+  frames the encoder is told of)
 - Date: 2026-12-21
 - Refines: 0013 (the floor on quality and the preset of NVENC), 0014 (a
   decoder that is a frame late), 0016 (a frame held for the connection)

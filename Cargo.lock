@@ -344,6 +344,7 @@ dependencies = [
  "cast-codec",
  "cast-core",
  "cast-frame",
+ "cast-impair",
  "cast-proto",
  "cast-render",
  "cast-transport",

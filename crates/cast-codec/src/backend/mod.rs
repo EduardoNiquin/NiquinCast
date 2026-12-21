@@ -4,20 +4,9 @@
 mod ffmpeg;
 pub mod raw;
 
-use std::num::NonZeroU32;
-
 use cast_frame::{Codec, GpuDevice};
 
-use crate::{Decoder, Encoder};
-
-/// What a stream is encoded for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Target {
-    /// Bits per second the stream may take.
-    pub bitrate: NonZeroU32,
-    /// Frames per second its source is expected to give.
-    pub frame_rate: NonZeroU32,
-}
+use crate::{Decoder, Encoder, Target};
 
 /// The encoders of this machine's hardware.
 #[derive(Debug, Clone)]
@@ -95,6 +84,8 @@ pub fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
 
 #[cfg(all(test, feature = "ffmpeg"))]
 mod tests {
+    use std::num::NonZeroU32;
+
     use super::*;
 
     #[test]

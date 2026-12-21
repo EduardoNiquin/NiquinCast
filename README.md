@@ -68,8 +68,11 @@ cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint
 When it starts, the host says which codecs the hardware of the machine
 encodes, and the client which ones its system decodes, and with the first
 picture whether it decodes on the graphics card or on the processor. The stream uses the
-first of the host's that the client has. `--bitrate` sets how many megabits
-per second an encoded stream may take, 20 by default.
+first of the host's that the client has. `--bitrate` sets the most megabits
+per second an encoded stream may take, 20 by default. The host asks its
+encoder for less when the connection carries less, so that on a slow link
+the picture gets coarser instead of late, down to a floor below which it
+skips frames instead.
 
 The client shows the stream in a window. Once a second each side says how
 its stream is going, in one line: frames per second, bitrate, frames skipped
@@ -89,11 +92,13 @@ ready and `show` the time until the window had it, with the wait for the
 display: the window shows a frame at a refresh of the display, so that the
 picture is never torn, and `--no-vsync` shows each one at once, sooner but
 where the screen may tear. The host's own line splits
-its part into capture, encoding and sending. When the link cannot carry
-every frame, the host skips some instead of falling behind; the client does
-the same with frames that arrive faster than it can show them, and leaves
-frames out when its decoder falls more than 100 ms behind. Both count as
-skipped; frames that never arrive count as lost.
+its part into capture, encoding and sending, and says what the encoder was
+asked for (`asked_mbit`, `asked_fps`) and what the connection was found to
+carry (`carried_mbit`, once it has found a limit). When the link cannot carry
+every frame even so, the host skips some instead of falling behind; the
+client does the same with frames that arrive faster than it can show them,
+and leaves frames out when its decoder falls more than 100 ms behind. Both
+count as skipped; frames that never arrive count as lost.
 
 Each program also writes everything it logs, and the same numbers as one
 metric a line, to a file a day that programs can read (JSON lines):

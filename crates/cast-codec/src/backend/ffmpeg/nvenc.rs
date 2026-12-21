@@ -4,6 +4,10 @@
 //! the colours of a video stream itself. It is asked for the shortest
 //! delay: one frame out for every frame in, each depending only on frames
 //! before it.
+//!
+//! The rate of a stream that runs is changed through FFmpeg, which hands it
+//! to the card and makes the next frame a keyframe: its NVENC encoder does
+//! so at every change of the rate, in version 9.0 (ADR 0027).
 
 use std::ffi::CStr;
 use std::num::NonZeroU32;
@@ -12,8 +16,7 @@ use std::time::Duration;
 use cast_frame::{Codec, CpuBuffer, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
 
 use super::{CODECS, ffi, micros};
-use crate::backend::Target;
-use crate::{CodecError, Encoder};
+use crate::{CodecError, Encoder, Target};
 
 /// How NVENC is asked to work.
 const OPTIONS: [(&CStr, &CStr); 8] = [
@@ -173,6 +176,17 @@ impl Encoder for NvencEncoder {
     fn can_refine(&self) -> bool {
         self.refinable
     }
+
+    fn target(&self) -> Option<Target> {
+        Some(self.target)
+    }
+
+    fn retarget(&mut self, target: Target) {
+        self.target = target;
+        if let Some(session) = &mut self.session {
+            session.retarget(target);
+        }
+    }
 }
 
 /// What a session is open for: frames of one size and layout.
@@ -193,6 +207,11 @@ const fn layout_of(format: PixelFormat) -> ffi::Layout {
 /// An encoder open on the card, with the memory it works in.
 struct Session {
     shape: Shape,
+    /// The frames a second it was opened for, which FFmpeg does not let
+    /// change while it runs.
+    frame_rate: NonZeroU32,
+    /// The bitrate it was last given, for `frame_rate`.
+    bitrate: u32,
     encoder: ffi::Encoder,
     /// Where each frame is laid out for the encoder.
     picture: ffi::Picture,
@@ -216,6 +235,8 @@ impl Session {
         let open = || {
             Ok(Self {
                 shape,
+                frame_rate: target.frame_rate,
+                bitrate: target.bitrate.get(),
                 encoder: ffi::Encoder::open(&config)?,
                 picture: ffi::Picture::new(shape.layout, width, height)?,
                 packet: ffi::Packet::new()?,
@@ -225,6 +246,26 @@ impl Session {
             size: shape.size,
             cause,
         })
+    }
+
+    /// Keeps to `target` from the next frame on.
+    ///
+    /// The card spends by the frame, a second's worth divided by the frames
+    /// a second it was opened for. A target of another frame rate is kept
+    /// to by giving it the bitrate that makes a frame cost what `target`
+    /// lets it: a session is not opened anew, which would take a tenth of
+    /// a second. The same rate given again changes nothing, and costs no
+    /// keyframe.
+    fn retarget(&mut self, target: Target) {
+        let bitrate = for_frame_rate(target, self.frame_rate);
+        if bitrate != self.bitrate {
+            self.bitrate = bitrate;
+            let given = Target {
+                bitrate: NonZeroU32::new(bitrate).unwrap_or(NonZeroU32::MIN),
+                frame_rate: self.frame_rate,
+            };
+            self.encoder.set_rate(bitrate, buffer_of(given));
+        }
     }
 
     /// Encodes `pixels`, shown `pts` into the stream, as a keyframe if
@@ -273,6 +314,15 @@ const fn quantizer_of(reported: u32) -> u32 {
 /// to come.
 fn buffer_of(target: Target) -> u32 {
     target.bitrate.get() / target.frame_rate
+}
+
+/// The bitrate that, spent over `frame_rate` frames a second, gives each
+/// frame what `target` gives it. At least a bit a second, and at most what
+/// FFmpeg is given.
+fn for_frame_rate(target: Target, frame_rate: NonZeroU32) -> u32 {
+    let bits = u64::from(target.bitrate.get()) * u64::from(frame_rate.get())
+        / u64::from(target.frame_rate.get());
+    u32::try_from(bits).unwrap_or(u32::MAX).max(1)
 }
 
 /// Why the card did not encode.

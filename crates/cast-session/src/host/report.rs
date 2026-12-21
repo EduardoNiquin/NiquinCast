@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use cast_core::metrics::{self, Unit};
 
+use super::rate::Asked;
 use crate::measure::{self, REPORT_INTERVAL, Span};
 
 /// How long a frame spent in each stage of the host.
@@ -33,6 +34,8 @@ pub(crate) struct Window {
     send: Span,
     /// From the capture of a frame until the transport had it.
     latency: Span,
+    /// What the encoder was last asked for, if it keeps to a bitrate.
+    asked: Option<Asked>,
 }
 
 /// How a stream went over one window.
@@ -48,6 +51,9 @@ pub(crate) struct Report {
     pub(crate) stages: Option<Stages>,
     /// From capture to the transport: the average, and the slowest frame.
     pub(crate) latency: Option<(Duration, Duration)>,
+    /// What the encoder was asked for at the end of the window, if it
+    /// keeps to a bitrate.
+    pub(crate) asked: Option<Asked>,
 }
 
 impl Window {
@@ -61,7 +67,14 @@ impl Window {
             encode: Span::default(),
             send: Span::default(),
             latency: Span::default(),
+            asked: None,
         }
+    }
+
+    /// Takes note of what the encoder is asked for now. It outlives the
+    /// window, as what it was asked for goes on.
+    pub(crate) fn asked(&mut self, asked: Asked) {
+        self.asked = Some(asked);
     }
 
     /// Counts a frame of `bytes` bytes that the transport had at `now`,
@@ -106,8 +119,12 @@ impl Window {
             skipped: measure::per_second(self.skipped, elapsed),
             stages: stages(),
             latency: self.latency.mean().zip(self.latency.longest()),
+            asked: self.asked,
         };
-        *self = Self::starting_at(now);
+        *self = Self {
+            asked: self.asked,
+            ..Self::starting_at(now)
+        };
         Some(report)
     }
 }
@@ -128,11 +145,25 @@ impl Report {
             metrics::duration("host.latency.encode", stages.encode);
             metrics::duration("host.latency.send", stages.send);
         }
+        let target = self.asked.map(|asked| asked.target);
+        let carried = self.asked.and_then(|asked| asked.carried);
+        if let Some(target) = target {
+            let bits = f64::from(target.bitrate.get());
+            let frames = f64::from(target.frame_rate.get());
+            metrics::record("host.asked.bitrate", bits, Unit::BitsPerSecond);
+            metrics::record("host.asked.fps", frames, Unit::FramesPerSecond);
+        }
+        if let Some(carried) = carried {
+            metrics::record("host.carried", bits(carried), Unit::BitsPerSecond);
+        }
 
         tracing::info!(
             fps = measure::tenths(self.fps),
             mbit = measure::tenths(self.bitrate / 1e6),
             skipped = measure::tenths(self.skipped),
+            asked_mbit = target.map(|target| megabits(u64::from(target.bitrate.get()))),
+            asked_fps = target.map(|target| target.frame_rate.get()),
+            carried_mbit = carried.map(megabits),
             latency_ms = self.latency.map(|(mean, _)| measure::millis(mean)),
             capture_ms = self.stages.map(|stages| measure::millis(stages.capture)),
             encode_ms = self.stages.map(|stages| measure::millis(stages.encode)),
@@ -142,8 +173,26 @@ impl Report {
     }
 }
 
+/// `value` bits a second, as a metric records them.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a rate does not need more than 53 bits"
+)]
+fn bits(value: u64) -> f64 {
+    value as f64
+}
+
+/// `value` bits a second in megabits a second, to a tenth.
+fn megabits(value: u64) -> f64 {
+    measure::tenths(bits(value) / 1e6)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
+    use cast_codec::Target;
+
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
@@ -172,8 +221,31 @@ mod tests {
             skipped: 0.5,
             stages: Some(stages(2, 3, 6)),
             latency: Some((11 * MS, 21 * MS)),
+            asked: None,
         };
         assert_eq!(report, Some(expected));
+    }
+
+    #[test]
+    fn a_report_says_what_the_encoder_was_last_asked_for_and_keeps_saying_it() {
+        let start = Instant::now();
+        let mut window = Window::starting_at(start);
+        let asked = |megabits: u32, carried| Asked {
+            target: Target {
+                bitrate: NonZeroU32::new(megabits * 1_000_000).unwrap(),
+                frame_rate: NonZeroU32::new(60).unwrap(),
+            },
+            carried,
+        };
+        window.asked(asked(20, None));
+        window.asked(asked(2, Some(2_500_000)));
+
+        let first = window.frame(1_000, stages(1, 1, 1), start + 1_000 * MS);
+        let second = window.frame(1_000, stages(1, 1, 1), start + 2_000 * MS);
+
+        let said = |report: Option<Report>| report.unwrap().asked;
+        assert_eq!(said(first), Some(asked(2, Some(2_500_000))));
+        assert_eq!(said(second), Some(asked(2, Some(2_500_000))));
     }
 
     #[test]

@@ -21,3 +21,8 @@ cast-render.workspace = true
 cast-transport.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+# A link of a chosen rate between a host and its client, for the tests of
+# rate control: test equipment, which no shipped library depends on.
+cast-impair.workspace = true

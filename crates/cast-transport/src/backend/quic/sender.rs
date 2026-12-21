@@ -8,6 +8,7 @@ use futures_util::FutureExt;
 use quinn::{SendStream, WriteError};
 
 use super::config::MAX_MESSAGE_LEN;
+use super::congestion::RealTimeController;
 use super::in_flight::{InFlight, PathState};
 use super::link::{CLOSE_ABORTED, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation};
 use crate::{Delivery, MessageSender, TransportError};
@@ -156,6 +157,15 @@ impl MessageSender for QuicSender {
             );
         }
         backed_up
+    }
+
+    /// What the congestion controller of the connection found the path to
+    /// carry.
+    fn capacity(&self) -> Option<u64> {
+        let controller = self.link.connection.congestion_state().into_any();
+        // Every connection of this transport is given this controller.
+        let controller = controller.downcast::<RealTimeController>().ok()?;
+        controller.carried()
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
