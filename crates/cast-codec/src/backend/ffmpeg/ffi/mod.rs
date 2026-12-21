@@ -8,8 +8,12 @@
     reason = "every function in this module is a call into FFmpeg's C interface"
 )]
 
+#[cfg(target_os = "windows")]
+mod d3d11;
 mod decode;
 mod encode;
+#[cfg(not(target_os = "windows"))]
+mod no_gpu;
 
 use std::ffi::{CStr, c_char, c_int};
 use std::fmt;
@@ -17,8 +21,12 @@ use std::ptr::NonNull;
 
 use ffmpeg_sys_next as av;
 
+#[cfg(target_os = "windows")]
+use self::d3d11 as gpu;
 pub(super) use self::decode::{Decoded, Decoder, Stream};
 pub(super) use self::encode::{Config, Encoder, Layout, Packet, Picture};
+#[cfg(not(target_os = "windows"))]
+use self::no_gpu as gpu;
 
 // What FFmpeg needs of Windows and, linked into the program as it is
 // there, does not ask for itself: the names of the Media Foundation

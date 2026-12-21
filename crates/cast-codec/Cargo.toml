@@ -13,8 +13,8 @@ workspace = true
 
 [features]
 # The codecs of FFmpeg: the encoders of this machine's hardware, and
-# decoders.
-ffmpeg = ["dep:ffmpeg-sys-next", "dep:tracing"]
+# decoders, which on Windows decode on the graphics card through Direct3D 11.
+ffmpeg = ["dep:ffmpeg-sys-next", "dep:tracing", "dep:windows"]
 
 [dependencies]
 cast-frame.workspace = true
@@ -27,3 +27,5 @@ tracing = { workspace = true, optional = true }
 # program. Elsewhere it is the library the system provides.
 [target.'cfg(target_os = "windows")'.dependencies]
 ffmpeg-sys-next = { workspace = true, optional = true, features = ["static"] }
+# Direct3D 11, which decoders there decode on.
+windows = { workspace = true, optional = true }

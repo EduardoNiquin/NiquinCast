@@ -1,36 +1,55 @@
-//! Decoding in software, with the decoders FFmpeg has.
+//! Decoding with the decoders FFmpeg has: on the graphics card where it
+//! can, on the processor where it cannot.
 //!
-//! Which codecs those are depends on how the FFmpeg of the system was
-//! built, so each one is tried.
+//! Which codecs FFmpeg decodes depends on how the FFmpeg of the system was
+//! built, so each one is tried. Whether the card decodes a stream FFmpeg
+//! finds out from its first frame, and falls back to the processor.
 
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Frame, Size};
+use cast_frame::{Codec, EncodedFrame, Frame, GpuDevice, Size};
 
 use super::{CODECS, ffi, micros};
 use crate::{CodecError, Decoder};
 
-/// Decodes a video codec on the processor.
-pub(in crate::backend) struct SoftwareDecoder {
+/// Decodes a video codec with FFmpeg.
+pub(in crate::backend) struct FfmpegDecoder {
     codec: Codec,
     decoder: ffi::Decoder,
+    place: Place,
 }
 
-impl SoftwareDecoder {
-    /// A decoder of every codec this FFmpeg decodes, most wanted first.
-    pub(in crate::backend) fn every() -> Vec<Self> {
-        CODECS.iter().filter_map(|&codec| Self::of(codec)).collect()
+impl FfmpegDecoder {
+    /// A decoder of every codec this FFmpeg decodes, most wanted first,
+    /// each on `device` where it is given one.
+    pub(in crate::backend) fn every(device: Option<&GpuDevice>) -> Vec<Self> {
+        CODECS
+            .iter()
+            .filter_map(|&codec| Self::of(codec, device))
+            .collect()
     }
 
-    /// A decoder of `codec`, if FFmpeg has one.
-    fn of(codec: Codec) -> Option<Self> {
+    /// A decoder of `codec`, if FFmpeg has one: on `device` if it can be
+    /// opened there, and on the processor otherwise.
+    fn of(codec: Codec, device: Option<&GpuDevice>) -> Option<Self> {
         let stream = match codec {
             Codec::Hevc => ffi::Stream::Hevc,
             Codec::H264 => ffi::Stream::H264,
             Codec::Raw => return None,
         };
-        match ffi::Decoder::open(stream) {
-            Ok(decoder) => Some(Self { codec, decoder }),
+        let opened = match device {
+            Some(device) => ffi::Decoder::open(stream, Some(device)).or_else(|failure| {
+                tracing::warn!(?codec, %failure, "the graphics card cannot be shared with a decoder: it decodes on the processor");
+                ffi::Decoder::open(stream, None)
+            }),
+            None => ffi::Decoder::open(stream, None),
+        };
+        match opened {
+            Ok(decoder) => Some(Self {
+                codec,
+                decoder,
+                place: Place::default(),
+            }),
             Err(failure) => {
                 // A build of FFmpeg without a decoder is nothing to report.
                 tracing::debug!(?codec, %failure, "this FFmpeg does not decode a codec");
@@ -40,7 +59,7 @@ impl SoftwareDecoder {
     }
 }
 
-impl Decoder for SoftwareDecoder {
+impl Decoder for FfmpegDecoder {
     fn codec(&self) -> Codec {
         self.codec
     }
@@ -52,27 +71,60 @@ impl Decoder for SoftwareDecoder {
                 given: frame.codec,
             });
         }
-        let decoded = self.decoder.decode(&frame.data, micros(frame.pts));
-        match decoded.map_err(Failure::Decode)? {
-            Some(picture) => frame_of(&picture).map(Some),
-            // A decoder that is a frame late. Its picture comes with the
-            // next frame.
-            None => Ok(None),
+        let Self {
+            codec,
+            decoder,
+            place,
+        } = self;
+        let decoded = decoder.decode(&frame.data, micros(frame.pts));
+        // A decoder that is a frame late has no picture for its first
+        // frame. Its picture comes with the next one.
+        let Some(picture) = decoded.map_err(Failure::Decode)? else {
+            return Ok(None);
+        };
+        let pts = Duration::from_micros(picture.pts_micros().ok_or(Failure::Untimed)?);
+        let size = Size::new(picture.width(), picture.height());
+        let on_card = picture.on_card().map_err(Failure::Decode)?;
+        place.note(*codec, on_card.is_some());
+        match on_card {
+            Some(on_card) => Ok(Some(Frame::from_gpu(size, on_card, pts)?)),
+            None => frame_of(&picture, size, pts).map(Some),
         }
     }
 }
 
-/// Copies `picture` into a frame of its own.
-fn frame_of(picture: &ffi::Decoded<'_>) -> Result<Frame, CodecError> {
+/// Where a decoder made its last picture, which it says when it changes:
+/// at the first picture, and when the card gives up on a stream.
+#[derive(Debug, Default)]
+struct Place {
+    /// On the graphics card or not. None before the first picture.
+    on_card: Option<bool>,
+}
+
+impl Place {
+    fn note(&mut self, codec: Codec, on_card: bool) {
+        if self.on_card == Some(on_card) {
+            return;
+        }
+        self.on_card = Some(on_card);
+        if on_card {
+            tracing::info!(?codec, "decoding on the graphics card");
+        } else {
+            tracing::info!(?codec, "decoding on the processor");
+        }
+    }
+}
+
+/// Copies `picture`, of `size` and shown at `pts`, into a frame of its
+/// own.
+fn frame_of(picture: &ffi::Decoded<'_>, size: Size, pts: Duration) -> Result<Frame, CodecError> {
     let planes = picture.yuv420().ok_or(Failure::Layout)?;
-    let pts = picture.pts_micros().ok_or(Failure::Untimed)?;
-    let size = Size::new(picture.width(), picture.height());
 
     let mut data = Vec::with_capacity(Frame::yuv420_len(size)?);
     for plane in planes {
         plane.rows().for_each(|row| data.extend_from_slice(row));
     }
-    Ok(Frame::from_yuv420(size, data, Duration::from_micros(pts))?)
+    Ok(Frame::from_yuv420(size, data, pts)?)
 }
 
 /// Why no picture came of a frame.

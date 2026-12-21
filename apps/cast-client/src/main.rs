@@ -3,7 +3,8 @@
 //! The stream is shown in a window, which belongs to the first thread of
 //! the program: that is where the pipeline runs. It comes in the codec the
 //! host wants most among those this machine decodes, and uncompressed when
-//! they share no other.
+//! they share no other. It is decoded on the graphics card the window
+//! draws with, where the card can, so that a picture does not leave it.
 
 use std::net::ToSocketAddrs;
 use std::process::ExitCode;
@@ -12,6 +13,7 @@ use anyhow::Context;
 use cast_codec::Decoder;
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::app;
+use cast_frame::GpuDevice;
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::Sdl3Renderer;
@@ -63,21 +65,22 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
         move || stop.request()
     })?;
     // Opened last, so that a host that cannot be reached shows no window.
-    let renderer: Box<dyn Renderer> = if cli.no_window {
-        Box::new(NullRenderer)
+    let (renderer, device): (Box<dyn Renderer>, _) = if cli.no_window {
+        (Box::new(NullRenderer), None)
     } else {
         let window = Sdl3Renderer::open(WINDOW_TITLE)
             .context("could not open a window; `--no-window` runs without one")?;
-        Box::new(window)
+        let device = window.gpu_device();
+        (Box::new(window), device)
     };
-    ClientPipeline::new(connection, decoders(), renderer).run(&stop)?;
+    ClientPipeline::new(connection, decoders(device.as_ref()), renderer).run(&stop)?;
     Ok(())
 }
 
-/// The decoders this client has. The last one needs nothing of the system,
-/// and no codec on the host either.
-fn decoders() -> Vec<Box<dyn Decoder>> {
-    let mut decoders = cast_codec::backend::decoders();
+/// The decoders this client has, on `device` where they can be. The last
+/// one needs nothing of the system, and no codec on the host either.
+fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
+    let mut decoders = cast_codec::backend::decoders(device);
     let codecs: Vec<_> = decoders.iter().map(|decoder| decoder.codec()).collect();
     if codecs.is_empty() {
         tracing::warn!("this system decodes no video codec: the stream comes uncompressed");

@@ -49,6 +49,8 @@ impl Renderer for RecordingRenderer {
         let pixels = match frame.buffer() {
             FrameBuffer::Cpu(buffer) => buffer.rows().flatten().copied().collect(),
             FrameBuffer::Yuv420(planes) => planes.luma().to_vec(),
+            // No decoder in these tests is given a graphics card.
+            FrameBuffer::Gpu(_) => panic!("a picture on the graphics card was presented"),
         };
         let presented = Presented {
             size: frame.size(),
