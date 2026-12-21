@@ -102,14 +102,16 @@ newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
 
 That thread takes every frame that has arrived before it decodes the next.
-A frame that arrives before one it depends on waits for it, for a round trip
-and a half at most, instead of costing a keyframe; a keyframe waits for
-nothing. When the frame it is about to decode has waited more than 100 ms
-for the decoder, and a newer one waits behind it, it catches up: it goes on
-from the newest keyframe that waits, or leaves every frame out and asks its
-host for a keyframe. See
-[ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md) and
-[ADR 0026](adr/0026-frames-wait-their-turn.md).
+A frame that arrives before one it depends on waits for it instead of
+costing a keyframe; a keyframe waits for nothing. After a round trip and a
+half the client asks for a keyframe all the same, and the frame waits on
+for whichever comes first. When the frame it is about to decode has waited
+more than 100 ms for the decoder, and a newer one waits behind it, it
+catches up: it goes on from the newest keyframe that waits, or leaves every
+frame out and asks its host for a keyframe. See
+[ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md),
+[ADR 0026](adr/0026-frames-wait-their-turn.md) and
+[ADR 0033](adr/0033-recovery-from-a-lost-frame.md).
 
 The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
@@ -189,11 +191,15 @@ These gaps are deliberate and are closed by the step that first needs them.
   a few lost packets for the path, not for a full queue; its limits were
   set on one path. A frame that loses a packet waits a round trip for its
   retransmission, and the frames after it wait with it: the picture stands
-  still meanwhile. Error correction is a step of M3; see
+  still meanwhile. Error correction is a step of M3. A frame that does not
+  come before the keyframe asked for in its place costs that keyframe, with
+  its burst on the link, and so does every other frame a client cannot
+  decode; see
   [ADR 0006](adr/0006-real-time-flow.md),
   [ADR 0019](adr/0019-congestion-control-for-video.md),
-  [ADR 0026](adr/0026-frames-wait-their-turn.md) and
-  [ADR 0027](adr/0027-rate-control.md).
+  [ADR 0026](adr/0026-frames-wait-their-turn.md),
+  [ADR 0027](adr/0027-rate-control.md) and
+  [ADR 0033](adr/0033-recovery-from-a-lost-frame.md).
 - **Slow decoders:** a client that decodes fewer frames than its host sends
   cannot tell its host so. After a few catch-ups it asks for a keyframe
   every 8 seconds of the stream, and in between frames wait for it up to
@@ -221,7 +227,11 @@ These gaps are deliberate and are closed by the step that first needs them.
   to the host were as long as the way back; where it is not, the time on
   the way is off by half the difference.
 - **Codec:** hardware encodes on NVIDIA cards alone, and the host copies a frame twice on its
-  way to the card. The client copies an encoded frame once, out of the
+  way to the card. Through FFmpeg, NVENC reaches neither a refresh of the
+  picture on request nor reference invalidation, and a refresh that runs
+  all the time costs more than it saves, so a stream recovers from a lost
+  frame with a keyframe alone
+  ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md)). The client copies an encoded frame once, out of the
   packets it arrived in, and a picture decoded on the processor once more,
   out of FFmpeg's memory
   ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)). Decoding is on the

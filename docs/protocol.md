@@ -167,20 +167,23 @@ client keeps the sequence number it expects next and, for each frame:
 - **Lower than expected:** discards it. A newer frame arrived before it.
 - **Higher, and no keyframe:** the frame arrived before frames it depends
   on, which may still come: a frame that lost a packet arrives after the
-  frames sent after it. It waits for them, for a round trip and a half and
-  30 ms at most, no more than 128 frames or 32 MiB of them at once. When
-  they come, they and the frames that waited are taken in order.
-- **Equal, or a keyframe, or once the wait has run out:** the frames
+  frames sent after it. It waits for them, no more than 128 frames or
+  32 MiB of them at once. When they come, they and the frames that waited
+  are taken in order. Once the frame has waited a round trip and a half and
+  30 ms, at most 500 ms, the client asks for a keyframe, and the frame
+  waits on: the frames it depends on and the keyframe may each come first.
+- **Equal, or a keyframe, or once the wait is given up:** the frames
   skipped in between count as lost. If any was skipped and the frame is no
-  keyframe, it depends on a frame that is missing.
+  keyframe, it depends on a frame that is missing. The wait is given up
+  when more frames would wait than may, and when the stream ends.
 
 A frame that depends on a missing one cannot be decoded, and neither can
 those after it, until a keyframe. The same holds from a frame that is no
 keyframe and fails to decode. The client discards such frames and asks its
-host for a keyframe. It asks again when another such frame arrives, and no
-more often than every 500 ms: a request is delivered reliably, and the host
-remembers it. A stream starts the same way: nothing is decoded before its
-first keyframe.
+host for a keyframe. It asks again when another such frame arrives, or
+while frames wait beyond their time, and no more often than every 500 ms: a
+request is delivered reliably, and the host remembers it. A stream starts
+the same way: nothing is decoded before its first keyframe.
 
 A client that falls behind its host may also leave frames out, and then
 asks for a keyframe in the same way.
