@@ -101,11 +101,11 @@ Next, in order:
       a frame that is missing or cannot be decoded asks for a keyframe
       instead of ending the session (protocol version 6)
       ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md)) (#10)
-- [ ] **6b. Decoding on the graphics card, on Windows.** D3D11VA, with the
+- [x] **6b. Decoding on the graphics card, on Windows.** D3D11VA, with the
       picture shown by Direct3D 11 without coming back to memory. Checked on
       the laptop, an i7-1260P with Iris Xe graphics, by the user's
       decision of 2026-12-21
-      ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md)).
+      ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md)) (#13)
   - [x] A stream watched on the Windows client, by hand: 1440p from the
         Fedora host over the internet, on 2026-12-16.
   - [x] The decoder decodes on the device of the window and falls back to
@@ -116,7 +116,7 @@ Next, in order:
         Medians over 45 seconds, against the client of `main`: processor
         time per frame 2.8 ms instead of 13.0 ms, `decode` 0.6 ms instead
         of 7.0 ms, latency 161 ms instead of 172 ms.
-  - [ ] The picture looked at on the laptop by the user.
+  - [x] The picture looked at on the laptop by the user, on 2026-12-21.
 - [x] **7. Measured latency.** A frame says when it was captured and when
       it was sent, a client asks its host what its clock reads, and the
       transport says when each message arrived. Both programs report once a
