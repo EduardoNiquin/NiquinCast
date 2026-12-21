@@ -1,7 +1,8 @@
 # 0008. Clients the host does not trust
 
 - Status: accepted; refined by 0012 (what the first audit found it had
-  promised and not done)
+  promised and not done) and 0020 (room after every message, and a stream
+  that holds a whole one)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)

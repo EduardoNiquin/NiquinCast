@@ -18,12 +18,16 @@ const MAX_UNRELIABLE_LEN: usize = 64 * 1024 * 1024;
 pub(crate) const HOST_RECEIVES: ReceiveLimits = ReceiveLimits {
     reliable: MAX_RELIABLE_LEN,
     unreliable: 0,
+    tailroom: 0,
 };
 
-/// What a client accepts from a host.
+/// What a client accepts from a host. A frame reaches the decoder in the
+/// memory of its message, which has the room a decoder reads past the end
+/// of a bitstream.
 pub(crate) const CLIENT_RECEIVES: ReceiveLimits = ReceiveLimits {
     reliable: MAX_RELIABLE_LEN,
     unreliable: MAX_UNRELIABLE_LEN,
+    tailroom: cast_codec::BITSTREAM_PADDING,
 };
 
 /// How a wait for a message ended.
@@ -75,8 +79,9 @@ pub(crate) fn recv(
 
         match receiver.recv(timeout)? {
             Received::Message(bytes, arrived) => {
-                let message = Message::decode(&bytes)?;
-                return Ok(Incoming::Message(message, bytes.len(), arrived));
+                let len = bytes.len();
+                let message = Message::decode(bytes)?;
+                return Ok(Incoming::Message(message, len, arrived));
             }
             Received::Ended => return Ok(Incoming::Ended),
             // Decided by the clock, not by the wait that just ended: a

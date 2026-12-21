@@ -77,12 +77,16 @@ impl Message {
         wire::encode(self)
     }
 
-    /// Parses a message from its wire form.
+    /// Parses a message from its wire form, which it takes.
+    ///
+    /// The header of a video message is read off the front of its bytes,
+    /// and the frame keeps the rest where it lies: a payload is not copied
+    /// out of its message.
     ///
     /// # Errors
     ///
     /// Returns a [`ProtoError`] when `bytes` is not a valid message.
-    pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
+    pub fn decode(bytes: Vec<u8>) -> Result<Self, ProtoError> {
         wire::decode(bytes)
     }
 }

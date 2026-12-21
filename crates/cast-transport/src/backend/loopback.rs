@@ -169,7 +169,7 @@ mod tests {
         send(&mut client, &[3]).unwrap();
 
         assert_eq!(message(&mut client), &[1, 2]);
-        assert_eq!(message(&mut client), &[]);
+        assert_eq!(message(&mut client), b"");
         assert_eq!(message(&mut host), &[3]);
     }
 

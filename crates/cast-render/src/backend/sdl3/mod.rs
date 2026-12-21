@@ -3,9 +3,9 @@
 //! The picture keeps its shape: it is scaled to the largest size that fits
 //! in the window and centered, with black around it.
 //!
-//! A frame is shown as soon as it is presented, without waiting for the
-//! display to refresh. Waiting would add up to one refresh of delay to every
-//! frame.
+//! The program chooses whether a frame waits for the display to refresh
+//! before it is shown, whole, or is shown at once, where the screen may tear
+//! ([`Pacing`]).
 //!
 //! Where SDL draws with an interface to the graphics card that a decoder
 //! can share, a picture decoded there is shown without leaving it.
@@ -23,7 +23,9 @@ use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::pixels::Color;
 use sdl3::render::{Texture, TextureAccess, WindowCanvas};
-use sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
+use sdl3::sys::render::{
+    SDL_LOGICAL_PRESENTATION_LETTERBOX, SDL_RENDERER_VSYNC_DISABLED, SDL_SetRenderVSync,
+};
 
 #[cfg(target_os = "windows")]
 use self::d3d11 as gpu;
@@ -53,6 +55,19 @@ pub struct Sdl3Renderer {
     closed: bool,
 }
 
+/// When a frame that is presented reaches the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pacing {
+    /// At the next refresh of the display, whole: the screen never shows
+    /// parts of two frames. Presenting waits, for up to a refresh, while
+    /// the frame before is still to reach the screen.
+    Display,
+    /// At once, also halfway through a refresh, where the system lets it:
+    /// the screen may show the top of one frame above the bottom of the
+    /// one before. Presenting never waits for the display.
+    Immediate,
+}
+
 /// A frame as the graphics hardware holds it.
 struct Picture {
     /// Made by the canvas of the renderer that holds this picture.
@@ -74,7 +89,8 @@ enum Layout {
 }
 
 impl Sdl3Renderer {
-    /// Opens a window with `title` in its title bar.
+    /// Opens a window with `title` in its title bar, which shows frames as
+    /// `pacing` says.
     ///
     /// Must be called on the first thread of the program, which is where
     /// systems expect their windows to live.
@@ -83,11 +99,11 @@ impl Sdl3Renderer {
     ///
     /// Returns a [`RenderError`] when there is no display to open a window
     /// on, or SDL cannot draw on it.
-    pub fn open(title: &str) -> Result<Self, RenderError> {
-        Self::open_with_size(title, INITIAL_SIZE)
+    pub fn open(title: &str, pacing: Pacing) -> Result<Self, RenderError> {
+        Self::open_with_size(title, INITIAL_SIZE, pacing)
     }
 
-    fn open_with_size(title: &str, size: Size) -> Result<Self, RenderError> {
+    fn open_with_size(title: &str, size: Size, pacing: Pacing) -> Result<Self, RenderError> {
         // What an interrupt does is for the program to decide. SDL would
         // turn it into a request to close the window instead.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
@@ -106,8 +122,13 @@ impl Sdl3Renderer {
             .build()
             .map_err(backend)?;
         let canvas = sdl3::render::create_renderer(window, None).map_err(backend)?;
+        pace(&canvas, pacing)?;
         let events = sdl.event_pump().map_err(backend)?;
-        tracing::info!(driver = video.current_video_driver(), "window opened");
+        tracing::info!(
+            driver = video.current_video_driver(),
+            ?pacing,
+            "window opened"
+        );
 
         let mut renderer = Self {
             title: title.to_owned(),
@@ -282,6 +303,30 @@ fn free(texture: Texture, _maker: &WindowCanvas) {
     unsafe { texture.destroy() };
 }
 
+/// Tells the renderer of `canvas` whether to wait for the display before it
+/// shows what was drawn.
+///
+/// Where the system cannot wait for the display, SDL waits as long as a
+/// refresh of it takes instead, so a window never shows frames faster than
+/// its display does.
+#[allow(
+    unsafe_code,
+    reason = "the bindings set whether a renderer waits for the display only through an unsafe call"
+)]
+fn pace(canvas: &WindowCanvas, pacing: Pacing) -> Result<(), RenderError> {
+    let vsync = match pacing {
+        // Every refresh: a frame is shown at the first one it can be.
+        Pacing::Display => 1,
+        Pacing::Immediate => SDL_RENDERER_VSYNC_DISABLED,
+    };
+    // SAFETY: the renderer lives as long as its canvas, which is borrowed.
+    if unsafe { SDL_SetRenderVSync(canvas.raw(), vsync) } {
+        Ok(())
+    } else {
+        Err(backend(sdl3::get_error()))
+    }
+}
+
 /// The name SDL gives to a pixel layout.
 impl Layout {
     fn of(buffer: &FrameBuffer) -> Self {
@@ -329,7 +374,7 @@ fn backend(error: impl Error + Send + Sync + 'static) -> RenderError {
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cast_frame::PixelFormat;
 
@@ -344,6 +389,11 @@ mod tests {
     const RED: Bgr = [0, 0, 255];
     const WHITE: Bgr = [255, 255, 255];
 
+    /// How long a refresh of a display lasts when the display does not say,
+    /// as the one of the driver that keeps windows in memory does not: SDL
+    /// takes it to refresh 60 times a second.
+    const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 60);
+
     /// SDL belongs to one thread at a time, and each test runs on its own.
     pub(super) static SDL: Mutex<()> = Mutex::new(());
 
@@ -356,12 +406,17 @@ mod tests {
     }
 
     impl InMemory {
+        /// A window that shows each frame at once.
         fn with_window(size: Size) -> Self {
+            Self::with_pacing(size, Pacing::Immediate)
+        }
+
+        fn with_pacing(size: Size, pacing: Pacing) -> Self {
             let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
             sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
             sdl3::hint::set("SDL_RENDER_DRIVER", "software");
             Self {
-                renderer: Sdl3Renderer::open_with_size("test", size).unwrap(),
+                renderer: Sdl3Renderer::open_with_size("test", size, pacing).unwrap(),
                 _alone: alone,
             }
         }
@@ -671,6 +726,48 @@ mod tests {
         assert_eq!(shown.at(8, 22), BLUE);
         assert_eq!(shown.at(56, 50), WHITE);
         assert_eq!(shown.at(32, 68), BLACK);
+    }
+
+    /// How long it takes `renderer` to present `frames` frames, one right
+    /// after the other.
+    fn time_to_present(renderer: &mut Sdl3Renderer, frames: u32) -> Duration {
+        let frame = quarters(Size::new(16, 9), [BLUE; 4], 0);
+        let started = Instant::now();
+        for _ in 0..frames {
+            renderer.present(&frame).unwrap();
+        }
+        started.elapsed()
+    }
+
+    #[test]
+    fn a_window_paced_to_the_display_shows_a_frame_a_refresh_at_most() {
+        const FRAMES: u32 = 12;
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Display);
+
+        let took = time_to_present(&mut renderer, FRAMES);
+
+        // SDL waits as long as a refresh lasts for a display that this
+        // driver does not have, so each frame is shown a refresh after the
+        // one before at the soonest. It counts refreshes from a moment
+        // before the test began, so the first two may come sooner.
+        assert!(
+            took >= (FRAMES - 2) * REFRESH,
+            "{FRAMES} frames were presented in {took:?}"
+        );
+    }
+
+    #[test]
+    fn a_window_that_shows_frames_at_once_does_not_wait_for_the_display() {
+        const FRAMES: u32 = 12;
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Immediate);
+
+        let took = time_to_present(&mut renderer, FRAMES);
+
+        // Pictures this small take far less than a refresh to show.
+        assert!(
+            took < (FRAMES - 2) * REFRESH,
+            "{FRAMES} frames were presented in {took:?}"
+        );
     }
 
     #[test]

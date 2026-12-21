@@ -83,7 +83,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-ffmpeg
       - name: Build the release binaries
-        run: cargo build --release --locked -p cast-host -p cast-client
+        run: cargo build --release --locked -p cast-host -p cast-client -p cast-link
       - name: Upload the binaries
         uses: actions/upload-artifact@v7
         with:
@@ -91,6 +91,8 @@ jobs:
           path: |
             target/release/cast-host
             target/release/cast-client
+            target/release/cast-link
             target/release/cast-host.exe
             target/release/cast-client.exe
+            target/release/cast-link.exe
           if-no-files-found: error

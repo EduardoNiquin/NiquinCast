@@ -180,7 +180,7 @@ pub(crate) fn next_message(connection: &mut Connection) -> Option<Message> {
 /// its orderly end.
 pub(crate) fn next_message_or_ping(connection: &mut Connection) -> Option<Message> {
     match connection.receiver.recv(PATIENCE).unwrap() {
-        Received::Message(bytes, _) => Some(Message::decode(&bytes).unwrap()),
+        Received::Message(bytes, _) => Some(Message::decode(bytes).unwrap()),
         Received::Ended => None,
         Received::TimedOut => panic!("nothing arrived in {PATIENCE:?}"),
     }

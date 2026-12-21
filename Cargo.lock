@@ -298,6 +298,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "cast-impair"
+version = "0.1.0"
+dependencies = [
+ "cast-core",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "cast-link"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cast-core",
+ "cast-impair",
+ "clap",
+ "tracing",
+]
+
+[[package]]
 name = "cast-proto"
 version = "0.1.0"
 dependencies = [
@@ -336,6 +356,7 @@ name = "cast-transport"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "cast-impair",
  "futures-util",
  "quinn",
  "quinn-proto",

@@ -372,7 +372,7 @@ mod tests {
         let asked = Duration::from_micros(1_234);
         assert_eq!(ping, Message::Ping { asked });
         // What comes back through the wire is what was sent.
-        assert_eq!(Message::decode(&ping.encode()), Ok(ping));
+        assert_eq!(Message::decode(ping.encode()), Ok(ping));
         let none = (Duration::ZERO, Duration::ZERO);
         sync.answered(asked, none, start + 2 * MS).unwrap();
     }

@@ -9,6 +9,12 @@ pub mod backend;
 
 use cast_frame::{Codec, EncodedFrame, Frame, FrameError};
 
+/// Bytes after the end of a bitstream that a decoder may read, as FFmpeg's
+/// readers do, a few at a time. A frame whose memory has this much room
+/// after its bitstream is decoded where it lies; any other is first copied
+/// to memory that has.
+pub const BITSTREAM_PADDING: usize = 64;
+
 /// Compresses raw frames.
 pub trait Encoder: Send {
     /// The format of the frames this encoder produces.
@@ -47,10 +53,13 @@ pub trait Decoder: Send {
     /// frame they are given, and from then on the picture of the frame
     /// before, with its own time.
     ///
+    /// The decoder takes the frame, so that it can keep or hand on its
+    /// memory instead of copying the bitstream out of it.
+    ///
     /// # Errors
     ///
     /// Returns a [`CodecError`] when the bitstream cannot be decoded.
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError>;
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError>;
 }
 
 /// Reasons why encoding or decoding can fail.

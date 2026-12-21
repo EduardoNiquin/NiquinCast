@@ -88,7 +88,9 @@ pub enum Received {
     /// on this side.
     ///
     /// The moment is the transport's own: a caller that was busy while the
-    /// message arrived still learns when that was.
+    /// message arrived still learns when that was. The memory of the message
+    /// has the room after it that the connection was asked for
+    /// ([`ReceiveLimits::tailroom`]).
     Message(Vec<u8>, Instant),
     /// Nothing arrived in the time allowed.
     TimedOut,
@@ -98,7 +100,7 @@ pub enum Received {
 }
 
 /// The largest message of each [`Delivery`] class that a side accepts from
-/// its peer.
+/// its peer, and the room it is given after each one it takes.
 ///
 /// A peer that sends a larger one has broken the rules of the connection,
 /// which ends as lost. What a peer can make this side hold in memory grows
@@ -111,6 +113,12 @@ pub struct ReceiveLimits {
     pub reliable: usize,
     /// Largest unreliable message, in bytes.
     pub unreliable: usize,
+    /// Bytes the memory of every message has to spare after its end, so
+    /// that whoever takes the message can add that much to it without
+    /// moving it. Nothing of the peer's is kept there, and no limit counts
+    /// it. A transport that is not told limits leaves what a message came
+    /// with.
+    pub tailroom: usize,
 }
 
 /// Both halves of a connection to one peer.

@@ -42,10 +42,6 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// round trip; a sender that needs more is told the connection is congested.
 pub(super) const MAX_CONCURRENT_STREAMS: u32 = 64;
 
-/// The most a stream may hold that its reader has not taken yet, unless the
-/// side accepts only smaller messages. It is what QUIC allows by default.
-const STREAM_WINDOW: u64 = 1_250_000;
-
 /// Bytes that come with a message on its stream: the kind of the stream and
 /// the length of a reliable message.
 const FRAMING: u64 = 1 + 4;
@@ -61,7 +57,9 @@ pub(super) fn transport(limits: ReceiveLimits) -> Arc<TransportConfig> {
         .unwrap_or(u64::MAX)
         .saturating_add(FRAMING);
     // One message on a stream, and as many in all as may wait to be taken.
-    let stream_window = largest.min(STREAM_WINDOW);
+    // A stream that holds a whole message lets it be sent at once, instead
+    // of a round trip at a time while its reader makes room.
+    let stream_window = largest;
     let connection_window =
         largest.saturating_mul(u64::try_from(RECEIVE_QUEUE_CAPACITY).unwrap_or(1));
 

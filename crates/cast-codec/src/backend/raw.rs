@@ -11,7 +11,7 @@
 //! | format | `u8` | Pixel format tag: 0 for BGRA, 1 for BGRX |
 //! | pixels | bytes | Rows from top to bottom, without padding |
 
-use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, FrameError, PixelFormat, Size};
+use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, FrameError, Payload, PixelFormat, Size};
 
 use crate::{CodecError, Decoder, Encoder};
 
@@ -49,7 +49,7 @@ impl Encoder for RawEncoder {
             codec: Codec::Raw,
             keyframe: true,
             pts: frame.pts(),
-            data,
+            data: data.into(),
         })
     }
 
@@ -68,7 +68,9 @@ impl Decoder for RawDecoder {
         Codec::Raw
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+    /// The pixels stay where they arrived: the frame that is returned holds
+    /// the memory of the one that was given.
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         if frame.codec != Codec::Raw {
             return Err(CodecError::AnotherCodec {
                 expected: Codec::Raw,
@@ -91,9 +93,9 @@ impl Decoder for RawDecoder {
         let format = format_from_tag(tag)
             .ok_or(CodecError::MalformedBitstream("unknown pixel format tag"))?;
 
-        // Checked before anything is copied: a header that does not match
-        // the pixels behind it costs nothing, and the copy that follows is
-        // of bytes that were received, never of a size the header claims.
+        // Checked before the frame is made: a header that does not match the
+        // pixels behind it costs nothing, and nothing is ever made of a size
+        // the header claims rather than of the bytes that were received.
         let expected = Frame::packed_len(size, format)?;
         if pixels.len() != expected {
             return Err(FrameError::PackedLengthMismatch {
@@ -102,7 +104,9 @@ impl Decoder for RawDecoder {
             }
             .into());
         }
-        let frame = Frame::from_packed(size, format, pixels.to_vec(), frame.pts)?;
+        let (buffer, start) = frame.data.into_parts();
+        let pixels = Payload::after(buffer, start + HEADER_LEN);
+        let frame = Frame::from_packed_payload(size, format, pixels, frame.pts)?;
         Ok(Some(frame))
     }
 }
@@ -137,7 +141,7 @@ mod tests {
             codec: Codec::Raw,
             keyframe: true,
             pts: PTS,
-            data,
+            data: data.into(),
         }
     }
 
@@ -149,7 +153,7 @@ mod tests {
             let frame = Frame::from_cpu(size, format, 8, padded, PTS).unwrap();
 
             let encoded = RawEncoder.encode(&frame).unwrap();
-            let decoded = RawDecoder.decode(&encoded).unwrap().unwrap();
+            let decoded = RawDecoder.decode(encoded.clone()).unwrap().unwrap();
 
             assert!(encoded.keyframe);
             assert_eq!(decoded.size(), size);
@@ -174,6 +178,30 @@ mod tests {
     }
 
     #[test]
+    fn the_pixels_are_decoded_where_they_arrived() {
+        // A frame as it lies in a message, after the header of the message.
+        let message_header = [0xEE; 3];
+        let frame = Frame::from_packed(Size::new(2, 1), PixelFormat::Bgra8, vec![7; 8], PTS);
+        let bitstream = RawEncoder.encode(&frame.unwrap()).unwrap().data;
+        let message = [&message_header[..], &bitstream].concat();
+        let pixels = message
+            .as_ptr()
+            .wrapping_add(message_header.len() + HEADER_LEN);
+        let arrived = EncodedFrame {
+            data: Payload::after(message, message_header.len()),
+            ..encoded(Vec::new())
+        };
+
+        let decoded = RawDecoder.decode(arrived).unwrap().unwrap();
+
+        let FrameBuffer::Cpu(buffer) = decoded.buffer() else {
+            panic!("the raw codec decoded to something other than packed pixels");
+        };
+        assert_eq!(buffer.data(), [7; 8]);
+        assert_eq!(buffer.data().as_ptr(), pixels, "the pixels were copied");
+    }
+
+    #[test]
     fn a_picture_in_planes_is_not_encoded() {
         let planes = Frame::from_yuv420(Size::new(2, 2), vec![0; 6], PTS).unwrap();
 
@@ -192,7 +220,7 @@ mod tests {
             ..encoded(vec![0; HEADER_LEN])
         };
 
-        let error = RawDecoder.decode(&frame).unwrap_err();
+        let error = RawDecoder.decode(frame).unwrap_err();
 
         assert!(
             matches!(
@@ -209,7 +237,7 @@ mod tests {
     #[test]
     fn truncated_header_is_rejected() {
         let error = RawDecoder
-            .decode(&encoded(vec![0; HEADER_LEN - 1]))
+            .decode(encoded(vec![0; HEADER_LEN - 1]))
             .unwrap_err();
 
         assert!(matches!(error, CodecError::MalformedBitstream(_)));
@@ -222,10 +250,11 @@ mod tests {
                 &Frame::from_packed(Size::new(1, 1), PixelFormat::Bgra8, vec![0; 4], PTS).unwrap(),
             )
             .unwrap()
-            .data;
+            .data
+            .to_vec();
         data[HEADER_LEN - 1] = 0xFF;
 
-        let error = RawDecoder.decode(&encoded(data)).unwrap_err();
+        let error = RawDecoder.decode(encoded(data)).unwrap_err();
 
         assert!(matches!(error, CodecError::MalformedBitstream(_)));
     }
@@ -243,7 +272,7 @@ mod tests {
     fn pixel_data_shorter_or_longer_than_the_header_announces_is_rejected() {
         for pixel_bytes in [0, 15, 17] {
             let error = RawDecoder
-                .decode(&encoded(bitstream(2, 2, pixel_bytes)))
+                .decode(encoded(bitstream(2, 2, pixel_bytes)))
                 .unwrap_err();
 
             assert!(
@@ -254,13 +283,13 @@ mod tests {
                 "{pixel_bytes} pixel bytes for a 2x2 frame gave {error:?}"
             );
         }
-        assert!(RawDecoder.decode(&encoded(bitstream(2, 2, 16))).is_ok());
+        assert!(RawDecoder.decode(encoded(bitstream(2, 2, 16))).is_ok());
     }
 
     #[test]
     fn a_header_announcing_an_impossible_size_is_rejected() {
         let error = RawDecoder
-            .decode(&encoded(bitstream(u32::MAX, u32::MAX, 4)))
+            .decode(encoded(bitstream(u32::MAX, u32::MAX, 4)))
             .unwrap_err();
 
         assert!(matches!(
@@ -271,7 +300,7 @@ mod tests {
 
     #[test]
     fn a_header_announcing_an_empty_frame_is_rejected() {
-        let error = RawDecoder.decode(&encoded(bitstream(0, 2, 0))).unwrap_err();
+        let error = RawDecoder.decode(encoded(bitstream(0, 2, 0))).unwrap_err();
 
         assert!(matches!(error, CodecError::Frame(FrameError::EmptySize)));
     }

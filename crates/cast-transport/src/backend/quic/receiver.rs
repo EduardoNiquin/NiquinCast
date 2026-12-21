@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use quinn::{ReadError, ReadExactError, ReadToEndError, RecvStream};
+use quinn::{ReadError, ReadExactError, RecvStream};
 use tokio::sync::mpsc;
 
 use super::link::{Fate, Link, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM, Violation};
@@ -195,16 +196,38 @@ impl Reader {
             return Ok(());
         };
 
-        match stream.read_to_end(self.limits.unreliable).await {
-            Ok(message) => {
-                place.send(Event::Message(message, Instant::now()));
-                Ok(())
+        // The message is taken in the parts it arrived in, and copied once,
+        // into memory of its size and the room after it.
+        let mut parts = Vec::new();
+        let mut len = 0_usize;
+        loop {
+            match stream.read_chunk(usize::MAX, true).await {
+                Ok(Some(part)) => {
+                    len = len.saturating_add(part.bytes.len());
+                    if len > self.limits.unreliable {
+                        return Err(OVERSIZED);
+                    }
+                    parts.push(part.bytes);
+                }
+                Ok(None) => break,
+                // Given up by the sender, or cut by the end of the
+                // connection: the message is lost, as this class allows.
+                Err(_) => return Ok(()),
             }
-            Err(ReadToEndError::TooLong) => Err(OVERSIZED),
-            // Given up by the sender, or cut by the end of the connection:
-            // the message is lost, as this class allows.
-            Err(ReadToEndError::Read(_)) => Ok(()),
         }
+        let message = self.joined(&parts, len);
+        place.send(Event::Message(message, Instant::now()));
+        Ok(())
+    }
+
+    /// The `len` bytes of `parts`, in order, in memory with the room after
+    /// them that the limits ask for.
+    fn joined(&self, parts: &[Bytes], len: usize) -> Vec<u8> {
+        let mut message = Vec::with_capacity(len.saturating_add(self.limits.tailroom));
+        for part in parts {
+            message.extend_from_slice(part);
+        }
+        message
     }
 
     async fn read_reliable(&self, stream: &mut RecvStream) -> Result<(), Violation> {
@@ -224,7 +247,8 @@ impl Reader {
                 return Err(OVERSIZED);
             }
 
-            let mut message = vec![0; length];
+            let mut message = Vec::with_capacity(length.saturating_add(self.limits.tailroom));
+            message.resize(length, 0);
             if let Err(error) = stream.read_exact(&mut message).await {
                 return reliable_failure(&error);
             }

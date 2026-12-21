@@ -12,7 +12,9 @@ mod slow_link;
 mod stalled;
 
 use self::slow_link::SlowLink;
-use super::config::{MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, STALL_TIMEOUT, WAITING_CLIENTS};
+use super::config::{
+    MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, RECEIVE_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
+};
 use super::link::{
     CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM, SINGLE_MESSAGE_STREAM,
 };
@@ -35,6 +37,7 @@ fn connect(
 const ROOMY: ReceiveLimits = ReceiveLimits {
     reliable: MAX_MESSAGE_LEN,
     unreliable: MAX_MESSAGE_LEN,
+    tailroom: 0,
 };
 
 /// A host and a client connected to each other, in that order.
@@ -446,6 +449,7 @@ fn a_message_within_the_limit_of_its_class_is_accepted() {
     let limits = ReceiveLimits {
         reliable: 1_000,
         unreliable: 2_000,
+        tailroom: 0,
     };
     let (mut host, mut client) = connected_to_a_host_accepting(limits);
 
@@ -461,6 +465,7 @@ fn a_peer_that_sends_a_message_over_the_limit_of_its_class_is_disconnected() {
     let limits = ReceiveLimits {
         reliable: 1_000,
         unreliable: 2_000,
+        tailroom: 0,
     };
     for (delivery, len) in [(Delivery::Reliable, 1_001), (Delivery::Unreliable, 2_001)] {
         // Only the host has the low limits, so the client sends without
@@ -487,6 +492,7 @@ fn a_side_that_accepts_nothing_of_a_class_still_takes_the_other() {
     let limits = ReceiveLimits {
         reliable: 1_000,
         unreliable: 0,
+        tailroom: 0,
     };
     let (mut host, mut client) = connected_to_a_host_accepting(limits);
 
@@ -506,10 +512,12 @@ fn a_side_that_accepts_nothing_of_a_class_does_not_take_an_empty_message_either(
     let no_unreliable = ReceiveLimits {
         reliable: 1_000,
         unreliable: 0,
+        tailroom: 0,
     };
     let no_reliable = ReceiveLimits {
         reliable: 0,
         unreliable: 1_000,
+        tailroom: 0,
     };
     for (limits, refused) in [
         (no_unreliable, Delivery::Unreliable),
@@ -525,6 +533,64 @@ fn a_side_that_accepts_nothing_of_a_class_does_not_take_an_empty_message_either(
             "the host received {at_host:?} of a message sent as {refused:?}"
         );
     }
+}
+
+#[test]
+fn a_message_comes_with_the_room_after_it_that_the_limits_ask_for() {
+    const TAILROOM: usize = 64;
+    let limits = ReceiveLimits {
+        tailroom: TAILROOM,
+        ..ROOMY
+    };
+    let (mut host, mut client) = connected_to_a_host_accepting(limits);
+
+    for delivery in [Delivery::Reliable, Delivery::Unreliable] {
+        for len in [0, 1, 100_000] {
+            let sent = pattern(len, 3);
+            client.sender.send(delivery, sent.clone()).unwrap();
+
+            let received = message(&mut host);
+
+            assert!(received == sent, "a message of {len} bytes changed");
+            let room = received.capacity() - received.len();
+            assert!(
+                room >= TAILROOM,
+                "a {delivery:?} message of {len} bytes came with {room} bytes of room"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_message_the_receiver_accepts_is_sent_whole_while_the_receiver_takes_nothing() {
+    let (mut host, mut client) = connected();
+    // Enough to fill what waits for the host, which takes nothing yet: the
+    // next message has to wait in its stream.
+    let waiting: Vec<Vec<u8>> = (0..2 * RECEIVE_QUEUE_CAPACITY)
+        .map(|seed| pattern(10, u8::try_from(seed).unwrap()))
+        .collect();
+    for message in &waiting {
+        client
+            .sender
+            .send(Delivery::Unreliable, message.clone())
+            .unwrap();
+    }
+    thread::sleep(SETTLE);
+    // More than QUIC lets a stream hold by default, 1.25 MB.
+    let large = pattern(3 * 1024 * 1024, 0xA5);
+
+    let (sent, _client) = bounded({
+        let large = large.clone();
+        move || (client.sender.send(Delivery::Unreliable, large), client)
+    });
+
+    assert!(sent.is_ok(), "sending gave {sent:?}");
+    let mut received: Vec<Vec<u8>> = (0..=waiting.len()).map(|_| message(&mut host)).collect();
+    let mut expected = waiting;
+    expected.push(large);
+    received.sort();
+    expected.sort();
+    assert!(received == expected, "the messages changed on the way");
 }
 
 #[test]
