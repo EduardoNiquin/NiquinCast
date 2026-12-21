@@ -232,7 +232,31 @@ Next, in order:
         this one, as the ADR says
 - [ ] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping
-- [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
+- [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
+      looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
+      all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
+      where it took 0.04 to 0.7, and a desktop whose text changes 5 to
+      8 dB at 2 Mbit/s: it stays off. It reaches neither a refresh on
+      request nor reference invalidation. A frame that comes after a
+      keyframe was asked for in its place now lets the stream go on: at
+      1080p over a link of 100 ms that loses one packet in 50, 60
+      frames a second are shown where 45 to 57 were, and 3 to 59 frames
+      are lost in 30 seconds where 260 to 380 were. The host's report
+      counts keyframes and its largest frame
+      ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md)) (#30)
+- [ ] Recovery from a lost frame without a keyframe, through NVENC's own
+      interface instead of FFmpeg's: the client says which frame it lost,
+      and the host encodes the next one from a frame the client has, or
+      starts a refresh of the picture then. The video message then says
+      from which frame on a picture is whole, which FFmpeg's decoders do
+      not tell. The same interface would change the rate without a
+      keyframe ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
+- [ ] The time a frame waits for the one before it until a keyframe is
+      asked for, by the round trip frames see then and not the shortest:
+      on a path that queued, 39 of 45 keyframes asked for at 1080p were
+      for frames that came 18 to 21 ms later. Together with video on
+      QUIC datagrams, where a frame lost for good would then cost as much
+      longer ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
 - [ ] Zero-copy capture: DMA-BUF from PipeWire straight into the encoder
 - [x] Presentation paced to the display. The window waits for the display
       to refresh, so that a picture is not torn, and `--no-vsync` shows

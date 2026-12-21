@@ -16,6 +16,7 @@ use super::report::Meter;
 use crate::clock::ClockSync;
 use crate::handshake::{self, Outcome};
 use crate::latest::Latest;
+use crate::measure;
 use crate::messaging::{self, Incoming};
 use crate::{SessionError, StopSignal};
 
@@ -115,8 +116,9 @@ impl Reception {
     /// that frames wait in a backlog of this side's, where it is known how
     /// long they have waited, and not in the transport, where it is not.
     /// A client that falls behind leaves frames of it out. A frame that
-    /// arrives before one it depends on waits for it a little before it
-    /// joins the backlog.
+    /// arrives before one it depends on waits for it before it joins the
+    /// backlog: a little, and then, once a keyframe has been asked for,
+    /// until either comes.
     fn receive(
         &mut self,
         decoder: &mut dyn Decoder,
@@ -134,6 +136,8 @@ impl Reception {
         // Whether the host has closed the connection. What arrived before
         // it did is still shown.
         let mut ended = false;
+        // The frame that frames waited their time for, once that was noted.
+        let mut overdue = None;
 
         loop {
             // Looked at before every wait: a host whose frames never stop
@@ -149,7 +153,12 @@ impl Reception {
                 // ping and that of the frames that wait for one before
                 // them.
                 let deadline = if backlog.is_empty() {
-                    let reordered = reorder.deadline(clocks.round_trip());
+                    // Frames that have waited their time wait on for what
+                    // arrives, and no longer wake the client.
+                    let now = Instant::now();
+                    let reordered = reorder
+                        .deadline(clocks.round_trip())
+                        .filter(|deadline| *deadline > now);
                     clocks.due().into_iter().chain(reordered).min()
                 } else {
                     Some(Instant::now())
@@ -159,7 +168,9 @@ impl Reception {
                     Incoming::Message(message, len, arrived_at) => {
                         let heard = Heard { len, arrived_at };
                         if let Some(frame) = heard.take(message, &mut clocks, meter)? {
-                            let in_order = reorder.arrive(frame, Instant::now());
+                            let now = Instant::now();
+                            note_a_mended_stream(&reorder, &frame, now, clocks.round_trip());
+                            let in_order = reorder.arrive(frame, now);
                             join(&mut backlog, in_order, &clocks);
                         }
                         continue;
@@ -176,20 +187,25 @@ impl Reception {
                 return Ok((Ending::Stopped, tally(&stream)));
             }
 
-            let given_up = reorder.expire(Instant::now(), clocks.round_trip());
-            if !given_up.is_empty() {
+            // A keyframe would let the stream go on as soon as the frame
+            // before those that wait would, by now. They wait on all the
+            // same, for the one that comes first.
+            let waited_their_time = reorder
+                .deadline(clocks.round_trip())
+                .is_some_and(|deadline| deadline <= Instant::now());
+            if waited_their_time && overdue != reorder.awaited() {
+                overdue = reorder.awaited();
                 tracing::debug!(
-                    frames = given_up.len(),
-                    "frames waited for one before them that did not come"
+                    awaited = overdue,
+                    "frames waited their time for one before them: a keyframe is asked for"
                 );
             }
-            join(&mut backlog, given_up, &clocks);
             let (lost_before, skipped_before) = (stream.lost, stream.skipped);
             let next = backlog.next(Instant::now(), clocks.round_trip());
             for frame in &next.left_out {
                 stream.left_out(frame.sequence, frame.keyframe);
             }
-            let mut needs_keyframe = next.needs_keyframe;
+            let mut needs_keyframe = next.needs_keyframe || waited_their_time;
             if !next.left_out.is_empty() {
                 tracing::debug!(
                     frames = next.left_out.len(),
@@ -292,6 +308,25 @@ fn take_turn(
         }
     }
     Ok(turn)
+}
+
+/// Says when `frame`, which arrives at `now`, is the one that frames in
+/// `reorder` have waited for beyond their time: the stream goes on from it,
+/// without the keyframe they asked for.
+fn note_a_mended_stream(
+    reorder: &Reorder,
+    frame: &Delivered,
+    now: Instant,
+    round_trip: Option<Duration>,
+) {
+    let awaited = reorder.awaited() == Some(frame.packet.sequence);
+    let deadline = reorder.deadline(round_trip);
+    if let Some(deadline) = deadline.filter(|deadline| awaited && *deadline <= now) {
+        tracing::debug!(
+            late_ms = measure::millis(now.saturating_duration_since(deadline)),
+            "a frame came after those that waited for it had asked for a keyframe"
+        );
+    }
 }
 
 /// Lets `frames`, in order now, wait in `backlog` for the decoder.

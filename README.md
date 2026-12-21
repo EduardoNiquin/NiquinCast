@@ -97,9 +97,11 @@ before each refresh, and `show` holds the wait for that moment. `screen` is the 
 refresh of the display that began to show it, on Windows, which says when
 that was; elsewhere the system does not say, and the caption has no
 `screen`. The host's own line splits
-its part into capture, encoding and sending, and says what the encoder was
-asked for (`asked_mbit`, `asked_fps`) and what the connection was found to
-carry (`carried_mbit`, once it has found a limit). When the link cannot carry
+its part into capture, encoding and sending, says how many keyframes it
+sent a second and how large its largest frame was (`keyframes`,
+`largest_kb`), and says what the encoder was asked for (`asked_mbit`,
+`asked_fps`) and what the connection was found to carry (`carried_mbit`,
+once it has found a limit). When the link cannot carry
 every frame even so, the host skips some instead of falling behind; the
 client does the same with frames that arrive faster than it can show them,
 and leaves frames out when its decoder falls more than 100 ms behind. Both

@@ -29,6 +29,9 @@ pub(crate) struct Window {
     frames: u64,
     bytes: u64,
     skipped: u64,
+    keyframes: u64,
+    /// Bytes of the largest frame sent.
+    largest: usize,
     capture: Span,
     encode: Span,
     send: Span,
@@ -47,6 +50,10 @@ pub(crate) struct Report {
     pub(crate) bitrate: f64,
     /// Frames left out each second.
     pub(crate) skipped: f64,
+    /// Keyframes sent each second.
+    pub(crate) keyframes: f64,
+    /// Bytes of the largest frame sent, if any was.
+    pub(crate) largest: Option<usize>,
     /// What each stage took on average, if any frame was sent.
     pub(crate) stages: Option<Stages>,
     /// From capture to the transport: the average, and the slowest frame.
@@ -63,6 +70,8 @@ impl Window {
             frames: 0,
             bytes: 0,
             skipped: 0,
+            keyframes: 0,
+            largest: 0,
             capture: Span::default(),
             encode: Span::default(),
             send: Span::default(),
@@ -77,11 +86,19 @@ impl Window {
         self.asked = Some(asked);
     }
 
-    /// Counts a frame of `bytes` bytes that the transport had at `now`,
-    /// after `stages`. Returns the report of the window when this frame
-    /// closes it.
-    pub(crate) fn frame(&mut self, bytes: usize, stages: Stages, now: Instant) -> Option<Report> {
+    /// Counts a frame of `bytes` bytes, a keyframe or not as `keyframe`
+    /// says, that the transport had at `now`, after `stages`. Returns the
+    /// report of the window when this frame closes it.
+    pub(crate) fn frame(
+        &mut self,
+        bytes: usize,
+        keyframe: bool,
+        stages: Stages,
+        now: Instant,
+    ) -> Option<Report> {
         self.frames += 1;
+        self.keyframes += u64::from(keyframe);
+        self.largest = self.largest.max(bytes);
         self.bytes = self
             .bytes
             .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
@@ -117,6 +134,8 @@ impl Window {
             fps: measure::per_second(self.frames, elapsed),
             bitrate: measure::per_second(self.bytes.saturating_mul(8), elapsed),
             skipped: measure::per_second(self.skipped, elapsed),
+            keyframes: measure::per_second(self.keyframes, elapsed),
+            largest: (self.frames > 0).then_some(self.largest),
             stages: stages(),
             latency: self.latency.mean().zip(self.latency.longest()),
             asked: self.asked,
@@ -136,6 +155,7 @@ impl Report {
         metrics::record("host.fps", self.fps, Unit::FramesPerSecond);
         metrics::record("host.bitrate", self.bitrate, Unit::BitsPerSecond);
         metrics::record("host.skipped", self.skipped, Unit::FramesPerSecond);
+        metrics::record("host.keyframes", self.keyframes, Unit::FramesPerSecond);
         if let Some((mean, longest)) = self.latency {
             metrics::duration("host.latency", mean);
             metrics::duration("host.latency.max", longest);
@@ -161,6 +181,8 @@ impl Report {
             fps = measure::tenths(self.fps),
             mbit = measure::tenths(self.bitrate / 1e6),
             skipped = measure::tenths(self.skipped),
+            keyframes = measure::tenths(self.keyframes),
+            largest_kb = self.largest.map(kilobytes),
             asked_mbit = target.map(|target| megabits(u64::from(target.bitrate.get()))),
             asked_fps = target.map(|target| target.frame_rate.get()),
             carried_mbit = carried.map(megabits),
@@ -187,6 +209,11 @@ fn megabits(value: u64) -> f64 {
     measure::tenths(bits(value) / 1e6)
 }
 
+/// `bytes` in kilobytes of a thousand bytes, to a tenth.
+fn kilobytes(bytes: usize) -> f64 {
+    measure::tenths(bits(u64::try_from(bytes).unwrap_or(u64::MAX)) / 1e3)
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
@@ -210,15 +237,18 @@ mod tests {
         let start = Instant::now();
         let mut window = Window::starting_at(start);
 
-        assert_eq!(window.frame(1_000, stages(1, 2, 3), start + 400 * MS), None);
+        let frame = stages(1, 2, 3);
+        assert_eq!(window.frame(3_000, true, frame, start + 400 * MS), None);
         assert_eq!(window.skipped(start + 600 * MS), None);
-        assert_eq!(window.frame(1_000, stages(1, 2, 3), start + 800 * MS), None);
-        let report = window.frame(2_000, stages(4, 5, 12), start + 2_000 * MS);
+        assert_eq!(window.frame(1_000, false, frame, start + 800 * MS), None);
+        let report = window.frame(2_000, false, stages(4, 5, 12), start + 2_000 * MS);
 
         let expected = Report {
             fps: 1.5,
-            bitrate: 16_000.0,
+            bitrate: 24_000.0,
             skipped: 0.5,
+            keyframes: 0.5,
+            largest: Some(3_000),
             stages: Some(stages(2, 3, 6)),
             latency: Some((11 * MS, 21 * MS)),
             asked: None,
@@ -240,8 +270,8 @@ mod tests {
         window.asked(asked(20, None));
         window.asked(asked(2, Some(2_500_000)));
 
-        let first = window.frame(1_000, stages(1, 1, 1), start + 1_000 * MS);
-        let second = window.frame(1_000, stages(1, 1, 1), start + 2_000 * MS);
+        let first = window.frame(1_000, false, stages(1, 1, 1), start + 1_000 * MS);
+        let second = window.frame(1_000, false, stages(1, 1, 1), start + 2_000 * MS);
 
         let said = |report: Option<Report>| report.unwrap().asked;
         assert_eq!(said(first), Some(asked(2, Some(2_500_000))));
@@ -259,17 +289,18 @@ mod tests {
         assert!((report.skipped - 1.0).abs() < f64::EPSILON);
         assert_eq!(report.stages, None);
         assert_eq!(report.latency, None);
+        assert_eq!(report.largest, None);
     }
 
     #[test]
     fn each_window_counts_only_its_own_frames() {
         let start = Instant::now();
         let mut window = Window::starting_at(start);
-        window.frame(9_999, stages(50, 50, 50), start + 1_000 * MS);
+        window.frame(9_999, true, stages(50, 50, 50), start + 1_000 * MS);
         window.skipped(start + 1_500 * MS);
 
         let report = window
-            .frame(500, stages(1, 1, 1), start + 2_000 * MS)
+            .frame(500, false, stages(1, 1, 1), start + 2_000 * MS)
             .unwrap();
 
         // The skipped frame belongs to the second window, the large and
@@ -277,6 +308,8 @@ mod tests {
         assert!((report.fps - 1.0).abs() < f64::EPSILON);
         assert!((report.bitrate - 4_000.0).abs() < f64::EPSILON);
         assert!((report.skipped - 1.0).abs() < f64::EPSILON);
+        assert!(report.keyframes.abs() < f64::EPSILON);
+        assert_eq!(report.largest, Some(500));
         assert_eq!(report.latency, Some((3 * MS, 3 * MS)));
     }
 }
