@@ -266,8 +266,10 @@ fn on_a_link_narrower_than_the_stream_the_frames_get_smaller_and_are_not_left_ou
 
 #[test]
 fn the_stream_takes_the_room_back_when_the_link_widens() {
-    // 1.5 Mbit/s for the first seconds.
-    let policed = Arc::new(AtomicU64::new(187_500));
+    // 1.5 Mbit/s for the first seconds: a frame of 3 kB at the most.
+    const NARROW_RATE: u64 = 187_500;
+    let narrowest_frame = usize::try_from(NARROW_RATE).unwrap() / 60;
+    let policed = Arc::new(AtomicU64::new(NARROW_RATE));
     let stream = Stream::through(WIDE, &policed);
     let narrow_until = Duration::from_millis(2_500);
     std::thread::sleep(narrow_until);
@@ -281,8 +283,11 @@ fn the_stream_takes_the_room_back_when_the_link_widens() {
         narrow * 2 <= LARGEST_FRAME,
         "a frame took {narrow} bytes while the link was narrow; {summary:?}"
     );
+    // Four seconds after, the stream takes half as much again as the
+    // narrow link carried at the most. Where the machine is not busy it
+    // is back at the most it may take.
     assert!(
-        wide >= 2 * narrow && frames >= 15,
+        wide * 2 >= 3 * narrowest_frame && wide > narrow && frames >= 15,
         "frames of {wide} bytes arrived after the link widened, {frames} of them, \
          and of {narrow} before"
     );

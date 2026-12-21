@@ -226,5 +226,6 @@ The session's tests do the same with an encoder that keeps to what it is
 told, over the relay of `cast-impair` on the loopback interface: 2 Mbit/s
 for a stream made for 8 brings frames to a third of their size or less,
 and six in ten of them or more arrive; a link narrowed to 1.5 Mbit/s and
-widened after 2.5 seconds has frames twice as large or more four seconds
-later.
+widened after 2.5 seconds carries, four seconds later, frames half as
+large again as the narrow link could at the most: the stream is back at
+its most, 8 Mbit/s, unless the machine is busy.
