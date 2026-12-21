@@ -15,6 +15,7 @@ workspace = true
 anyhow.workspace = true
 cast-codec = { workspace = true, features = ["ffmpeg"] }
 cast-core.workspace = true
+cast-frame.workspace = true
 cast-render = { workspace = true, features = ["sdl3"] }
 cast-session.workspace = true
 cast-transport.workspace = true

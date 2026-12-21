@@ -313,12 +313,12 @@ fn closeness(decoded: &Frame, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
-    use super::super::software::SoftwareDecoder;
+    use super::super::decoder::FfmpegDecoder;
 
     type Picture = fn(u32, u32, u32) -> [u8; 4];
     let pictures: [(&str, Picture); 2] = [("a desktop", desktop), ("stripes that move", moving)];
     // Only the codecs this machine also decodes can be looked at.
-    for mut decoder in SoftwareDecoder::every() {
+    for mut decoder in FfmpegDecoder::every(None) {
         let codec = crate::Decoder::codec(&decoder);
         for (name, pixel) in pictures {
             let mut encoder = encoder(codec, 20_000_000);

@@ -101,27 +101,28 @@ Next, in order:
       a frame that is missing or cannot be decoded asks for a keyframe
       instead of ending the session (protocol version 6)
       ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md)) (#10)
-- [ ] **6b. Decoding on the graphics card, on Windows.** D3D11VA, with the
-      picture shown by Direct3D 11 without coming back to memory. **Held**,
-      by the user's decision to measure first: it needs a Windows machine
-      with a graphics card to be checked on, which CI does not have, and
-      the numbers of step 7 say what it would gain. Do not start it before
-      the user says where it is checked.
+- [x] **6b. Decoding on the graphics card, on Windows.** D3D11VA, with the
+      picture shown by Direct3D 11 without coming back to memory. Checked on
+      the laptop, an i7-1260P with Iris Xe graphics, by the user's
+      decision of 2026-12-21
+      ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md)) (#13)
   - [x] A stream watched on the Windows client, by hand: 1440p from the
         Fedora host over the internet, on 2026-12-16.
+  - [x] The decoder decodes on the device of the window and falls back to
+        the processor; the window copies the picture on the card.
+  - [x] Checked on the laptop on 2026-12-21: a 1080p60 test pattern from
+        the Fedora host over the internet, at 2 Mbit/s, which the link
+        carried at about 33 frames a second. HEVC is decoded on the card.
+        Medians over 45 seconds, against the client of `main`: processor
+        time per frame 2.8 ms instead of 13.0 ms, `decode` 0.6 ms instead
+        of 7.0 ms, latency 161 ms instead of 172 ms.
+  - [x] The picture looked at on the laptop by the user, on 2026-12-21.
 - [x] **7. Measured latency.** A frame says when it was captured and when
       it was sent, a client asks its host what its clock reads, and the
       transport says when each message arrived. Both programs report once a
       second, stage by stage: in the metrics, in a line of the log, and the
       client in the title of its window (protocol version 7)
       ([ADR 0015](adr/0015-measured-latency.md)) (#11)
-- [ ] **8. Fewer copies per frame.** Decode takes ownership instead of
-      copying, the client reads a frame's header before its payload, the
-      receive path reserves the padding FFmpeg needs, and the stream window
-      fits the largest frame. Buffers are kept from one frame to the next:
-      asking the system for a frame's memory and giving it back, three times
-      a frame, costs fifty times what copying the frame does
-      ([audit 0001](audits/0001-before-hardware-encoding.md#speed)).
 - [ ] **Exit check:** 1080p60 from the Fedora host to the Windows client on
       the same network, stable for ten minutes, with latency reported.
 
@@ -146,6 +147,15 @@ Next, in order:
 
 ## M3 Quality
 
+- [ ] Fewer copies per frame, moved from M1 by the user on 2026-12-21 once
+      it was measured with a video codec
+      ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md)): keeping the
+      memory of a frame no longer saves anything, and copying a decoded
+      1080p picture takes 0.06 ms, a captured one 0.18 ms. Left: decode
+      takes ownership instead of copying, the client reads a frame's header
+      before its payload, the receive path reserves the padding FFmpeg
+      needs, and the stream window fits the largest frame. Worth it for the
+      raw codec, and for 4K
 - [ ] A congestion controller made for real-time video. Cubic collapses on
       every lost packet and BBR as shipped overdrives the link
       ([ADR 0006](adr/0006-real-time-flow.md)). Measured: one lost packet

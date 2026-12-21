@@ -4,9 +4,9 @@
 //! which this backend uses those of NVIDIA cards so far, and it brings
 //! decoders that need no hardware.
 
+mod decoder;
 mod ffi;
 mod nvenc;
-mod software;
 #[cfg(test)]
 mod testdata;
 
@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use cast_frame::Codec;
 
+pub(super) use self::decoder::FfmpegDecoder;
 pub(super) use self::nvenc::{NvencEncoder, usable};
-pub(super) use self::software::SoftwareDecoder;
 
 /// The video codecs this backend knows, most wanted first: the ones a card
 /// may encode and FFmpeg may decode.

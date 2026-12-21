@@ -1,6 +1,7 @@
 # 0014. Decoding on the client, and keyframes on request
 
-- Status: accepted
+- Status: accepted; refined by 0017 (decoding on the graphics card of
+  Windows)
 - Date: 2026-12-16
 - Refines: 0003 (wire format), 0009 (native backends), 0010 (client
   threads), 0013 (hardware encoding)

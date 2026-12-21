@@ -6,7 +6,7 @@ pub mod raw;
 
 use std::num::NonZeroU32;
 
-use cast_frame::Codec;
+use cast_frame::{Codec, GpuDevice};
 
 use crate::{Decoder, Encoder};
 
@@ -70,19 +70,25 @@ impl Hardware {
 /// A decoder for every video codec this build decodes on this machine, most
 /// wanted first. Which codecs those are depends on the system.
 ///
+/// Given the graphics card a renderer draws with, a decoder decodes on it
+/// where the card decodes the stream, and its pictures stay there for the
+/// renderer to show. Elsewhere, and without a card, it decodes on the
+/// processor.
+///
 /// A build without a backend has none.
 #[must_use]
-pub fn decoders() -> Vec<Box<dyn Decoder>> {
+pub fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
     #[cfg(feature = "ffmpeg")]
     {
         let boxed = |decoder| Box::new(decoder) as Box<dyn Decoder>;
-        ffmpeg::SoftwareDecoder::every()
+        ffmpeg::FfmpegDecoder::every(device)
             .into_iter()
             .map(boxed)
             .collect()
     }
     #[cfg(not(feature = "ffmpeg"))]
     {
+        let _ = device;
         Vec::new()
     }
 }
@@ -93,7 +99,10 @@ mod tests {
 
     #[test]
     fn a_build_with_ffmpeg_has_a_decoder_of_h264_and_none_of_raw_pixels() {
-        let codecs: Vec<Codec> = decoders().iter().map(|decoder| decoder.codec()).collect();
+        let codecs: Vec<Codec> = decoders(None)
+            .iter()
+            .map(|decoder| decoder.codec())
+            .collect();
 
         // Every system this is built for decodes H.264. Raw pixels have a
         // decoder of their own, which is not found here.
@@ -131,7 +140,10 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn the_ffmpeg_built_for_windows_decodes_hevc_and_h264() {
-        let codecs: Vec<Codec> = decoders().iter().map(|decoder| decoder.codec()).collect();
+        let codecs: Vec<Codec> = decoders(None)
+            .iter()
+            .map(|decoder| decoder.codec())
+            .collect();
 
         assert_eq!(codecs, [Codec::Hevc, Codec::H264]);
     }

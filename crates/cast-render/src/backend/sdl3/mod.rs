@@ -6,17 +6,29 @@
 //! A frame is shown as soon as it is presented, without waiting for the
 //! display to refresh. Waiting would add up to one refresh of delay to every
 //! frame.
+//!
+//! Where SDL draws with an interface to the graphics card that a decoder
+//! can share, a picture decoded there is shown without leaving it.
+
+#[cfg(target_os = "windows")]
+mod d3d11;
+#[cfg(not(target_os = "windows"))]
+mod no_gpu;
 
 use std::error::Error;
 use std::fmt;
 
-use cast_frame::{Frame, FrameBuffer, Size};
+use cast_frame::{Frame, FrameBuffer, GpuDevice, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::pixels::Color;
-use sdl3::render::{Texture, WindowCanvas};
+use sdl3::render::{Texture, TextureAccess, WindowCanvas};
 use sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
 
+#[cfg(target_os = "windows")]
+use self::d3d11 as gpu;
+#[cfg(not(target_os = "windows"))]
+use self::no_gpu as gpu;
 use crate::{RenderError, Renderer, SurfaceState};
 
 /// Size of the window when it opens, in the units of the desktop.
@@ -56,6 +68,9 @@ enum Layout {
     Bgrx,
     /// Three planes: brightness, and two of colour at half the size.
     Yuv420,
+    /// Two planes: brightness, and the two of colour woven into one at
+    /// half the size. Filled on the graphics card.
+    Nv12,
 }
 
 impl Sdl3Renderer {
@@ -76,6 +91,9 @@ impl Sdl3Renderer {
         // What an interrupt does is for the program to decide. SDL would
         // turn it into a request to close the window instead.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
+        // A decoder may decode on the device the window draws with, from a
+        // thread of its own. See `gpu_device`.
+        sdl3::hint::set("SDL_RENDER_DIRECT3D_THREADSAFE", "1");
 
         let sdl = sdl3::init().map_err(backend)?;
         let video = sdl.video().map_err(backend)?;
@@ -102,6 +120,16 @@ impl Sdl3Renderer {
         Ok(renderer)
     }
 
+    /// The graphics card the window draws with, for a decoder to decode on,
+    /// so that what it decodes is shown without leaving the card.
+    ///
+    /// None where SDL draws with an interface to the card that a decoder
+    /// cannot share. The device may be used from any thread.
+    #[must_use]
+    pub fn gpu_device(&self) -> Option<GpuDevice> {
+        gpu::device(&self.canvas)
+    }
+
     /// A picture that can hold `frame`, with nothing of it drawn yet.
     fn picture_for(&mut self, frame: &Frame) -> Result<Picture, RenderError> {
         let size = frame.size();
@@ -114,7 +142,12 @@ impl Sdl3Renderer {
             .map_err(backend)?;
         let texture = self
             .canvas
-            .create_texture_streaming(layout.texture_format(), size.width, size.height)
+            .create_texture(
+                layout.texture_format(),
+                layout.access(),
+                size.width,
+                size.height,
+            )
             .map_err(backend)?;
         Ok(Picture {
             texture,
@@ -177,6 +210,7 @@ impl Renderer for Sdl3Renderer {
                     )
                     .map_err(backend)?;
             }
+            FrameBuffer::Gpu(on_card) => gpu::copy(on_card, frame.size(), &picture.texture)?,
         }
 
         self.draw()
@@ -256,6 +290,7 @@ impl Layout {
             // holds.
             FrameBuffer::Cpu(_) => Self::Bgrx,
             FrameBuffer::Yuv420(_) => Self::Yuv420,
+            FrameBuffer::Gpu(_) => Self::Nv12,
         }
     }
 
@@ -267,6 +302,16 @@ impl Layout {
         match self {
             Self::Bgrx => sdl3::pixels::PixelFormat::BGRX32,
             Self::Yuv420 => sdl3::pixels::PixelFormat::IYUV,
+            Self::Nv12 => sdl3::pixels::PixelFormat::NV12,
+        }
+    }
+
+    /// How the texture is filled: from memory every frame, or on the
+    /// graphics card, which needs a texture the processor cannot write.
+    const fn access(self) -> TextureAccess {
+        match self {
+            Self::Bgrx | Self::Yuv420 => TextureAccess::Streaming,
+            Self::Nv12 => TextureAccess::Static,
         }
     }
 }
@@ -300,7 +345,7 @@ mod tests {
     const WHITE: Bgr = [255, 255, 255];
 
     /// SDL belongs to one thread at a time, and each test runs on its own.
-    static SDL: Mutex<()> = Mutex::new(());
+    pub(super) static SDL: Mutex<()> = Mutex::new(());
 
     /// A renderer whose window exists in memory only.
     struct InMemory {

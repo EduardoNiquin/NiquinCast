@@ -3,9 +3,16 @@
 use std::ffi::c_int;
 use std::ptr;
 
+use cast_frame::{GpuDevice, GpuPicture};
 use ffmpeg_sys_next as av;
 
-use super::{Error, OwnedContext, OwnedFrame, OwnedPacket, check, silence};
+use super::{Error, OwnedContext, OwnedFrame, OwnedPacket, check, gpu, silence};
+
+/// Pictures that a decoder on the graphics card lets out at a time,
+/// beyond those it keeps to decode the next ones: one on its way to the
+/// renderer, one waiting for it, and one being shown. FFmpeg makes room
+/// for them when it opens, and fails a frame that finds no room.
+const PICTURES_LENT: c_int = 3;
 
 /// The kind of stream a [`Decoder`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +49,11 @@ unsafe impl Send for Decoder {}
 impl Decoder {
     /// Opens the decoder FFmpeg has for `stream`, set up to hand out every
     /// picture as soon as its frame is in.
-    pub(crate) fn open(stream: Stream) -> Result<Self, Error> {
+    ///
+    /// Given a `device`, it decodes on that graphics card where the card
+    /// decodes the stream, which FFmpeg finds out from the first frame,
+    /// and in memory where it does not.
+    pub(crate) fn open(stream: Stream, device: Option<&GpuDevice>) -> Result<Self, Error> {
         silence();
 
         // SAFETY: looks the codec up in a table, and returns null when it
@@ -67,6 +78,12 @@ impl Decoder {
         // on whole frames give each one a frame late.
         context.flags |= av::AV_CODEC_FLAG_LOW_DELAY.cast_signed();
         context.thread_type = av::FF_THREAD_SLICE;
+        if let Some(device) = device {
+            // The context owns the device context from here on, and frees
+            // it with itself.
+            context.hw_device_ctx = gpu::device_context(device)?.as_ptr();
+            context.extra_hw_frames = PICTURES_LENT;
+        }
         // SAFETY: the context was allocated for this codec and is not open
         // yet. No dictionary of options is passed.
         let opened =
@@ -168,6 +185,12 @@ impl Decoded<'_> {
             self.plane(1, chroma_columns, chroma_rows)?,
             self.plane(2, chroma_columns, chroma_rows)?,
         ])
+    }
+
+    /// The picture, if the decoder left it on the graphics card. It is held
+    /// there until the picture that is returned is dropped.
+    pub(crate) fn on_card(&self) -> Result<Option<GpuPicture>, Error> {
+        gpu::picture(self.frame)
     }
 
     /// Plane `index` of the picture, of `rows` rows that each hold
