@@ -181,7 +181,7 @@ Next, in order:
       more rarely while it keeps falling behind. A decoder of 20 ms a frame
       behind a raw stream of 60: `decode` stays at 69 to 85 ms, where it
       grew by 170 ms a second
-      ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)) (#PR)
+      ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)) (#23)
 - [ ] A frame that arrives before the one it depends on waits for it a
       little, instead of costing a keyframe
       ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md))
