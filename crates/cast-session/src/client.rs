@@ -10,6 +10,7 @@
 //! that presents says how the stream went: in the metrics, in a line of the
 //! log and in the caption of the renderer.
 
+mod awaiting;
 mod backlog;
 mod continuity;
 mod journey;
@@ -26,6 +27,7 @@ use cast_frame::Frame;
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits};
 
+use self::awaiting::Awaiting;
 use self::journey::Journey;
 use self::reception::Reception;
 use self::report::Meter;
@@ -56,9 +58,10 @@ pub struct ClientSummary {
     /// Number of frames the host sent that never arrived, arrived after a
     /// newer frame, or could not be decoded for want of an earlier one.
     pub frames_lost: u64,
-    /// Time from the capture of a frame to the end of its presentation, on
-    /// average over the frames it is known of. Of none before the host has
-    /// said what its clock reads.
+    /// Time from the capture of a frame until it was shown, on average over
+    /// the frames it is known of: until it reached the screen where the
+    /// renderer says when that was, and until the renderer had taken it
+    /// otherwise. Of none before the host has said what its clock reads.
     pub latency: Option<Duration>,
     /// Time the pipeline ran, from the handshake to the end of the stream.
     pub duration: Duration,
@@ -181,7 +184,8 @@ struct Ready {
 /// the renderer shows them on, or when `stop` is requested.
 ///
 /// Between frames it attends to the renderer, and once a second it reports
-/// what `meter` measured.
+/// what `meter` measured. A frame is measured once the renderer says when
+/// it reached the screen, or that it does not know.
 fn present(
     renderer: &mut dyn Renderer,
     frames: &Latest<Ready>,
@@ -189,14 +193,17 @@ fn present(
     stop: &StopSignal,
     leave: &StopSignal,
 ) -> Result<u64, SessionError> {
+    let measured = |stages| meter.presented(stages);
     let mut presented = 0;
+    let mut awaiting = Awaiting::default();
     loop {
+        awaiting.learn(renderer.on_screen(), measured);
         let closed = renderer.attend()? == SurfaceState::Closed;
         if closed || stop.is_requested() {
             // Told now, so that the connection starts to close while this
             // thread lets go of the renderer.
             leave.request();
-            return Ok(presented);
+            break;
         }
         if let Some(report) = meter.report_if_due(frames.replaced(), Instant::now()) {
             // A stream that stands still says so to whoever looks at it,
@@ -210,14 +217,19 @@ fn present(
         match frames.take(ATTEND_INTERVAL) {
             Taken::Value(ready) => {
                 renderer.present(&ready.frame)?;
-                let shown = Instant::now();
-                meter.presented(ready.journey.and_then(|journey| journey.shown_at(shown)));
                 presented += 1;
+                awaiting.presented(presented, Instant::now(), ready.journey, measured);
+                awaiting.learn(renderer.on_screen(), measured);
             }
             Taken::Nothing => {}
-            Taken::Finished => return Ok(presented),
+            Taken::Finished => {
+                awaiting.learn(renderer.on_screen(), measured);
+                break;
+            }
         }
     }
+    awaiting.finish(measured);
+    Ok(presented)
 }
 
 /// Says that no more frames will come when the thread that leaves them
