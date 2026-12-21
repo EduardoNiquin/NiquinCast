@@ -197,8 +197,17 @@ Next, in order:
       every 50 ms whatever the rate, which spends a third of it at 60
       frames a second
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
-- [ ] Socket buffers sized for a keyframe that arrives at once, with a
-      count of what the client's socket drops before and after
+- [x] Socket buffers sized for a keyframe that arrives at once, with a
+      count of what the client's socket drops before and after. Each
+      socket asks for 1.5 MiB to receive and 726 KiB to send, and says
+      what it got; on Linux it counts what it dropped. A client kept from
+      reading for 16 ms as each keyframe arrived dropped 260 to 539
+      datagrams of 4K keyframes with a socket as small as Windows gives,
+      and none with the new one
+      ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md)) (#PR)
+  - [ ] Counted on the laptop: "Receive Errors" of `netstat -s -p udp`
+        over a minute of a busy screen, with the client of `main` and with
+        this one, as the ADR says
 - [ ] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping
 - [ ] Intra-refresh, and recovery from a lost frame without a full keyframe
@@ -333,6 +342,10 @@ it is in the way, or between steps.
       an interrupt to an orderly close is checked by hand, and on Linux only
 - [ ] `--print-fingerprint` on the host, so the value does not depend on the
       log level
+- [ ] What a client's socket drops, in its report of every second: the
+      transport would hand the count up through the receiving contract. On
+      Windows only the machine's count exists
+      ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md))
 - [ ] `connect` binds to the loopback address when the host is on it, to
       avoid firewall prompts on Windows
 - [ ] Stop the share from the desktop's own controls and see the stream
