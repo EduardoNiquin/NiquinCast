@@ -1,6 +1,7 @@
 //! End-to-end checks of a client whose frames arrive out of order: one that
-//! arrives before a frame it depends on waits for it a little, instead of
-//! costing a keyframe.
+//! arrives before a frame it depends on waits for it, instead of costing a
+//! keyframe. After a while the client asks for a keyframe all the same, and
+//! goes on from whichever comes first.
 //!
 //! The tests say when each frame arrived instead of waiting for time to
 //! pass, so that what they check does not depend on how fast the machine
@@ -16,6 +17,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use cast_frame::Codec;
+use cast_proto::Message;
 
 use crate::common::{Arrived, NotingClient, PATIENCE, before_now, eventually, video_frame};
 
@@ -145,7 +147,7 @@ fn frames_that_waited_for_one_before_them_are_not_taken_for_a_client_that_fell_b
 }
 
 #[test]
-fn a_frame_that_arrives_after_the_wait_for_it_was_given_up_is_of_no_use() {
+fn a_frame_that_comes_after_a_keyframe_was_asked_for_in_its_place_lets_the_stream_go_on() {
     let mut client = NotingClient::greeted(Codec::H264);
     let long_ago = before_now(LONG_AGO);
     client.host.hand(vec![
@@ -154,12 +156,41 @@ fn a_frame_that_arrives_after_the_wait_for_it_was_given_up_is_of_no_use() {
     ]);
     client.asks_for_a_keyframe();
 
+    // Frame 1 comes before the keyframe does: nothing is lost.
+    let now = Instant::now();
+    client
+        .host
+        .hand(vec![frame(1, DELTA, now), frame(3, DELTA, now)]);
+    assert!(eventually(|| client.decoded() == [0, 20, 40, 60]));
+    // The keyframe asked for comes as well, and goes on like any frame.
+    client.host.hand(vec![frame(4, KEY, Instant::now())]);
+
+    let (summary, decoded, said) = client.closed();
+    assert_eq!(decoded, [0, 20, 40, 60, 80]);
+    assert_eq!(summary.frames_lost, 0);
+    // A client asks again for a keyframe that is slow to come, and this
+    // one may have taken long on a busy machine.
+    assert!(said.iter().all(|said| *said == Message::KeyframeRequest));
+}
+
+#[test]
+fn a_frame_that_comes_after_the_keyframe_asked_for_in_its_place_is_of_no_use() {
+    let mut client = NotingClient::greeted(Codec::H264);
+    let long_ago = before_now(LONG_AGO);
+    client.host.hand(vec![
+        frame(0, KEY, Instant::now()),
+        frame(2, DELTA, long_ago),
+    ]);
+    client.asks_for_a_keyframe();
+    client.host.hand(vec![frame(3, KEY, Instant::now())]);
+    assert!(eventually(|| client.decoded() == [0, 60]));
+
     client.host.hand(vec![frame(1, DELTA, Instant::now())]);
 
     let (summary, decoded, said) = client.closed();
-    assert_eq!(decoded, [0]);
-    // Frame 1 counted as lost when the wait for it was given up, and
-    // frame 2 for want of it; frame 1 is not counted again when it comes.
+    assert_eq!(decoded, [0, 60]);
+    // Frame 1, and frame 2 for want of it, counted as lost when the
+    // keyframe came. Frame 1 is not counted again when it comes.
     assert_eq!(summary.frames_lost, 2);
-    assert_eq!(said, []);
+    assert!(said.iter().all(|said| *said == Message::KeyframeRequest));
 }

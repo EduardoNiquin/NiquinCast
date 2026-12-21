@@ -1,0 +1,179 @@
+//! What the swap chain of Windows says of the frames it showed, for SDL's
+//! renderer that draws with Direct3D 11: the one it picks there.
+//!
+//! SDL makes a swap chain of the flip model, which keeps statistics of the
+//! frames it shows also in a window: the number of the last frame shown,
+//! the refresh that showed it, and the time of a refresh, on the counter
+//! that `Instant` reads on Windows.
+
+use std::ptr;
+use std::time::{Duration, Instant};
+
+use sdl3::render::WindowCanvas;
+use sdl3::sys::properties::SDL_GetPointerProperty;
+use sdl3::sys::render::{SDL_GetRendererProperties, SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER};
+use windows::Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain1};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::core::Interface;
+
+use super::screen::Statistics;
+
+/// The number the swap chain gave the frame it was last asked to present.
+/// None when SDL draws with something else than Direct3D 11.
+#[allow(
+    unsafe_code,
+    reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
+)]
+pub(super) fn last_present(canvas: &WindowCanvas) -> Option<u32> {
+    let raw = raw_swap_chain(canvas);
+    // SAFETY: what SDL keeps under this name is a swap chain of DXGI,
+    // alive while its renderer is, which the canvas borrowed shows.
+    let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }?;
+    // SAFETY: a call on a swap chain that is alive.
+    unsafe { swap_chain.GetLastPresentCount() }.ok()
+}
+
+/// What the swap chain says now of the last frame it showed. None when it
+/// says nothing now, as before its first refresh, or nothing at all.
+#[allow(
+    unsafe_code,
+    reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
+)]
+pub(super) fn statistics(canvas: &WindowCanvas) -> Option<Statistics> {
+    let raw = raw_swap_chain(canvas);
+    // SAFETY: as in `last_present`.
+    let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }?;
+    let mut said = DXGI_FRAME_STATISTICS::default();
+    // SAFETY: a call on a swap chain that is alive; the statistics are
+    // written where they are asked for.
+    unsafe { swap_chain.GetFrameStatistics(&raw mut said) }.ok()?;
+    if said.SyncQPCTime == 0 {
+        // No refresh was timed yet.
+        return None;
+    }
+
+    let (mut now, mut per_second) = (0, 0);
+    // SAFETY: each counter is written where it is asked for.
+    unsafe { QueryPerformanceCounter(&raw mut now) }.ok()?;
+    let read = Instant::now();
+    // SAFETY: as above.
+    unsafe { QueryPerformanceFrequency(&raw mut per_second) }.ok()?;
+    let refreshed = ticks_before(read, now.checked_sub(said.SyncQPCTime)?, per_second)?;
+    Some(Statistics {
+        frame: said.PresentCount,
+        shown_at: said.PresentRefreshCount,
+        refresh: said.SyncRefreshCount,
+        refreshed,
+    })
+}
+
+/// SDL's swap chain, or null where it has none.
+#[allow(
+    unsafe_code,
+    reason = "SDL keeps its swap chain among properties read through unsafe calls"
+)]
+fn raw_swap_chain(canvas: &WindowCanvas) -> *mut std::ffi::c_void {
+    // SAFETY: the renderer lives as long as its canvas. Its properties are
+    // SDL's to keep.
+    let properties = unsafe { SDL_GetRendererProperties(canvas.raw()) };
+    // SAFETY: reads a property by its name, which ends with a zero. SDL
+    // sets it again when it makes a new swap chain; a renderer that does
+    // not draw with Direct3D 11 has none: null.
+    unsafe {
+        SDL_GetPointerProperty(
+            properties,
+            SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER,
+            ptr::null_mut(),
+        )
+    }
+}
+
+/// The moment a counter that reads `ticks_per_second` read `ticks` fewer
+/// ticks than it did at `now`.
+fn ticks_before(now: Instant, ticks: i64, ticks_per_second: i64) -> Option<Instant> {
+    if ticks_per_second <= 0 {
+        return None;
+    }
+    let nanos = i128::from(ticks) * 1_000_000_000 / i128::from(ticks_per_second);
+    let distance = Duration::from_nanos(u64::try_from(nanos.unsigned_abs()).ok()?);
+    if nanos >= 0 {
+        now.checked_sub(distance)
+    } else {
+        now.checked_add(distance)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{MutexGuard, PoisonError};
+
+    use cast_frame::{Frame, PixelFormat, Size};
+
+    use super::super::tests::SDL;
+    use super::super::{Pacing, Sdl3Renderer};
+    use super::*;
+    use crate::Renderer;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A window that draws with Direct3D 11, on the card that draws in
+    /// software, which every machine has.
+    struct Window {
+        renderer: Sdl3Renderer,
+        /// Keeps the other tests away from SDL, until SDL has shut down:
+        /// declared after the renderer, so dropped after it.
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Window {
+        fn open() -> Self {
+            let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
+            sdl3::hint::set("SDL_VIDEO_DRIVER", "windows");
+            sdl3::hint::set("SDL_RENDER_DRIVER", "direct3d11");
+            sdl3::hint::set("SDL_RENDER_DIRECT3D11_WARP", "1");
+            Self {
+                renderer: Sdl3Renderer::open_with_size(
+                    "test",
+                    Size::new(64, 64),
+                    Pacing::Immediate,
+                )
+                .unwrap(),
+                _alone: alone,
+            }
+        }
+    }
+
+    #[test]
+    fn the_swap_chain_numbers_each_frame_it_is_asked_to_present() {
+        let mut window = Window::open();
+        let frame = Frame::from_cpu(
+            Size::new(16, 16),
+            PixelFormat::Bgra8,
+            64,
+            vec![0; 64 * 16],
+            Duration::ZERO,
+        )
+        .unwrap();
+
+        let mut numbers = Vec::new();
+        for _ in 0..3 {
+            window.renderer.present(&frame).unwrap();
+            numbers.push(last_present(&window.renderer.canvas).unwrap());
+        }
+
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] < pair[1]),
+            "{numbers:?}"
+        );
+    }
+
+    #[test]
+    fn ticks_of_a_counter_are_dated_from_now() {
+        let now = Instant::now() + 10 * MS;
+
+        assert_eq!(ticks_before(now, 10_000, 10_000_000), now.checked_sub(MS));
+        assert_eq!(ticks_before(now, -20_000, 10_000_000), Some(now + 2 * MS));
+        assert_eq!(ticks_before(now, 0, 10_000_000), Some(now));
+        assert_eq!(ticks_before(now, 1, 0), None);
+    }
+}

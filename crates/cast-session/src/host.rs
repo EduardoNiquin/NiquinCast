@@ -286,7 +286,8 @@ impl HostPipeline {
                 let bytes = compressed.data.len();
                 rate.encoded(frame.size(), bytes, compressed.keyframe, encoded_at);
             }
-            if compressed.keyframe {
+            let keyframe = compressed.keyframe;
+            if keyframe {
                 keyframes.sent(encoded_at);
             }
             let message = Message::Video(VideoPacket {
@@ -313,7 +314,7 @@ impl HostPipeline {
                 encode: encoded_at.saturating_duration_since(taken),
                 send: last_sent.saturating_duration_since(encoded_at),
             };
-            if let Some(report) = window.frame(bytes, stages, last_sent) {
+            if let Some(report) = window.frame(bytes, keyframe, stages, last_sent) {
                 report.publish();
             }
         }

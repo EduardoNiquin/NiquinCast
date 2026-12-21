@@ -51,7 +51,8 @@ struct Cli {
 
 impl Cli {
     /// When the window shows a frame. Waiting for the display costs a
-    /// frame half a refresh on average, and up to two more in `show` when
+    /// frame half a refresh on average where the system says when the
+    /// display refreshes, and elsewhere up to two more in `show` when
     /// frames come faster than the display; a torn picture is a fault
     /// anyone sees.
     fn pacing(&self) -> Pacing {

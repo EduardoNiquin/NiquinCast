@@ -10,6 +10,7 @@
 //! that presents says how the stream went: in the metrics, in a line of the
 //! log and in the caption of the renderer.
 
+mod awaiting;
 mod backlog;
 mod continuity;
 mod journey;
@@ -26,6 +27,7 @@ use cast_frame::Frame;
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits};
 
+use self::awaiting::Awaiting;
 use self::journey::Journey;
 use self::reception::Reception;
 use self::report::Meter;
@@ -56,9 +58,10 @@ pub struct ClientSummary {
     /// Number of frames the host sent that never arrived, arrived after a
     /// newer frame, or could not be decoded for want of an earlier one.
     pub frames_lost: u64,
-    /// Time from the capture of a frame to the end of its presentation, on
-    /// average over the frames it is known of. Of none before the host has
-    /// said what its clock reads.
+    /// Time from the capture of a frame until it was shown, on average over
+    /// the frames it is known of: until it reached the screen where the
+    /// renderer says when that was, and until the renderer had taken it
+    /// otherwise. Of none before the host has said what its clock reads.
     pub latency: Option<Duration>,
     /// Time the pipeline ran, from the handshake to the end of the stream.
     pub duration: Duration,
@@ -180,8 +183,14 @@ struct Ready {
 /// were. It ends when no more frames will come, when the user closes what
 /// the renderer shows them on, or when `stop` is requested.
 ///
+/// A renderer that says when to hand over the next frame is handed the
+/// newest one then, and none before: frames that arrive meanwhile replace
+/// one another in the slot instead of waiting behind one another in the
+/// renderer. Others are handed each frame as soon as it is ready.
+///
 /// Between frames it attends to the renderer, and once a second it reports
-/// what `meter` measured.
+/// what `meter` measured. A frame is measured once the renderer says when
+/// it reached the screen, or that it does not know.
 fn present(
     renderer: &mut dyn Renderer,
     frames: &Latest<Ready>,
@@ -189,14 +198,17 @@ fn present(
     stop: &StopSignal,
     leave: &StopSignal,
 ) -> Result<u64, SessionError> {
+    let measured = |stages| meter.presented(stages);
     let mut presented = 0;
+    let mut awaiting = Awaiting::default();
     loop {
+        awaiting.learn(renderer.on_screen(), measured);
         let closed = renderer.attend()? == SurfaceState::Closed;
         if closed || stop.is_requested() {
             // Told now, so that the connection starts to close while this
             // thread lets go of the renderer.
             leave.request();
-            return Ok(presented);
+            break;
         }
         if let Some(report) = meter.report_if_due(frames.replaced(), Instant::now()) {
             // A stream that stands still says so to whoever looks at it,
@@ -207,17 +219,38 @@ fn present(
             renderer.caption(&report.to_string())?;
         }
 
-        match frames.take(ATTEND_INTERVAL) {
+        let taken = match renderer.next_handover(Instant::now()) {
+            Some(handover) => {
+                let wait = handover.saturating_duration_since(Instant::now());
+                if wait > ATTEND_INTERVAL {
+                    // The renderer is attended to meanwhile, and asked
+                    // again: the moment may move.
+                    thread::sleep(ATTEND_INTERVAL);
+                    continue;
+                }
+                // Asked again now, it would name the moment after this
+                // one: this one is kept to.
+                thread::sleep(wait);
+                frames.take(Duration::ZERO)
+            }
+            None => frames.take(ATTEND_INTERVAL),
+        };
+        match taken {
             Taken::Value(ready) => {
                 renderer.present(&ready.frame)?;
-                let shown = Instant::now();
-                meter.presented(ready.journey.and_then(|journey| journey.shown_at(shown)));
                 presented += 1;
+                awaiting.presented(presented, Instant::now(), ready.journey, measured);
+                awaiting.learn(renderer.on_screen(), measured);
             }
             Taken::Nothing => {}
-            Taken::Finished => return Ok(presented),
+            Taken::Finished => {
+                awaiting.learn(renderer.on_screen(), measured);
+                break;
+            }
         }
     }
+    awaiting.finish(measured);
+    Ok(presented)
 }
 
 /// Says that no more frames will come when the thread that leaves them
@@ -237,5 +270,121 @@ struct Leaving<'a>(&'a StopSignal);
 impl Drop for Leaving<'_> {
     fn drop(&mut self) {
         self.0.request();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cast_frame::{PixelFormat, Size};
+    use cast_render::RenderError;
+
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A renderer whose display refreshes when the test says, and which
+    /// keeps the timestamp of each frame presented and when it was.
+    struct Refreshing {
+        /// When to hand it a frame, earliest first.
+        handovers: Vec<Instant>,
+        /// How long after it is due a moment is still named: a thread that
+        /// wakes late is not sent to the next one, as it would be by a
+        /// display.
+        named_for: Duration,
+        presented: Vec<(Duration, Instant)>,
+    }
+
+    impl Refreshing {
+        fn handing_over_at(handovers: Vec<Instant>, named_for: Duration) -> Self {
+            Self {
+                handovers,
+                named_for,
+                presented: Vec::new(),
+            }
+        }
+    }
+
+    impl Renderer for Refreshing {
+        fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+            self.presented.push((frame.pts(), Instant::now()));
+            Ok(())
+        }
+
+        fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+            Ok(SurfaceState::Open)
+        }
+
+        fn next_handover(&mut self, now: Instant) -> Option<Instant> {
+            if !self.presented.is_empty() {
+                // Its test is over.
+                return None;
+            }
+            self.handovers
+                .iter()
+                .copied()
+                .find(|&handover| handover + self.named_for >= now)
+        }
+    }
+
+    /// A picture stamped `millis`.
+    fn ready(millis: u64) -> Ready {
+        let pts = Duration::from_millis(millis);
+        Ready {
+            frame: Frame::from_packed(Size::new(1, 1), PixelFormat::Bgrx8, vec![0; 4], pts)
+                .unwrap(),
+            journey: None,
+        }
+    }
+
+    /// Presents what `frames` holds until no more will come.
+    fn run(renderer: &mut Refreshing, frames: &Latest<Ready>) -> u64 {
+        let meter = Meter::starting_at(Instant::now());
+        let stop = StopSignal::new();
+        present(renderer, frames, &meter, &stop, &StopSignal::new()).unwrap()
+    }
+
+    #[test]
+    fn the_newest_frame_is_handed_over_when_the_renderer_asks_for_it_and_not_before() {
+        let handover = Instant::now() + 50 * MS;
+        // Named until then, as no display would. A thread that asked again
+        // after waiting for the first moment would be sent to this one.
+        let named_for = Duration::from_millis(500);
+        let after = handover + 2 * named_for;
+        let mut renderer = Refreshing::handing_over_at(vec![handover, after], named_for);
+        let frames = Latest::new();
+        for frame in 0..3 {
+            frames.put(ready(frame));
+        }
+        frames.finish();
+
+        let presented = run(&mut renderer, &frames);
+
+        assert_eq!(presented, 1);
+        let (pts, at) = renderer.presented[0];
+        assert_eq!(pts, 2 * MS);
+        assert!(at >= handover, "presented {:?} early", handover - at);
+        assert!(at < after, "presented at the handover after");
+        assert_eq!(frames.replaced(), 2);
+    }
+
+    #[test]
+    fn a_frame_ready_after_a_handover_waits_for_the_next_one() {
+        let start = Instant::now();
+        let handovers = vec![start + 50 * MS, start + 800 * MS];
+        let mut renderer = Refreshing::handing_over_at(handovers, Duration::ZERO);
+        let frames = Latest::new();
+
+        thread::scope(|threads| {
+            threads.spawn(|| {
+                thread::sleep(400 * MS);
+                frames.put(ready(7));
+                frames.finish();
+            });
+            run(&mut renderer, &frames);
+        });
+
+        let (pts, at) = renderer.presented[0];
+        assert_eq!(pts, 7 * MS);
+        assert!(at >= start + 800 * MS, "presented at {:?}", at - start);
     }
 }

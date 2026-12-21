@@ -90,7 +90,7 @@ and lost, and how long a frame takes, stage by stage. The client also says
 it in the title of its window:
 
 ```text
-NiquinCast · 60 fps · 12.3 Mbit/s · 31 ms (host 5 + path 1 + queue 0 + decode 6 + show 0)
+NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8)
 ```
 
 `host` is the time from the capture of a frame until its host sent it, with
@@ -101,10 +101,17 @@ sent again where it was lost, or waiting for a frame before it that was. `decode
 ready and `show` the time until the window had it, with the wait for the
 display: the window shows a frame at a refresh of the display, so that the
 picture is never torn, and `--no-vsync` shows each one at once, sooner but
-where the screen may tear. The host's own line splits
-its part into capture, encoding and sending, and says what the encoder was
-asked for (`asked_mbit`, `asked_fps`) and what the connection was found to
-carry (`carried_mbit`, once it has found a limit). When the link cannot carry
+where the screen may tear. Where the system says when the display
+refreshes, as on Windows, the window is handed the newest frame just
+before each refresh, and `show` holds the wait for that moment. `screen` is the time from there until the
+refresh of the display that began to show it, on Windows, which says when
+that was; elsewhere the system does not say, and the caption has no
+`screen`. The host's own line splits
+its part into capture, encoding and sending, says how many keyframes it
+sent a second and how large its largest frame was (`keyframes`,
+`largest_kb`), and says what the encoder was asked for (`asked_mbit`,
+`asked_fps`) and what the connection was found to carry (`carried_mbit`,
+once it has found a limit). When the link cannot carry
 every frame even so, the host skips some instead of falling behind; the
 client does the same with frames that arrive faster than it can show them,
 and leaves frames out when its decoder falls more than 100 ms behind. Both

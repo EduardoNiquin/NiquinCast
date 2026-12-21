@@ -9,14 +9,24 @@
 //!
 //! Where SDL draws with an interface to the graphics card that a decoder
 //! can share, a picture decoded there is shown without leaving it.
+//!
+//! Where the system says when the frames of a window reach the screen, the
+//! window says so too ([`Renderer::on_screen`]).
 
 #[cfg(target_os = "windows")]
 mod d3d11;
 #[cfg(not(target_os = "windows"))]
 mod no_gpu;
+#[cfg(not(target_os = "windows"))]
+mod no_swap_chain;
+mod pacing;
+mod screen;
+#[cfg(target_os = "windows")]
+mod swap_chain;
 
 use std::error::Error;
 use std::fmt;
+use std::time::Instant;
 
 use cast_frame::{Frame, FrameBuffer, GpuDevice, Size};
 use sdl3::EventPump;
@@ -31,7 +41,11 @@ use sdl3::sys::render::{
 use self::d3d11 as gpu;
 #[cfg(not(target_os = "windows"))]
 use self::no_gpu as gpu;
-use crate::{RenderError, Renderer, SurfaceState};
+#[cfg(not(target_os = "windows"))]
+use self::no_swap_chain as swap_chain;
+use self::pacing::Drawing;
+use self::screen::Screen;
+use crate::{OnScreen, RenderError, Renderer, SurfaceState};
 
 /// Size of the window when it opens, in the units of the desktop.
 const INITIAL_SIZE: Size = Size::new(1280, 720);
@@ -53,6 +67,14 @@ pub struct Sdl3Renderer {
     events: EventPump,
     /// Set once the user has asked for the window to close.
     closed: bool,
+    /// How many frames were presented.
+    presented: u64,
+    /// When they reached the screen.
+    screen: Screen,
+    /// Whether frames wait for the display.
+    pacing: Pacing,
+    /// How long presenting a frame took of late.
+    drawing: Drawing,
 }
 
 /// When a frame that is presented reaches the screen.
@@ -60,7 +82,11 @@ pub struct Sdl3Renderer {
 pub enum Pacing {
     /// At the next refresh of the display, whole: the screen never shows
     /// parts of two frames. Presenting waits, for up to a refresh, while
-    /// the frame before is still to reach the screen.
+    /// the frame before is still to reach the screen. Where the system
+    /// says when the display refreshes, the window names the moment to
+    /// present the next frame, just before a refresh
+    /// ([`Renderer::next_handover`]), and a frame presented then does not
+    /// wait.
     Display,
     /// At once, also halfway through a refresh, where the system lets it:
     /// the screen may show the top of one frame above the bottom of the
@@ -136,6 +162,10 @@ impl Sdl3Renderer {
             canvas,
             events,
             closed: false,
+            presented: 0,
+            screen: Screen::default(),
+            pacing,
+            drawing: Drawing::default(),
         };
         renderer.draw()?;
         Ok(renderer)
@@ -196,6 +226,7 @@ impl Sdl3Renderer {
 
 impl Renderer for Sdl3Renderer {
     fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        let started = Instant::now();
         let picture = match self.picture.take() {
             Some(picture) if picture.holds(frame) => picture,
             // The stream changed size, or this is its first frame.
@@ -234,7 +265,12 @@ impl Renderer for Sdl3Renderer {
             FrameBuffer::Gpu(on_card) => gpu::copy(on_card, frame.size(), &picture.texture)?,
         }
 
-        self.draw()
+        self.draw()?;
+        self.drawing.drew(started.elapsed());
+        self.presented += 1;
+        self.screen
+            .presented(self.presented, swap_chain::last_present(&self.canvas));
+        Ok(())
     }
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
@@ -269,6 +305,20 @@ impl Renderer for Sdl3Renderer {
     fn caption(&mut self, caption: &str) -> Result<(), RenderError> {
         let title = format!("{} \u{b7} {caption}", self.title);
         self.canvas.window().set_title(&title).map_err(backend)
+    }
+
+    fn on_screen(&mut self) -> OnScreen {
+        if let Some(statistics) = swap_chain::statistics(&self.canvas) {
+            self.screen.observe(statistics);
+        }
+        self.screen.on_screen()
+    }
+
+    fn next_handover(&mut self, now: Instant) -> Option<Instant> {
+        match self.pacing {
+            Pacing::Display => self.drawing.handover(now, self.screen.refreshes()?),
+            Pacing::Immediate => None,
+        }
     }
 }
 
@@ -768,6 +818,62 @@ mod tests {
             took < (FRAMES - 2) * REFRESH,
             "{FRAMES} frames were presented in {took:?}"
         );
+    }
+
+    #[test]
+    fn a_window_whose_system_does_not_say_when_frames_reach_the_screen_says_nothing() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+
+        renderer
+            .present(&quarters(Size::new(16, 9), [BLUE; 4], 0))
+            .unwrap();
+
+        assert_eq!(renderer.on_screen(), OnScreen::Untold);
+    }
+
+    #[test]
+    fn a_window_whose_system_does_not_say_when_the_display_refreshes_takes_frames_at_once() {
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Display);
+
+        renderer
+            .present(&quarters(Size::new(16, 9), [BLUE; 4], 0))
+            .unwrap();
+
+        assert_eq!(renderer.next_handover(Instant::now()), None);
+    }
+
+    /// Tells `renderer` that its display refreshes every `REFRESH`, one of
+    /// them at `at`, as a system that says so would.
+    fn refreshing(renderer: &mut Sdl3Renderer, at: Instant) {
+        for refresh in 0..2 {
+            renderer.screen.observe(screen::Statistics {
+                frame: 0,
+                shown_at: 0,
+                refresh,
+                refreshed: at + refresh * REFRESH,
+            });
+        }
+    }
+
+    #[test]
+    fn a_window_paced_to_the_display_takes_a_frame_just_before_a_refresh() {
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Display);
+        let start = Instant::now();
+        refreshing(&mut renderer, start);
+
+        let handover = renderer.next_handover(start + REFRESH).unwrap();
+
+        assert!(handover > start + REFRESH, "{handover:?}");
+        assert!(handover < start + 2 * REFRESH, "{handover:?}");
+    }
+
+    #[test]
+    fn a_window_that_shows_frames_at_once_takes_them_at_once() {
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Immediate);
+        let start = Instant::now();
+        refreshing(&mut renderer, start);
+
+        assert_eq!(renderer.next_handover(start + REFRESH), None);
     }
 
     #[test]

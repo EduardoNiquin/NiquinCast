@@ -67,14 +67,19 @@ pub(crate) struct Stages {
     pub(crate) queue: Duration,
     /// Waiting for the decoder and inside it.
     pub(crate) decode: Duration,
-    /// Waiting to be shown and being shown.
+    /// Waiting for the renderer and inside it, until it had taken the
+    /// frame.
     pub(crate) present: Duration,
+    /// From there until the refresh of the display that began to show it,
+    /// where the system says when that was.
+    pub(crate) screen: Option<Duration>,
 }
 
 impl Journey {
-    /// The stages of a frame whose presentation ended at `presented`, if
-    /// the time it spent on the way from its host is known.
-    pub(crate) fn shown_at(&self, presented: Instant) -> Option<Stages> {
+    /// The stages of a frame that the renderer had taken at `presented`,
+    /// and that reached the screen at `screen` if that is known, if the
+    /// time it spent on the way from its host is known.
+    pub(crate) fn shown_at(&self, presented: Instant, screen: Option<Instant>) -> Option<Stages> {
         let arrival = self.arrival;
         let way = arrival.way?;
         Some(Stages {
@@ -83,14 +88,21 @@ impl Journey {
             queue: way.queue,
             decode: self.decoded.saturating_duration_since(arrival.received),
             present: presented.saturating_duration_since(self.decoded),
+            screen: screen.map(|screen| screen.saturating_duration_since(presented)),
         })
     }
 }
 
 impl Stages {
-    /// From the capture of the frame until it was shown.
+    /// From the capture of the frame until it was shown: on the screen
+    /// where that is known, and in the renderer otherwise.
     pub(crate) fn total(&self) -> Duration {
-        self.host + self.path + self.queue + self.decode + self.present
+        self.host
+            + self.path
+            + self.queue
+            + self.decode
+            + self.present
+            + self.screen.unwrap_or_default()
     }
 }
 
@@ -154,7 +166,9 @@ mod tests {
             decoded: received + 6 * MS,
         };
 
-        let stages = journey.shown_at(received + 15 * MS).unwrap();
+        let stages = journey
+            .shown_at(received + 15 * MS, Some(received + 23 * MS))
+            .unwrap();
 
         let expected = Stages {
             host: 4 * MS,
@@ -162,8 +176,23 @@ mod tests {
             queue: 10 * MS,
             decode: 6 * MS,
             present: 9 * MS,
+            screen: Some(8 * MS),
         };
         assert_eq!(stages, expected);
+        assert_eq!(stages.total(), 57 * MS);
+    }
+
+    #[test]
+    fn the_way_of_a_frame_ends_in_the_renderer_where_the_screen_is_not_known() {
+        let received = Instant::now();
+        let journey = Journey {
+            arrival: arrival(4 * MS, Some(Way::split(30 * MS, 40 * MS)), received),
+            decoded: received + 6 * MS,
+        };
+
+        let stages = journey.shown_at(received + 15 * MS, None).unwrap();
+
+        assert_eq!(stages.screen, None);
         assert_eq!(stages.total(), 49 * MS);
     }
 
@@ -193,7 +222,10 @@ mod tests {
             decoded: received,
         };
 
-        assert_eq!(journey.shown_at(received + MS), None);
+        assert_eq!(
+            journey.shown_at(received + MS, Some(received + 2 * MS)),
+            None
+        );
     }
 
     #[test]
