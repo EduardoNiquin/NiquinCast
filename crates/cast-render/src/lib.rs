@@ -2,6 +2,8 @@
 
 pub mod backend;
 
+use std::time::Instant;
+
 use cast_frame::Frame;
 
 /// A surface that shows frames to the user.
@@ -40,6 +42,40 @@ pub trait Renderer {
     fn caption(&mut self, _caption: &str) -> Result<(), RenderError> {
         Ok(())
     }
+
+    /// When the frames presented so far reached the screen, as far as the
+    /// system says. It learns of them some time after `present` has
+    /// returned: a frame waits there for a refresh of the display.
+    ///
+    /// Frames are counted in the order they were presented, from 1: every
+    /// call to `present` that succeeded is one.
+    ///
+    /// A surface whose system does not say is [`OnScreen::Untold`], and that
+    /// is what a renderer is unless it says otherwise.
+    fn on_screen(&mut self) -> OnScreen {
+        OnScreen::Untold
+    }
+}
+
+/// What a renderer knows of when its frames reached the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnScreen {
+    /// The system does not say. A frame is as far as anyone can tell once
+    /// `present` has returned.
+    Untold,
+    /// The system says. Of the frames it said reached the screen, the
+    /// newest; none yet.
+    Told(Option<Shown>),
+}
+
+/// A frame that reached the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    /// Which frame: how many had been presented when it was, itself
+    /// included.
+    pub frame: u64,
+    /// When the refresh of the display that began to show it came.
+    pub at: Instant,
 }
 
 /// What became of a surface.

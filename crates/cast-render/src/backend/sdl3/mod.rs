@@ -9,11 +9,19 @@
 //!
 //! Where SDL draws with an interface to the graphics card that a decoder
 //! can share, a picture decoded there is shown without leaving it.
+//!
+//! Where the system says when the frames of a window reach the screen, the
+//! window says so too ([`Renderer::on_screen`]).
 
 #[cfg(target_os = "windows")]
 mod d3d11;
 #[cfg(not(target_os = "windows"))]
 mod no_gpu;
+#[cfg(not(target_os = "windows"))]
+mod no_swap_chain;
+mod screen;
+#[cfg(target_os = "windows")]
+mod swap_chain;
 
 use std::error::Error;
 use std::fmt;
@@ -31,7 +39,10 @@ use sdl3::sys::render::{
 use self::d3d11 as gpu;
 #[cfg(not(target_os = "windows"))]
 use self::no_gpu as gpu;
-use crate::{RenderError, Renderer, SurfaceState};
+#[cfg(not(target_os = "windows"))]
+use self::no_swap_chain as swap_chain;
+use self::screen::Screen;
+use crate::{OnScreen, RenderError, Renderer, SurfaceState};
 
 /// Size of the window when it opens, in the units of the desktop.
 const INITIAL_SIZE: Size = Size::new(1280, 720);
@@ -53,6 +64,10 @@ pub struct Sdl3Renderer {
     events: EventPump,
     /// Set once the user has asked for the window to close.
     closed: bool,
+    /// How many frames were presented.
+    presented: u64,
+    /// When they reached the screen.
+    screen: Screen,
 }
 
 /// When a frame that is presented reaches the screen.
@@ -136,6 +151,8 @@ impl Sdl3Renderer {
             canvas,
             events,
             closed: false,
+            presented: 0,
+            screen: Screen::default(),
         };
         renderer.draw()?;
         Ok(renderer)
@@ -234,7 +251,11 @@ impl Renderer for Sdl3Renderer {
             FrameBuffer::Gpu(on_card) => gpu::copy(on_card, frame.size(), &picture.texture)?,
         }
 
-        self.draw()
+        self.draw()?;
+        self.presented += 1;
+        self.screen
+            .presented(self.presented, swap_chain::last_present(&self.canvas));
+        Ok(())
     }
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
@@ -269,6 +290,13 @@ impl Renderer for Sdl3Renderer {
     fn caption(&mut self, caption: &str) -> Result<(), RenderError> {
         let title = format!("{} \u{b7} {caption}", self.title);
         self.canvas.window().set_title(&title).map_err(backend)
+    }
+
+    fn on_screen(&mut self) -> OnScreen {
+        if let Some(statistics) = swap_chain::statistics(&self.canvas) {
+            self.screen.observe(statistics);
+        }
+        self.screen.on_screen()
     }
 }
 
@@ -768,6 +796,17 @@ mod tests {
             took < (FRAMES - 2) * REFRESH,
             "{FRAMES} frames were presented in {took:?}"
         );
+    }
+
+    #[test]
+    fn a_window_whose_system_does_not_say_when_frames_reach_the_screen_says_nothing() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+
+        renderer
+            .present(&quarters(Size::new(16, 9), [BLUE; 4], 0))
+            .unwrap();
+
+        assert_eq!(renderer.on_screen(), OnScreen::Untold);
     }
 
     #[test]
