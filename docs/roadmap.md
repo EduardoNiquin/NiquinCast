@@ -186,7 +186,7 @@ Next, in order:
       quantizer of 16 to 22, and the preset stays the fastest, by
       measurements on the card
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
-      (#PR)
+      (#20)
 - [ ] Rate control: the encoder follows what the connection can carry, so
       frames get smaller instead of fewer. The encoder contract gains a way
       to change the bitrate of a stream that runs, and the encoder is told
