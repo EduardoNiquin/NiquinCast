@@ -183,12 +183,15 @@ These gaps are deliberate and are closed by the step that first needs them.
   to the host were as long as the way back; where it is not, the time on
   the way is off by half the difference.
 - **Codec:** the bitrate of an encoder is set when it is made. Hardware
-  encodes on NVIDIA cards alone, and a frame is copied twice on its way to
-  the card. Decoding is on the graphics card on Windows only, where the
-  card takes the stream; elsewhere it is in software, on one thread: 6 ms
-  a frame at 1080p. What a client decodes depends on the FFmpeg of its
-  system. Fedora's has
-  no HEVC, and its H.264 is a frame late: the last frame before a screen
+  encodes on NVIDIA cards alone, and the host copies a frame twice on its
+  way to the card. The client copies an encoded frame once, out of the
+  packets it arrived in, and a picture decoded on the processor once more,
+  out of FFmpeg's memory
+  ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)). Decoding is on the
+  graphics card on Windows only, where the card takes the stream;
+  elsewhere it is in software, on one thread: 6 ms a frame at 1080p. What
+  a client decodes depends on the FFmpeg of its system. Fedora's has no
+  HEVC, and its H.264 is a frame late: the last frame before a screen
   stops changing is shown when it changes again. See
   [ADR 0013](adr/0013-hardware-encoding.md) and
   [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md).

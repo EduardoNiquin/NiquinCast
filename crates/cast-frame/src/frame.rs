@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::{GpuPicture, Yuv420Buffer};
+use crate::{GpuPicture, Payload, Yuv420Buffer};
 
 /// Dimensions of a frame in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ impl Frame {
             format,
             stride,
             layout,
-            data,
+            data: data.into(),
         };
         Ok(Self {
             size,
@@ -107,6 +107,22 @@ impl Frame {
         size: Size,
         format: PixelFormat,
         data: Vec<u8>,
+        pts: Duration,
+    ) -> Result<Self, FrameError> {
+        Self::from_packed_payload(size, format, data.into(), pts)
+    }
+
+    /// Wraps pixels as [`from_packed`](Self::from_packed) does, where they
+    /// lie: after a header in their buffer, which is kept as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FrameError`] when `size` is empty or `data` is not exactly
+    /// the length the frame needs.
+    pub fn from_packed_payload(
+        size: Size,
+        format: PixelFormat,
+        data: Payload,
         pts: Duration,
     ) -> Result<Self, FrameError> {
         let layout = RowLayout::new(size, format)?;
@@ -237,7 +253,7 @@ pub struct CpuBuffer {
     format: PixelFormat,
     stride: usize,
     layout: RowLayout,
-    data: Vec<u8>,
+    data: Payload,
 }
 
 impl CpuBuffer {
@@ -262,7 +278,7 @@ impl CpuBuffer {
 
     /// The visible bytes of each row, top to bottom, without padding.
     pub fn rows(&self) -> impl Iterator<Item = &[u8]> {
-        self.data
+        self.data()
             .chunks(self.stride)
             .take(self.layout.row_count)
             .map(|row| &row[..self.layout.row_bytes])
@@ -483,6 +499,22 @@ mod tests {
                 expected: 4
             }
         );
+    }
+
+    #[test]
+    fn pixels_after_a_header_are_wrapped_where_they_lie() {
+        let buffer = vec![0xAA, 0xBB, 1, 2, 3, 4];
+        let pixels = buffer.as_ptr().wrapping_add(2);
+        let after_a_header = Payload::after(buffer, 2);
+
+        let frame = Frame::from_packed_payload(Size::new(1, 1), FORMAT, after_a_header, PTS);
+
+        let frame = frame.unwrap();
+        let FrameBuffer::Cpu(buffer) = frame.buffer() else {
+            panic!("packed pixels were wrapped as something else");
+        };
+        assert_eq!(buffer.data(), [1, 2, 3, 4]);
+        assert_eq!(buffer.data().as_ptr(), pixels, "the pixels were moved");
     }
 
     #[test]

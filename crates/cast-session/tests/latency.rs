@@ -273,7 +273,7 @@ impl Decoder for SlowDecoder {
         Codec::Raw
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         thread::sleep(self.0);
         RawDecoder.decode(frame)
     }

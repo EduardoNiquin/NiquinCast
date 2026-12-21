@@ -151,7 +151,7 @@ impl Encoder for NvencEncoder {
             codec,
             keyframe,
             pts: frame.pts(),
-            data,
+            data: data.into(),
         })
     }
 }

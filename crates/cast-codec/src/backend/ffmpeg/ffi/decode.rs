@@ -1,12 +1,14 @@
 //! Decoding: encoded frames in, pictures out.
 
-use std::ffi::c_int;
-use std::ptr;
+use std::ffi::{c_int, c_void};
+use std::mem::MaybeUninit;
+use std::ptr::{self, NonNull};
 
 use cast_frame::{GpuDevice, GpuPicture};
 use ffmpeg_sys_next as av;
 
 use super::{Error, OwnedContext, OwnedFrame, OwnedPacket, check, gpu, silence};
+use crate::BITSTREAM_PADDING;
 
 /// Pictures that a decoder on the graphics card lets out at a time,
 /// beyond those it keeps to decode the next ones: one on its way to the
@@ -92,42 +94,49 @@ impl Decoder {
         Ok(decoder)
     }
 
-    /// Gives the decoder one encoded frame, shown `pts_micros` into the
-    /// stream, and lends the picture that is ready. A decoder may be a
-    /// frame late: then there is none at first, and later the picture of
-    /// an earlier frame.
+    /// Gives the decoder the encoded frame that `memory` holds from `start`
+    /// to its end, shown `pts_micros` into the stream, and lends the
+    /// picture that is ready. A decoder may be a frame late: then there is
+    /// none at first, and later the picture of an earlier frame.
+    ///
+    /// FFmpeg takes the memory, and frees it when it is done with the
+    /// frame. Memory that has room for [`BITSTREAM_PADDING`] bytes after
+    /// the frame is not copied.
     pub(crate) fn decode(
         &mut self,
-        encoded: &[u8],
+        memory: Vec<u8>,
+        start: usize,
         pts_micros: i64,
     ) -> Result<Option<Decoded<'_>>, Error> {
         let doing = "giving a frame to the decoder";
-        let len = c_int::try_from(encoded.len()).map_err(|_| Error {
-            doing,
-            code: av::AVERROR(av::EINVAL),
-        })?;
-        // SAFETY: the packet is allocated and holds nothing. FFmpeg gives
-        // it memory for `len` bytes, and for the padding its readers need
+        let len = memory
+            .len()
+            .checked_sub(start)
+            .and_then(|len| c_int::try_from(len).ok())
+            .ok_or(Error {
+                doing,
+                code: av::AVERROR(av::EINVAL),
+            })?;
+        let buffer = shared(memory)?;
+        // SAFETY: the packet is allocated and holds nothing, as it is left
+        // after every frame. It takes over the reference to the buffer, in
+        // which the frame lies from `start` on, `len` bytes and the padding
         // after them.
-        check(doing, unsafe {
-            av::av_new_packet(self.packet.0.as_ptr(), len)
-        })?;
-        // SAFETY: the packet now owns `len` writable bytes at `data`, and
-        // `encoded` is a slice of that length which FFmpeg's memory cannot
-        // overlap. The packet is not shared.
         unsafe {
             let packet = self.packet.0.as_mut();
-            ptr::copy_nonoverlapping(encoded.as_ptr(), packet.data, encoded.len());
+            packet.buf = buffer.as_ptr();
+            packet.data = buffer.as_ref().data.add(start);
+            packet.size = len;
             // The decoder gives the time back with the picture of this
             // frame, whenever that comes.
             packet.pts = pts_micros;
         }
         // SAFETY: the context is open and the packet is filled. FFmpeg
-        // takes its own reference to the bytes.
+        // takes its own reference to the buffer, and does not copy it.
         let sent =
             unsafe { av::avcodec_send_packet(self.context.0.as_ptr(), self.packet.0.as_ptr()) };
         // SAFETY: the packet is allocated. Whether or not it was taken,
-        // this side is done with it.
+        // this side is done with it: its reference to the buffer goes.
         unsafe { av::av_packet_unref(self.packet.0.as_ptr()) };
         check(doing, sent)?;
 
@@ -143,6 +152,52 @@ impl Decoder {
         let frame = unsafe { self.frame.0.as_ref() };
         Ok(Some(Decoded { frame }))
     }
+}
+
+/// `memory` as a buffer of FFmpeg's, which frees it when FFmpeg lets the
+/// last reference to it go.
+///
+/// FFmpeg's readers read a little past the end of what they are given, and
+/// need zeros there: the buffer holds [`BITSTREAM_PADDING`] of them after
+/// the bytes of `memory`, in the room the memory has, or in memory with
+/// room that the bytes are moved to.
+fn shared(mut memory: Vec<u8>) -> Result<NonNull<av::AVBufferRef>, Error> {
+    // Nothing is moved when the room is there.
+    memory.reserve_exact(BITSTREAM_PADDING);
+    let room = memory.spare_capacity_mut().iter_mut();
+    room.take(BITSTREAM_PADDING)
+        .for_each(|byte| *byte = MaybeUninit::new(0));
+    let size = memory.len() + BITSTREAM_PADDING;
+    let data = memory.as_mut_ptr();
+    let owner = Box::into_raw(Box::new(memory));
+
+    // SAFETY: `data` is the start of `size` bytes that the vector in
+    // `owner` holds and that are written: its own, and the zeros after
+    // them. Nothing else uses them, and the vector is not touched, so they
+    // stay where they are, until `free_memory` drops it.
+    let buffer = unsafe { av::av_buffer_create(data, size, Some(free_memory), owner.cast(), 0) };
+    NonNull::new(buffer).ok_or_else(|| {
+        // SAFETY: FFmpeg did not take the vector, which is still this
+        // side's alone.
+        drop(unsafe { Box::from_raw(owner) });
+        Error {
+            doing: "lending a frame to the decoder",
+            code: av::AVERROR(av::ENOMEM),
+        }
+    })
+}
+
+/// Frees the memory of a buffer made by [`shared`], when FFmpeg is done
+/// with it.
+///
+/// # Safety
+///
+/// `opaque` is the vector that `shared` gave the buffer, which FFmpeg hands
+/// back once: when the last reference to the buffer goes.
+unsafe extern "C" fn free_memory(opaque: *mut c_void, _data: *mut u8) {
+    // SAFETY: as the caller promises, the box is given back once, and
+    // nothing has used it since it was made.
+    drop(unsafe { Box::from_raw(opaque.cast::<Vec<u8>>()) });
 }
 
 /// A picture a [`Decoder`] made, lent until the decoder is used again.
@@ -236,5 +291,60 @@ impl<'a> Plane<'a> {
         self.memory
             .chunks(self.stride)
             .map(move |row| &row[..row_len])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the buffer that `shared` makes of `memory` lies, and its
+    /// bytes. The buffer is then given up.
+    fn shared_as_it_lies(memory: Vec<u8>) -> (*const u8, Vec<u8>) {
+        let buffer = shared(memory).unwrap();
+        // SAFETY: the buffer was just made, and holds `size` written bytes
+        // at `data` until its reference is given up, after the copy.
+        let seen = unsafe {
+            let whole = buffer.as_ref();
+            let bytes = std::slice::from_raw_parts(whole.data, whole.size).to_vec();
+            (whole.data.cast_const(), bytes)
+        };
+        let mut reference = buffer.as_ptr();
+        // SAFETY: the reference is this test's, and nothing else holds it.
+        unsafe { av::av_buffer_unref(&raw mut reference) };
+        seen
+    }
+
+    /// `bytes` as FFmpeg is to read them: followed by zeros.
+    fn padded(bytes: &[u8]) -> Vec<u8> {
+        [bytes, &[0; BITSTREAM_PADDING]].concat()
+    }
+
+    #[test]
+    fn the_padding_is_at_least_what_ffmpeg_reads_past_a_bitstream() {
+        let ffmpeg = usize::try_from(av::AV_INPUT_BUFFER_PADDING_SIZE).unwrap();
+
+        assert!(BITSTREAM_PADDING >= ffmpeg);
+    }
+
+    #[test]
+    fn memory_with_room_for_the_padding_is_handed_over_where_it_lies() {
+        // Room after the bitstream that holds something else than zeros,
+        // as memory that was used before does.
+        let mut memory = vec![0xFF; 3 + BITSTREAM_PADDING];
+        memory.truncate(3);
+        let lies_at = memory.as_ptr();
+
+        let (data, bytes) = shared_as_it_lies(memory);
+
+        assert_eq!(data, lies_at, "the bitstream was moved");
+        assert_eq!(bytes, padded(&[0xFF; 3]));
+    }
+
+    #[test]
+    fn memory_without_room_for_the_padding_is_given_it() {
+        let (_, bytes) = shared_as_it_lies(vec![0xFF; 3]);
+
+        assert_eq!(bytes, padded(&[0xFF; 3]));
     }
 }

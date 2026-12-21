@@ -70,7 +70,7 @@ fn pictures(decoder: &mut FfmpegDecoder) -> Vec<(u32, Frame)> {
         )
     };
     stream
-        .iter()
+        .into_iter()
         .filter_map(|encoded| decoder.decode(encoded).unwrap())
         .map(numbered)
         .collect()
@@ -131,10 +131,10 @@ fn a_frame_of_another_codec_is_refused() {
         codec: Codec::Hevc,
         keyframe: true,
         pts: Duration::ZERO,
-        data: Vec::new(),
+        data: Vec::new().into(),
     };
 
-    let error = decoder.decode(&frame).unwrap_err();
+    let error = decoder.decode(frame).unwrap_err();
 
     assert!(
         matches!(
@@ -153,11 +153,11 @@ fn bytes_that_are_no_stream_are_an_error_and_the_decoder_goes_on_after_them() {
     let mut decoder = decoder(Codec::H264).unwrap();
     let stream = testdata::stream(Codec::H264).unwrap();
     let noise = EncodedFrame {
-        data: vec![0x5A; 64],
+        data: vec![0x5A; 64].into(),
         ..stream[0].clone()
     };
 
-    let error = decoder.decode(&noise).unwrap_err();
+    let error = decoder.decode(noise).unwrap_err();
     let after = pictures(&mut decoder);
 
     assert!(

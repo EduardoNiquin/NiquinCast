@@ -9,9 +9,11 @@
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use cast_frame::Codec;
+use cast_codec::backend::raw::RawDecoder;
+use cast_codec::{BITSTREAM_PADDING, CodecError, Decoder};
+use cast_frame::{Codec, EncodedFrame, Frame, Payload};
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
@@ -202,5 +204,56 @@ fn a_host_takes_no_video_from_its_client() {
                 if reason.contains("size limit")
         ),
         "the stream ended with {outcome:?}"
+    );
+}
+
+/// A raw decoder that notes the room each frame has after its bitstream,
+/// in the memory it reached the decoder in.
+struct NotesRoom {
+    rooms: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Decoder for NotesRoom {
+    fn codec(&self) -> Codec {
+        Codec::Raw
+    }
+
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
+        let (memory, start) = frame.data.into_parts();
+        self.rooms
+            .lock()
+            .unwrap()
+            .push(memory.capacity() - memory.len());
+        let data = Payload::after(memory, start);
+        RawDecoder.decode(EncodedFrame { data, ..frame })
+    }
+}
+
+#[test]
+fn a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end() {
+    let mut host = Host::listening();
+    let rooms = Arc::new(Mutex::new(Vec::new()));
+    let decoder = NotesRoom {
+        rooms: Arc::clone(&rooms),
+    };
+    let client = in_background({
+        let connection = host.connect();
+        move || {
+            let renderer = Box::new(RecordingRenderer::default());
+            ClientPipeline::new(connection, vec![Box::new(decoder)], renderer)
+                .run(&StopSignal::new())
+        }
+    });
+
+    start_host(synthetic_host(host.accept(), Some(3)))
+        .finished()
+        .unwrap();
+    client.finished().unwrap();
+
+    let rooms = rooms.lock().unwrap();
+    assert!(!rooms.is_empty(), "no frame reached the decoder");
+    assert!(
+        rooms.iter().all(|&room| room >= BITSTREAM_PADDING),
+        "frames came with {rooms:?} bytes of room"
     );
 }

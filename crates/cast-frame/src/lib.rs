@@ -13,9 +13,11 @@
 mod backend;
 mod encoded;
 mod frame;
+mod payload;
 mod yuv;
 
 pub use backend::{GpuDevice, GpuPicture};
 pub use encoded::{Codec, EncodedFrame};
 pub use frame::{CpuBuffer, Frame, FrameBuffer, FrameError, PixelFormat, Size};
+pub use payload::Payload;
 pub use yuv::Yuv420Buffer;

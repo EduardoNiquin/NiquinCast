@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::Payload;
+
 /// Compression format of an [`EncodedFrame`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
@@ -22,6 +24,8 @@ pub struct EncodedFrame {
     pub keyframe: bool,
     /// Presentation timestamp: time since the start of the stream.
     pub pts: Duration,
-    /// The compressed bitstream.
-    pub data: Vec<u8>,
+    /// The compressed bitstream. It may lie at the end of the message it
+    /// arrived in, and the memory after it may have room to spare, which a
+    /// decoder that reads past the end of a bitstream needs.
+    pub data: Payload,
 }

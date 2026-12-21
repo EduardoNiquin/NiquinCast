@@ -177,7 +177,7 @@ impl Decoder for ReportsFrames {
         self.inner.codec()
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         let frame = self.inner.decode(frame)?;
         // Nobody is waiting if the test has already failed.
         let _ = self.decoded.send(());
@@ -318,7 +318,7 @@ impl Decoder for Blank {
         self.codec
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         // Nobody is waiting if the test has already failed.
         let _ = self.decoded.send(());
         let pixels = vec![0; 4];
@@ -340,7 +340,7 @@ impl Decoder for Late {
         self.inner.codec()
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         let decoded = self.inner.decode(frame)?;
         Ok(std::mem::replace(&mut self.held, decoded))
     }
@@ -354,7 +354,7 @@ impl Decoder for PanickingDecoder {
         Codec::Raw
     }
 
-    fn decode(&mut self, _frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+    fn decode(&mut self, _frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         panic!("the decoder broke down");
     }
 }
@@ -454,7 +454,7 @@ impl Encoder for Labels {
             codec: self.codec,
             keyframe: std::mem::take(&mut self.keyframe_asked),
             pts: frame.pts(),
-            data: Vec::new(),
+            data: Vec::new().into(),
         })
     }
 }
@@ -580,7 +580,7 @@ fn undecodable_video() -> Vec<u8> {
         codec: Codec::Raw,
         keyframe: true,
         pts,
-        data: vec![0xFF],
+        data: vec![0xFF].into(),
     };
     Message::Video(VideoPacket {
         sequence: 0,
@@ -1105,7 +1105,7 @@ fn a_client_refuses_a_frame_of_a_codec_other_than_the_one_of_its_stream() {
         codec: Codec::H264,
         keyframe: true,
         pts: Duration::ZERO,
-        data: Vec::new(),
+        data: Vec::new().into(),
     };
     let video = Message::Video(VideoPacket {
         sequence: 0,
@@ -1131,7 +1131,7 @@ fn a_client_refuses_a_frame_of_a_codec_other_than_the_one_of_its_stream() {
 /// A video message with the pixels of the synthetic frame `sequence`,
 /// marked as a keyframe or not.
 fn video(sequence: u64, keyframe: bool) -> Vec<u8> {
-    let Ok(Message::Video(mut packet)) = Message::decode(&video_message(sequence)) else {
+    let Ok(Message::Video(mut packet)) = Message::decode(video_message(sequence)) else {
         panic!("a video message did not decode as one");
     };
     packet.frame.keyframe = keyframe;
@@ -1141,7 +1141,7 @@ fn video(sequence: u64, keyframe: bool) -> Vec<u8> {
 /// A video message numbered `sequence` that no decoder accepts, and that is
 /// no keyframe.
 fn undecodable_delta(sequence: u64) -> Vec<u8> {
-    let Ok(Message::Video(mut packet)) = Message::decode(&undecodable_video()) else {
+    let Ok(Message::Video(mut packet)) = Message::decode(undecodable_video()) else {
         panic!("a video message did not decode as one");
     };
     packet.sequence = sequence;
@@ -1188,7 +1188,7 @@ fn client_with_a_say(messages: &[Vec<u8>]) -> (ClientSummary, usize, Vec<Message
 fn said_by(connection: &mut Connection) -> Vec<Message> {
     let mut said = Vec::new();
     while let Ok(Received::Message(bytes, _)) = connection.receiver.recv(Duration::ZERO) {
-        said.push(Message::decode(&bytes).unwrap());
+        said.push(Message::decode(bytes).unwrap());
     }
     said.retain(|message| !matches!(message, Message::Ping { .. }));
     said
@@ -1286,7 +1286,7 @@ fn a_client_decodes_with_the_decoder_of_the_codec_its_host_wants_most() {
         codec: Codec::H264,
         keyframe: true,
         pts: Duration::ZERO,
-        data: Vec::new(),
+        data: Vec::new().into(),
     };
     let stream = [
         greeting_with(&[Codec::Hevc, Codec::H264, Codec::Raw]),

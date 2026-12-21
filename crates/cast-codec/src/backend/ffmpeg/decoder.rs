@@ -64,7 +64,9 @@ impl Decoder for FfmpegDecoder {
         self.codec
     }
 
-    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Frame>, CodecError> {
+    /// The bitstream is handed to FFmpeg in the memory it came in, which
+    /// FFmpeg frees when it is done with it.
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         if frame.codec != self.codec {
             return Err(CodecError::AnotherCodec {
                 expected: self.codec,
@@ -76,7 +78,8 @@ impl Decoder for FfmpegDecoder {
             decoder,
             place,
         } = self;
-        let decoded = decoder.decode(&frame.data, micros(frame.pts));
+        let (memory, start) = frame.data.into_parts();
+        let decoded = decoder.decode(memory, start, micros(frame.pts));
         // A decoder that is a frame late has no picture for its first
         // frame. Its picture comes with the next one.
         let Some(picture) = decoded.map_err(Failure::Decode)? else {

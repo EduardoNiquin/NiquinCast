@@ -162,15 +162,17 @@ Next, in order:
 
 ## M3 Quality
 
-- [ ] Fewer copies per frame, moved from M1 by the user on 2026-12-21 once
+- [x] Fewer copies per frame, moved from M1 by the user on 2026-12-21 once
       it was measured with a video codec
-      ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md)): keeping the
-      memory of a frame no longer saves anything, and copying a decoded
-      1080p picture takes 0.06 ms, a captured one 0.18 ms. Left: decode
-      takes ownership instead of copying, the client reads a frame's header
-      before its payload, the receive path reserves the padding FFmpeg
-      needs, and the stream window fits the largest frame. Worth it for the
-      raw codec, and for 4K
+      ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md)). Decode takes
+      ownership of a frame, the client reads a frame's header and leaves
+      its payload in the message, the receive path leaves the room FFmpeg
+      reads past a bitstream, and the stream window fits the largest
+      message: an encoded frame is copied once on the client, where it was
+      three times. A raw 1080p stream on one machine: `decode` 0.02 ms
+      instead of 1.6 ms, 4K 0.02 ms instead of 12.7 ms, and 54 frames a
+      second instead of 10
+      ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)) (#19)
 - [ ] A bound on how late a client lets its decoder fall. One that decodes
       slower than its host sends keeps a delay of about 70 frames; the
       `decode` stage measures it and nothing acts on it
@@ -272,6 +274,13 @@ it is in the way, or between steps.
       anew on the next frame, and the session ends before it can
 - [ ] A limit on the size of a picture a decoder accepts, and a capture
       that survives one buffer that does not add up
+- [ ] Limits of a client that follow its stream instead of the protocol:
+      it accepts messages of up to 64 MiB, and its windows let its host
+      have it hold about 1 GiB
+      ([ADR 0020](adr/0020-a-frame-where-it-arrived.md))
+- [ ] A picture decoded on the processor handed to the renderer in
+      FFmpeg's memory, as one on the card is, instead of copied out of it:
+      0.06 ms at 1080p ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md))
 - [ ] `cargo xtask arch`: a `backend/` folder shelters platform code only
       in a layer crate; no dependency for one platform outside a layer;
       `std::env::consts::OS`, `std::os::fd` and the like count as naming a

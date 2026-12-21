@@ -324,7 +324,7 @@ fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
             let mut encoder = encoder(codec, 20_000_000);
 
             let decoded: Vec<Frame> = stream(&mut encoder, 30, pixel)
-                .iter()
+                .into_iter()
                 .filter_map(|frame| crate::Decoder::decode(&mut decoder, frame).unwrap())
                 .collect();
 
