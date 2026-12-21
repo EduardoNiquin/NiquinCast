@@ -251,7 +251,7 @@ Next, in order:
       the decoder shares, and takes the newest frame. Elsewhere, and with
       `--no-vsync`, nothing changes
       ([ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
-      (#PR)
+      (#28)
   - [ ] Checked on the laptop with a stream as fast as its display, with
         the client of before and this one: `show` and `screen` together,
         `decode`, and the picture by eye
