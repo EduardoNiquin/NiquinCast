@@ -5,10 +5,12 @@
 //! asks what that clock reads. Once a second it says how the stream went:
 //! in the metrics and in a line of the log.
 
+mod pace;
 mod rate;
 mod report;
 mod still;
 
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use cast_capture::{Captured, Capturer};
@@ -18,6 +20,7 @@ use cast_frame::{Codec, Frame};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, ReceiveLimits, TransportError};
 
+use self::pace::Pace;
 use self::rate::RateControl;
 use self::report::{Stages, Window};
 use self::still::{Sent, StillPicture};
@@ -112,6 +115,11 @@ impl HostPipeline {
     /// a decoder that is a frame late to show it. A client that asks for a
     /// keyframe meanwhile is sent the picture as one.
     ///
+    /// A client that says its decoder decodes fewer frames a second than it
+    /// is sent is sent no more than that: a frame that is not due yet is
+    /// held back and left out as one is for a connection that falls behind,
+    /// and the encoder is told the frames a second it is then given.
+    ///
     /// A requested stop, and a client that left, take effect before the next
     /// frame is sent, and soon after they happen even if the source has no
     /// frame to give.
@@ -122,7 +130,7 @@ impl HostPipeline {
     /// the client can show none of this host's codecs, or when any stage
     /// fails. A client that vanishes surfaces as a transport error, and
     /// one that says anything after its greeting but a request for a
-    /// keyframe or a ping as an unexpected message.
+    /// keyframe, a ping or a decode rate as an unexpected message.
     /// The client then sees the connection as lost. A client that takes no
     /// data for long surfaces as a transport error too.
     pub fn run(mut self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
@@ -201,6 +209,8 @@ impl HostPipeline {
         let mut keyframes = Keyframes::default();
         let mut still = StillPicture::new(last_sent);
         let mut rate = encoder.target().map(RateControl::new);
+        // As many frames as the client says its decoder decodes.
+        let mut pace = Pace::default();
         // The next frame to send, while the connection has no room for it.
         // It goes as soon as there is room, unless a newer one comes first:
         // a screen that then stands still would otherwise be left showing
@@ -227,11 +237,12 @@ impl HostPipeline {
             if stop.is_requested() {
                 break;
             }
-            if let Some(ending) = self.serve_client(taken, &clock, &mut keyframes)? {
+            if let Some(ending) = self.serve_client(taken, &clock, &mut keyframes, &mut pace)? {
                 return Ok(ending);
             }
+            window.client_most(pace.settle(taken));
             if let Some(rate) = &mut rate {
-                self.follow_the_connection(rate, encoder, &mut window);
+                self.follow_the_connection(rate, encoder, &mut window, pace.most());
             }
             match captured {
                 Captured::Frame(frame) => {
@@ -249,18 +260,12 @@ impl HostPipeline {
                 Captured::TimedOut => {}
                 Captured::Ended => break,
             }
-            if held.is_none() {
-                let now = Instant::now();
-                held = still
-                    .take_if_due(now, keyframes.is_one_due(now))
-                    .map(|picture| Held::Again(picture.shown_at(clock.at(now))));
-            }
+            held = held.or_else(|| again(&mut still, &keyframes, &clock));
             let Some(next) = held.take() else { continue };
 
             // Decided before encoding: later frames may depend on a
             // compressed frame, so it can no longer be left out.
-            let waited_for_long = last_sent.elapsed() >= SKIPPING_PATIENCE;
-            if self.connection.sender.is_congested() && !waited_for_long {
+            if !self.door_is_open(&pace, last_sent, Instant::now()) {
                 held = Some(next);
                 continue;
             }
@@ -296,6 +301,7 @@ impl HostPipeline {
             tally.sent += 1;
             tally.repeated += u64::from(again);
             last_sent = Instant::now();
+            pace.sent(last_sent);
             let sent = Sent {
                 again,
                 keyframe_asked,
@@ -317,16 +323,29 @@ impl HostPipeline {
         Ok(Ending::Finished)
     }
 
+    /// Whether a frame may be encoded and sent at `now`: the client is due
+    /// one by `pace`, and the connection has room for it or has had none for
+    /// so long since `last_sent` that it goes anyway.
+    ///
+    /// A picture sent again, and a keyframe that is asked for, wait for
+    /// `pace` too: the decoder has to decode them as it does any frame.
+    fn door_is_open(&mut self, pace: &Pace, last_sent: Instant, now: Instant) -> bool {
+        let waited_for_long = now.saturating_duration_since(last_sent) >= SKIPPING_PATIENCE;
+        pace.allows(now) && (!self.connection.sender.is_congested() || waited_for_long)
+    }
+
     /// Tells `encoder` what `rate` decides it should keep to now, by what
-    /// the connection carries, and notes it in `window`.
+    /// the connection carries and the `client_most` frames a second the
+    /// client is sent, and notes it in `window`.
     fn follow_the_connection(
         &self,
         rate: &mut RateControl,
         encoder: &mut dyn Encoder,
         window: &mut Window,
+        client_most: Option<NonZeroU16>,
     ) {
         let carried = self.connection.sender.capacity();
-        if let Some(target) = rate.decide(Instant::now(), carried) {
+        if let Some(target) = rate.decide(Instant::now(), carried, client_most) {
             tracing::debug!(
                 bitrate = target.bitrate,
                 frame_rate = target.frame_rate,
@@ -339,19 +358,21 @@ impl HostPipeline {
     }
 
     /// Takes what the client says until `deadline` and serves it: a request
-    /// for a keyframe goes to `keyframes`, and a ping is answered with what
-    /// `clock` reads. Returns how the stream ends, if that is what the
-    /// client said.
+    /// for a keyframe goes to `keyframes`, what it decodes to `pace`, and a
+    /// ping is answered with what `clock` reads. Returns how the stream
+    /// ends, if that is what the client said.
     fn serve_client(
         &mut self,
         deadline: Instant,
         clock: &StreamClock,
         keyframes: &mut Keyframes,
+        pace: &mut Pace,
     ) -> Result<Option<Ending>, SessionError> {
         match self.hear_client(deadline)? {
             Heard::Nothing => {}
             Heard::Left => return Ok(Some(Ending::ClientLeft)),
             Heard::KeyframeRequest => keyframes.ask(),
+            Heard::DecodeRate { most, arrived } => pace.asked(most, arrived),
             Heard::Ping { asked, arrived } => {
                 let pong = Message::Pong {
                     asked,
@@ -369,7 +390,8 @@ impl HostPipeline {
     /// What the client says next, if it says anything until `deadline`.
     ///
     /// After its greeting a client may ask for a keyframe or for what the
-    /// clock reads and nothing else, so anything else it sends is an error.
+    /// clock reads, and say how many frames it decodes, and nothing else,
+    /// so anything else it sends is an error.
     /// Taking what it says off the connection is also what keeps a client
     /// from making the host hold it.
     fn hear_client(&mut self, deadline: Instant) -> Result<Heard, SessionError> {
@@ -383,6 +405,9 @@ impl HostPipeline {
             Incoming::Message(Message::Ping { asked }, _, arrived) => {
                 Ok(Heard::Ping { asked, arrived })
             }
+            Incoming::Message(Message::DecodeRate { most }, _, arrived) => {
+                Ok(Heard::DecodeRate { most, arrived })
+            }
             Incoming::Message(message, ..) => Err(SessionError::UnexpectedMessage(message.kind())),
             Incoming::TimedOut | Incoming::Stopped => Ok(Heard::Nothing),
         }
@@ -395,8 +420,15 @@ impl HostPipeline {
                 Ok(Heard::Left) => return true,
                 // Whatever it asks for, the stream is over. A client that
                 // goes on asking does not stretch the wait.
-                Ok(Heard::KeyframeRequest | Heard::Ping { .. }) if Instant::now() < deadline => {}
-                Ok(Heard::KeyframeRequest | Heard::Ping { .. } | Heard::Nothing) | Err(_) => {
+                Ok(Heard::KeyframeRequest | Heard::Ping { .. } | Heard::DecodeRate { .. })
+                    if Instant::now() < deadline => {}
+                Ok(
+                    Heard::KeyframeRequest
+                    | Heard::Ping { .. }
+                    | Heard::DecodeRate { .. }
+                    | Heard::Nothing,
+                )
+                | Err(_) => {
                     return false;
                 }
             }
@@ -452,6 +484,13 @@ enum Heard {
         /// When its question arrived.
         arrived: Instant,
     },
+    /// How many frames a second it is to be sent at the most.
+    DecodeRate {
+        /// That many, or as many as there are.
+        most: Option<NonZeroU16>,
+        /// When it said so.
+        arrived: Instant,
+    },
 }
 
 /// Says when a stream needs a keyframe.
@@ -485,6 +524,16 @@ impl Keyframes {
         self.last = Some(now);
         self.asked = false;
     }
+}
+
+/// The picture `still` holds, as a frame to send again, if it is due now
+/// by the time it stood or by `keyframes`. It is stamped with what `clock`
+/// reads now: the screen still shows it.
+fn again(still: &mut StillPicture, keyframes: &Keyframes, clock: &StreamClock) -> Option<Held> {
+    let now = Instant::now();
+    still
+        .take_if_due(now, keyframes.is_one_due(now))
+        .map(|picture| Held::Again(picture.shown_at(clock.at(now))))
 }
 
 /// A frame that waits for the connection to have room.

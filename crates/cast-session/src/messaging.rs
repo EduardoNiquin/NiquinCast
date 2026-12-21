@@ -101,7 +101,10 @@ const fn delivery_of(message: &Message) -> Delivery {
         Message::Hello { .. }
         | Message::KeyframeRequest
         | Message::Ping { .. }
-        | Message::Pong { .. } => Delivery::Reliable,
+        | Message::Pong { .. }
+        // What a client decodes holds until it says otherwise: it must
+        // arrive, and after what it said before.
+        | Message::DecodeRate { .. } => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }

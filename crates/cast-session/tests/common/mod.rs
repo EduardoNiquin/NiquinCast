@@ -19,7 +19,9 @@ use cast_session::{
     ClientPipeline, ClientSummary, HostPipeline, HostSummary, SessionError, StopSignal,
 };
 use cast_transport::backend::loopback;
-use cast_transport::{Connection, MessageReceiver, Received, TransportError};
+use cast_transport::{
+    Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError,
+};
 
 pub(crate) const SIZE: Size = Size::new(16, 9);
 /// High enough to keep the paced tests fast; one frame per millisecond.
@@ -463,5 +465,116 @@ impl NotingClient {
     pub(crate) fn asks_for_a_keyframe(&mut self) {
         let said = next_message(&mut self.host.hears);
         assert_eq!(said, Some(Message::KeyframeRequest));
+    }
+}
+
+/// A frame as it reached a client.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Crossed {
+    pub(crate) sequence: u64,
+    /// When it was captured, by the clock of its host.
+    pub(crate) pts: Duration,
+    /// When its host sent it, by the same clock.
+    pub(crate) sent: Duration,
+    pub(crate) keyframe: bool,
+    /// The bytes of its payload.
+    pub(crate) bytes: usize,
+}
+
+/// What crossed the connection of a client, each way.
+#[derive(Clone, Default)]
+pub(crate) struct Crossings {
+    /// The frames that reached the client, in the order they did.
+    pub(crate) frames: Arc<Mutex<Vec<Crossed>>>,
+    /// What the client said to its host, and when, its pings aside.
+    pub(crate) said: Arc<Mutex<Vec<(Instant, Message)>>>,
+}
+
+impl Crossings {
+    /// What the client said so far, its pings aside.
+    pub(crate) fn said(&self) -> Vec<(Instant, Message)> {
+        self.said.lock().unwrap().clone()
+    }
+
+    /// The frames that reached the client so far.
+    pub(crate) fn frames(&self) -> Vec<Crossed> {
+        self.frames.lock().unwrap().clone()
+    }
+}
+
+/// `connection`, the connection of a client, with what crosses it noted
+/// in the [`Crossings`] returned with it.
+pub(crate) fn watched(connection: Connection) -> (Connection, Crossings) {
+    let crossings = Crossings::default();
+    let connection = Connection {
+        sender: Box::new(WatchedSender {
+            inner: connection.sender,
+            said: Arc::clone(&crossings.said),
+        }),
+        receiver: Box::new(WatchedReceiver {
+            inner: connection.receiver,
+            frames: Arc::clone(&crossings.frames),
+        }),
+    };
+    (connection, crossings)
+}
+
+struct WatchedSender {
+    inner: Box<dyn MessageSender>,
+    said: Arc<Mutex<Vec<(Instant, Message)>>>,
+}
+
+impl MessageSender for WatchedSender {
+    fn send(&mut self, delivery: Delivery, message: Vec<u8>) -> Result<(), TransportError> {
+        let decoded = Message::decode(message.clone()).unwrap();
+        if !matches!(decoded, Message::Ping { .. }) {
+            let mut said = self.said.lock().unwrap();
+            assert!(
+                said.len() < MOST_FRAMES_RECORDED,
+                "the client went on talking after its test was over"
+            );
+            said.push((Instant::now(), decoded));
+        }
+        self.inner.send(delivery, message)
+    }
+
+    fn is_congested(&mut self) -> bool {
+        self.inner.is_congested()
+    }
+
+    fn capacity(&self) -> Option<u64> {
+        self.inner.capacity()
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        self.inner.close()
+    }
+}
+
+struct WatchedReceiver {
+    inner: Box<dyn MessageReceiver>,
+    frames: Arc<Mutex<Vec<Crossed>>>,
+}
+
+impl MessageReceiver for WatchedReceiver {
+    fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
+        let received = self.inner.recv(timeout)?;
+        if let Received::Message(bytes, _) = &received
+            && let Ok(Message::Video(packet)) = Message::decode(bytes.clone())
+        {
+            let mut frames = self.frames.lock().unwrap();
+            assert!(
+                frames.len() < MOST_FRAMES_RECORDED,
+                "the pipeline went on receiving after its test was over"
+            );
+            frames.push(Crossed {
+                sequence: packet.sequence,
+                pts: packet.frame.pts,
+                sent: packet.sent,
+                keyframe: packet.frame.keyframe,
+                bytes: packet.frame.data.len(),
+            });
+        }
+        Ok(received)
     }
 }

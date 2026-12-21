@@ -81,7 +81,10 @@ pub(crate) fn perform(
             }
             // Sent in order with the greeting, so it cannot have overtaken
             // it: the peer left its greeting out.
-            message @ (Message::KeyframeRequest | Message::Ping { .. } | Message::Pong { .. }) => {
+            message @ (Message::KeyframeRequest
+            | Message::Ping { .. }
+            | Message::Pong { .. }
+            | Message::DecodeRate { .. }) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }
         }
@@ -206,6 +209,7 @@ mod tests {
             Message::KeyframeRequest,
             Message::Ping { asked: time },
             pong,
+            Message::DecodeRate { most: None },
         ] {
             let early = Received::Message(said.encode(), Instant::now());
 
