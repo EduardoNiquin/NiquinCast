@@ -214,11 +214,21 @@ Next, in order:
       card's rate control anew at every change, from a keyframe, which
       NVENC itself does not need; the host changes its rate seldom for it
       ([ADR 0027](adr/0027-rate-control.md))
-- [ ] A client whose decoder is slower than its stream says how many frames
-      it decodes, and its host sends it no more. Meanwhile it catches up
-      with a keyframe every 8 seconds of the stream and falls behind in
-      between ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)).
-      It needs a new message
+- [x] A client whose decoder is slower than its stream says how many frames
+      it decodes, and its host sends it no more (protocol version 8). Once
+      it is more than 100 ms behind and its decoder takes longer over a
+      frame than there is between frames, it asks for nine tenths of what
+      its decoder decodes, and catches up; it asks for more once its
+      decoder has room for them. The host holds frames back until the
+      client is due one, and tells its encoder that many frames a second,
+      so that each gets more of the bitrate. A 4K test pattern at 40 frames
+      a second, to a decoder held to 20: 166 ms from capture to
+      presentation instead of 1.6 s, 15 to 17 frames shown a second instead
+      of 19 to 20 that were late
+      ([ADR 0035](adr/0035-a-client-says-what-it-decodes.md)) (#PR)
+  - [ ] Checked on the laptop, whose decoder is on the card: whether it
+        ever says anything, and what it says with `--no-vsync` at a size
+        it decodes slowly
 - [x] Socket buffers sized for a keyframe that arrives at once, with a
       count of what the client's socket drops before and after. Each
       socket asks for 1.5 MiB to receive and 726 KiB to send, and says
@@ -450,3 +460,12 @@ it is in the way, or between steps.
 - [ ] CI actions pinned by commit instead of by tag
 - [ ] `CLAUDE.md` says no `println!` outside `xtask`; `cast-core` has one,
       justified, for errors before logging starts
+- [ ] A client that is seconds behind when its host closes ends with an
+      error: it has not seen the end yet, and a ping or a request for a
+      keyframe fails on the closed connection. Seen twice of two with a 4K
+      stream to a decoder held to half a core
+      ([ADR 0035](adr/0035-a-client-says-what-it-decodes.md))
+- [ ] What a client says of its decoder, on a decoder that works on the
+      card while `decode` returns, as one on Windows may: the time a call
+      takes would not be the time a frame takes
+      ([ADR 0035](adr/0035-a-client-says-what-it-decodes.md))
