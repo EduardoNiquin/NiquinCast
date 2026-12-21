@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use quinn::{IdleTimeout, TransportConfig, VarInt};
 
+use super::congestion::RealTimeControllers;
+
 use crate::ReceiveLimits;
 
 /// Largest message this transport sends. What it accepts is for each
@@ -77,7 +79,8 @@ pub(super) fn transport(limits: ReceiveLimits) -> Arc<TransportConfig> {
         // Messages leave in the order they were sent, each one whole before
         // the next. Taking turns would let a small message overtake a large
         // one sent before it, and delay both.
-        .send_fairness(false);
+        .send_fairness(false)
+        .congestion_controller_factory(Arc::new(RealTimeControllers));
     Arc::new(transport)
 }
 

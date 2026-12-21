@@ -2,11 +2,13 @@
 //!
 //! The loopback interface delivers instantly, so nothing ever queues on it.
 //! Connecting through this relay gives a test what a real network has: a
-//! link slower than the sender, and one that can stop carrying one way.
+//! link slower than the sender, far away, that loses packets, and that can
+//! stop carrying one way.
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,6 +16,25 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Larger than any datagram QUIC sends.
 const MAX_DATAGRAM: usize = 2_048;
+
+/// What a link does to the datagrams it carries.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Conditions {
+    /// What it carries each second, each way.
+    pub(super) bytes_per_second: u32,
+    /// How long a datagram takes from one end to the other, each way,
+    /// besides the time the link spends carrying it.
+    pub(super) delay: Duration,
+    /// Loses one datagram in this many of those the host sends, if any.
+    pub(super) lose_one_in: Option<NonZeroUsize>,
+}
+
+/// A datagram on its way, and when it reaches the other end.
+struct InTransit {
+    due: Instant,
+    datagram: Vec<u8>,
+    sender: SocketAddr,
+}
 
 /// Relays datagrams between clients and a host until dropped.
 pub(super) struct SlowLink {
@@ -26,8 +47,21 @@ pub(super) struct SlowLink {
 }
 
 impl SlowLink {
-    /// Starts a relay to `host` that carries `bytes_per_second` each way.
+    /// Starts a relay to `host` that carries `bytes_per_second` each way,
+    /// at once and without losing anything.
     pub(super) fn to(host: SocketAddr, bytes_per_second: u32) -> Self {
+        Self::with(
+            host,
+            Conditions {
+                bytes_per_second,
+                delay: Duration::ZERO,
+                lose_one_in: None,
+            },
+        )
+    }
+
+    /// Starts a relay to `host` in `conditions`.
+    pub(super) fn with(host: SocketAddr, conditions: Conditions) -> Self {
         let towards_clients = socket();
         let towards_host = socket();
         towards_host.connect(host).unwrap();
@@ -40,12 +74,16 @@ impl SlowLink {
         let outbound = Direction {
             from: towards_clients.try_clone().unwrap(),
             to: towards_host.try_clone().unwrap(),
-            bytes_per_second,
+            conditions: Conditions {
+                lose_one_in: None,
+                ..conditions
+            },
             stopped: Arc::clone(&stopped),
         };
         let inbound = Direction {
             from: towards_host,
             to: towards_clients,
+            conditions,
             ..outbound.clone()
         };
 
@@ -55,13 +93,13 @@ impl SlowLink {
         let seen = Arc::clone(&from_host);
         let heard = Arc::clone(&client);
         thread::spawn(move || {
-            outbound.relay(|datagram, sender, to| {
+            outbound.relay(move |datagram, sender, to| {
                 *heard.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
                 to.send(datagram)
             });
         });
         thread::spawn(move || {
-            inbound.relay(|datagram, _, to| {
+            inbound.relay(move |datagram, _, to| {
                 seen.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(datagram.len());
@@ -118,7 +156,7 @@ fn socket() -> UdpSocket {
 struct Direction {
     from: UdpSocket,
     to: UdpSocket,
-    bytes_per_second: u32,
+    conditions: Conditions,
     stopped: Arc<AtomicBool>,
 }
 
@@ -127,7 +165,7 @@ impl Clone for Direction {
         Self {
             from: self.from.try_clone().unwrap(),
             to: self.to.try_clone().unwrap(),
-            bytes_per_second: self.bytes_per_second,
+            conditions: self.conditions,
             stopped: Arc::clone(&self.stopped),
         }
     }
@@ -135,21 +173,51 @@ impl Clone for Direction {
 
 impl Direction {
     /// Forwards datagrams with `forward`, each one occupying the link for as
-    /// long as its size takes at the link's speed. Datagrams that arrive
-    /// meanwhile wait in the socket, and are dropped once it is full.
-    fn relay(self, forward: impl Fn(&[u8], SocketAddr, &UdpSocket) -> std::io::Result<usize>) {
+    /// long as its size takes at the link's speed, and arriving its delay
+    /// after it was taken. Datagrams that arrive meanwhile wait in the
+    /// socket, and are dropped once it is full.
+    fn relay(
+        self,
+        forward: impl Fn(&[u8], SocketAddr, &UdpSocket) -> std::io::Result<usize> + Send + 'static,
+    ) {
+        let Conditions {
+            bytes_per_second,
+            delay,
+            lose_one_in,
+        } = self.conditions;
+        let (on_the_way, arriving) = mpsc::channel::<InTransit>();
+        let to = self.to;
+        // The delay is the same for every datagram, so they arrive in the
+        // order they were taken.
+        thread::spawn(move || {
+            for datagram in arriving {
+                thread::sleep(datagram.due.saturating_duration_since(Instant::now()));
+                let _ = forward(&datagram.datagram, datagram.sender, &to);
+            }
+        });
+
         let mut datagram = [0; MAX_DATAGRAM];
         let mut link_free_at = Instant::now();
-
+        let mut taken = 0_usize;
         while !self.stopped.load(Ordering::Relaxed) {
             // A timeout, or a peer that went away: neither ends the relay.
             let Ok((len, sender)) = self.from.recv_from(&mut datagram) else {
                 continue;
             };
-            let _ = forward(&datagram[..len], sender, &self.to);
+            taken += 1;
+            let lost = lose_one_in.is_some_and(|one_in| taken.is_multiple_of(one_in.get()));
+            if !lost {
+                let in_transit = InTransit {
+                    due: Instant::now() + delay,
+                    datagram: datagram[..len].to_vec(),
+                    sender,
+                };
+                if on_the_way.send(in_transit).is_err() {
+                    return;
+                }
+            }
 
-            let airtime =
-                Duration::from_secs(1) * u32::try_from(len).unwrap() / self.bytes_per_second;
+            let airtime = Duration::from_secs(1) * u32::try_from(len).unwrap() / bytes_per_second;
             link_free_at = link_free_at.max(Instant::now()) + airtime;
             thread::sleep(link_free_at.saturating_duration_since(Instant::now()));
         }
