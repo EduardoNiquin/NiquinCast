@@ -230,7 +230,7 @@ Next, in order:
       `cast-link` has `--lose-one-in-to-host`, `--jitter` and `--reorder`,
       and counts the losses each way
       ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
-      (#PR)
+      (#21)
 - [ ] Losses at places that do not fall in step with a regular stream.
       One in N at fixed places loses the same packet of every frame when N
       is a multiple of the packets in a frame, so forward error correction
