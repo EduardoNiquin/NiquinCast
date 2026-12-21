@@ -28,6 +28,13 @@ pub trait Capturer: Send {
     ///
     /// Returns a [`CaptureError`] when the frame cannot be captured.
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError>;
+
+    /// Gives frames in memory alone from now on, for an encoder that takes
+    /// none on the graphics card. A frame on the card that waits is left
+    /// out, and so is any that comes before the source has changed over.
+    ///
+    /// A source that never puts a frame on the card has nothing to do.
+    fn keep_to_memory(&mut self) {}
 }
 
 /// What a capturer has for a caller that waited.

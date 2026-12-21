@@ -15,6 +15,7 @@ use std::time::Duration;
 use cast_frame::Codec;
 
 pub(super) use self::decoder::FfmpegDecoder;
+pub(super) use self::ffi::CardDevice;
 pub(super) use self::nvenc::{NvencEncoder, usable};
 
 /// The video codecs this backend knows, most wanted first: the ones a card

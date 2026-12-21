@@ -12,9 +12,11 @@
 //!
 //! PipeWire calls back on a thread of this capturer that runs its loop.
 //! There each picture is copied out of the memory PipeWire lends and left
-//! for the next call to `next_frame`. Only the newest picture waits. A
-//! second thread carries the few messages exchanged with the portal.
+//! for the next call to `next_frame`: in memory, or, given an encoder's
+//! card, on that card (ADR 0031). Only the newest picture waits. A second
+//! thread carries the few messages exchanged with the portal.
 
+mod card;
 mod frames;
 mod picture;
 mod portal;
@@ -23,6 +25,8 @@ mod stream;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use cast_frame::GpuDevice;
 
 use self::frames::Frames;
 use self::portal::Shared;
@@ -37,12 +41,14 @@ pub(super) struct PipewireCapturer {
     epoch: Instant,
     // Declared in the order they have to end: first the thread that reads
     // the stream, then the session that feeds it.
-    _following: Following,
+    following: Following,
     _shared: Shared,
 }
 
 impl PipewireCapturer {
-    /// Asks the desktop for a screen and starts to capture it.
+    /// Asks the desktop for a screen and starts to capture it: onto
+    /// `device` where the desktop lends its screen on that card, in memory
+    /// otherwise.
     ///
     /// The desktop asks its user which screen to share, and this call waits
     /// for the answer. The answer is remembered in the file `memory`, so
@@ -52,15 +58,15 @@ impl PipewireCapturer {
     ///
     /// Returns [`CaptureError::Refused`] when the user says no, and another
     /// [`CaptureError`] when the portal or PipeWire cannot be reached.
-    pub(super) fn open(memory: &Path) -> Result<Self, CaptureError> {
+    pub(super) fn open(memory: &Path, device: Option<&GpuDevice>) -> Result<Self, CaptureError> {
         let frames = Arc::new(Frames::new());
         let (shared, source) = Shared::ask(memory, Arc::clone(&frames))?;
         let epoch = Instant::now();
-        let following = Following::start(source, Arc::clone(&frames), epoch)?;
+        let following = Following::start(source, Arc::clone(&frames), epoch, device.cloned())?;
         Ok(Self {
             frames,
             epoch,
-            _following: following,
+            following,
             _shared: shared,
         })
     }
@@ -73,6 +79,10 @@ impl Capturer for PipewireCapturer {
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         self.frames.take(timeout)
+    }
+
+    fn keep_to_memory(&mut self) {
+        self.following.keep_to_memory();
     }
 }
 
@@ -106,7 +116,8 @@ mod tests {
             .expect("CAST_PIPEWIRE_NODE is not a node id");
         let frames = Arc::new(Frames::new());
         let source = Source { remote: None, node };
-        let _following = Following::start(source, Arc::clone(&frames), Instant::now()).unwrap();
+        let _following =
+            Following::start(source, Arc::clone(&frames), Instant::now(), None).unwrap();
 
         let mut last = None;
         for _ in 0..3 {
@@ -119,5 +130,63 @@ mod tests {
             assert!(last.is_none_or(|last| frame.pts() > last));
             last = Some(frame.pts());
         }
+    }
+
+    /// Follows a node of the session's own PipeWire that lends its
+    /// pictures as DMA-BUFs, as a desktop on an NVIDIA card does, and copies
+    /// them onto a card as the host does for its encoder; then takes them
+    /// in memory once asked to.
+    ///
+    /// Something has to offer such a node, and its id is given as for
+    /// `frames_arrive_from_a_node_of_pipewire`; it needs an NVIDIA card:
+    ///
+    /// ```text
+    /// CAST_PIPEWIRE_NODE=<id> cargo test -p cast-capture --features pipewire -- --ignored on_the_card_from
+    /// ```
+    #[test]
+    #[ignore = "needs a node in PipeWire that lends DMA-BUFs, named by CAST_PIPEWIRE_NODE, and an NVIDIA card"]
+    fn frames_arrive_on_the_card_from_a_node_of_pipewire_and_in_memory_once_asked() {
+        use cast_frame::FrameBuffer;
+
+        const PATIENCE: Duration = Duration::from_secs(5);
+        let node = std::env::var("CAST_PIPEWIRE_NODE")
+            .expect("CAST_PIPEWIRE_NODE is not set")
+            .parse()
+            .expect("CAST_PIPEWIRE_NODE is not a node id");
+        let (device, _driver) = card::tests::encoders_card();
+        let frames = Arc::new(Frames::new());
+        let source = Source { remote: None, node };
+        let following =
+            Following::start(source, Arc::clone(&frames), Instant::now(), Some(device)).unwrap();
+        let next = || match frames.take(PATIENCE).unwrap() {
+            Captured::Frame(frame) => frame,
+            other => panic!("expected a frame, got {other:?}"),
+        };
+
+        for _ in 0..3 {
+            let frame = next();
+            assert!(
+                matches!(frame.buffer(), FrameBuffer::Gpu(_)),
+                "a picture lent on the card came in memory"
+            );
+        }
+        following.keep_to_memory();
+
+        // Pictures already on their way may come on the card; once one
+        // comes in memory, every one after it does.
+        let mut in_memory = 0;
+        for _ in 0..30 {
+            let frame = next();
+            let on_the_card = matches!(frame.buffer(), FrameBuffer::Gpu(_));
+            assert!(
+                !(on_the_card && in_memory > 0),
+                "a picture came on the card after one in memory"
+            );
+            in_memory += usize::from(!on_the_card);
+            if in_memory == 3 {
+                break;
+            }
+        }
+        assert_eq!(in_memory, 3, "the pictures did not come in memory");
     }
 }

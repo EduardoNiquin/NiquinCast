@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use cast_frame::Frame;
+use cast_frame::{Frame, FrameBuffer};
 
 use crate::{CaptureError, Captured};
 
@@ -78,6 +78,25 @@ impl Frames {
             }
         };
         self.changed.notify_one();
+        // Freed here, where nobody waits for it.
+        drop(unwanted);
+    }
+
+    /// Leaves out the frame that waits, if its picture is on the graphics
+    /// card: whoever takes frames from now on takes them in memory alone.
+    pub(super) fn drop_any_on_the_card(&self) {
+        let unwanted = {
+            let mut state = self.state();
+            let on_the_card = state
+                .newest
+                .as_ref()
+                .is_some_and(|frame| matches!(frame.buffer(), FrameBuffer::Gpu(_)));
+            if on_the_card {
+                state.newest.take()
+            } else {
+                None
+            }
+        };
         // Freed here, where nobody waits for it.
         drop(unwanted);
     }
@@ -269,6 +288,34 @@ mod tests {
         frames.fail("too late to matter");
 
         assert!(matches!(frames.take(NO_WAIT), Ok(Captured::Ended)));
+    }
+
+    /// A frame whose picture is on the graphics card. Nothing reads the
+    /// card in these tests.
+    fn on_the_card(millis: u64) -> Frame {
+        let device = cast_frame::GpuDevice::new(0x1000, Arc::new(()));
+        let picture = cast_frame::GpuPicture::new(device, 0xA000, 64, Box::new(()));
+        Frame::from_gpu(Size::new(1, 1), picture, Duration::from_millis(millis)).unwrap()
+    }
+
+    #[test]
+    fn a_frame_on_the_card_that_waits_is_left_out_for_one_in_memory() {
+        let frames = Frames::new();
+
+        frames.put(on_the_card(1));
+        frames.drop_any_on_the_card();
+
+        assert!(matches!(frames.take(NO_WAIT), Ok(Captured::TimedOut)));
+    }
+
+    #[test]
+    fn a_frame_in_memory_that_waits_is_kept_when_frames_go_to_memory() {
+        let frames = Frames::new();
+
+        frames.put(frame(1));
+        frames.drop_any_on_the_card();
+
+        assert_eq!(taken(&frames), 1);
     }
 
     #[test]

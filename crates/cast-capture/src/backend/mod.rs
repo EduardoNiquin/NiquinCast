@@ -9,6 +9,8 @@ pub mod synthetic;
 use std::num::NonZeroU32;
 use std::path::Path;
 
+use cast_frame::GpuDevice;
+
 use crate::{CaptureError, Capturer};
 
 /// The most frames per second a screen is asked for. A screen that changes
@@ -22,20 +24,29 @@ pub const SCREEN_FRAME_RATE: NonZeroU32 = NonZeroU32::new(60).unwrap();
 /// the backend learns from the answer it keeps in the file `memory`, so
 /// that it need not ask again.
 ///
+/// Given the graphics card of the encoder that takes the frames
+/// (`cast_codec::backend::Hardware::gpu_device`), the capturer puts its
+/// pictures on that card where the system lends the screen there, so that
+/// they need not pass through memory; where it does not, or a picture
+/// cannot be copied there, frames are in memory as without a device.
+///
 /// # Errors
 ///
 /// Returns [`CaptureError::Unavailable`] when this build has no way of
 /// capturing the screen of this system, [`CaptureError::Refused`] when the
 /// user does not allow it, and another [`CaptureError`] when the backend
 /// fails.
-pub fn screen(memory: &Path) -> Result<Box<dyn Capturer>, CaptureError> {
+pub fn screen(
+    memory: &Path,
+    device: Option<&GpuDevice>,
+) -> Result<Box<dyn Capturer>, CaptureError> {
     #[cfg(all(feature = "pipewire", target_os = "linux"))]
     {
-        Ok(Box::new(pipewire::PipewireCapturer::open(memory)?))
+        Ok(Box::new(pipewire::PipewireCapturer::open(memory, device)?))
     }
     #[cfg(not(all(feature = "pipewire", target_os = "linux")))]
     {
-        let _ = memory;
+        let _ = (memory, device);
         Err(CaptureError::Unavailable)
     }
 }

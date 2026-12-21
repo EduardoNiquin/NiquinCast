@@ -1,11 +1,15 @@
 //! Encoding: pictures in, encoded frames out.
 
 use std::ffi::{CStr, c_int, c_void};
-use std::ptr;
+use std::fmt;
+use std::ptr::{self, NonNull};
 
 use ffmpeg_sys_next as av;
 
-use super::{Error, OwnedContext, OwnedFrame, OwnedPacket, check, fitting, silence};
+use super::{
+    CardPicture, Error, OwnedContext, OwnedFrame, OwnedPacket, check, fitting, out_of_memory,
+    silence,
+};
 
 /// Bytes of a pixel in every [`Layout`].
 const PIXEL_LEN: usize = 4;
@@ -34,6 +38,24 @@ impl Layout {
     }
 }
 
+/// What an [`Encoder`] takes its pictures as.
+#[derive(Clone, Copy)]
+pub(crate) enum Input<'a> {
+    /// Pixels in memory, laid out so.
+    Memory(Layout),
+    /// Pictures on the graphics card, of the frames this one is of.
+    Card(&'a CardPicture),
+}
+
+impl fmt::Debug for Input<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Memory(layout) => f.debug_tuple("Memory").field(layout).finish(),
+            Self::Card(_) => f.write_str("Card"),
+        }
+    }
+}
+
 /// What an [`Encoder`] is opened for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Config<'a> {
@@ -43,8 +65,8 @@ pub(crate) struct Config<'a> {
     pub(crate) width: u32,
     /// Height of the pictures, in pixels.
     pub(crate) height: u32,
-    /// How their pixels lie in memory.
-    pub(crate) layout: Layout,
+    /// Where the pictures are, and how their pixels lie.
+    pub(crate) input: Input<'a>,
     /// Pictures per second the encoder should count on.
     pub(crate) frame_rate: u32,
     /// Bits per second its output may take.
@@ -106,7 +128,17 @@ impl Encoder {
         let context = unsafe { self.context.0.as_mut() };
         context.width = fitting(doing, config.width)?;
         context.height = fitting(doing, config.height)?;
-        context.pix_fmt = config.layout.format();
+        match config.input {
+            Input::Memory(layout) => context.pix_fmt = layout.format(),
+            Input::Card(picture) => {
+                context.pix_fmt = av::AVPixelFormat::AV_PIX_FMT_CUDA;
+                // SAFETY: takes a new reference to a context of frames that
+                // lives. The codec context owns it from here on, and frees
+                // it with itself.
+                let frames = unsafe { av::av_buffer_ref(picture.frames().as_ptr()) };
+                context.hw_frames_ctx = out_of_memory(doing, frames)?.as_ptr();
+            }
+        }
         context.time_base = TIME_BASE;
         context.framerate = frame_rate;
         context.bit_rate = i64::from(config.bitrate);
@@ -160,11 +192,34 @@ impl Encoder {
     /// `packet`. Returns whether it made anything: an encoder may keep a
     /// picture back.
     pub(crate) fn encode(&mut self, picture: &Picture, packet: &mut Packet) -> Result<bool, Error> {
+        self.encode_frame(picture.frame.0, packet)
+    }
+
+    /// Gives the picture on the card that `picture` points at to the
+    /// encoder, as [`encode`](Self::encode) does a picture in memory, and
+    /// lets go of it after: the picture is borrowed by the caller only
+    /// until this returns.
+    pub(crate) fn encode_card(
+        &mut self,
+        picture: &mut CardPicture,
+        packet: &mut Packet,
+    ) -> Result<bool, Error> {
+        let made = self.encode_frame(picture.frame(), packet);
+        picture.clear();
+        made
+    }
+
+    /// Gives `frame`, which holds a picture, to the encoder and takes what
+    /// it makes of it into `packet`.
+    fn encode_frame(
+        &mut self,
+        frame: NonNull<av::AVFrame>,
+        packet: &mut Packet,
+    ) -> Result<bool, Error> {
         packet.clear();
         // SAFETY: the context is open and the frame is allocated with its
         // buffer. FFmpeg takes its own reference to the pixels.
-        let sent =
-            unsafe { av::avcodec_send_frame(self.context.0.as_ptr(), picture.frame.0.as_ptr()) };
+        let sent = unsafe { av::avcodec_send_frame(self.context.0.as_ptr(), frame.as_ptr()) };
         check("giving a picture to the encoder", sent)?;
         // SAFETY: the context is open and the packet is allocated and
         // empty, as it was just cleared.
@@ -182,6 +237,7 @@ impl Encoder {
 /// A picture for an [`Encoder`], with memory of its own for the pixels.
 pub(crate) struct Picture {
     frame: OwnedFrame,
+    layout: Layout,
     /// Bytes of a row that are pixels.
     row_len: usize,
     /// Number of rows.
@@ -199,6 +255,7 @@ impl Picture {
         // Owned from here on: whatever fails below, the frame is freed.
         let mut picture = Self {
             frame: OwnedFrame::new(doing)?,
+            layout,
             row_len: fitting::<usize>(doing, width)?.saturating_mul(PIXEL_LEN),
             rows: fitting(doing, height)?,
         };
@@ -212,6 +269,11 @@ impl Picture {
         let allocated = unsafe { av::av_frame_get_buffer(picture.frame.0.as_ptr(), 0) };
         check(doing, allocated)?;
         Ok(picture)
+    }
+
+    /// How the pixels of the picture lie.
+    pub(crate) const fn layout(&self) -> Layout {
+        self.layout
     }
 
     /// Copies `rows` into the picture, the top one first, and marks it as
@@ -363,7 +425,7 @@ mod tests {
             name: c"no-such-encoder",
             width: 64,
             height: 64,
-            layout: Layout::Bgrx,
+            input: Input::Memory(Layout::Bgrx),
             frame_rate: 60,
             bitrate: 1_000_000,
             buffer: 100_000,

@@ -8,10 +8,14 @@
     reason = "every function in this module is a call into FFmpeg's C interface"
 )]
 
+#[cfg(target_os = "linux")]
+mod card;
 #[cfg(target_os = "windows")]
 mod d3d11;
 mod decode;
 mod encode;
+#[cfg(not(target_os = "linux"))]
+mod no_card;
 #[cfg(not(target_os = "windows"))]
 mod no_gpu;
 
@@ -24,7 +28,14 @@ use ffmpeg_sys_next as av;
 #[cfg(target_os = "windows")]
 use self::d3d11 as gpu;
 pub(super) use self::decode::{Decoded, Decoder, Stream};
-pub(super) use self::encode::{Config, Encoder, Layout, Packet, Picture};
+#[cfg(not(target_os = "linux"))]
+use self::no_card as card;
+
+pub(in crate::backend) use self::card::CardDevice;
+pub(super) use self::card::CardPicture;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use self::card::uploaded;
+pub(super) use self::encode::{Config, Encoder, Input, Layout, Packet, Picture};
 #[cfg(not(target_os = "windows"))]
 use self::no_gpu as gpu;
 

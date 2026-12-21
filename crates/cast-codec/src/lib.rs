@@ -64,6 +64,14 @@ pub trait Encoder: Send {
     /// frame a keyframe. An encoder that keeps to no bitrate takes no
     /// notice.
     fn retarget(&mut self, target: Target);
+
+    /// Whether the encoder takes frames whose picture is on the graphics
+    /// card: those of the device its hardware hands out
+    /// ([`Hardware::gpu_device`](backend::Hardware::gpu_device)). Every
+    /// encoder takes frames in memory.
+    fn takes_gpu_pictures(&self) -> bool {
+        false
+    }
 }
 
 /// Decompresses encoded frames.

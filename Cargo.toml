@@ -31,7 +31,12 @@ ctrlc = { version = "3", features = ["termination"] }
 directories = "6"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-pipewire = "0.10"
+# Only to load the libraries of a graphics card's driver when a program
+# runs, so that it builds and runs where they are missing (ADR 0031).
+libloading = "0.8"
+# Modifiers of DMA-BUFs need the flag that leaves their choice open, of
+# PipeWire 0.3.33.
+pipewire = { version = "0.10", features = ["v0_3_33"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 # Only for the type that QUIC's congestion controllers are given, which
 # `quinn` does not export. The same version as `quinn`'s.
