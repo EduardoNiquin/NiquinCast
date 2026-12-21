@@ -4,6 +4,12 @@
 //!
 //! Each part is a thread of its own. The one that receives never waits for
 //! the link, so that the relay sees, and counts, what the queue drops.
+//!
+//! The link keeps its own time. Its thread sleeps while a datagram holds
+//! it, and wakes later than it asked to: on Windows a sleep of two
+//! milliseconds lasts two and a half. The datagram that waited meanwhile
+//! starts when the link was free, not when the thread came back, so a link
+//! carries its rate however late its thread runs.
 
 use std::cmp::Reverse;
 use std::collections::binary_heap::PeekMut;
@@ -147,8 +153,14 @@ struct Queue {
 
 #[derive(Default)]
 struct Waiting {
-    datagrams: VecDeque<Vec<u8>>,
+    datagrams: VecDeque<Arrival>,
     bytes: usize,
+}
+
+/// A datagram in the queue, and when it came.
+struct Arrival {
+    at: Instant,
+    datagram: Vec<u8>,
 }
 
 impl Queue {
@@ -169,21 +181,48 @@ impl Queue {
             return false;
         }
         waiting.bytes = waiting.bytes.saturating_add(datagram.len());
-        waiting.datagrams.push_back(datagram.to_vec());
+        waiting.datagrams.push_back(Arrival {
+            at: Instant::now(),
+            datagram: datagram.to_vec(),
+        });
         self.arrived.notify_one();
         true
     }
 
     /// Takes the first datagram, waiting at most `patience` for one.
-    fn pop(&self, patience: Duration) -> Option<Vec<u8>> {
+    fn pop(&self, patience: Duration) -> Option<Arrival> {
         let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut waiting, _) = self
             .arrived
             .wait_timeout_while(waiting, patience, |waiting| waiting.datagrams.is_empty())
             .unwrap_or_else(PoisonError::into_inner);
-        let datagram = waiting.datagrams.pop_front()?;
-        waiting.bytes -= datagram.len();
-        Some(datagram)
+        let arrival = waiting.datagrams.pop_front()?;
+        waiting.bytes -= arrival.datagram.len();
+        Some(arrival)
+    }
+}
+
+/// When a link is free to take the next datagram.
+struct Link {
+    conditions: Conditions,
+    free_at: Instant,
+}
+
+impl Link {
+    fn free_from(now: Instant, conditions: Conditions) -> Self {
+        Self {
+            conditions,
+            free_at: now,
+        }
+    }
+
+    /// Takes a datagram of `len` bytes that came at `arrived`, and returns
+    /// when the link started to carry it: when it came, or when the one
+    /// before it was through.
+    fn take(&mut self, arrived: Instant, len: usize) -> Instant {
+        let start = self.free_at.max(arrived);
+        self.free_at = start + airtime(len, self.conditions);
+        start
     }
 }
 
@@ -241,20 +280,20 @@ fn carry(
     counters: &Counters,
     stopped: &AtomicBool,
 ) {
-    let mut link_free_at = Instant::now();
+    let mut link = Link::free_from(Instant::now(), conditions);
     let mut taken = 0_u64;
     while !stopped.load(Ordering::Relaxed) {
-        let Some(datagram) = queue.pop(POLL_INTERVAL) else {
+        let Some(Arrival { at, datagram }) = queue.pop(POLL_INTERVAL) else {
             continue;
         };
-        let airtime = airtime(datagram.len(), conditions);
+        let started = link.take(at, datagram.len());
         if conditions.loss.is_some_and(|loss| loss.loses(taken)) {
             counters.lost();
         } else {
             let delay =
                 conditions.delay + jitter.map_or(Duration::ZERO, |jitter| jitter.extra(taken));
             let in_transit = InTransit {
-                due: Instant::now() + delay,
+                due: started + delay,
                 datagram,
             };
             if on_the_way.send(in_transit).is_err() {
@@ -263,8 +302,7 @@ fn carry(
         }
         taken = taken.wrapping_add(1);
 
-        link_free_at = link_free_at.max(Instant::now()) + airtime;
-        if !sleep_until(link_free_at, stopped) {
+        if !sleep_until(link.free_at, stopped) {
             return;
         }
     }
@@ -367,17 +405,18 @@ mod tests {
 
     use super::*;
 
+    /// A link of 250 KB a second, that delays and loses nothing.
+    const QUARTER_MEGABYTE: Conditions = Conditions {
+        bytes_per_second: NonZeroU32::new(250_000).unwrap(),
+        delay: Duration::ZERO,
+        queue_bytes: 0,
+        loss: None,
+    };
+
     #[test]
     fn a_datagram_holds_the_link_for_as_long_as_its_size_takes() {
-        let conditions = Conditions {
-            bytes_per_second: NonZeroU32::new(250_000).unwrap(),
-            delay: Duration::ZERO,
-            queue_bytes: 0,
-            loss: None,
-        };
-
-        assert_eq!(airtime(1_000, conditions), Duration::from_millis(4));
-        assert_eq!(airtime(0, conditions), Duration::ZERO);
+        assert_eq!(airtime(1_000, QUARTER_MEGABYTE), Duration::from_millis(4));
+        assert_eq!(airtime(0, QUARTER_MEGABYTE), Duration::ZERO);
     }
 
     #[test]
@@ -389,11 +428,11 @@ mod tests {
         assert!(queue.push(&[3; 500]));
         assert!(!queue.push(&[4; 1]));
 
-        assert_eq!(queue.pop(Duration::ZERO), Some(vec![1; 1_500]));
+        assert_eq!(popped(&queue), Some(vec![1; 1_500]));
         assert!(queue.push(&[5; 1_500]));
-        assert_eq!(queue.pop(Duration::ZERO), Some(vec![3; 500]));
-        assert_eq!(queue.pop(Duration::ZERO), Some(vec![5; 1_500]));
-        assert_eq!(queue.pop(Duration::ZERO), None);
+        assert_eq!(popped(&queue), Some(vec![3; 500]));
+        assert_eq!(popped(&queue), Some(vec![5; 1_500]));
+        assert_eq!(popped(&queue), None);
     }
 
     #[test]
@@ -402,6 +441,39 @@ mod tests {
 
         assert!(queue.push(&[1; 1_000]));
         assert!(!queue.push(&[2; 1]));
-        assert_eq!(queue.pop(Duration::ZERO), Some(vec![1; 1_000]));
+        assert_eq!(popped(&queue), Some(vec![1; 1_000]));
+    }
+
+    #[test]
+    fn a_datagram_that_waited_starts_when_the_link_was_free_however_late_it_is_taken() {
+        // Both came a second ago, and the thread of the link takes them only
+        // now. A datagram of 1000 bytes holds this link for 4 ms.
+        let start = a_second_ago();
+        let mut link = Link::free_from(start, QUARTER_MEGABYTE);
+        let ms = Duration::from_millis;
+
+        assert_eq!(link.take(start, 1_000), start);
+        // The second came while the first held the link.
+        assert_eq!(link.take(start + ms(1), 1_000), start + ms(4));
+        assert_eq!(link.free_at, start + ms(8));
+    }
+
+    #[test]
+    fn a_datagram_that_finds_the_link_free_starts_when_it_came() {
+        let start = a_second_ago();
+        let mut link = Link::free_from(start, QUARTER_MEGABYTE);
+        let came = start + Duration::from_millis(20);
+
+        assert_eq!(link.take(came, 1_000), came);
+        assert_eq!(link.free_at, came + Duration::from_millis(4));
+    }
+
+    fn a_second_ago() -> Instant {
+        Instant::now().checked_sub(Duration::from_secs(1)).unwrap()
+    }
+
+    /// The datagram that `queue` gives first, if it has one.
+    fn popped(queue: &Queue) -> Option<Vec<u8>> {
+        queue.pop(Duration::ZERO).map(|arrival| arrival.datagram)
     }
 }
