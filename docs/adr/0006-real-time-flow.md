@@ -1,7 +1,7 @@
 # 0006. Real-time flow and the end of a connection
 
 - Status: accepted; refined by 0008 (a close gives up on a peer that stops
-  acknowledging)
+  acknowledging) and 0019 (congestion control for video)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract and its QUIC mapping)
 

@@ -34,6 +34,7 @@
 //! for: every bit of progress starts the ten seconds again.
 
 mod config;
+mod congestion;
 mod identity;
 mod in_flight;
 mod link;

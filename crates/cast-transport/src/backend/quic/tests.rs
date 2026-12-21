@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod hostile;
+mod rate;
 mod raw_peer;
 mod slow_link;
 mod stalled;

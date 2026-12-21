@@ -101,8 +101,8 @@ impl InFlight {
 
 /// The shortest round trip seen recently: what the path takes when nothing
 /// is queueing on it.
-#[derive(Default)]
-struct RoundTripFloor {
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct RoundTripFloor {
     /// The shortest sample of the period in progress, and when it started.
     current: Option<(Instant, Duration)>,
     /// The shortest sample of the period before it.
@@ -112,7 +112,7 @@ struct RoundTripFloor {
 impl RoundTripFloor {
     /// Takes a sample and returns the shortest of the last one to two
     /// periods of [`FLOOR_WINDOW`].
-    fn observe(&mut self, sample: Duration, now: Instant) -> Duration {
+    pub(super) fn observe(&mut self, sample: Duration, now: Instant) -> Duration {
         let current = match self.current {
             Some((started, shortest)) if now.saturating_duration_since(started) < FLOOR_WINDOW => {
                 (started, shortest.min(sample))

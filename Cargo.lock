@@ -338,6 +338,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "ring",
  "rustls",

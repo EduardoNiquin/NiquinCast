@@ -39,7 +39,7 @@ Crates are created when their first real code is written.
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) |
 | `cast-codec` | Video encoding and decoding | exists: raw; through FFmpeg, NVENC encoding, and decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport | exists: loopback, QUIC |
+| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
@@ -147,13 +147,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   kept waiting, and gives up after five seconds without a greeting: it is
   only served if the stream before it ends in that time.
 - **Flow:** the host skips whole frames while the connection is congested, so
-  a slow link lowers the frame rate instead of the quality. A stream takes
-  many seconds to reach the rate of its link, 15 at a round trip of 272 ms. A frame that
+  a slow link lowers the frame rate instead of the quality. The transport's
+  congestion controller goes by delay and takes a few lost packets for the
+  path, not for a full queue; its limits were set on one path. A frame that
   loses a packet waits for its retransmission and may arrive too late to be
-  shown. On a path that loses packets and has a long round trip, QUIC's
-  congestion control keeps the rate far below what the path carries. Rate
-  control and error correction come with real codecs; see
-  [ADR 0006](adr/0006-real-time-flow.md).
+  shown. Rate control and error correction are steps of M3; see
+  [ADR 0006](adr/0006-real-time-flow.md) and
+  [ADR 0019](adr/0019-congestion-control-for-video.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
   every few seconds holds a `send` or a `close`, and a request to stop

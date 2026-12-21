@@ -1,0 +1,161 @@
+//! How soon a stream that heeds congestion reaches the rate of its link,
+//! and whether it keeps it.
+
+use std::num::NonZeroUsize;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::slow_link::{Conditions, SlowLink};
+use super::{LOCALHOST, ROOMY, accept, connect, next};
+use crate::backend::quic::{Identity, QuicListener};
+use crate::{Connection, Delivery};
+
+/// The link between the Fedora host and the laptop, as measured on
+/// 2026-12-21: a round trip of 270 ms. It carries 4.8 Mbit/s, more than a
+/// connection starts with, so that the rate it finds is the link's.
+///
+/// About two packets in a thousand were lost there. Losing that many here
+/// costs Cubic little, while on the real link it sent 27 frames of 60: the
+/// real one is worse in ways this relay does not copy. Five in a thousand
+/// bring Cubic here to what it did there, or below.
+const DISTANT: Conditions = Conditions {
+    bytes_per_second: 600_000,
+    delay: Duration::from_millis(135),
+    lose_one_in: NonZeroUsize::new(200),
+};
+
+/// A source like a host's: a message every frame, of a size that adds up
+/// to four fifths of what the link carries.
+const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+const MESSAGE_LEN: usize = 8_000;
+/// The first message is a keyframe, ten times as large, as a stream starts.
+const KEYFRAME_LEN: usize = 10 * MESSAGE_LEN;
+
+/// How long the stream runs, and how long it is given to find its rate.
+const DURATION: Duration = Duration::from_secs(8);
+const RAMP: Duration = Duration::from_secs(3);
+
+/// What a source saw of its stream, and the age of each message that
+/// arrived.
+struct Run {
+    /// When each message was offered, from the start, and whether it was
+    /// sent.
+    offered: Vec<(Duration, bool)>,
+    /// When each message that arrived was sent, and how old it was then.
+    arrived: Vec<(Duration, Duration)>,
+}
+
+impl Run {
+    /// Streams through a link in `conditions` for [`DURATION`].
+    fn through(conditions: Conditions) -> Self {
+        let (mut host, client, _link) = connected_through(conditions);
+        let started = Instant::now();
+        let reader = thread::spawn(move || ages(client, started));
+
+        let mut offered = Vec::new();
+        let mut due = started;
+        while started.elapsed() < DURATION {
+            let at = started.elapsed();
+            let send = !host.sender.is_congested();
+            if send {
+                let len = if offered.is_empty() {
+                    KEYFRAME_LEN
+                } else {
+                    MESSAGE_LEN
+                };
+                let mut message = vec![0; len];
+                let stamp = u64::try_from(at.as_micros()).unwrap();
+                message[..8].copy_from_slice(&stamp.to_le_bytes());
+                host.sender.send(Delivery::Unreliable, message).unwrap();
+            }
+            offered.push((at, send));
+            due += FRAME_INTERVAL;
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        host.sender.close().unwrap();
+        let arrived = reader.join().unwrap();
+        Self { offered, arrived }
+    }
+
+    /// The share of the messages offered after `since` that were sent.
+    fn sent_share_after(&self, since: Duration) -> f64 {
+        let offered: Vec<bool> = self
+            .offered
+            .iter()
+            .filter(|(at, _)| *at >= since)
+            .map(|(_, sent)| *sent)
+            .collect();
+        let sent = offered.iter().filter(|sent| **sent).count();
+        count(sent) / count(offered.len())
+    }
+
+    /// The median age of the messages sent after `since`.
+    fn median_age_after(&self, since: Duration) -> Duration {
+        let mut ages: Vec<Duration> = self
+            .arrived
+            .iter()
+            .filter(|(sent, _)| *sent >= since)
+            .map(|(_, age)| *age)
+            .collect();
+        ages.sort();
+        ages[ages.len() / 2]
+    }
+}
+
+/// A host and a client connected through a link in `conditions`.
+fn connected_through(conditions: Conditions) -> (Connection, Connection, SlowLink) {
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let link = SlowLink::with(listener.local_address(), conditions);
+
+    let client = connect(link.address(), identity.fingerprint(), ROOMY).unwrap();
+    let host = accept(&mut listener);
+    (host, client, link)
+}
+
+/// Reads every message until the end of the stream: when each was sent,
+/// by the stamp it carries, and how old it was when it arrived.
+fn ages(mut client: Connection, started: Instant) -> Vec<(Duration, Duration)> {
+    let mut ages = Vec::new();
+    while let Some(message) = next(&mut client) {
+        let stamp = u64::from_le_bytes(*message.first_chunk().unwrap());
+        let sent = Duration::from_micros(stamp);
+        ages.push((sent, started.elapsed().saturating_sub(sent)));
+    }
+    ages
+}
+
+#[expect(clippy::cast_precision_loss, reason = "counts of a few hundred")]
+fn count(items: usize) -> f64 {
+    items as f64
+}
+
+#[test]
+fn a_stream_finds_the_rate_of_a_distant_link_that_loses_packets_and_keeps_it() {
+    let run = Run::through(DISTANT);
+
+    // The link has room for all of it, and a fifth more. Cubic sent a
+    // third.
+    let sent = run.sent_share_after(RAMP);
+    assert!(sent >= 0.9, "{:.0}% of the frames were sent", sent * 100.0);
+}
+
+#[test]
+fn a_stream_through_a_link_narrower_than_it_keeps_its_frames_current() {
+    // Room for five frames in eight.
+    let narrow = Conditions {
+        bytes_per_second: 300_000,
+        ..DISTANT
+    };
+    let run = Run::through(narrow);
+
+    // Cubic sent two frames in five. A controller that overdrives the
+    // link sends many, and they wait long.
+    let sent = run.sent_share_after(RAMP);
+    let age = run.median_age_after(RAMP);
+    assert!(sent >= 0.45, "{:.0}% of the frames were sent", sent * 100.0);
+    assert!(
+        age < narrow.delay + Duration::from_millis(115),
+        "a frame took {age:?} to arrive"
+    );
+}
