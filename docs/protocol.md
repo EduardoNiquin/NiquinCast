@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **7**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **8**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -32,6 +32,7 @@ provides:
 | Video | Unreliable | A frame that arrives late is worthless: a newer one replaces it |
 | Keyframe request | Reliable | The stream cannot go on without its answer |
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
+| Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -55,6 +56,7 @@ it receives a larger one:
 | `0x03` | Keyframe request |
 | `0x04` | Ping |
 | `0x05` | Pong |
+| `0x06` | Decode rate |
 
 Any other tag is an error.
 
@@ -142,10 +144,10 @@ call for is an error.
    client ends the connection when it receives a frame of another codec.
 
 A second Hello after the first is an error. After its Hello a client sends
-requests for a keyframe and pings and nothing else: a host ends the
-connection when it receives anything else from it. A client ends it when its
-host asks for a keyframe, sends a ping, or sends a pong that answers no ping
-the client is waiting on.
+requests for a keyframe, pings and decode rates and nothing else: a host
+ends the connection when it receives anything else from it. A client ends
+it when its host asks for a keyframe, sends a ping or a decode rate, or
+sends a pong that answers no ping the client is waiting on.
 
 ## Sending video
 
@@ -158,6 +160,18 @@ frame left out is not a gap.
 The first frame of a stream is a keyframe. After it the host sends one when
 its client asks, in the next frame it sends, and no more often than every
 250 ms: a client that asks more often is given fewer than it asks for.
+
+A client that has said a [decode rate](#decode-rate) is sent no more
+frames a second than it said. The host holds a frame back, before encoding
+it, until the client is due one, and leaves it out when a newer one comes
+first, as it does while the connection is congested. The next frame is due
+a second divided by the rate after the last one was due, or after the last
+one went if that was more than a frame's time later: two frames may go
+close together, never more. Every frame waits its turn, the picture of a
+screen that stands still sent again and a keyframe that was asked for
+among them. What a client says takes effect at once, and after that no more
+often than every second: what it says meanwhile takes effect, the newest of
+it, a second after the last change.
 
 ## Receiving video
 
@@ -189,6 +203,18 @@ the same way: nothing is decoded before its first keyframe.
 A client that falls behind its host may also leave frames out, and then
 asks for a keyframe in the same way.
 
+A client whose decoder is why it falls behind says so with a
+[decode rate](#decode-rate). It measures how long its decoder takes over
+each of its last 32 frames that are no keyframes. It asks to be sent nine tenths of the frames a
+second its decoder decodes by them, once it has measured 8 at least, when
+it is more than 100 ms behind, the bound by which it leaves frames out, its
+decoder takes longer over a frame than there is between the last frames
+that arrived, and that is fewer than it asked for before. Then it may leave
+out what waits at once, however soon after its last catch-up: those frames
+were sent before its host knew. Once its decoder has room for a fifth more
+than it asked for, it asks for that; for twice as many, it asks for every
+frame again. It says nothing within a second of the last thing it said.
+
 A keyframe that cannot be decoded is an error, and ends the connection.
 
 ## Keyframe request
@@ -196,7 +222,19 @@ A keyframe that cannot be decoded is an error, and ends the connection.
 Sent by a client that cannot decode what it receives, or that left frames
 out to catch up. It has no body; extra bytes are an error.
 
-## Ping and Pong
+## Decode rate
+
+Sent by a client whose decoder decodes fewer frames a second than its host
+sends: how many frames a second it is to be sent at the most.
+
+| Field | Type | Meaning |
+|---|---|---|
+| most | `u16` | The most frames a second; 0 for every frame there is |
+
+Extra bytes are an error. Any number is taken as it is: one above what the
+host has changes nothing, and one below what the decoder decodes costs the
+client its own frames. It holds until the client says another one.
+
 
 How a client learns what the stream clock of its host reads, and how long the
 way to the host and back takes.

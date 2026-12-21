@@ -17,6 +17,7 @@ mod journey;
 mod reception;
 mod reorder;
 mod report;
+mod speed;
 
 use std::thread;
 use std::time::{Duration, Instant};

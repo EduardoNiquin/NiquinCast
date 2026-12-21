@@ -9,6 +9,7 @@
 
 mod wire;
 
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame};
@@ -17,7 +18,7 @@ use cast_frame::{Codec, EncodedFrame};
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +47,13 @@ pub enum Message {
         /// to the host, which sends it back.
         asked: Duration,
     },
+    /// Sent by a client whose decoder decodes fewer frames a second than
+    /// its host sends: how many it is to be sent at the most.
+    DecodeRate {
+        /// The most frames a second the client is to be sent, or none for
+        /// as many as its host has: its decoder keeps up again.
+        most: Option<NonZeroU16>,
+    },
     /// The answer of a host to a [`Ping`](Self::Ping).
     Pong {
         /// The `asked` of the ping it answers.
@@ -67,6 +75,7 @@ impl Message {
             Self::Video(_) => "video",
             Self::KeyframeRequest => "keyframe request",
             Self::Ping { .. } => "ping",
+            Self::DecodeRate { .. } => "decode rate",
             Self::Pong { .. } => "pong",
         }
     }

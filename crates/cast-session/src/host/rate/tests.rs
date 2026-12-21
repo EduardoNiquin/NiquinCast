@@ -36,6 +36,8 @@ struct Host {
     next_frame: Instant,
     /// How many times what it is asked to the encoder spends on a frame.
     overspent: u32,
+    /// The most frames a second the client is sent, if it said so.
+    client_most: Option<NonZeroU16>,
 }
 
 impl Host {
@@ -53,6 +55,7 @@ impl Host {
             frame_rate: most.frame_rate.get(),
             next_frame: now,
             overspent: 1,
+            client_most: None,
         }
     }
 
@@ -68,7 +71,7 @@ impl Host {
                 self.rate.encoded(SCREEN, bytes, false, self.now);
                 self.next_frame += Duration::from_secs(1) / self.frame_rate;
             }
-            if let Some(target) = self.rate.decide(self.now, carried) {
+            if let Some(target) = self.rate.decide(self.now, carried, self.client_most) {
                 self.told.push((self.now - self.start, target));
             }
         }
@@ -345,6 +348,63 @@ fn a_source_slower_than_a_picture_sent_again_is_told_the_least() {
     // 60 halved while it stays at least the 20 a second of a picture sent
     // again.
     assert_eq!(host.frame_rate(), 30);
+}
+
+#[test]
+fn a_client_sent_fewer_frames_than_its_source_gives_gets_a_larger_share_of_the_bitrate_for_each() {
+    let mut host = Host::new();
+    host.run(2_000 * MS, None);
+
+    // The client decodes 40 frames a second: from now on it is sent no
+    // more, and the encoder is told so at once, before it counts them.
+    host.client_most = NonZeroU16::new(40);
+    host.source_at(40);
+    host.run(MS, None);
+    assert_eq!(host.frame_rate(), 40);
+
+    host.run(5_000 * MS, None);
+    assert_eq!(host.frame_rate(), 40);
+    assert_eq!(host.bitrate(), 20 * MBIT);
+    let told: Vec<Target> = host.told.iter().map(|(_, target)| *target).collect();
+    assert_eq!(told, [target(20 * MBIT, 40)]);
+}
+
+#[test]
+fn a_client_that_decodes_more_than_its_source_gives_changes_nothing() {
+    let mut host = Host::new();
+    host.client_most = NonZeroU16::new(90);
+
+    host.run(5_000 * MS, None);
+
+    assert!(host.told.is_empty(), "told {:?}", host.told);
+}
+
+#[test]
+fn a_client_that_keeps_up_again_has_the_encoder_told_the_frames_of_its_source_again() {
+    let mut host = Host::new();
+    host.client_most = NonZeroU16::new(40);
+    host.source_at(40);
+    host.run(3_000 * MS, None);
+    assert_eq!(host.frame_rate(), 40);
+
+    host.client_most = None;
+    host.source_at(60);
+    host.run(1_000 * MS, None);
+
+    assert_eq!(host.frame_rate(), 60);
+}
+
+#[test]
+fn a_client_slower_than_a_picture_sent_again_is_told_what_it_decodes() {
+    let mut host = Host::new();
+    host.client_most = NonZeroU16::new(10);
+    host.source_at(10);
+
+    host.run(4_000 * MS, None);
+
+    // Each frame comes a tenth of a second after the last: one that took
+    // as long to cross the connection would still be on time.
+    assert_eq!(host.frame_rate(), 10);
 }
 
 #[test]
