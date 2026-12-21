@@ -5,8 +5,10 @@ Low-latency screen streaming for Linux and Windows, host and client on both.
 The project is in an early stage. Host and client connect over the network
 with an encrypted QUIC transport, in which the client verifies the host. The
 host streams the screen of a Linux desktop, encoded in HEVC or H.264 on an
-NVIDIA card, and the client decodes it and shows it in a window. Without
-such a card, or a codec both sides have, the stream is sent uncompressed.
+NVIDIA card, and the client decodes it and shows it in a window. On Windows
+the client decodes on the graphics card where the card takes the stream,
+and in software elsewhere. Without an NVIDIA card on the host, or a codec
+both sides have, the stream is sent uncompressed.
 
 ## Requirements
 
@@ -64,7 +66,8 @@ cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint
 ```
 
 When it starts, the host says which codecs the hardware of the machine
-encodes, and the client which ones its system decodes. The stream uses the
+encodes, and the client which ones its system decodes, and with the first
+picture whether it decodes on the graphics card or on the processor. The stream uses the
 first of the host's that the client has. `--bitrate` sets how many megabits
 per second an encoded stream may take, 20 by default.
 

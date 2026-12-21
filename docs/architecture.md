@@ -13,7 +13,9 @@ audio from host to client.
 Today host and client run as separate programs connected over QUIC. The host
 captures the screen on Linux, or generates a test pattern anywhere, and
 encodes the stream on an NVIDIA card, in HEVC or H.264. The client decodes it
-in software and shows it in a window. Where either side lacks a codec the
+and shows it in a window: on a Windows machine on the graphics card the
+window draws with, where the card takes the stream, and in software
+otherwise. Where either side lacks a codec the
 other has, the stream is sent uncompressed. Real backends replace the rest
 one layer at a time.
 
@@ -33,10 +35,10 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes, in system memory |
+| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card, on Windows |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) |
-| `cast-codec` | Video encoding and decoding | exists: raw; through FFmpeg, NVENC encoding and software decoding |
+| `cast-codec` | Video encoding and decoding | exists: raw; through FFmpeg, NVENC encoding, and decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport | exists: loopback, QUIC |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
@@ -93,6 +95,12 @@ makes its first, and attends to the renderer between frames. A second thread
 receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
+
+On Windows both threads use the graphics card the window draws with: the
+second one decodes on it, and the first copies each picture from there
+into the window. The device is protected for it, so that the calls of the
+two take turns. See
+[ADR 0017](adr/0017-decoding-on-the-graphics-card.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -163,14 +171,17 @@ These gaps are deliberate and are closed by the step that first needs them.
   the way is off by half the difference.
 - **Codec:** the bitrate of an encoder is set when it is made. Hardware
   encodes on NVIDIA cards alone, and a frame is copied twice on its way to
-  the card. Decoding is in software, on one thread: 6 ms a frame at 1080p.
-  What a client decodes depends on the FFmpeg of its system. Fedora's has
+  the card. Decoding is on the graphics card on Windows only, where the
+  card takes the stream; elsewhere it is in software, on one thread: 6 ms
+  a frame at 1080p. What a client decodes depends on the FFmpeg of its
+  system. Fedora's has
   no HEVC, and its H.264 is a frame late: the last frame before a screen
   stops changing is shown when it changes again. See
   [ADR 0013](adr/0013-hardware-encoding.md) and
   [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md).
-- **Frame:** pixels and planes in system memory only. A picture that lives
-  on the graphics card is not representable yet.
+- **Frame:** a picture lives on the graphics card on Windows only, as a
+  texture of Direct3D 11 that a decoder made. Nothing captures to the card
+  or encodes from it yet.
 - **Window:** opens at a fixed size and has no full-screen mode. A frame is
   shown the moment it is presented, without waiting for the display, so a
   screen may tear.
@@ -198,8 +209,10 @@ crates/cast-render/src/
   backend/
     mod.rs          Module list, gated by feature and by platform.
     null.rs         Always built; hardware-free, used by tests and CI.
-    sdl3.rs         #[cfg(feature = "sdl3")]
-    d3d11.rs        feature and #[cfg(target_os = "windows")]   (planned)
+    sdl3/           #[cfg(feature = "sdl3")]
+      mod.rs        The window.
+      d3d11.rs      #[cfg(target_os = "windows")]: pictures on the card.
+      no_gpu.rs     Elsewhere: no picture on the card to show.
 ```
 
 - Each layer has one hardware-free backend, so the whole pipeline is testable
@@ -209,6 +222,9 @@ crates/cast-render/src/
   each platform in the crate's manifest. See
   [ADR 0009](adr/0009-native-backends.md).
 - `#[cfg(target_os)]` keeps a backend to the platforms it exists on.
+- `cast-frame`, a foundation crate, has a `backend/` too: what a picture on
+  the graphics card is on each system, which the decoder and the renderer
+  of that system share.
 - A layer whose backends differ by platform offers one function that opens
   the one this system has, as `cast_capture::backend::screen` does, so that
   an app chooses a backend without naming a platform.
