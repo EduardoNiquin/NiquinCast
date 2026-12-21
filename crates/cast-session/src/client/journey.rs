@@ -14,9 +14,37 @@ pub(crate) struct Arrival {
     pub(crate) host: Duration,
     /// From there until it arrived, once the clock of the host is related
     /// to the one of this client.
-    pub(crate) network: Option<Duration>,
+    pub(crate) way: Option<Way>,
     /// When it arrived.
     pub(crate) received: Instant,
+}
+
+/// The time a frame spent on the way from its host, in two parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Way {
+    /// What the way takes at its fastest: half the shortest round trip to
+    /// the host.
+    pub(crate) path: Duration,
+    /// What it took beyond that: waiting behind other data, at either end
+    /// or on the way, being sent at the rate of the link, and being sent
+    /// again where it was lost.
+    pub(crate) queue: Duration,
+}
+
+impl Way {
+    /// The `network` time of a frame, split by the shortest `round_trip`
+    /// to its host.
+    ///
+    /// The clocks are related by that round trip, so a frame that went as
+    /// fast as its quickest answer took half of it. One that seems to have
+    /// gone faster took its whole time on the path.
+    pub(crate) fn split(network: Duration, round_trip: Duration) -> Self {
+        let path = (round_trip / 2).min(network);
+        Self {
+            path,
+            queue: network.saturating_sub(path),
+        }
+    }
 }
 
 /// The way of a frame that is ready to be shown.
@@ -33,8 +61,10 @@ pub(crate) struct Journey {
 pub(crate) struct Stages {
     /// In its host: captured, encoded and waiting to be sent.
     pub(crate) host: Duration,
-    /// On the way from the host.
-    pub(crate) network: Duration,
+    /// On the way from the host, at the fastest the way goes.
+    pub(crate) path: Duration,
+    /// On the way from the host, beyond that.
+    pub(crate) queue: Duration,
     /// Waiting for the decoder and inside it.
     pub(crate) decode: Duration,
     /// Waiting to be shown and being shown.
@@ -46,9 +76,11 @@ impl Journey {
     /// the time it spent on the way from its host is known.
     pub(crate) fn shown_at(&self, presented: Instant) -> Option<Stages> {
         let arrival = self.arrival;
+        let way = arrival.way?;
         Some(Stages {
             host: arrival.host,
-            network: arrival.network?,
+            path: way.path,
+            queue: way.queue,
             decode: self.decoded.saturating_duration_since(arrival.received),
             present: presented.saturating_duration_since(self.decoded),
         })
@@ -58,7 +90,7 @@ impl Journey {
 impl Stages {
     /// From the capture of the frame until it was shown.
     pub(crate) fn total(&self) -> Duration {
-        self.host + self.network + self.decode + self.present
+        self.host + self.path + self.queue + self.decode + self.present
     }
 }
 
@@ -105,10 +137,10 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    fn arrival(host: Duration, network: Option<Duration>, received: Instant) -> Arrival {
+    fn arrival(host: Duration, way: Option<Way>, received: Instant) -> Arrival {
         Arrival {
             host,
-            network,
+            way,
             received,
         }
     }
@@ -116,8 +148,9 @@ mod tests {
     #[test]
     fn the_stages_of_a_frame_add_up_to_its_way() {
         let received = Instant::now();
+        let way = Way::split(30 * MS, 40 * MS);
         let journey = Journey {
-            arrival: arrival(4 * MS, Some(30 * MS), received),
+            arrival: arrival(4 * MS, Some(way), received),
             decoded: received + 6 * MS,
         };
 
@@ -125,12 +158,31 @@ mod tests {
 
         let expected = Stages {
             host: 4 * MS,
-            network: 30 * MS,
+            path: 20 * MS,
+            queue: 10 * MS,
             decode: 6 * MS,
             present: 9 * MS,
         };
         assert_eq!(stages, expected);
         assert_eq!(stages.total(), 49 * MS);
+    }
+
+    #[test]
+    fn a_way_is_half_the_fastest_round_trip_and_the_rest_is_queue() {
+        let way = Way::split(160 * MS, 260 * MS);
+
+        assert_eq!(way.path, 130 * MS);
+        assert_eq!(way.queue, 30 * MS);
+    }
+
+    #[test]
+    fn a_frame_that_seems_faster_than_the_path_spent_its_time_on_it() {
+        // The round trip it is split by is an estimate. What the frame
+        // took is not lost to it.
+        let way = Way::split(100 * MS, 260 * MS);
+
+        assert_eq!(way.path, 100 * MS);
+        assert_eq!(way.queue, Duration::ZERO);
     }
 
     #[test]

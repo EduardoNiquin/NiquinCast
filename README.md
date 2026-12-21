@@ -77,12 +77,16 @@ and lost, and how long a frame takes, stage by stage. The client also says
 it in the title of its window:
 
 ```text
-NiquinCast · 60 fps · 12.3 Mbit/s · 31 ms (host 5 + network 1 + decode 6 + show 0)
+NiquinCast · 60 fps · 12.3 Mbit/s · 31 ms (host 5 + path 1 + queue 0 + decode 6 + show 0)
 ```
 
-`host` is the time from the capture of a frame until its host sent it,
-`network` the time on the way, `decode` the time until its picture was ready
-and `show` the time until the window had it. When the link cannot carry
+`host` is the time from the capture of a frame until its host sent it, with
+its capture and encoding. The time on the way is in two parts: `path`, what
+the way takes at its fastest, half the shortest round trip to the host; and
+`queue`, what the frame took beyond that, waiting behind other data and being
+sent again where it was lost. `decode` is the time until its picture was
+ready and `show` the time until the window had it. The host's own line splits
+its part into capture, encoding and sending. When the link cannot carry
 every frame, the host skips some instead of falling behind; the client does
 the same with frames that arrive faster than it can show them.
 

@@ -9,7 +9,7 @@ use cast_transport::Connection;
 
 use super::Ready;
 use super::continuity::{Continuity, Standing};
-use super::journey::{Arrival, InDecoder, Journey};
+use super::journey::{Arrival, InDecoder, Journey, Way};
 use super::report::Meter;
 use crate::clock::ClockSync;
 use crate::handshake::{self, Outcome};
@@ -212,7 +212,10 @@ fn arrival_of(packet: &VideoPacket, received: Instant, clocks: &ClockSync) -> Ar
         // Both are readings of the host's clock: its client does not have
         // to know that clock to tell them apart.
         host: packet.sent.saturating_sub(packet.frame.pts),
-        network: clocks.age_at(packet.sent, received),
+        way: clocks
+            .age_at(packet.sent, received)
+            .zip(clocks.round_trip())
+            .map(|(network, round_trip)| Way::split(network, round_trip)),
         received,
     }
 }

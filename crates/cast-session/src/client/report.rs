@@ -39,7 +39,8 @@ struct Window {
     lost: u64,
     presented: u64,
     host: Span,
-    network: Span,
+    path: Span,
+    queue: Span,
     decode: Span,
     present: Span,
     latency: Span,
@@ -101,7 +102,8 @@ impl Meter {
         measured.window.presented += 1;
         let Some(stages) = stages else { return };
         measured.window.host.add(stages.host);
-        measured.window.network.add(stages.network);
+        measured.window.path.add(stages.path);
+        measured.window.queue.add(stages.queue);
         measured.window.decode.add(stages.decode);
         measured.window.present.add(stages.present);
         measured.window.latency.add(stages.total());
@@ -122,7 +124,8 @@ impl Meter {
         let stages = || {
             Some(Stages {
                 host: window.host.mean()?,
-                network: window.network.mean()?,
+                path: window.path.mean()?,
+                queue: window.queue.mean()?,
                 decode: window.decode.mean()?,
                 present: window.present.mean()?,
             })
@@ -163,7 +166,8 @@ impl Window {
             lost: 0,
             presented: 0,
             host: Span::default(),
-            network: Span::default(),
+            path: Span::default(),
+            queue: Span::default(),
             decode: Span::default(),
             present: Span::default(),
             latency: Span::default(),
@@ -193,7 +197,8 @@ impl Report {
         }
         if let Some(stages) = self.stages {
             metrics::duration("client.latency.host", stages.host);
-            metrics::duration("client.latency.network", stages.network);
+            metrics::duration("client.latency.path", stages.path);
+            metrics::duration("client.latency.queue", stages.queue);
             metrics::duration("client.latency.decode", stages.decode);
             metrics::duration("client.latency.present", stages.present);
         }
@@ -208,7 +213,8 @@ impl Report {
             lost = measure::tenths(self.lost),
             latency_ms = self.latency.map(|(mean, _)| measure::millis(mean)),
             host_ms = self.stages.map(|stages| measure::millis(stages.host)),
-            network_ms = self.stages.map(|stages| measure::millis(stages.network)),
+            path_ms = self.stages.map(|stages| measure::millis(stages.path)),
+            queue_ms = self.stages.map(|stages| measure::millis(stages.queue)),
             decode_ms = self.stages.map(|stages| measure::millis(stages.decode)),
             present_ms = self.stages.map(|stages| measure::millis(stages.present)),
             round_trip_ms = self.round_trip.map(measure::millis),
@@ -228,10 +234,11 @@ impl fmt::Display for Report {
         let ms = |time: Duration| time.as_secs_f64() * 1_000.0;
         write!(
             f,
-            " \u{b7} {:.0} ms (host {:.0} + network {:.0} + decode {:.0} + show {:.0})",
+            " \u{b7} {:.0} ms (host {:.0} + path {:.0} + queue {:.0} + decode {:.0} + show {:.0})",
             ms(latency),
             ms(stages.host),
-            ms(stages.network),
+            ms(stages.path),
+            ms(stages.queue),
             ms(stages.decode),
             ms(stages.present),
         )
@@ -244,10 +251,11 @@ mod tests {
 
     const MS: Duration = Duration::from_millis(1);
 
-    fn stages(host: u32, network: u32, decode: u32, present: u32) -> Stages {
+    fn stages(host: u32, path: u32, queue: u32, decode: u32, present: u32) -> Stages {
         Stages {
             host: host * MS,
-            network: network * MS,
+            path: path * MS,
+            queue: queue * MS,
             decode: decode * MS,
             present: present * MS,
         }
@@ -258,7 +266,7 @@ mod tests {
         let start = Instant::now();
         let meter = Meter::starting_at(start);
         meter.arrived(1_000);
-        meter.presented(Some(stages(1, 2, 3, 4)));
+        meter.presented(Some(stages(1, 2, 3, 4, 5)));
 
         assert_eq!(meter.report_if_due(0, start + 999 * MS), None);
         assert!(meter.report_if_due(0, start + 1_000 * MS).is_some());
@@ -273,8 +281,8 @@ mod tests {
         }
         meter.lost(2);
         meter.round_trip(40 * MS);
-        meter.presented(Some(stages(2, 20, 4, 6)));
-        meter.presented(Some(stages(4, 40, 6, 10)));
+        meter.presented(Some(stages(2, 15, 5, 4, 6)));
+        meter.presented(Some(stages(4, 25, 15, 6, 10)));
         // A frame whose way is not known is shown all the same.
         meter.presented(None);
 
@@ -285,7 +293,7 @@ mod tests {
             bitrate: 12_000.0,
             skipped: 0.5,
             lost: 1.0,
-            stages: Some(stages(3, 30, 5, 8)),
+            stages: Some(stages(3, 20, 10, 5, 8)),
             latency: Some((46 * MS, 60 * MS)),
             round_trip: Some(40 * MS),
         };
@@ -299,11 +307,11 @@ mod tests {
         meter.arrived(9_999);
         meter.lost(7);
         meter.round_trip(40 * MS);
-        meter.presented(Some(stages(50, 50, 50, 50)));
+        meter.presented(Some(stages(50, 25, 25, 50, 50)));
         meter.report_if_due(5, start + 1_000 * MS).unwrap();
 
         meter.arrived(500);
-        meter.presented(Some(stages(1, 1, 1, 1)));
+        meter.presented(Some(stages(1, 1, 0, 1, 1)));
         let report = meter.report_if_due(6, start + 2_000 * MS).unwrap();
 
         assert!((report.fps - 1.0).abs() < f64::EPSILON);
@@ -321,9 +329,9 @@ mod tests {
         let meter = Meter::starting_at(start);
         assert_eq!(meter.latency(), None);
 
-        meter.presented(Some(stages(10, 0, 0, 0)));
+        meter.presented(Some(stages(10, 0, 0, 0, 0)));
         meter.report_if_due(0, start + 1_000 * MS).unwrap();
-        meter.presented(Some(stages(30, 0, 0, 0)));
+        meter.presented(Some(stages(30, 0, 0, 0, 0)));
         meter.presented(None);
 
         assert_eq!(meter.latency(), Some(20 * MS));
@@ -360,14 +368,14 @@ mod tests {
             bitrate: 2_340_000.0,
             skipped: 0.0,
             lost: 0.0,
-            stages: Some(stages(9, 290, 6, 7)),
+            stages: Some(stages(9, 138, 152, 6, 7)),
             latency: Some((312 * MS, 400 * MS)),
             round_trip: Some(276 * MS),
         };
 
         assert_eq!(
             report.to_string(),
-            "60 fps \u{b7} 2.3 Mbit/s \u{b7} 312 ms (host 9 + network 290 + decode 6 + show 7)"
+            "60 fps \u{b7} 2.3 Mbit/s \u{b7} 312 ms (host 9 + path 138 + queue 152 + decode 6 + show 7)"
         );
     }
 
