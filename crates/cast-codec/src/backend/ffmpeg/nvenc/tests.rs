@@ -17,7 +17,7 @@ fn target(bitrate: u32) -> Target {
 }
 
 fn encoder(codec: Codec, bitrate: u32) -> NvencEncoder {
-    NvencEncoder::of(codec, target(bitrate)).unwrap()
+    NvencEncoder::of(codec, target(bitrate), None).unwrap()
 }
 
 /// The time of frame `index` of a stream.
@@ -139,9 +139,9 @@ fn megabits(frames: &[EncodedFrame]) -> f64 {
 fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
     let target = target(1_000_000);
 
-    assert!(NvencEncoder::of(Codec::Raw, target).is_none());
+    assert!(NvencEncoder::of(Codec::Raw, target, None).is_none());
     for codec in CODECS {
-        let encoder = NvencEncoder::of(codec, target).unwrap();
+        let encoder = NvencEncoder::of(codec, target, None).unwrap();
         assert_eq!(encoder.codec(), codec);
     }
 }
@@ -406,6 +406,117 @@ fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
                 );
             }
         }
+    }
+}
+
+/// A frame of `pixel` as a capturer that copies the screen onto `card`
+/// makes it: its picture on the card, red first.
+#[cfg(target_os = "linux")]
+fn on_card(
+    card: &ffi::CardDevice,
+    size: Size,
+    index: u32,
+    pixel: impl Fn(u32, u32, u32) -> [u8; 4],
+) -> Frame {
+    let rgbx: Vec<u8> = (0..size.height)
+        .flat_map(|y| (0..size.width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let [blue, green, red, _] = pixel(x, y, index);
+            [red, green, blue, 0]
+        })
+        .collect();
+    let picture = ffi::uploaded(card, size.width, size.height, &rgbx).unwrap();
+    Frame::from_gpu(size, picture, pts_of(index)).unwrap()
+}
+
+#[test]
+fn an_encoder_without_a_card_takes_no_picture_on_one() {
+    let encoder = encoder(Codec::H264, 1_000_000);
+
+    assert!(!Encoder::takes_gpu_pictures(&encoder));
+}
+
+/// A picture on a card the encoder was not given, which no card is asked
+/// about: the encoder refuses it before it opens anything.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_picture_on_a_card_the_encoder_was_not_given_is_refused() {
+    use std::sync::Arc;
+
+    let elsewhere = cast_frame::GpuDevice::new(0x1000, Arc::new(()));
+    let picture = GpuPicture::new(elsewhere, 0xA000, 5120, Box::new(()));
+    let frame = Frame::from_gpu(SIZE, picture, Duration::ZERO).unwrap();
+    let mut encoder = encoder(Codec::H264, 1_000_000);
+
+    let refused = encoder.encode(&frame);
+
+    assert!(
+        matches!(refused, Err(CodecError::UnsupportedFrame(_))),
+        "got {refused:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_picture_on_the_card_comes_back_as_good_as_the_same_picture_in_memory() {
+    use super::super::decoder::FfmpegDecoder;
+
+    let card = ffi::CardDevice::open().unwrap();
+    // Only the codecs this machine also decodes can be looked at.
+    for mut decoder in FfmpegDecoder::every(None) {
+        let codec = crate::Decoder::codec(&decoder);
+        let mut encoder = NvencEncoder::of(codec, target(20_000_000), Some(card.clone())).unwrap();
+        assert!(Encoder::takes_gpu_pictures(&encoder));
+
+        let decoded: Vec<Frame> = (0..30)
+            .map(|index| {
+                encoder
+                    .encode(&on_card(&card, SIZE, index, moving))
+                    .unwrap()
+            })
+            .filter_map(|frame| crate::Decoder::decode(&mut decoder, frame).unwrap())
+            .collect();
+
+        // Colours that came out swapped would be far from the picture.
+        for frame in &decoded[20..] {
+            let shown_at = |index: &u32| pts_of(*index).as_micros() == frame.pts().as_micros();
+            let index = (0..30).find(shown_at).unwrap();
+            let closeness = closeness(frame, index, moving);
+            assert!(
+                closeness >= 45.0,
+                "frame {index} on the card in {codec:?} came back {closeness:.1} dB close"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
+    let card = ffi::CardDevice::open().unwrap();
+    for codec in usable() {
+        let mut encoder = NvencEncoder::of(codec, target(8_000_000), Some(card.clone())).unwrap();
+
+        let made: Vec<EncodedFrame> = (0..6)
+            .map(|index| {
+                let frame = if index < 3 {
+                    on_card(&card, SIZE, index, moving)
+                } else {
+                    frame(SIZE, index, moving)
+                };
+                encoder.encode(&frame).unwrap()
+            })
+            .collect();
+
+        // A change of place opens the encoder anew, from a keyframe.
+        assert_eq!(keyframes_among(&made), [0, 3], "{codec:?}");
+        // A picture on the card is kept and encoded again, as a host does
+        // with a screen that stands still.
+        let kept = on_card(&card, SIZE, 9, still);
+        let again: Vec<EncodedFrame> = (0..3).map(|_| encoder.encode(&kept).unwrap()).collect();
+        assert_eq!(keyframes_among(&again), [0], "{codec:?}");
     }
 }
 

@@ -12,27 +12,55 @@ use crate::{Decoder, Encoder, Target};
 #[derive(Debug, Clone)]
 pub struct Hardware {
     codecs: Vec<Codec>,
+    /// The graphics card its encoders take pictures on, if they take any.
+    #[cfg(feature = "ffmpeg")]
+    card: Option<ffmpeg::CardDevice>,
 }
 
 impl Hardware {
     /// Finds out which codecs the hardware of this machine encodes, by
-    /// trying each. That takes a moment, and is done once.
+    /// trying each, and opens the graphics card its encoders take pictures
+    /// on where they take any. That takes a moment, and is done once.
     ///
     /// A build without a backend, like a machine without such hardware,
     /// finds none.
     #[must_use]
     pub fn probe() -> Self {
         #[cfg(feature = "ffmpeg")]
-        let codecs = ffmpeg::usable();
+        {
+            let codecs = ffmpeg::usable();
+            let card = if codecs.is_empty() {
+                None
+            } else {
+                ffmpeg::CardDevice::open()
+                    .inspect_err(|failure| {
+                        tracing::info!(%failure, "the encoders take no pictures on the graphics card");
+                    })
+                    .ok()
+            };
+            Self { codecs, card }
+        }
         #[cfg(not(feature = "ffmpeg"))]
-        let codecs = Vec::new();
-        Self { codecs }
+        Self { codecs: Vec::new() }
     }
 
     /// The codecs that were found, most wanted first.
     #[must_use]
     pub fn codecs(&self) -> &[Codec] {
         &self.codecs
+    }
+
+    /// The graphics card the encoders of this hardware take pictures on,
+    /// if they take any: a capturer that puts its pictures there spares
+    /// them the way through memory (ADR 0031).
+    #[must_use]
+    pub fn gpu_device(&self) -> Option<GpuDevice> {
+        #[cfg(feature = "ffmpeg")]
+        {
+            self.card.as_ref().map(ffmpeg::CardDevice::gpu_device)
+        }
+        #[cfg(not(feature = "ffmpeg"))]
+        None
     }
 
     /// An encoder of each codec that was found, most wanted first, for a
@@ -43,7 +71,7 @@ impl Hardware {
         #[cfg(feature = "ffmpeg")]
         {
             let encoder = |codec: &Codec| {
-                let encoder = ffmpeg::NvencEncoder::of(*codec, target)?;
+                let encoder = ffmpeg::NvencEncoder::of(*codec, target, self.card.clone())?;
                 Some(Box::new(encoder) as Box<dyn Encoder>)
             };
             self.codecs.iter().filter_map(encoder).collect()
