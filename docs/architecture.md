@@ -101,6 +101,13 @@ receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
 
+The window waits for the display to refresh before it shows a frame, so
+that a picture is never torn, unless the user of the client asks for each
+frame at once. Meanwhile the thread that presents waits with it, for up to
+a refresh, and frames that arrive then replace one another in the slot.
+What that costs a frame is in the `present` stage of the report. See
+[ADR 0022](adr/0022-presentation-paced-to-the-display.md).
+
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
 into the window. The device is protected for it, so that the calls of the
@@ -171,7 +178,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   depends on.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host until the renderer of the client has taken it. What
-  the two displays add is outside it. The clocks are related as if the way
+  the two displays add is outside it, and so is the wait of a frame, once
+  taken, for the refresh that shows it. The clocks are related as if the way
   to the host were as long as the way back; where it is not, the time on
   the way is off by half the difference.
 - **Codec:** the bitrate of an encoder is set when it is made. Hardware
@@ -187,9 +195,12 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Frame:** a picture lives on the graphics card on Windows only, as a
   texture of Direct3D 11 that a decoder made. Nothing captures to the card
   or encodes from it yet.
-- **Window:** opens at a fixed size and has no full-screen mode. A frame is
-  shown the moment it is presented, without waiting for the display, so a
-  screen may tear.
+- **Window:** opens at a fixed size and has no full-screen mode. Waiting for
+  the display, a frame is shown at the first refresh after the one that
+  shows the frame before: a stream as fast as its display may keep each
+  frame a refresh behind another. Showing the newest frame just before each
+  refresh would not; see
+  [ADR 0022](adr/0022-presentation-paced-to-the-display.md).
 - **Capture:** one screen, picked by the user of the host, on Linux only,
   from a desktop that draws in BGRX or BGRA. Every frame is copied once out
   of the memory PipeWire lends. If the remembered answer is lost, the

@@ -5,6 +5,8 @@
 //! host wants most among those this machine decodes, and uncompressed when
 //! they share no other. It is decoded on the graphics card the window
 //! draws with, where the card can, so that a picture does not leave it.
+//! The window waits for the display to refresh before it shows a frame,
+//! unless it is told to show each one at once.
 
 use std::net::ToSocketAddrs;
 use std::process::ExitCode;
@@ -16,7 +18,7 @@ use cast_core::app;
 use cast_frame::GpuDevice;
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
-use cast_render::backend::sdl3::Sdl3Renderer;
+use cast_render::backend::sdl3::{Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, StopSignal};
 use cast_transport::backend::quic::{self, Fingerprint};
 use clap::Parser;
@@ -40,6 +42,25 @@ struct Cli {
     /// without a display needs.
     #[arg(long)]
     no_window: bool,
+
+    /// Show each frame as soon as it is ready, without waiting for the
+    /// display to refresh (vsync): sooner, but the picture may tear.
+    #[arg(long, conflicts_with = "no_window")]
+    no_vsync: bool,
+}
+
+impl Cli {
+    /// When the window shows a frame. Waiting for the display costs a
+    /// frame half a refresh on average, and up to two more in `show` when
+    /// frames come faster than the display; a torn picture is a fault
+    /// anyone sees.
+    fn pacing(&self) -> Pacing {
+        if self.no_vsync {
+            Pacing::Immediate
+        } else {
+            Pacing::Display
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -68,7 +89,7 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
     let (renderer, device): (Box<dyn Renderer>, _) = if cli.no_window {
         (Box::new(NullRenderer), None)
     } else {
-        let window = Sdl3Renderer::open(WINDOW_TITLE)
+        let window = Sdl3Renderer::open(WINDOW_TITLE, cli.pacing())
             .context("could not open a window; `--no-window` runs without one")?;
         let device = window.gpu_device();
         (Box::new(window), device)
@@ -100,5 +121,22 @@ mod tests {
     #[test]
     fn the_command_line_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_window_waits_for_the_display_unless_told_otherwise() {
+        let parse = |extra: &[&str]| {
+            let fingerprint = "00".repeat(32);
+            let arguments = [
+                "cast-client",
+                "127.0.0.1:47800",
+                "--fingerprint",
+                &fingerprint,
+            ];
+            Cli::try_parse_from(arguments.iter().chain(extra)).unwrap()
+        };
+
+        assert_eq!(parse(&[]).pacing(), Pacing::Display);
+        assert_eq!(parse(&["--no-vsync"]).pacing(), Pacing::Immediate);
     }
 }
