@@ -189,7 +189,7 @@ Next, in order:
       32 MiB; a keyframe waits for nothing. What it waits is in `queue`.
       Over a link of 100 ms that loses one packet in 50, 60 frames a second
       are shown where 16 were, and none is lost
-      ([ADR 0026](adr/0026-frames-wait-their-turn.md)) (#PR)
+      ([ADR 0026](adr/0026-frames-wait-their-turn.md)) (#24)
 - [x] One more frame after a screen stops changing, so that a still picture
       reaches full quality and a decoder that is a frame late shows the
       last one: the host sends it again every 50 ms while the encoder can
