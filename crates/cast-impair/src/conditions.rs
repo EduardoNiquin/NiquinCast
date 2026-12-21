@@ -36,16 +36,31 @@ pub struct Loss {
     pub one_in: NonZeroU64,
     /// How many of them are lost one after another.
     pub in_bursts_of: NonZeroU64,
+    /// Where in each period of `one_in` bursts the burst falls: at its end,
+    /// or at a place that differs from one period to the next.
+    ///
+    /// At the end, a stream that is itself regular, such as one that sends
+    /// each message in the same number of datagrams, loses the same
+    /// datagram of every message when that number divides the period.
+    /// Scattered, the place is fixed by the number of the period alone,
+    /// so that a run can still be repeated, and falls in step with nothing.
+    pub scattered: bool,
 }
 
 impl Loss {
     /// Whether the link loses the datagram it takes after taking `taken`
-    /// others. The last ones of each period are lost, so that a link that
-    /// loses one in 200 loses the 200th.
+    /// others. In regular places the last ones of each period are lost, so
+    /// that a link that loses one in 200 loses the 200th.
     pub(crate) fn loses(self, taken: u64) -> bool {
         let burst = self.in_bursts_of.get();
         let period = self.one_in.get().saturating_mul(burst);
-        taken % period >= period - burst
+        let place = taken % period;
+        if !self.scattered {
+            return place >= period - burst;
+        }
+        // Where the burst of this period starts: anywhere it fits whole.
+        let first = scatter(taken / period) % (period - burst + 1);
+        (first..first + burst).contains(&place)
     }
 }
 
@@ -124,6 +139,14 @@ mod tests {
         Loss {
             one_in: NonZeroU64::new(one_in).unwrap(),
             in_bursts_of: NonZeroU64::new(in_bursts_of).unwrap(),
+            scattered: false,
+        }
+    }
+
+    fn scattered(one_in: u64, in_bursts_of: u64) -> Loss {
+        Loss {
+            scattered: true,
+            ..loss(one_in, in_bursts_of)
         }
     }
 
@@ -159,6 +182,55 @@ mod tests {
 
         assert_eq!(lost_among(rare, 1_000), Vec::<u64>::new());
         assert!(rare.loses(u64::MAX - 1));
+    }
+
+    #[test]
+    fn scattered_losses_fall_on_the_same_datagrams_every_run() {
+        // The same every run, and of every link that loses as many.
+        assert_eq!(lost_among(scattered(4, 1), 16), [4, 6, 11, 14]);
+        assert_eq!(lost_among(scattered(4, 3), 24), [6, 7, 8, 18, 19, 20]);
+    }
+
+    #[test]
+    fn scattered_losses_keep_their_share_and_come_in_a_row() {
+        let bursts_of_five = scattered(50, 5);
+
+        // One burst of five in each period of 250.
+        for period in 0..1_000_u64 {
+            let lost: Vec<u64> = (period * 250..(period + 1) * 250)
+                .filter(|&taken| bursts_of_five.loses(taken))
+                .collect();
+            assert_eq!(lost.len(), 5, "period {period}: {lost:?}");
+            assert_eq!(lost[4] - lost[0], 4, "period {period}: {lost:?}");
+        }
+    }
+
+    #[test]
+    fn scattered_losses_do_not_fall_in_step_with_a_regular_stream() {
+        // A stream that sends every message in five datagrams, through a
+        // link that loses one in 50: in regular places always the fifth.
+        let fragment_of_each_loss = |loss: Loss| -> Vec<u64> {
+            let mut hit = vec![0; 5];
+            for taken in (0..100_000).filter(|&taken| loss.loses(taken)) {
+                hit[usize::try_from(taken % 5).unwrap()] += 1;
+            }
+            hit
+        };
+
+        assert_eq!(fragment_of_each_loss(loss(50, 1)), [0, 0, 0, 0, 2_000]);
+        let spread = fragment_of_each_loss(scattered(50, 1));
+        assert!(
+            spread.iter().all(|&count| (300..500).contains(&count)),
+            "{spread:?}"
+        );
+    }
+
+    #[test]
+    fn scattered_losses_of_everything_lose_everything() {
+        assert_eq!(lost_among(scattered(1, 1), 3), [1, 2, 3]);
+        assert_eq!(lost_among(scattered(1, 5), 3), [1, 2, 3]);
+        let rare = scattered(u64::MAX, 2);
+        assert!(lost_among(rare, 1_000).len() <= 2);
     }
 
     fn jitter(up_to: Duration) -> Jitter {

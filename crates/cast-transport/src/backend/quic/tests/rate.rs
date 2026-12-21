@@ -25,6 +25,7 @@ const DISTANT: Conditions = Conditions {
     loss: Some(Loss {
         one_in: NonZeroU64::new(200).unwrap(),
         in_bursts_of: NonZeroU64::MIN,
+        scattered: false,
     }),
 };
 

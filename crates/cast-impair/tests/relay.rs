@@ -32,6 +32,7 @@ fn loss(one_in: u64, in_bursts_of: u64) -> Loss {
     Loss {
         one_in: NonZeroU64::new(one_in).unwrap(),
         in_bursts_of: NonZeroU64::new(in_bursts_of).unwrap(),
+        scattered: false,
     }
 }
 
