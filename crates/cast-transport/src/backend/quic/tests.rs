@@ -15,13 +15,14 @@ mod socket_buffers;
 mod stalled;
 
 use self::slow_link::SlowLink;
-use super::assembly::MOST_PARTIAL;
+use super::assembly::{MOST_PARTIAL, MOST_REQUESTS};
 use super::config::{
     MAX_ACK_DELAY, MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, RECEIVE_QUEUE_CAPACITY,
     SEND_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
 };
-use super::fragment::HEADER_LEN;
+use super::fragment::{FRAGMENT, HEADER_LEN, MOST_ASKED, REQUEST};
 use super::link::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
+use super::repair::{KEPT_BYTES, MOST_KEPT};
 use super::{Fingerprint, Identity, QuicListener};
 use crate::testing::{PATIENCE, bounded};
 use crate::{Connection, Delivery, ReceiveLimits, Received, TransportError};
@@ -1027,7 +1028,11 @@ fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     assert_eq!(MAX_MESSAGE_LEN, 64 * 1024 * 1024);
     assert_eq!(MAX_CONCURRENT_STREAMS, 1);
     assert_eq!(STALL_TIMEOUT, Duration::from_secs(10));
-    assert_eq!(HEADER_LEN, 14);
+    assert_eq!(HEADER_LEN, 15);
+    assert_eq!((FRAGMENT, REQUEST), (0x00, 0x01));
+    assert_eq!(MOST_ASKED, 512);
+    assert_eq!(MOST_REQUESTS, 5);
+    assert_eq!((MOST_KEPT, KEPT_BYTES), (64, 8 * 1024 * 1024));
     assert_eq!(MOST_PARTIAL, 64);
     assert_eq!(MAX_ACK_DELAY, Duration::from_millis(25));
     assert_eq!((RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY), (8, 8));

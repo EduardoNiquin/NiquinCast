@@ -1,5 +1,5 @@
-//! Unreliable messages in datagrams: what is lost is not sent again, and a
-//! message that lost no more datagrams than its parity is rebuilt at once.
+//! Unreliable messages in datagrams: a message that lost no more datagrams
+//! than its parity is rebuilt at once, and one that lost more is asked for.
 
 use std::thread;
 
@@ -22,36 +22,59 @@ fn connected_through_a_lossy_link() -> (Connection, Connection, SlowLink) {
 }
 
 #[test]
-fn a_message_that_lost_datagrams_is_rebuilt_and_none_is_sent_again() {
+fn messages_that_lost_datagrams_arrive_whole() {
     let (mut host, mut client, link) = connected_through_a_lossy_link();
-    // Three datagrams of a thousand bytes, whatever the path carries.
-    let first = pattern(3_000, 1);
-    let second = pattern(3_000, 2);
+    // Three datagrams of a thousand bytes, whatever the path carries: a
+    // connection that has just begun gives them one of parity. What parity
+    // does not rebuild is asked for.
+    let small = pattern(3_000, 2);
     // About eighty datagrams.
-    let third = pattern(100_000, 3);
+    let large = pattern(100_000, 3);
 
-    // A message that loses more datagrams than its parity is lost, and
-    // nothing is sent again. A connection that has just begun gives one of
-    // three datagrams two of parity.
-    link.lose(&[0, 1, 2]);
-    host.sender.send(Delivery::Unreliable, first).unwrap();
-    // One that loses fewer is rebuilt.
-    thread::sleep(SETTLE);
-    link.lose(&[0]);
+    link.lose(&[0, 3]);
     host.sender
-        .send(Delivery::Unreliable, second.clone())
+        .send(Delivery::Unreliable, small.clone())
         .unwrap();
-    // A burst, in a message large enough for parity to cover it.
+    // A burst, in a message of eighty datagrams.
     thread::sleep(SETTLE);
     link.lose(&[10, 11, 12, 13, 14]);
     host.sender
-        .send(Delivery::Unreliable, third.clone())
+        .send(Delivery::Unreliable, large.clone())
         .unwrap();
     host.sender.close().unwrap();
 
     let received = receive_all(&mut client);
     assert!(
-        received == [second, third],
+        received == [small, large],
+        "{} messages arrived, of {:?} bytes",
+        received.len(),
+        received.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_message_that_lost_more_than_its_parity_is_asked_for_until_it_arrives() {
+    let (mut host, mut client, link) = connected_through_a_lossy_link();
+    // Three datagrams and one of parity, of which three are lost: the
+    // client asks for two, of which one is lost again, and then for more.
+    let message = pattern(3_000, 1);
+    link.lose(&[0, 1, 2, 5]);
+
+    host.sender
+        .send(Delivery::Unreliable, message.clone())
+        .unwrap();
+    // Only the first of the next is lost: the client knows then that the
+    // first one came short, and the second needs nothing.
+    thread::sleep(SETTLE);
+    let next = pattern(3_000, 2);
+    host.sender
+        .send(Delivery::Unreliable, next.clone())
+        .unwrap();
+    host.sender.close().unwrap();
+
+    let received = receive_all(&mut client);
+    assert!(
+        received == [message, next],
         "{} messages arrived, of {:?} bytes",
         received.len(),
         received.iter().map(Vec::len).collect::<Vec<_>>()

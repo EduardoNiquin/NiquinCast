@@ -244,6 +244,19 @@ pub(super) struct RealTimeController {
 }
 
 impl RealTimeController {
+    /// A controller that has found its path to carry `bytes_per_second`.
+    #[cfg(test)]
+    pub(super) fn found(bytes_per_second: u64) -> Self {
+        let mut estimate = Estimate::starting_at(Instant::now());
+        estimate.rate = bytes_per_second;
+        estimate.starting = false;
+        Self {
+            estimate,
+            mtu: 1_200,
+            batch: 0,
+        }
+    }
+
     /// Bits a second the path is found to carry: the rate, once it has
     /// been too high for the path. Until then it is a guess that grows.
     pub(super) fn carried(&self) -> Option<u64> {

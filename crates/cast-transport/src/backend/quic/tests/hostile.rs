@@ -9,7 +9,9 @@ use super::raw_peer::RawPeer;
 use super::{LOCALHOST, ROOMY, accept, message, next, recv};
 use crate::backend::quic::code::{Encoder, Shape};
 use crate::backend::quic::config::transport;
+use crate::backend::quic::fragment::{HEADER_LEN, Request};
 use crate::backend::quic::link::RELIABLE_STREAM;
+use crate::backend::quic::repair::MOST_KEPT;
 use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, ReceiveLimits, TransportError};
 
@@ -29,7 +31,7 @@ fn host_and_raw_peer() -> (Connection, RawPeer) {
 /// The datagrams of unreliable message `number`, cut as a sender of this
 /// transport cuts it into datagrams of 1,200 bytes, without parity.
 fn datagrams(number: u32, message: &[u8]) -> Vec<Vec<u8>> {
-    let shape = Shape::cut(message.len(), 1_200 - 14, |_| 0).unwrap();
+    let shape = Shape::cut(message.len(), 1_200 - HEADER_LEN, |_| 0).unwrap();
     let datagrams = Encoder::default().fragments(number, message, shape);
     datagrams.iter().map(|datagram| datagram.to_vec()).collect()
 }
@@ -207,4 +209,60 @@ fn a_peer_that_ended_its_reliable_stream_left_in_an_orderly_way() {
 
     assert_eq!(message(&mut host), b"last words");
     assert_eq!(next(&mut host), None);
+}
+
+#[test]
+fn a_request_for_a_message_never_sent_disconnects_the_peer() {
+    let (mut host, peer) = host_and_raw_peer();
+    let request = Request {
+        message: 0,
+        places: vec![0],
+    };
+
+    peer.datagram(&request.datagram());
+
+    assert_disconnected_for(&mut host, "never sent");
+}
+
+#[test]
+fn a_request_that_does_not_add_up_disconnects_the_peer() {
+    let (mut host, peer) = host_and_raw_peer();
+    host.sender
+        .send(crate::Delivery::Unreliable, vec![1; 100])
+        .unwrap();
+    let request = Request {
+        message: 0,
+        places: vec![0],
+    };
+
+    // One byte short of the place it names.
+    let datagram = request.datagram();
+    peer.datagram(&datagram[..datagram.len() - 1]);
+
+    assert_disconnected_for(&mut host, "no fragment of a message");
+}
+
+#[test]
+fn a_request_for_a_message_no_longer_kept_costs_nothing() {
+    let (mut host, peer) = host_and_raw_peer();
+    for _ in 0..=MOST_KEPT {
+        host.sender
+            .send(crate::Delivery::Unreliable, vec![1; 100])
+            .unwrap();
+    }
+    let request = Request {
+        message: 0,
+        places: vec![0],
+    };
+
+    peer.datagram(&request.datagram());
+    peer.stream(&[RELIABLE_STREAM, 1, 0, 0, 0, 42]);
+
+    // The connection goes on, after both.
+    assert_eq!(message(&mut host), [42]);
+    let after = host.receiver.recv(Duration::from_millis(300));
+    assert!(
+        matches!(after, Ok(crate::Received::TimedOut)),
+        "receiving gave {after:?}"
+    );
 }

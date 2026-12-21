@@ -19,10 +19,12 @@ use reed_solomon_simd::{ReedSolomonDecoder, ReedSolomonEncoder};
 
 use super::fragment::{HEADER_LEN, Header};
 
-/// The share of messages the parity is sized to lose, on a path that loses
-/// packets independently of each other: one in ten thousand, a message
-/// every three minutes at 60 a second.
-const TARGET_FAILURE: f64 = 1e-4;
+/// The share of messages the parity is sized to leave short, on a path that
+/// loses packets independently of each other: one in a hundred. Those its
+/// receiver asks for again, which costs them a round trip; one in ten
+/// thousand cost about half as much again on the wire at 1 to 2% of
+/// losses and kept no frame sooner (ADR 0030).
+const TARGET_FAILURE: f64 = 1e-2;
 
 /// The most of its packets a connection is taken to lose, whatever it
 /// measures. Beyond it the congestion controller has long backed off, and
@@ -128,8 +130,8 @@ impl Shape {
 }
 
 /// The parity fragments a message of `data` fragments gets on a path that
-/// loses `loss` of its packets: the fewest with which it is lost no more
-/// often than [`TARGET_FAILURE`], if losses are independent.
+/// loses `loss` of its packets: the fewest with which it is left short no
+/// more often than [`TARGET_FAILURE`], if losses are independent.
 ///
 /// Losses in bursts are covered as far as the parity goes: a message
 /// survives any `parity` of its fragments lost, in a row or apart.

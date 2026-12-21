@@ -1,7 +1,7 @@
 //! The receiving half of a QUIC connection.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -10,14 +10,18 @@ use futures_util::{FutureExt, StreamExt};
 use quinn::{ReadError, ReadExactError, RecvStream};
 use tokio::sync::mpsc;
 
-use super::assembly::{Assembly, OVERSIZED};
+use super::assembly::{Assembly, MALFORMED, MOST_REQUESTS, OVERSIZED, Timing};
 use super::code;
 use super::config::MAX_ACK_DELAY;
+use super::fragment::{REQUEST, Request};
 use super::link::{Fate, Link, RELIABLE_STREAM, Violation};
+use super::outgoing::Outgoing;
+use super::repair::Kept;
 use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
 
-/// What the delay of a path may vary by, beyond its round trip.
-const JITTER: Duration = Duration::from_millis(50);
+/// What a path is given to deliver what it reordered, beyond an eighth of
+/// its round trip.
+const REORDER: Duration = Duration::from_millis(10);
 
 const TRUNCATED: Violation = "the peer cut a reliable message short";
 const ABANDONED: Violation = "the peer abandoned its reliable stream";
@@ -110,6 +114,7 @@ pub(super) async fn run(
     events: mpsc::Sender<Event>,
     limits: ReceiveLimits,
     fate: Arc<Fate>,
+    repairs: Repairs,
 ) {
     let reliable = Arc::new(ReliableStream::default());
     let mut reads = FuturesUnordered::new();
@@ -142,18 +147,33 @@ pub(super) async fn run(
             // first datagram may come in one packet, and the greeting
             // that opens a connection is a reliable message.
             datagram = connection.read_datagram() => match datagram {
-                Ok(datagram) => take(&connection, &mut assembly, &datagram, &events, &fate).await,
+                Ok(datagram) => {
+                    take(&connection, &mut assembly, &repairs, &datagram, &events, &fate).await;
+                }
                 Err(error) => break error,
             },
             () = sleep_until(deadline), if deadline.is_some() => {
-                assembly.give_up_stale(Instant::now());
+                let timing = timing(connection.rtt());
+                for request in assembly.tick(Instant::now(), timing) {
+                    // A request that finds no room is lost, as one on the
+                    // path would be, and made again.
+                    let _ = connection.send_datagram(Bytes::from(request.datagram()));
+                }
             }
         }
     };
 
     // What arrived before the connection ended can still be read.
     while let Some(Ok(datagram)) = connection.read_datagram().now_or_never() {
-        take(&connection, &mut assembly, &datagram, &events, &fate).await;
+        take(
+            &connection,
+            &mut assembly,
+            &repairs,
+            &datagram,
+            &events,
+            &fate,
+        )
+        .await;
     }
     while reads.next().await.is_some() {}
 
@@ -170,21 +190,31 @@ pub(super) async fn run(
     let _ = events.send(event).await;
 }
 
-/// Puts `datagram` towards its message, and hands the message on through
-/// `events` if it is complete.
-///
-/// A message whose datagrams stop arriving is given up after
-/// [`patience`].
+/// What a side keeps of what it sent, and where it sends again what its
+/// peer asks for.
+pub(super) struct Repairs {
+    pub(super) kept: Arc<Mutex<Kept>>,
+    pub(super) outgoing: Outgoing,
+}
+
+/// Takes a datagram: puts a fragment towards its message, and hands the
+/// message on through `events` if it is complete; or answers a request for
+/// fragments.
 async fn take(
     connection: &quinn::Connection,
     assembly: &mut Assembly,
+    repairs: &Repairs,
     datagram: &Bytes,
     events: &mpsc::Sender<Event>,
     fate: &Fate,
 ) {
-    let patience = patience(connection.rtt());
+    let timing = timing(connection.rtt());
     let now = Instant::now();
-    match assembly.take(datagram, now, patience) {
+    let taken = match datagram.first() {
+        Some(&REQUEST) => answer(repairs, datagram, now, timing).map(|()| None),
+        _ => assembly.take(datagram, now, timing),
+    };
+    match taken {
         Ok(None) => {}
         // Waiting for a place in the queue bounds how many messages are
         // held when the receiver falls behind. Meanwhile QUIC holds what
@@ -199,18 +229,40 @@ async fn take(
     }
 }
 
-/// How long a message is waited for after the last of its datagrams that
-/// arrived, on a path whose round trip is `round_trip`.
+/// Sends again what the request in `datagram` asks for, if it is kept.
+fn answer(
+    repairs: &Repairs,
+    datagram: &[u8],
+    now: Instant,
+    timing: Timing,
+) -> Result<(), Violation> {
+    let request = Request::read(datagram).ok_or(MALFORMED)?;
+    // As long as its receiver may still ask, and once more.
+    let keep = (u32::from(MOST_REQUESTS) + 2) * timing.retry;
+    let mut kept = repairs.kept.lock().unwrap_or_else(PoisonError::into_inner);
+    let datagrams = kept.answer(&request, now, keep)?;
+    drop(kept);
+    if !datagrams.is_empty() {
+        repairs.outgoing.repair(datagrams);
+    }
+    Ok(())
+}
+
+/// When a receiver on a path whose round trip is `round_trip` asks for
+/// what a message lacks.
 ///
-/// The datagrams of a message leave one after another, as the congestion
-/// window lets them. The longest a sender stops between two of them is
-/// when every datagram in flight was lost: it learns of it after a probe
-/// timeout, a round trip and the time a peer may wait before it
-/// acknowledges, and the probe may be lost too. Three of those, and as
-/// much again as a path's delay varies, cover it. A message that completes
-/// later than that is still taken; one given up is only freed.
-fn patience(round_trip: Duration) -> Duration {
-    3 * (round_trip + MAX_ACK_DELAY) + JITTER
+/// What a message lacks is known to have been sent once a later message
+/// arrives: the path is then given an eighth of a round trip and 10 ms to
+/// deliver what it reordered, as QUIC gives an eighth to declare a packet
+/// lost. A message nothing more of which comes, and one asked for already,
+/// waits a round trip, the time a peer may wait before it acknowledges,
+/// and as much again for reordering: the repair has had its time.
+fn timing(round_trip: Duration) -> Timing {
+    let reorder = round_trip / 8 + REORDER;
+    Timing {
+        reorder,
+        retry: round_trip + MAX_ACK_DELAY + reorder,
+    }
 }
 
 /// Sleeps until `deadline`, or for ever if there is none.

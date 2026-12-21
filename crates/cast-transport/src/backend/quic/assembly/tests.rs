@@ -6,7 +6,10 @@ const LIMITS: ReceiveLimits = ReceiveLimits {
     unreliable: 100_000,
     tailroom: 0,
 };
-const PATIENCE: Duration = Duration::from_millis(100);
+const TIMING: Timing = Timing {
+    reorder: Duration::from_millis(10),
+    retry: Duration::from_millis(100),
+};
 /// What a datagram of these tests carries after its header.
 const ROOM: usize = 1_000;
 
@@ -29,7 +32,7 @@ fn take_all(
 ) -> Vec<Vec<u8>> {
     datagrams
         .into_iter()
-        .filter_map(|datagram| assembly.take(&datagram, now, PATIENCE).unwrap())
+        .filter_map(|datagram| assembly.take(&datagram, now, TIMING).unwrap())
         .collect()
 }
 
@@ -39,14 +42,11 @@ fn a_message_completes_with_its_last_data_fragment() {
     let (message, datagrams) = cut(0, 2_500, 1);
     let now = Instant::now();
 
-    assert_eq!(assembly.take(&datagrams[0], now, PATIENCE), Ok(None));
-    assert_eq!(assembly.take(&datagrams[1], now, PATIENCE), Ok(None));
-    assert_eq!(
-        assembly.take(&datagrams[2], now, PATIENCE),
-        Ok(Some(message))
-    );
+    assert_eq!(assembly.take(&datagrams[0], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&datagrams[1], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&datagrams[2], now, TIMING), Ok(Some(message)));
     // The parity it did not need is not taken for another message.
-    assert_eq!(assembly.take(&datagrams[3], now, PATIENCE), Ok(None));
+    assert_eq!(assembly.take(&datagrams[3], now, TIMING), Ok(None));
     assert_eq!((assembly.partial(), assembly.held()), (0, 0));
 }
 
@@ -67,40 +67,106 @@ fn a_fragment_that_arrives_twice_counts_once() {
     let (message, datagrams) = cut(0, 2_500, 1);
     let now = Instant::now();
 
-    assert_eq!(assembly.take(&datagrams[0], now, PATIENCE), Ok(None));
-    assert_eq!(assembly.take(&datagrams[0], now, PATIENCE), Ok(None));
-    assert_eq!(assembly.take(&datagrams[0], now, PATIENCE), Ok(None));
-    assert_eq!(assembly.take(&datagrams[3], now, PATIENCE), Ok(None));
+    assert_eq!(assembly.take(&datagrams[0], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&datagrams[0], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&datagrams[0], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&datagrams[3], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&datagrams[2], now, TIMING), Ok(Some(message)));
+}
+
+/// What `assembly` asks for at `now`, as the messages and places.
+fn asked(assembly: &mut Assembly, now: Instant) -> Vec<(u32, Vec<u16>)> {
+    let requests = assembly.tick(now, TIMING);
+    requests
+        .into_iter()
+        .map(|request| (request.message, request.places))
+        .collect()
+}
+
+#[test]
+fn a_message_short_of_fragments_is_asked_for_once_a_later_one_arrives() {
+    let mut assembly = Assembly::new(LIMITS);
+    let (message, first) = cut(0, 2_500, 0);
+    let (_, second) = cut(1, 500, 0);
+    let start = Instant::now();
+    assembly.take(&first[0], start, TIMING).unwrap();
+    assembly.take(&first[1], start, TIMING).unwrap();
+
+    let later = start + Duration::from_millis(5);
+    assembly.take(&second[0], later, TIMING).unwrap();
+
+    // The path is given a moment to deliver what it reordered.
+    assert_eq!(asked(&mut assembly, later + TIMING.reorder / 2), []);
+    assert_eq!(asked(&mut assembly, later + TIMING.reorder), [(0, vec![2])]);
+    // What is sent again completes it.
+    let repaired = later + TIMING.reorder * 2;
     assert_eq!(
-        assembly.take(&datagrams[2], now, PATIENCE),
+        assembly.take(&first[2], repaired, TIMING),
         Ok(Some(message))
     );
 }
 
 #[test]
-fn a_message_of_which_nothing_more_arrives_is_given_up_and_freed() {
+fn a_message_whose_last_fragment_came_short_is_asked_for() {
+    let mut assembly = Assembly::new(LIMITS);
+    let (_, datagrams) = cut(0, 2_500, 1);
+    let now = Instant::now();
+
+    // Four fragments, three needed: the first two lost.
+    assembly.take(&datagrams[2], now, TIMING).unwrap();
+    assembly.take(&datagrams[3], now, TIMING).unwrap();
+
+    assert_eq!(asked(&mut assembly, now + TIMING.reorder), [(0, vec![0])]);
+}
+
+#[test]
+fn a_message_nothing_more_of_which_comes_is_asked_for_after_a_round_trip() {
     let mut assembly = Assembly::new(LIMITS);
     let (_, datagrams) = cut(0, 2_500, 0);
     let start = Instant::now();
+    assembly.take(&datagrams[0], start, TIMING).unwrap();
+    let last = start + TIMING.retry / 2;
+    assembly.take(&datagrams[1], last, TIMING).unwrap();
 
-    assembly.take(&datagrams[0], start, PATIENCE).unwrap();
-    assembly
-        .take(&datagrams[1], start + PATIENCE / 2, PATIENCE)
-        .unwrap();
-    assert_eq!(assembly.next_deadline(), Some(start + PATIENCE * 3 / 2));
+    assert_eq!(asked(&mut assembly, start + TIMING.retry), []);
+    assert_eq!(assembly.next_deadline(), Some(last + TIMING.retry));
+    assert_eq!(asked(&mut assembly, last + TIMING.retry), [(0, vec![2])]);
+}
 
-    // The patience runs from the last fragment that arrived.
-    assembly.give_up_stale(start + PATIENCE);
-    assert_eq!(assembly.partial(), 1);
-    assembly.give_up_stale(start + PATIENCE * 3 / 2);
+#[test]
+fn a_message_is_asked_for_again_for_more_and_then_given_up_and_freed() {
+    let mut assembly = Assembly::new(LIMITS);
+    let (_, datagrams) = cut(0, 3_500, 1);
+    let start = Instant::now();
+    assembly.take(&datagrams[0], start, TIMING).unwrap();
+    let at = |retries: u32| start + TIMING.retry * retries;
+
+    assert_eq!(asked(&mut assembly, at(1)), [(0, vec![1, 2, 3])]);
+    assert_eq!(asked(&mut assembly, at(2)), [(0, vec![1, 2, 3, 4])]);
+    assert_eq!(MOST_REQUESTS, 5);
+    for retries in 3..=5 {
+        assert_eq!(asked(&mut assembly, at(retries)), [(0, vec![1, 2, 3, 4])]);
+    }
+    assert_eq!(asked(&mut assembly, at(6)), []);
     assert_eq!((assembly.partial(), assembly.held()), (0, 0));
     assert_eq!(assembly.next_deadline(), None);
 
     // What arrives of it later starts nothing anew.
-    assembly
-        .take(&datagrams[2], start + PATIENCE * 2, PATIENCE)
-        .unwrap();
+    assembly.take(&datagrams[1], at(7), TIMING).unwrap();
     assert_eq!(assembly.partial(), 0);
+}
+
+#[test]
+fn a_message_of_which_nothing_came_is_asked_for_whole_by_its_number() {
+    let mut assembly = Assembly::new(LIMITS);
+    let (_, first) = cut(0, 500, 0);
+    let (_, third) = cut(2, 500, 0);
+    let now = Instant::now();
+
+    take_all(&mut assembly, first, now);
+    take_all(&mut assembly, third, now);
+
+    assert_eq!(asked(&mut assembly, now + TIMING.reorder), [(1, vec![])]);
 }
 
 #[test]
@@ -129,7 +195,7 @@ fn no_more_messages_are_put_together_at_once_than_the_most() {
     // Each loses its second fragment of two.
     for number in 0..u32::try_from(2 * MOST_PARTIAL).unwrap() {
         let (_, datagrams) = cut(number, 2_000, 0);
-        assembly.take(&datagrams[0], now, PATIENCE).unwrap();
+        assembly.take(&datagrams[0], now, TIMING).unwrap();
         assert!(assembly.partial() <= MOST_PARTIAL);
     }
 
@@ -137,12 +203,9 @@ fn no_more_messages_are_put_together_at_once_than_the_most() {
     // The oldest went first: the newest can still complete.
     let newest = u32::try_from(2 * MOST_PARTIAL - 1).unwrap();
     let (message, datagrams) = cut(newest, 2_000, 0);
-    assert_eq!(
-        assembly.take(&datagrams[1], now, PATIENCE),
-        Ok(Some(message))
-    );
+    assert_eq!(assembly.take(&datagrams[1], now, TIMING), Ok(Some(message)));
     let (_, oldest) = cut(0, 2_000, 0);
-    assert_eq!(assembly.take(&oldest[1], now, PATIENCE), Ok(None));
+    assert_eq!(assembly.take(&oldest[1], now, TIMING), Ok(None));
 }
 
 #[test]
@@ -181,8 +244,8 @@ fn a_message_over_the_limit_is_a_violation() {
     let (_, over) = cut(1, 2_001, 0);
     let now = Instant::now();
 
-    assert_eq!(assembly.take(&within[0], now, PATIENCE), Ok(None));
-    assert_eq!(assembly.take(&over[0], now, PATIENCE), Err(OVERSIZED));
+    assert_eq!(assembly.take(&within[0], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&over[0], now, TIMING), Err(OVERSIZED));
 }
 
 #[test]
@@ -195,7 +258,7 @@ fn a_side_that_accepts_no_unreliable_message_takes_no_fragment() {
     let (_, empty) = cut(0, 0, 0);
 
     assert_eq!(
-        assembly.take(&empty[0], Instant::now(), PATIENCE),
+        assembly.take(&empty[0], Instant::now(), TIMING),
         Err(OVERSIZED)
     );
 }
@@ -207,10 +270,10 @@ fn a_datagram_that_is_no_fragment_is_a_violation() {
     let (_, datagrams) = cut(0, 2_000, 0);
 
     let short = datagrams[0].slice(..10);
-    assert_eq!(assembly.take(&short, now, PATIENCE), Err(MALFORMED));
+    assert_eq!(assembly.take(&short, now, TIMING), Err(MALFORMED));
     // A payload of an odd size.
     let odd = datagrams[0].slice(..datagrams[0].len() - 1);
-    assert_eq!(assembly.take(&odd, now, PATIENCE), Err(MALFORMED));
+    assert_eq!(assembly.take(&odd, now, TIMING), Err(MALFORMED));
 }
 
 #[test]
@@ -220,8 +283,8 @@ fn fragments_of_one_message_that_disagree_are_a_violation() {
     let (_, one_shape) = cut(0, 2_000, 0);
     let (_, another) = cut(0, 3_000, 0);
 
-    assert_eq!(assembly.take(&one_shape[0], now, PATIENCE), Ok(None));
-    assert_eq!(assembly.take(&another[1], now, PATIENCE), Err(DISAGREEING));
+    assert_eq!(assembly.take(&one_shape[0], now, TIMING), Ok(None));
+    assert_eq!(assembly.take(&another[1], now, TIMING), Err(DISAGREEING));
 }
 
 #[test]
@@ -243,9 +306,10 @@ fn what_arrives_of_a_message_long_done_is_ignored() {
     let (_, newest) = cut(far_ahead, 500, 0);
     take_all(&mut assembly, newest, now);
 
+    let waiting = assembly.partial();
     let (_, ancient) = cut(0, 2_000, 0);
-    assert_eq!(assembly.take(&ancient[0], now, PATIENCE), Ok(None));
-    assert_eq!(assembly.partial(), 0);
+    assert_eq!(assembly.take(&ancient[0], now, TIMING), Ok(None));
+    assert_eq!(assembly.partial(), waiting);
 }
 
 #[test]

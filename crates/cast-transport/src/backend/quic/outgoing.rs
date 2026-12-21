@@ -20,10 +20,16 @@ use tokio::sync::mpsc;
 
 use super::config::SEND_QUEUE_CAPACITY;
 
-/// The sending end of the queue of a connection.
-#[derive(Debug)]
+/// Answers to requests for fragments that may wait to leave. Beyond them a
+/// receiver asks again.
+const REPAIRS_WAITING: usize = 64;
+
+/// The sending end of the queue of a connection, shared by its sending
+/// half and the task that answers requests for fragments.
+#[derive(Debug, Clone)]
 pub(super) struct Outgoing {
     messages: mpsc::Sender<Vec<Bytes>>,
+    repairs: mpsc::Sender<Vec<Bytes>>,
     counters: Arc<Counters>,
 }
 
@@ -36,6 +42,8 @@ const REMEMBERED: usize = 1_024;
 struct Counters {
     /// Bytes of datagrams handed over and not yet given to QUIC.
     waiting: AtomicU64,
+    /// Bytes of datagrams sent again since the sending half last asked.
+    repaired: AtomicU64,
     /// When the last datagram of each message was given to QUIC, and the
     /// bytes of its datagrams, the oldest first.
     given: Mutex<VecDeque<(Instant, u64)>>,
@@ -50,12 +58,39 @@ impl Outgoing {
     /// `runtime`, and returns the queue that feeds it.
     pub(super) fn start(connection: quinn::Connection, runtime: &Runtime) -> Self {
         let (messages, queue) = mpsc::channel(SEND_QUEUE_CAPACITY);
+        let (repairs, repairs_queue) = mpsc::channel(REPAIRS_WAITING);
         let counters = Arc::new(Counters {
             waiting: AtomicU64::new(0),
+            repaired: AtomicU64::new(0),
             given: Mutex::default(),
         });
-        runtime.spawn(feed(connection, queue, Arc::clone(&counters)));
-        Self { messages, counters }
+        runtime.spawn(feed(
+            connection,
+            queue,
+            repairs_queue,
+            Arc::clone(&counters),
+        ));
+        Self {
+            messages,
+            repairs,
+            counters,
+        }
+    }
+
+    /// Queues datagrams sent again, ahead of the messages that wait. Drops
+    /// them if as many as [`REPAIRS_WAITING`] answers wait already: their
+    /// receiver asks again.
+    pub(super) fn repair(&self, datagrams: Vec<Bytes>) {
+        let bytes = datagrams.iter().map(len).sum();
+        if self.repairs.try_send(datagrams).is_ok() {
+            self.counters.waiting.fetch_add(bytes, Ordering::Relaxed);
+            self.counters.repaired.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Bytes of datagrams sent again since the last call.
+    pub(super) fn take_repaired(&self) -> u64 {
+        self.counters.repaired.swap(0, Ordering::Relaxed)
     }
 
     /// Queues the datagrams of one message, behind those of the messages
@@ -96,39 +131,74 @@ impl Outgoing {
 async fn feed(
     connection: quinn::Connection,
     mut queue: mpsc::Receiver<Vec<Bytes>>,
+    mut repairs: mpsc::Receiver<Vec<Bytes>>,
     counters: Arc<Counters>,
 ) {
-    while let Some(datagrams) = queue.recv().await {
-        let message: u64 = datagrams.iter().map(len).sum();
+    loop {
+        let (datagrams, repair) = tokio::select! {
+            biased;
+            Some(datagrams) = repairs.recv() => (datagrams, true),
+            message = queue.recv() => match message {
+                Some(datagrams) => (datagrams, false),
+                None => return,
+            },
+        };
+        let bytes: u64 = datagrams.iter().map(len).sum();
         for datagram in datagrams {
-            let bytes = len(&datagram);
-            let given = connection.send_datagram_wait(datagram).await;
-            counters.waiting.fetch_sub(bytes, Ordering::Relaxed);
-            match given {
-                Ok(()) => {}
-                // The path carries smaller datagrams than when the message
-                // was cut, which QUIC learns as it goes. This one is lost,
-                // as one the path dropped would be.
-                Err(SendDatagramError::TooLarge) => {
-                    tracing::debug!(bytes, "a datagram grew too large for the path");
+            // What is sent again goes ahead of the rest of a message.
+            while !repair && let Ok(again) = repairs.try_recv() {
+                let again_bytes = again.iter().map(len).sum();
+                if !give(&connection, again, &counters).await {
+                    return stop(&mut queue, &counters);
                 }
-                // The connection has ended: nothing more leaves.
-                Err(_) => {
-                    queue.close();
-                    counters.waiting.store(0, Ordering::Relaxed);
-                    return;
-                }
+                counters.left(again_bytes);
+            }
+            if !give(&connection, vec![datagram], &counters).await {
+                return stop(&mut queue, &counters);
             }
         }
-        let mut given = counters.lock();
-        if given.len() >= REMEMBERED {
-            given.pop_front();
-        }
-        given.push_back((Instant::now(), message));
+        counters.left(bytes);
     }
 }
 
+/// Gives QUIC `datagrams`, each once it has room for it. Returns false
+/// once the connection has ended.
+async fn give(connection: &quinn::Connection, datagrams: Vec<Bytes>, counters: &Counters) -> bool {
+    for datagram in datagrams {
+        let bytes = len(&datagram);
+        let given = connection.send_datagram_wait(datagram).await;
+        counters.waiting.fetch_sub(bytes, Ordering::Relaxed);
+        match given {
+            Ok(()) => {}
+            // The path carries smaller datagrams than when the message
+            // was cut, which QUIC learns as it goes. This one is lost,
+            // as one the path dropped would be.
+            Err(SendDatagramError::TooLarge) => {
+                tracing::debug!(bytes, "a datagram grew too large for the path");
+            }
+            // The connection has ended: nothing more leaves.
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Stops taking messages, once the connection has ended.
+fn stop(queue: &mut mpsc::Receiver<Vec<Bytes>>, counters: &Counters) {
+    queue.close();
+    counters.waiting.store(0, Ordering::Relaxed);
+}
+
 impl Counters {
+    /// Takes note that `bytes` of datagrams left now.
+    fn left(&self, bytes: u64) {
+        let mut given = self.lock();
+        if given.len() >= REMEMBERED {
+            given.pop_front();
+        }
+        given.push_back((Instant::now(), bytes));
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, u64)>> {
         self.given.lock().unwrap_or_else(PoisonError::into_inner)
     }

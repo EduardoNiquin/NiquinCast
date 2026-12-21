@@ -1,9 +1,10 @@
 //! The sending half of a QUIC connection.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use quinn::congestion::Controller;
 use quinn::{SendStream, WriteError};
 
 use super::code::{self, Encoder, Shape};
@@ -14,6 +15,7 @@ use super::link::{CLOSE_ABORTED, Link, RELIABLE_STREAM, Violation};
 use super::loss::{Counts, LossEstimate};
 use super::outgoing::Outgoing;
 use super::queueing::{PathState, Queueing};
+use super::repair::Kept;
 use crate::{Delivery, MessageSender, TransportError};
 
 const NOT_TAKING: Violation = "the peer stopped taking data";
@@ -33,6 +35,8 @@ pub(super) struct QuicSender {
     reliable: Option<SendStream>,
     /// The datagrams of unreliable messages that have yet to leave.
     outgoing: Outgoing,
+    /// What was sent, for the peer to ask for again.
+    kept: Arc<Mutex<Kept>>,
     /// What QUIC says it has room for in its buffer of datagrams to send
     /// when that buffer is empty.
     empty_buffer: usize,
@@ -50,12 +54,13 @@ pub(super) struct QuicSender {
 }
 
 impl QuicSender {
-    pub(super) fn new(link: Arc<Link>, outgoing: Outgoing) -> Self {
+    pub(super) fn new(link: Arc<Link>, outgoing: Outgoing, kept: Arc<Mutex<Kept>>) -> Self {
         let empty_buffer = link.connection.datagram_send_buffer_space();
         Self {
             link,
             reliable: None,
             outgoing,
+            kept,
             empty_buffer,
             next_message: 0,
             encoder: Encoder::default(),
@@ -118,8 +123,19 @@ impl QuicSender {
             },
         )?;
         let datagrams = self.encoder.fragments(self.next_message, message, shape);
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.keep(
+            self.next_message,
+            datagrams.clone(),
+            shape.data,
+            Instant::now(),
+        );
+        drop(kept);
         self.next_message = self.next_message.wrapping_add(1);
-        self.carried.sent(message.len(), shape.wire_len());
+        // What was sent again since the last message took room too.
+        let repaired = usize::try_from(self.outgoing.take_repaired()).unwrap_or(usize::MAX);
+        self.carried
+            .sent(message.len(), shape.wire_len().saturating_add(repaired));
 
         let Self { link, outgoing, .. } = self;
         link.endpoint.runtime.block_on(async {
@@ -192,10 +208,7 @@ impl MessageSender for QuicSender {
     /// What the congestion controller of the connection found the path to
     /// carry, less what the parity and the headers of datagrams take of it.
     fn capacity(&self) -> Option<u64> {
-        let controller = self.link.connection.congestion_state().into_any();
-        // Every connection of this transport is given this controller.
-        let controller = controller.downcast::<RealTimeController>().ok()?;
-        controller.carried().map(|bits| self.carried.of(bits))
+        messages_carried(self.link.connection.congestion_state(), &self.carried)
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -312,6 +325,17 @@ impl Carried {
     }
 }
 
+/// What a connection whose congestion controller is `controller` carries of
+/// messages, when `carried` says how much of its bytes were messages.
+fn messages_carried(controller: Box<dyn Controller>, carried: &Carried) -> Option<u64> {
+    // Every connection of this transport is given this controller.
+    let controller = controller
+        .into_any()
+        .downcast::<RealTimeController>()
+        .ok()?;
+    controller.carried().map(|bits| carried.of(bits))
+}
+
 /// Waits for one step of a send that needs the peer to take data: a stream
 /// to open, or room for some bytes.
 ///
@@ -382,7 +406,10 @@ fn write_error(link: &Link, error: WriteError) -> TransportError {
 
 #[cfg(test)]
 mod tests {
+    use quinn::congestion::ControllerFactory;
+
     use super::*;
+    use crate::backend::quic::congestion::RealTimeControllers;
 
     #[test]
     fn what_a_connection_carries_of_messages_is_its_rate_less_what_was_added() {
@@ -397,5 +424,20 @@ mod tests {
 
         let share = carried.of(7_000_000);
         assert!((3_990_000..=4_010_000).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn a_connection_says_it_carries_what_its_controller_found_less_what_was_added() {
+        let mut carried = Carried::default();
+        for _ in 0..1_000 {
+            carried.sent(4_000, 8_000);
+        }
+        let found = RealTimeController::found(1_000_000);
+        let starting = Arc::new(RealTimeControllers).build(Instant::now(), 1_200);
+
+        let messages = messages_carried(Box::new(found), &carried).unwrap();
+
+        assert!((3_990_000..=4_010_000).contains(&messages), "{messages}");
+        assert_eq!(messages_carried(starting, &carried), None);
     }
 }

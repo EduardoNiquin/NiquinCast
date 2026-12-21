@@ -44,18 +44,18 @@ fn the_chance_of_losing_a_message_is_that_of_losing_more_fragments_than_its_pari
 }
 
 #[test]
-fn a_message_gets_the_least_parity_that_loses_one_in_ten_thousand_or_as_much_as_its_data() {
+fn a_message_gets_the_least_parity_that_leaves_one_in_a_hundred_short_or_as_much_as_its_data() {
     let parity = |loss, sizes: &[usize]| -> Vec<usize> {
         sizes.iter().map(|&data| parity_for(data, loss)).collect()
     };
     let sizes = [1, 2, 4, 8, 20, 100, 600];
 
     // Worked out apart, from the same sums.
-    assert_eq!(parity(0.002, &sizes), [1, 1, 1, 2, 2, 3, 7]);
-    assert_eq!(parity(0.02, &sizes), [1, 2, 3, 3, 4, 9, 27]);
-    assert_eq!(parity(0.05, &sizes), [1, 2, 4, 5, 7, 16, 55]);
-    // Of those, a message of one datagram would take two of parity and
-    // three: it gets one, as much as the data.
+    assert_eq!(parity(0.002, &sizes), [0, 0, 0, 1, 1, 2, 4]);
+    // One datagram lost one time in a hundred is on the edge, and rounds up.
+    assert_eq!(parity(0.01, &sizes), [1, 1, 1, 1, 2, 4, 12]);
+    assert_eq!(parity(0.02, &sizes), [1, 1, 1, 2, 2, 6, 21]);
+    assert_eq!(parity(0.05, &sizes), [1, 1, 2, 3, 4, 11, 46]);
 }
 
 #[test]

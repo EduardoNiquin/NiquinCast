@@ -44,6 +44,7 @@ mod loss;
 mod outgoing;
 mod queueing;
 mod receiver;
+mod repair;
 mod sender;
 mod socket;
 mod tls;
