@@ -182,9 +182,14 @@ Next, in order:
       behind a raw stream of 60: `decode` stays at 69 to 85 ms, where it
       grew by 170 ms a second
       ([ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md)) (#PR)
-- [ ] A frame that arrives before the one it depends on waits for it a
+- [x] A frame that arrives before the one it depends on waits for it a
       little, instead of costing a keyframe
-      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md))
+      ([ADR 0014](adr/0014-decoding-and-keyframes-on-request.md)): for a
+      round trip and a half and 30 ms, at most 500 ms, 128 frames or
+      32 MiB; a keyframe waits for nothing. What it waits is in `queue`.
+      Over a link of 100 ms that loses one packet in 50, 60 frames a second
+      are shown where 16 were, and none is lost
+      ([ADR 0026](adr/0026-frames-wait-their-turn.md)) (#PR)
 - [x] One more frame after a screen stops changing, so that a still picture
       reaches full quality and a decoder that is a frame late shows the
       last one: the host sends it again every 50 ms while the encoder can

@@ -1,6 +1,7 @@
 # 0025. A bound on how late a client falls
 
-- Status: accepted
+- Status: accepted; refined by 0026 (a frame that waited for one before it
+  arrived when its wait ended)
 - Date: 2026-12-21
 - Refines: 0010 (what the thread that receives does), 0014 (when a client
   asks for a keyframe), 0015 (where a frame waits for the decoder)

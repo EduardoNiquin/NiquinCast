@@ -1,6 +1,7 @@
 # 0018. The way of a frame, split in two
 
-- Status: accepted
+- Status: accepted; refined by 0026 (`queue` holds the wait of a frame for
+  one before it)
 - Date: 2026-12-21
 - Refines: 0015 (measured latency)
 
