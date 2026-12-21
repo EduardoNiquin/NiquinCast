@@ -16,6 +16,8 @@ use serde::Deserialize;
 const FOUNDATION_CRATES: [&str; 2] = ["cast-core", "cast-frame"];
 /// Crates allowed to wire layers together.
 const ASSEMBLER_CRATES: [&str; 1] = ["cast-session"];
+/// Crates that make conditions to test the product in, for apps and tests.
+const EQUIPMENT_CRATES: [&str; 1] = ["cast-impair"];
 /// Crates only binaries may use: a library returns typed errors.
 const BINARY_ONLY_CRATES: [&str; 1] = ["anyhow"];
 /// The feature Cargo turns on without being asked.
@@ -36,6 +38,9 @@ enum Role {
     Layer,
     /// Wires layers together.
     Assembler,
+    /// Makes conditions to test the product in; depends only on foundation
+    /// crates, and only apps use it, besides tests.
+    Equipment,
     /// A binary; chooses backends and runs pipelines.
     App,
     /// Workspace automation; independent of the product.
@@ -45,9 +50,12 @@ enum Role {
 impl Role {
     fn may_depend_on(self, dependency: Self) -> bool {
         match self {
-            Self::Foundation | Self::Layer => dependency == Self::Foundation,
+            Self::Foundation | Self::Layer | Self::Equipment => dependency == Self::Foundation,
             Self::Assembler => matches!(dependency, Self::Foundation | Self::Layer),
-            Self::App => matches!(dependency, Self::Foundation | Self::Layer | Self::Assembler),
+            Self::App => matches!(
+                dependency,
+                Self::Foundation | Self::Layer | Self::Assembler | Self::Equipment
+            ),
             Self::Tool => false,
         }
     }
@@ -59,6 +67,7 @@ impl fmt::Display for Role {
             Self::Foundation => "foundation crate",
             Self::Layer => "layer crate",
             Self::Assembler => "assembler crate",
+            Self::Equipment => "test equipment",
             Self::App => "app",
             Self::Tool => "tool",
         })
@@ -254,6 +263,9 @@ fn role(root: &Path, package: &MetadataPackage) -> anyhow::Result<Role> {
         }
         Some(LIBRARY_DIRECTORY) if ASSEMBLER_CRATES.contains(&package.name.as_str()) => {
             Ok(Role::Assembler)
+        }
+        Some(LIBRARY_DIRECTORY) if EQUIPMENT_CRATES.contains(&package.name.as_str()) => {
+            Ok(Role::Equipment)
         }
         Some(LIBRARY_DIRECTORY) => Ok(Role::Layer),
         Some(APP_DIRECTORY) => Ok(Role::App),
@@ -494,6 +506,27 @@ mod tests {
         assert_eq!(
             violations(&packages),
             ["`cast-core` (foundation crate) must not depend on `cast-frame` (foundation crate)"]
+        );
+    }
+
+    #[test]
+    fn test_equipment_serves_apps_and_stands_on_the_foundation() {
+        let impair = package("cast-impair", Role::Equipment, &["cast-core"]);
+        let mut packages = workspace(impair);
+        packages.push(package("cast-link", Role::App, &["cast-impair"]));
+        assert_eq!(violations(&packages), Vec::<String>::new());
+
+        packages.push(package("cast-transport", Role::Layer, &["cast-impair"]));
+        packages.push(package("cast-proto", Role::Layer, &["cast-frame"]));
+        packages[4] = package("cast-session", Role::Assembler, &["cast-impair"]);
+        packages[7] = package("cast-impair", Role::Equipment, &["cast-proto"]);
+        assert_eq!(
+            violations(&packages),
+            [
+                "`cast-session` (assembler crate) must not depend on `cast-impair` (test equipment)",
+                "`cast-impair` (test equipment) must not depend on `cast-proto` (layer crate)",
+                "`cast-transport` (layer crate) must not depend on `cast-impair` (test equipment)",
+            ]
         );
     }
 

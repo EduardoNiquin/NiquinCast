@@ -1,0 +1,21 @@
+//! A link between a client and its host, made worse on purpose.
+//!
+//! A [`Relay`] stands between the two: a client sends to the relay instead
+//! of to its host, and the relay carries datagrams each way as a link in
+//! the chosen [`Conditions`] would, at a limited rate behind a queue of
+//! limited size, with a delay, losing some of what the host sends. It sees
+//! nothing of what the datagrams hold, so an encrypted connection and the
+//! host's proof of its identity cross it unchanged.
+//!
+//! The tests of the transport put a relay in front of their hosts, and the
+//! `cast-link` program puts one between a client and a host on a real
+//! network.
+
+mod conditions;
+mod lane;
+mod relay;
+mod report;
+
+pub use conditions::{Conditions, Loss};
+pub use relay::{Relay, RelayError, Way};
+pub use report::{Counts, Totals};
