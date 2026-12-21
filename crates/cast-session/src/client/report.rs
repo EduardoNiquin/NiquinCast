@@ -36,6 +36,8 @@ struct Measured {
 struct Window {
     started: Instant,
     bytes: u64,
+    /// Frames the client left out to catch up.
+    skipped: u64,
     lost: u64,
     presented: u64,
     host: Span,
@@ -53,8 +55,9 @@ pub(crate) struct Report {
     pub(crate) fps: f64,
     /// Bits of video that arrived each second.
     pub(crate) bitrate: f64,
-    /// Frames each second that were ready and replaced by a newer one
-    /// before they were shown.
+    /// Frames each second that arrived and were not shown because a newer
+    /// one was ready first: replaced before the renderer was free, or left
+    /// out by a client that fell behind.
     pub(crate) skipped: f64,
     /// Frames lost each second.
     pub(crate) lost: f64,
@@ -83,6 +86,12 @@ impl Meter {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         let window = &mut self.measured().window;
         window.bytes = window.bytes.saturating_add(bytes);
+    }
+
+    /// Counts `frames` that the client left out to catch up.
+    pub(crate) fn skipped(&self, frames: u64) {
+        let window = &mut self.measured().window;
+        window.skipped = window.skipped.saturating_add(frames);
     }
 
     /// Counts `frames` that were lost.
@@ -130,7 +139,9 @@ impl Meter {
                 present: window.present.mean()?,
             })
         };
-        let skipped = replaced.saturating_sub(measured.replaced_before);
+        let skipped = replaced
+            .saturating_sub(measured.replaced_before)
+            .saturating_add(window.skipped);
         let report = Report {
             fps: measure::per_second(window.presented, elapsed),
             bitrate: measure::per_second(window.bytes.saturating_mul(8), elapsed),
@@ -163,6 +174,7 @@ impl Window {
         Self {
             started: now,
             bytes: 0,
+            skipped: 0,
             lost: 0,
             presented: 0,
             host: Span::default(),
@@ -280,6 +292,7 @@ mod tests {
             meter.arrived(1_000);
         }
         meter.lost(2);
+        meter.skipped(2);
         meter.round_trip(40 * MS);
         meter.presented(Some(stages(2, 15, 5, 4, 6)));
         meter.presented(Some(stages(4, 25, 15, 6, 10)));
@@ -291,7 +304,7 @@ mod tests {
         let expected = Report {
             fps: 1.5,
             bitrate: 12_000.0,
-            skipped: 0.5,
+            skipped: 1.5,
             lost: 1.0,
             stages: Some(stages(3, 20, 10, 5, 8)),
             latency: Some((46 * MS, 60 * MS)),
@@ -306,6 +319,7 @@ mod tests {
         let meter = Meter::starting_at(start);
         meter.arrived(9_999);
         meter.lost(7);
+        meter.skipped(3);
         meter.round_trip(40 * MS);
         meter.presented(Some(stages(50, 25, 25, 50, 50)));
         meter.report_if_due(5, start + 1_000 * MS).unwrap();
@@ -357,8 +371,10 @@ mod tests {
         meter.presented(None);
         assert!(!report(4, 0).is_still(), "a frame was shown");
         assert!(!report(5, 1).is_still(), "a frame was replaced");
+        meter.skipped(1);
+        assert!(!report(6, 1).is_still(), "a frame was left out");
 
-        assert!(report(6, 1).is_still());
+        assert!(report(7, 1).is_still());
     }
 
     #[test]

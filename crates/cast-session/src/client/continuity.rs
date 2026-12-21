@@ -6,11 +6,14 @@
 pub(crate) struct Continuity {
     /// Number of the oldest frame still worth decoding.
     next: u64,
-    /// Whether a frame that later ones depend on is missing: nothing can
-    /// be decoded until a keyframe comes.
-    broken: bool,
+    /// Why a frame that later ones depend on is missing, if one is:
+    /// nothing can be decoded until a keyframe comes.
+    broken: Option<Break>,
     /// Frames that never arrived, arrived too late or could not be decoded.
     pub(crate) lost: u64,
+    /// Frames the client left out to catch up, and those it could not
+    /// decode for want of one it left out.
+    pub(crate) skipped: u64,
 }
 
 /// Where a frame that arrives stands in its stream.
@@ -24,14 +27,24 @@ pub(crate) enum Standing {
     Undecodable,
 }
 
+/// Why a frame that later ones depend on is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Break {
+    /// It never arrived, or could not be decoded.
+    Lost,
+    /// The client left it out to catch up.
+    LeftOut,
+}
+
 impl Continuity {
     /// A stream of which no frame has arrived. It has nothing to go on
     /// from, so it starts where a broken one stands: at a keyframe.
     pub(crate) const fn starting() -> Self {
         Self {
             next: 0,
-            broken: true,
+            broken: Some(Break::Lost),
             lost: 0,
+            skipped: 0,
         }
     }
 
@@ -48,19 +61,40 @@ impl Continuity {
         self.next = sequence.saturating_add(1);
         // A keyframe depends on nothing: the stream goes on from it,
         // whatever is missing before it.
-        self.broken = !keyframe && (self.broken || missing > 0);
-        if self.broken {
-            self.lost = self.lost.saturating_add(1);
-            Standing::Undecodable
-        } else {
-            Standing::Decodable
+        if keyframe {
+            self.broken = None;
+        } else if missing > 0 {
+            self.broken = Some(Break::Lost);
+        }
+        match self.broken {
+            None => Standing::Decodable,
+            Some(Break::Lost) => {
+                self.lost = self.lost.saturating_add(1);
+                Standing::Undecodable
+            }
+            Some(Break::LeftOut) => {
+                self.skipped = self.skipped.saturating_add(1);
+                Standing::Undecodable
+            }
+        }
+    }
+
+    /// Takes note that the client left out the frame numbered `sequence`
+    /// instead of decoding it. The frames after it cannot be decoded
+    /// either, until a keyframe.
+    pub(crate) fn left_out(&mut self, sequence: u64, keyframe: bool) {
+        // One that was late or could not be decoded anyway is counted as
+        // such already.
+        if self.arrival(sequence, keyframe) == Standing::Decodable {
+            self.skipped = self.skipped.saturating_add(1);
+            self.broken = Some(Break::LeftOut);
         }
     }
 
     /// Takes note that the frame that just arrived could not be decoded
     /// after all.
     pub(crate) fn broke(&mut self) {
-        self.broken = true;
+        self.broken = Some(Break::Lost);
         self.lost = self.lost.saturating_add(1);
     }
 }
@@ -163,5 +197,56 @@ mod tests {
         assert_eq!(stream.arrival(2, DELTA), Standing::Undecodable);
         assert_eq!(stream.arrival(3, KEY), Standing::Decodable);
         assert_eq!(stream.lost, 2);
+    }
+
+    #[test]
+    fn a_frame_left_out_and_those_that_depend_on_it_count_as_skipped_and_not_as_lost() {
+        let mut stream = Continuity::starting();
+        stream.arrival(0, KEY);
+
+        stream.left_out(1, DELTA);
+        stream.left_out(2, DELTA);
+
+        assert_eq!(stream.arrival(3, DELTA), Standing::Undecodable);
+        assert_eq!(stream.arrival(4, KEY), Standing::Decodable);
+        assert_eq!(stream.arrival(5, DELTA), Standing::Decodable);
+        assert_eq!((stream.skipped, stream.lost), (3, 0));
+    }
+
+    #[test]
+    fn a_keyframe_left_out_breaks_the_stream_like_any_frame() {
+        let mut stream = Continuity::starting();
+
+        stream.left_out(0, KEY);
+
+        assert_eq!(stream.arrival(1, DELTA), Standing::Undecodable);
+        assert_eq!((stream.skipped, stream.lost), (2, 0));
+    }
+
+    #[test]
+    fn a_frame_missing_after_one_left_out_is_lost_and_so_are_those_after_it() {
+        let mut stream = Continuity::starting();
+        stream.arrival(0, KEY);
+        stream.left_out(1, DELTA);
+
+        // Frame 2 never arrives.
+        assert_eq!(stream.arrival(3, DELTA), Standing::Undecodable);
+
+        assert_eq!((stream.skipped, stream.lost), (1, 2));
+    }
+
+    #[test]
+    fn a_frame_left_out_that_was_late_or_of_no_use_is_counted_once() {
+        let mut stream = Continuity::starting();
+        stream.arrival(0, KEY);
+        stream.arrival(2, KEY);
+
+        // Late, and counted as lost when it was found missing.
+        stream.left_out(1, DELTA);
+        assert_eq!((stream.skipped, stream.lost), (0, 1));
+
+        // Frame 3 never arrives, and frame 4 could not have been decoded.
+        stream.left_out(4, DELTA);
+        assert_eq!((stream.skipped, stream.lost), (0, 3));
     }
 }
