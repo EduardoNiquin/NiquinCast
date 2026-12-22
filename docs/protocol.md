@@ -194,10 +194,10 @@ first, as it does while the connection is congested. The next frame is due
 a second divided by the rate after the last one was due, or after the last
 one went if that was more than a frame's time later: two frames may go
 close together, never more. Every frame waits its turn, the picture of a
-screen that stands still sent again, a keyframe that was asked for and
-a frame that answers Missing among them. What a client says takes effect at once, and after that no more
-often than every second: what it says meanwhile takes effect, the newest of
-it, a second after the last change.
+screen that stands still sent again, a keyframe that was asked for and a
+frame that answers Missing among them. What a client says takes effect at
+once, and after that no more often than every second: what it says
+meanwhile takes effect, the newest of it, a second after the last change.
 
 ## Receiving video
 
@@ -278,6 +278,7 @@ Extra bytes are an error. Any number is taken as it is: one above what the
 host has changes nothing, and one below what the decoder decodes costs the
 client its own frames. It holds until the client says another one.
 
+## Ping and Pong
 
 How a client learns what the stream clock of its host reads, and how long the
 way to the host and back takes.

@@ -214,15 +214,27 @@ Next, in order:
       through NVENC's own interface, which changes the rate in the stream
       that runs: no keyframe and no frame out of budget at the change, and
       the new rate kept to within ten frames. Over a link of 2.5 Mbit/s and
-      260 ms that loses one packet in 50, a 1080p test pattern took 6 to 8
-      keyframes in 30 s where it took 21 to 26, and lost 1 to 11 frames
-      where it lost 108 to 147; its frames wait 30 ms longer, as the
-      stream keeps closer to what the link carries
+      260 ms that loses one packet in 50 or in 500, a 1080p test pattern
+      took 2 or 3 keyframes in 30 s where it took 15 to 21, and its frames
+      waited as long. It lost 17 to 24 frames, all in the first three
+      seconds (below), where `main` lost none at one in 50, and 25 to 34
+      over the whole run at one in 500
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#PR)
   - [ ] Rate control measured anew for an encoder whose changes cost
         nothing: its steps, the waits before going up, and the share of
-        what the connection carries, against the 30 ms more that frames
-        wait on a narrow link
+        what the connection carries. Nothing measured asks for a change
+        yet: on video on datagrams the 30 ms more that frames waited on
+        streams are gone. At one packet in 500 lost, the stream goes up
+        whenever the connection says it carries 3 Mbit/s over a link of
+        2.5, and comes down within seconds, as before
+  - [ ] The start of a stream over a link narrower than `--bitrate`: the
+        encoder is asked for all of it until the connection finds what it
+        carries, and the connection grows past the link first. Over 2.5
+        Mbit/s and 260 ms, 17 to 24 frames are lost in the first three
+        seconds and the host sends nothing for a second. The host of `main`
+        escaped it by accident: FFmpeg opened its encoder 110 ms late, and
+        the connection found its limit at 0.7 Mbit/s; with that delay put
+        back, this host does too (ADR 0036)
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
@@ -284,16 +296,21 @@ Next, in order:
       OpenH264 goes on. On the card, the frames after a lost one decode
       bit for bit as if it had come, in NVDEC, FFmpeg's own decoders and
       OpenH264, and ten of them cost 20 to 40 kB where a keyframe and its
-      nine cost 49 kB. With QUIC's streams, which send every frame again,
-      the waits of a client outlast NVENC's 16 pictures on round trips
-      above about 80 ms: none of the runs over a link made worse on
-      purpose reached it
+      nine cost 49 kB. Repair by request comes first: the client says
+      Missing when it asked for a keyframe before, by when the next repair
+      is about to land, and the answer reaches back far enough on round
+      trips up to about 90 ms; beyond, a keyframe. In every run that asked,
+      the frame came before the answer, and none was dropped for it
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#PR)
   - [ ] Recovery that reaches further back than NVENC's 16 pictures:
-        Missing as soon as a frame is lost for good, once video travels on
-        QUIC datagrams; long-term references, which HEVC takes and
-        OpenH264 does not decode in NVENC's H.264; or every other frame
-        one that nothing refers to, which doubles the reach
+        long-term references, which HEVC takes and OpenH264 does not decode
+        in NVENC's H.264; or every other frame one that nothing refers to,
+        which doubles the reach. Being told by the transport that a frame
+        is given up would come later than Missing does, not sooner
+  - [ ] Checked on the laptop, whose decoder is HEVC through D3D11VA: a
+        stream over a link of 30 ms that loses in bursts, at 1080p and at
+        4K (levels 5.0 and 6.0, 16 pictures kept), decodes on the card with
+        no frame that fails, and the host's `recoveries` are not zero
   - [ ] More than one NVENC session in a process (M2, more than one
         client): opened and closed side by side, they crash a thread of
         driver 620.85.02 now and then, in C as in Rust
