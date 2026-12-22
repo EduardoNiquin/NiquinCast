@@ -351,9 +351,7 @@ fn take_turn(
             in_decoder.took(packet.frame.pts, arrival);
             let given = Instant::now();
             let outcome = decode(decoder, packet);
-            // A frame that answers a request is larger than most, as a
-            // keyframe is.
-            turn.decoding = (!keyframe && !answers).then(|| given.elapsed());
+            turn.decoding = (!keyframe).then(|| given.elapsed());
             match outcome {
                 // A decoder that is a frame late has nothing yet. Nothing
                 // is wrong with the stream.
