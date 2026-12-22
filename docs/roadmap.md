@@ -253,6 +253,31 @@ Next, in order:
   - [ ] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
         burst of five exceeds the parity of more frames, and their repairs
         cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037)
+  - [x] A start whose first keyframe filled the window while only the
+        packets that set the connection up came back, 30 ms late, fell to
+        the least rate, 128 kbit/s, and grew from there by 5% a round
+        trip: the rate fell to what one round trip acknowledged, whatever
+        had left the round trip before. It falls to what came through a
+        queue where that was measured, and to a round trip's bytes only
+        after another with a full window. It made
+        `a_connection_whose_queue_drained_carries_every_frame_again_within_a_second`
+        fail on CI's Windows runner, and 14 runs of 28 on Linux with every
+        processor taken twice over; the test also started before the queue
+        had drained, and streamed 97% of its link. 0 of 30 now
+        ([ADR 0041](adr/0041-a-start-judged-by-what-came-through.md)) (#PR)
+  - [ ] The congestion controller while a queue drains, and at a start
+        that jitters: it comes down by 15% in each round trip in which the
+        smoothed round trip is 30 ms above the shortest, four or five times
+        over after one burst, to half of what it measured the path to
+        carry each time; and one such round trip that carried a few
+        hundred bytes ends the doubling of the start, at 850 kbit/s
+        (ADR 0041)
+  - [ ] `a_datagram_delayed_less_overtakes_one_before_it_when_the_link_reorders`
+        of `cast-impair` failed on CI's Windows runner twice on 2026-12-22:
+        the second datagram to the client did not come in 20 s. Not seen on
+        Linux in 40 runs with every processor taken three times over. The
+        test now says what the relay did, which tells a datagram lost in
+        the relay from one lost outside it
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
