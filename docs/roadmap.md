@@ -264,7 +264,7 @@ Next, in order:
         fail on CI's Windows runner, and 14 runs of 28 on Linux with every
         processor taken twice over; the test also started before the queue
         had drained, and streamed 97% of its link. 0 of 30 now
-        ([ADR 0041](adr/0041-a-start-judged-by-what-came-through.md)) (#PR)
+        ([ADR 0041](adr/0041-a-start-judged-by-what-came-through.md)) (#36)
   - [ ] The congestion controller while a queue drains, and at a start
         that jitters: it comes down by 15% in each round trip in which the
         smoothed round trip is 30 ms above the shortest, four or five times
