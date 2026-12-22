@@ -103,6 +103,11 @@ pub(super) fn transport(limits: ReceiveLimits) -> Arc<TransportConfig> {
         .max_concurrent_uni_streams(VarInt::from_u32(MAX_CONCURRENT_STREAMS))
         // Every stream of this transport is unidirectional.
         .max_concurrent_bidi_streams(VarInt::from_u32(0))
+        // Datagrams the size of QUIC's least, which every path carries.
+        // A path whose larger packets QUIC found would take them back on a
+        // burst of losses, and a message cut for them would lose every
+        // datagram that waited, and every repair of it (ADR 0037).
+        .mtu_discovery_config(None)
         .congestion_controller_factory(Arc::new(RealTimeControllers));
     Arc::new(transport)
 }

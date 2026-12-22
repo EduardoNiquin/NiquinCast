@@ -56,7 +56,7 @@ const DURATION: Duration = Duration::from_secs(8);
 const RAMP: Duration = Duration::from_secs(3);
 
 /// How many runs a stream is given, at most, while the machine holds it up.
-const ATTEMPTS: usize = 3;
+pub(super) const ATTEMPTS: usize = 3;
 
 /// How often the thread that watches the machine wakes.
 const TICK: Duration = Duration::from_millis(1);
@@ -160,13 +160,13 @@ fn measure(conditions: Conditions, check: impl Fn(&Run) -> Result<(), String>) {
 
 /// A thread that sees how long this machine holds it up: it sleeps for a
 /// [`TICK`] at a time and notes how late it wakes.
-struct Pauses {
+pub(super) struct Pauses {
     watching: Arc<AtomicBool>,
     thread: JoinHandle<Duration>,
 }
 
 impl Pauses {
-    fn watch() -> Self {
+    pub(super) fn watch() -> Self {
         let watching = Arc::new(AtomicBool::new(true));
         let thread = {
             let watching = Arc::clone(&watching);
@@ -184,7 +184,7 @@ impl Pauses {
     }
 
     /// Stops watching, and returns the longest the thread was held up.
-    fn longest(self) -> Duration {
+    pub(super) fn longest(self) -> Duration {
         self.watching.store(false, Ordering::Relaxed);
         self.thread.join().unwrap()
     }
@@ -255,4 +255,94 @@ fn a_stream_through_a_link_narrower_than_it_keeps_its_frames_current() {
             Err(format!("a frame took {age:?} to arrive"))
         }
     });
+}
+
+/// A link of 1 Mbit/s, 300 ms there and back, whose queue a burst at the
+/// start of a connection fills with as long again: the window allows twice
+/// what the path carries in a round trip.
+const QUEUEING: Conditions = Conditions {
+    bytes_per_second: NonZeroU32::new(125_000).unwrap(),
+    delay: Duration::from_millis(150),
+    queue_bytes: QUEUE_BYTES,
+    loss: None,
+};
+
+/// What a source like a host's, of a kilobyte a frame, saw of a link once
+/// a queue on it had drained.
+struct AfterTheQueue {
+    /// The share of its frames that were sent in the last second.
+    sent: f64,
+    longest_pause: Duration,
+}
+
+impl AfterTheQueue {
+    /// Fills the queue of [`QUEUEING`], waits until the connection says
+    /// that nothing waits, and streams small frames for two seconds.
+    fn run() -> Self {
+        let (mut host, mut client, _link) = connected_through(QUEUEING);
+        let reader = thread::spawn(move || while next(&mut client).is_some() {});
+        let pauses = Pauses::watch();
+
+        for _ in 0..30 {
+            host.sender
+                .send(Delivery::Unreliable, vec![0; MESSAGE_LEN])
+                .unwrap();
+        }
+        let drained = Instant::now();
+        while host.sender.is_congested() {
+            assert!(drained.elapsed() < DURATION, "the queue never drained");
+            thread::sleep(FRAME_INTERVAL);
+        }
+
+        let started = Instant::now();
+        let mut offered = Vec::new();
+        let mut due = started;
+        while started.elapsed() < Duration::from_secs(2) {
+            let send = !host.sender.is_congested();
+            if send {
+                host.sender
+                    .send(Delivery::Unreliable, vec![0; 1_000])
+                    .unwrap();
+            }
+            offered.push((started.elapsed(), send));
+            due += FRAME_INTERVAL;
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        host.sender.close().unwrap();
+        reader.join().unwrap();
+
+        let last: Vec<bool> = offered
+            .iter()
+            .filter(|(at, _)| *at >= Duration::from_secs(1))
+            .map(|(_, sent)| *sent)
+            .collect();
+        let sent = last.iter().filter(|sent| **sent).count();
+        Self {
+            sent: count(sent) / count(last.len()),
+            longest_pause: pauses.longest(),
+        }
+    }
+}
+
+#[test]
+fn a_connection_whose_queue_drained_carries_every_frame_again_within_a_second() {
+    // The smoothed round trip stays where the queue left it until packets
+    // that met no queue are acknowledged, and a source that holds frames
+    // back while the connection is congested sends few: it was one frame a
+    // smoothed round trip, for seconds (ADR 0037).
+    let mut failures = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let run = AfterTheQueue::run();
+        let Err(failure) = sent_at_least(run.sent, 0.9) else {
+            return;
+        };
+        let pause = run.longest_pause;
+        failures.push(format!(
+            "{failure}, and the machine held the run up for {pause:?}"
+        ));
+        if pause <= QUEUE_LIMIT {
+            break;
+        }
+    }
+    panic!("{}", failures.join("; then "));
 }

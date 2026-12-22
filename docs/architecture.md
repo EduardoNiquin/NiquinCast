@@ -178,8 +178,11 @@ Video travels in QUIC datagrams. Each frame carries parity, as much as the
 losses the connection has lately seen call for, so that one that lost some
 of its datagrams is rebuilt at once; one that lost more is asked for by
 the client's transport and sent again. What parity and repairs take of the
-connection is not counted in what it carries. See
-[ADR 0030](adr/0030-video-on-datagrams.md).
+connection is not counted in what it carries. Every datagram is of the
+size QUIC requires every path to carry, 1,200 bytes, so that what is sent
+again always fits. See
+[ADR 0030](adr/0030-video-on-datagrams.md) and
+[ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md).
 
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
@@ -239,9 +242,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   as for a 1080p picture that moves everywhere over 2.5 Mbit/s, and below a
   floor of 1/128 of a bit a pixel, which was set without looking. On a link
   the stream fills, the host tries a higher rate now and then, up to every
-  16 seconds. The transport's congestion controller goes by delay and takes
+  16 seconds; such a step that is too much costs about a second of fewer
+  frames. The transport's congestion controller goes by delay and takes
   a few lost packets for the path, not for a full queue; its limits were
-  set on one path. A frame that loses a packet waits a round trip for its
+  set on one path. On a queue it comes down at once to what came through
+  it, and whether the connection is congested goes by the round trip of
+  the newest packet acknowledged, so a link that narrows under a stream
+  costs it frames for a round trip or two, not seconds
+  ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)). A frame that loses a packet waits a round trip for its
   retransmission, and the frames after it wait with it: the picture stands
   still meanwhile. Error correction is a step of M3. A frame that does not
   come before the frame asked for in its place costs a frame that NVENC
@@ -256,12 +264,15 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0027](adr/0027-rate-control.md),
   [ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
   [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
+  [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md) and
   [ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md).
 - **Losses:** parity is sized for losses that fall apart, at the share the
   connection saw over the last second or two, and leaves one frame in a
   hundred short of what it lost. Such a frame, and one hit by a burst
   longer than its parity, is asked for again: it waits a round trip and
-  a little more, and the frames after it wait with it. Losses that begin
+  a little more, and the frames after it wait with it. Datagrams of
+  1,200 bytes make a burst exceed the parity of more frames than larger
+  ones did. Losses that begin
   on a clean path meet frames without parity. Parity is at most as much
   as the frame, and takes its share of the rate from the encoder: at 2%
   of losses, about a fifth of what a 720p stream sends. See

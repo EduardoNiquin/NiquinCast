@@ -9,7 +9,8 @@ use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::process::ExitCode;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use cast_core::app;
@@ -36,6 +37,13 @@ struct Cli {
     /// Megabits per second the link carries each way, as `2.4` or `20`.
     #[arg(long, value_name = "MBIT", value_parser = megabits)]
     rate: NonZeroU32,
+
+    /// Seconds after the link starts, and the megabits per second it
+    /// carries each way from then on, as `10=2.5`: a link that gets
+    /// narrower or wider while a stream crosses it. May be given more
+    /// than once.
+    #[arg(long, value_name = "SECONDS=MBIT", value_parser = change_of_rate)]
+    rate_at: Vec<ChangeOfRate>,
 
     /// Milliseconds a datagram takes each way once the link has taken it.
     #[arg(long, value_name = "MS", default_value_t = 0)]
@@ -116,6 +124,28 @@ impl Cli {
     }
 }
 
+/// When a link changes its rate, and to what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChangeOfRate {
+    /// After how long from the start of the link.
+    after: Duration,
+    /// Bytes per second from then on.
+    bytes_per_second: NonZeroU32,
+}
+
+/// Reads a change of rate, as `SECONDS=MBIT`.
+fn change_of_rate(text: &str) -> Result<ChangeOfRate, String> {
+    let (seconds, rate) = text.split_once('=').ok_or("not SECONDS=MBIT")?;
+    let seconds: f64 = seconds
+        .parse()
+        .map_err(|_| "the seconds are not a number")?;
+    let after = Duration::try_from_secs_f64(seconds).map_err(|_| "not a time from the start")?;
+    Ok(ChangeOfRate {
+        after,
+        bytes_per_second: megabits(rate)?,
+    })
+}
+
 /// Reads a number of megabits per second, as bytes per second.
 fn megabits(text: &str) -> Result<NonZeroU32, String> {
     const BYTES_IN_ONE: f64 = 1e6 / 8.0;
@@ -148,6 +178,7 @@ fn relay(cli: &Cli) -> anyhow::Result<()> {
     let conditions = link.conditions;
     let relay = Relay::start(cli.listen, cli.host, link)
         .with_context(|| format!("could not relay from {} to {}", cli.listen, cli.host))?;
+    change_rates(&relay, cli.rate_at.clone())?;
     let (stop, stopped) = mpsc::channel();
     app::on_interrupt(move || {
         // The relay has stopped already if nobody takes this.
@@ -171,6 +202,31 @@ fn relay(cli: &Cli) -> anyhow::Result<()> {
     );
     // It says what it did, once a second and at the end.
     let _ = relay.serve(&stopped);
+    Ok(())
+}
+
+/// Changes the rate of the link of `relay` as `changes` say, on a thread of
+/// its own that ends with the last of them, or with the process.
+fn change_rates(relay: &Relay, mut changes: Vec<ChangeOfRate>) -> anyhow::Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    changes.sort_by_key(|change| change.after);
+    let dial = relay.dial();
+    let started = Instant::now();
+    thread::Builder::new()
+        .name("link rate".to_owned())
+        .spawn(move || {
+            for change in changes {
+                thread::sleep(change.after.saturating_sub(started.elapsed()));
+                dial.set_rate(change.bytes_per_second);
+                tracing::info!(
+                    bytes_per_second = change.bytes_per_second,
+                    "the link carries another rate"
+                );
+            }
+        })
+        .context("could not start the thread that changes the rate")?;
     Ok(())
 }
 
@@ -248,6 +304,30 @@ mod tests {
 
         let regular = parse("--lose-one-in 50").unwrap();
         assert_eq!(regular.conditions.loss, Some(loss(50, 1)));
+    }
+
+    #[test]
+    fn a_link_changes_its_rate_at_the_times_it_is_given() {
+        let line = format!("{BASE} --rate-at 10=20 --rate-at 2.5=1");
+        let cli = Cli::try_parse_from(line.split_whitespace()).unwrap();
+
+        assert_eq!(
+            cli.rate_at,
+            vec![
+                ChangeOfRate {
+                    after: Duration::from_secs(10),
+                    bytes_per_second: megabits("20").unwrap(),
+                },
+                ChangeOfRate {
+                    after: Duration::from_millis(2_500),
+                    bytes_per_second: megabits("1").unwrap(),
+                },
+            ]
+        );
+        assert!(change_of_rate("10").is_err());
+        assert!(change_of_rate("-1=2").is_err());
+        assert!(change_of_rate("1=0").is_err());
+        assert!(change_of_rate("soon=2").is_err());
     }
 
     #[test]
