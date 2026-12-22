@@ -219,7 +219,7 @@ Next, in order:
       waited as long. It lost 17 to 24 frames, all in the first three
       seconds (below), where `main` lost none at one in 50, and 25 to 34
       over the whole run at one in 500
-      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#PR)
+      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#33)
   - [ ] Rate control measured anew for an encoder whose changes cost
         nothing: its steps, the waits before going up, and the share of
         what the connection carries. Nothing measured asks for a change
@@ -301,7 +301,7 @@ Next, in order:
       is about to land, and the answer reaches back far enough on round
       trips up to about 90 ms; beyond, a keyframe. In every run that asked,
       the frame came before the answer, and none was dropped for it
-      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#PR)
+      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#33)
   - [ ] Recovery that reaches further back than NVENC's 16 pictures:
         long-term references, which HEVC takes and OpenH264 does not decode
         in NVENC's H.264; or every other frame one that nothing refers to,
