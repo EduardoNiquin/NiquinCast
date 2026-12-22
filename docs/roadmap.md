@@ -335,7 +335,7 @@ Next, in order:
       up in every run and 10 to 13 frames more are lost; at 45 to 75 ms
       it costs a keyframe where it cost a frame made from an older
       picture
-      ([ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md)) (#PR)
+      ([ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md)) (#34)
   - [ ] Frames given up mid-run by the transport after five requests: the
         host's answers never left, each dropped as a datagram grown too
         large for the path while its log counted it sent. One in a run or
