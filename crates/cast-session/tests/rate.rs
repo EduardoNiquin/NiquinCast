@@ -243,17 +243,20 @@ fn the_stream_takes_the_room_back_when_the_link_widens() {
     std::thread::sleep(narrow_until);
     stream.relay.set_rate(WIDE.bytes_per_second);
 
-    let (summary, arrived) = stream.after(Duration::from_millis(6_500));
+    let (summary, arrived) = stream.after(Duration::from_millis(9_000));
 
     let (_, narrow) = between(&arrived, Duration::from_millis(2_000), narrow_until);
-    let (frames, wide) = between(&arrived, Duration::from_millis(6_000), Duration::MAX);
+    let (frames, wide) = between(&arrived, Duration::from_millis(8_500), Duration::MAX);
     assert!(
         narrow * 2 <= LARGEST_FRAME,
         "a frame took {narrow} bytes while the link was narrow; {summary:?}"
     );
-    // Four seconds after, the stream takes half as much again as the
-    // narrow link carried at the most. Where the machine is not busy it
-    // is back at the most it may take.
+    // Six seconds after, the stream takes half as much again as the narrow
+    // link carried at the most. It takes four times as much every three
+    // seconds and a half, from what it took while the link was narrow: on
+    // a machine with nothing else to do it is there in two seconds, and
+    // on one whose processors are all taken, where the connection found
+    // half the rate over the narrow link, in four or five.
     assert!(
         wide * 2 >= 3 * narrowest_frame && wide > narrow && frames >= 15,
         "frames of {wide} bytes arrived after the link widened, {frames} of them, \
