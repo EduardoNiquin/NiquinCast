@@ -39,6 +39,22 @@ pub struct Relay {
     to_client: Arc<Counters>,
 }
 
+/// What sets the rate of a relay's link from another thread, for as long
+/// as the relay runs: a link that gets narrower or wider while a stream
+/// crosses it.
+#[derive(Debug, Clone)]
+pub struct Dial {
+    rate: Arc<AtomicU32>,
+}
+
+impl Dial {
+    /// From now on, the link carries `bytes_per_second` each way, as
+    /// [`Relay::set_rate`] says.
+    pub fn set_rate(&self, bytes_per_second: NonZeroU32) {
+        self.rate.store(bytes_per_second.get(), Ordering::Relaxed);
+    }
+}
+
 /// The two ways through a relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
@@ -176,7 +192,16 @@ impl Relay {
     /// link that got narrower or wider would. A datagram the link has taken
     /// already holds it for as long as the rate it was taken at made it.
     pub fn set_rate(&self, bytes_per_second: NonZeroU32) {
-        self.rate.store(bytes_per_second.get(), Ordering::Relaxed);
+        self.dial().set_rate(bytes_per_second);
+    }
+
+    /// What sets the rate of the link from another thread, while the relay
+    /// [serves](Self::serve).
+    #[must_use]
+    pub fn dial(&self) -> Dial {
+        Dial {
+            rate: Arc::clone(&self.rate),
+        }
     }
 
     /// What the relay has done so far.
@@ -269,6 +294,24 @@ fn try_clone(socket: &UdpSocket) -> Result<UdpSocket, RelayError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dial_sets_the_rate_of_the_link_it_came_from() {
+        let localhost = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let conditions = Conditions {
+            bytes_per_second: NonZeroU32::new(1_000).unwrap(),
+            delay: Duration::ZERO,
+            queue_bytes: 0,
+            loss: None,
+        };
+        let host = UdpSocket::bind(localhost).unwrap();
+        let relay = Relay::start(localhost, host.local_addr().unwrap(), conditions).unwrap();
+        let dial = relay.dial();
+
+        dial.set_rate(NonZeroU32::new(2_000).unwrap());
+
+        assert_eq!(relay.rate.load(Ordering::Relaxed), 2_000);
+    }
 
     #[test]
     fn a_host_on_this_machine_is_reached_from_its_loopback_address() {
