@@ -352,13 +352,18 @@ Next, in order:
       2.5 Mbit/s and 260 ms, where the stall of the connection gives one
       up in every run and 10 to 13 frames more are lost; at 45 to 75 ms
       it costs a keyframe where it cost a frame made from an older
-      picture
+      picture. Measured again on the transport of
+      [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md), which
+      gives no frame up in these runs: 12 runs with this wait asked for no
+      frame and lost none, where 12 with the wait of before asked for 10
+      and lost 22
       ([ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md)) (#34)
-  - [ ] Frames given up mid-run by the transport after five requests: the
+  - [x] Frames given up mid-run by the transport after five requests: the
         host's answers never left, each dropped as a datagram grown too
         large for the path while its log counted it sent. One in a run or
-        two over 20 Mbit/s at 100 and 260 ms in bursts of five; each costs
-        a keyframe and the whole wait (ADR 0038)
+        two over 20 Mbit/s at 100 and 260 ms in bursts of five; each cost
+        a keyframe and the whole wait. Datagrams of the size every path
+        carries are never refused (ADR 0037, ADR 0038) (#35)
 - [x] Zero-copy capture: the screen goes from the desktop to NVENC without
       leaving the card. KWin lends it as a DMA-BUF in NVIDIA's tiles,
       which CUDA cannot read: the capturer reads it through EGL, draws it

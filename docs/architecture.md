@@ -263,7 +263,7 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0026](adr/0026-frames-wait-their-turn.md),
   [ADR 0027](adr/0027-rate-control.md),
   [ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
-  [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
+  [ADR 0036](adr/0036-nvenc-by-its-own-interface.md),
   [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md) and
   [ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md).
 - **Losses:** parity is sized for losses that fall apart, at the share the

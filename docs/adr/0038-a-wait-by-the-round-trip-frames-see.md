@@ -255,3 +255,34 @@ The bound of 500 ms, on the links where it makes a difference:
 - The two asks marked `+2` came from a decoder that fell behind while the
   machine was loaded by others' builds, a load average of 13: frames left
   out to catch up, not the wait. The run was made again, and so were they.
+
+### On the transport of ADR 0037
+
+Both sources of frames lost for good in the runs above were faults of the
+transport, which [ADR 0037](0037-a-connection-that-keeps-to-its-path.md)
+mends: the connection no longer overshoots a narrow link at the start of a
+stream, and no datagram is refused. Measured again on that transport, the
+same host and link on both sides, runs interleaved, 32 seconds a run, three
+runs a link and a side; before is the wait of a round trip and a half and
+30 ms:
+
+| Link | Client | Asks | Keyframes, recoveries on the host | Frames shown, lost | Latency: median, worst second |
+|---|---|---|---|---|---|
+| 20 Mbit/s, 100 ms, in bursts | before | 0, 1, 1 | 1, 0, 2, 0, 2, 0 | 1888, 0, 1889, 0, 1890, 0 | 120, 134, 117, 156, 116, 152 ms |
+|  | **after** | 0, 0, 0 | 1, 0, 1, 0, 1, 0 | 1887, 0, 1885, 0, 1886, 0 | 118, 155, 118, 155, 118, 154 ms |
+| 20 Mbit/s, 260 ms, in bursts | before | 1, 2, 1 | 2, 0, 3, 0, 2, 0 | 1821, 7, 1800, 13, 1823, 2 | 333, 444, 325, 447, 322, 435 ms |
+|  | **after** | 0, 0, 0 | 1, 0, 1, 0, 1, 0 | 1845, 0, 1845, 0, 1844, 0 | 335, 538, 332, 513, 336, 638 ms |
+| 2.5 Mbit/s, 30 ms, in bursts | before | 2, 0, 2 | 1, 2, 1, 0, 1, 2 | 1831, 0, 1826, 0, 1833, 0 | 53, 120, 52, 103, 52, 116 ms |
+|  | **after** | 0, 0, 0 | 1, 0, 1, 0, 1, 0 | 1826, 0, 1845, 0, 1828, 0 | 53, 120, 52, 108, 54, 117 ms |
+| 2.5 Mbit/s, 260 ms, 1 in 50 | before | 0, 0, 0 | 1, 0, 1, 0, 1, 0 | 1745, 0, 1652, 0, 1632, 0 | 163, 604, 162, 365, 162, 546 ms |
+|  | **after** | 0, 0, 0 | 1, 0, 1, 0, 1, 0 | 1727, 0, 1731, 0, 1680, 0 | 162, 567, 162, 566, 162, 577 ms |
+
+- No frame was given up by the transport and no datagram refused, on
+  either side.
+- With the wait of before the client asked for 10 frames in 12 runs, every
+  one for a frame that then came, and lost 22 frames to the answers; the
+  host sent 5 keyframes and 4 frames made from an older picture for them.
+  With this wait it asked for none and lost none.
+- Over 260 ms in bursts the worst second is later, 513 to 638 ms where
+  435 to 447: the frames that waited for a second repair are shown late,
+  where they were left out for the frame that answered the ask.
