@@ -348,10 +348,16 @@ fn a_still_picture_is_refined_until_it_is_as_fine_as_the_floor_lets_it_be() {
             encoder.can_refine(),
             "the first frame of {codec:?} was fine"
         );
-        let refined = (1..PATIENCE).find(|&index| {
-            encoder.encode(&frame(SIZE, index, desktop)).unwrap();
-            !encoder.can_refine()
-        });
+        // Once as fine as it may be, a frame or two after it can be a
+        // little coarser while the card's rate control catches up with
+        // what the refinement spent; frames from `PATIENCE` on are not.
+        let fine: Vec<bool> = (1..PATIENCE)
+            .map(|index| {
+                encoder.encode(&frame(SIZE, index, desktop)).unwrap();
+                !encoder.can_refine()
+            })
+            .collect();
+        let refined = fine.iter().position(|&fine| fine);
         let after: Vec<bool> = (PATIENCE..PATIENCE + 5)
             .map(|index| {
                 encoder.encode(&frame(SIZE, index, desktop)).unwrap();
@@ -435,6 +441,77 @@ fn the_rate_the_encoder_keeps_to_already_changes_nothing() {
 
         assert_eq!(encoder.target(), Some(target(10_000_000)));
         assert!(!after.keyframe && depends_on_earlier_frames(&after));
+    }
+}
+
+/// Frame `index` of the host's test pattern at 1080p, as `cast-capture`'s
+/// synthetic source makes it: blue the column, green the row and red the
+/// frame, each a step further with every frame.
+fn test_pattern(index: u32) -> Frame {
+    let size = Size::new(1920, 1080);
+    let phase = index.to_le_bytes()[0];
+    let shade = |position: u32| position.to_le_bytes()[0].wrapping_add(phase);
+    let row: Vec<u8> = (0..size.width)
+        .flat_map(|x| [shade(x), 0, phase, u8::MAX])
+        .collect();
+    // Rows differ only in their green, so there are 256 of them; copied
+    // whole, a frame is made fast enough without optimizations.
+    let rows: Vec<Vec<u8>> = (0..=u8::MAX)
+        .map(|green| {
+            let mut row = row.clone();
+            for pixel in row.chunks_exact_mut(4) {
+                pixel[1] = green;
+            }
+            row
+        })
+        .collect();
+    let mut pixels = Vec::with_capacity(row.len() * 1080);
+    for y in 0..size.height {
+        pixels.extend_from_slice(&rows[usize::from(shade(y))]);
+    }
+    Frame::from_packed(size, cast_frame::PixelFormat::Bgrx8, pixels, pts_of(index)).unwrap()
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_cut_in_the_rate_is_kept_to_from_the_first_second_after_it() {
+    let _alone = alone();
+    for codec in CODECS {
+        // The rate a stream starts at is the most it may take; it is cut
+        // from there.
+        for opened in [8_000_000, 20_000_000] {
+            let mut encoder = encoder(codec, opened);
+            let mut next = 0;
+            let mut seconds_of = |encoder: &mut NvencEncoder, frames: u32| {
+                let made: Vec<EncodedFrame> = (next..next + frames)
+                    .map(|index| encoder.encode(&test_pattern(index)).unwrap())
+                    .collect();
+                next += frames;
+                made
+            };
+            let mut made = seconds_of(&mut encoder, 30);
+            for (from, to) in [(8_000_000, 2_000_000), (2_500_000, 1_000_000)] {
+                encoder.retarget(target(from));
+                made.extend(seconds_of(&mut encoder, FRAME_RATE));
+                encoder.retarget(target(to));
+                let after = seconds_of(&mut encoder, 2 * FRAME_RATE);
+
+                let asked = f64::from(to) / 1e6;
+                for (second, frames) in after
+                    .chunks(usize::try_from(FRAME_RATE).unwrap())
+                    .enumerate()
+                {
+                    let spent = megabits(frames);
+                    assert!(
+                        (0.75 * asked..1.25 * asked).contains(&spent),
+                        "{codec:?} opened at {opened}, cut from {from} to {to}: \
+                         {spent:.2} Mbit/s in second {second} after the cut"
+                    );
+                }
+                made.extend(after);
+            }
+            assert_eq!(keyframes_among(&made), [0], "{codec:?} opened at {opened}");
+        }
     }
 }
 
