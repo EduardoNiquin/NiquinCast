@@ -235,7 +235,7 @@ Next, in order:
         17 frames where it cost three of none. Datagrams of 1,200 bytes
         cost a fifth more packets, and at 720p over 260 ms in bursts some
         7 to 20 ms more from capture to presentation
-        ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)) (#PR)
+        ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)) (#35)
   - [ ] Rate control measured anew for an encoder whose changes cost
         nothing: its steps, the waits before going up, and the share of
         what the connection carries. Measured with the step above, nothing
@@ -244,7 +244,7 @@ Next, in order:
         it carries, some 40% more than the link once the encoder's
         overspending and the parity are on the wire, costs about a second
         of fewer frames every ten seconds or so; steps of one, which now
-        cost nothing, would cost less (ADR 0037) (#PR)
+        cost nothing, would cost less (ADR 0037) (#35)
   - [ ] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5, with
         `--bitrate 8`, went on sending 5 Mbit/s of the 1080p test pattern
         for three to five seconds, and the host held it at its floor
