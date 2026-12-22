@@ -2,42 +2,50 @@
 //! it will be a device of Direct3D 11 (M4).
 
 use std::ffi::c_void;
+use std::ptr;
 
 use cast_frame::{GpuDevice, GpuPicture};
 
 use super::session::CardResource;
 
-/// The graphics card NVENC encodes on. This system has none yet.
+/// The graphics card NVENC encodes on. None is ever made on this system:
+/// [`open`](Self::open) fails.
 #[derive(Debug, Clone)]
-pub(crate) enum Device {}
+pub(crate) struct Device {
+    _never_made: (),
+}
 
+#[allow(
+    clippy::unused_self,
+    reason = "the same functions as the device of Linux, which needs what it is given"
+)]
 impl Device {
-    /// The type of device NVENC would be opened on: never reached.
+    /// The type of device NVENC would be opened on: none.
     pub(super) const TYPE: u32 = 0;
 
     /// Fails: NVENC encodes on no device of this system yet.
-    pub(crate) fn open() -> Result<Self, DeviceError> {
+    pub(crate) const fn open() -> Result<Self, DeviceError> {
         Err(DeviceError)
     }
 
-    /// Never reached: there is no such device.
-    pub(crate) const fn gpu_device(&self) -> GpuDevice {
-        match *self {}
+    /// Never called: no device is made.
+    pub(crate) fn gpu_device(&self) -> GpuDevice {
+        unreachable!("no device for NVENC is made on this system")
     }
 
-    /// Never reached: there is no such device.
+    /// Whether `picture` is on this device: never.
     pub(crate) const fn holds(&self, _picture: &GpuPicture) -> bool {
-        match *self {}
+        false
     }
 
-    /// Never reached: there is no such device.
+    /// Nothing: no device is made.
     pub(super) const fn handle(&self) -> *mut c_void {
-        match *self {}
+        ptr::null_mut()
     }
 
-    /// Never reached: there is no such device.
+    /// Nothing to make current.
     pub(super) const fn current(&self) -> Current {
-        match *self {}
+        Current
     }
 
     /// Nothing: no picture on the card is taken on this system.
@@ -46,8 +54,8 @@ impl Device {
     }
 }
 
-/// What would keep the device current on a thread: never made.
-pub(super) enum Current {}
+/// What keeps the device current on a thread: nothing, as there is none.
+pub(super) struct Current;
 
 /// Why the card could not be opened: it never can, on this system yet.
 #[derive(Debug, thiserror::Error)]

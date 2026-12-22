@@ -87,6 +87,10 @@ pub(super) const PRESET_P1: Guid = Guid {
 };
 
 /// `NV_ENC_DEVICE_TYPE_CUDA`.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only the device of Linux, CUDA, uses it so far")
+)]
 pub(super) const DEVICE_TYPE_CUDA: u32 = 1;
 /// `NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY`.
 pub(super) const TUNING_ULTRA_LOW_LATENCY: u32 = 3;
@@ -102,8 +106,16 @@ pub(super) const INFINITE_GOP: u32 = 0xffff_ffff;
 /// which lie in memory blue first.
 pub(super) const BUFFER_FORMAT_ARGB: u32 = 0x0100_0000;
 /// `NV_ENC_BUFFER_FORMAT_ABGR`: the same, red first in memory.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only the device of Linux, CUDA, uses it so far")
+)]
 pub(super) const BUFFER_FORMAT_ABGR: u32 = 0x1000_0000;
 /// `NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR`.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only the device of Linux, CUDA, uses it so far")
+)]
 pub(super) const RESOURCE_TYPE_CUDA_DEVICE_POINTER: u32 = 1;
 /// `NV_ENC_INPUT_IMAGE`.
 pub(super) const BUFFER_USAGE_INPUT_IMAGE: u32 = 0;

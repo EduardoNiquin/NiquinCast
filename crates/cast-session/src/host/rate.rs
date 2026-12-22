@@ -12,9 +12,10 @@
 //! connection.
 //!
 //! Every change costs a keyframe where the encoder cannot change its rate
-//! otherwise, as NVENC through FFmpeg cannot. So the bitrate moves in
-//! steps, comes down at once when the connection carries less, and goes up
-//! only once the connection has had room for more for a while (ADR 0027).
+//! otherwise, as NVENC through FFmpeg could not; through its own interface
+//! it can (ADR 0036). The bitrate moves in steps, comes down at once when
+//! the connection carries less, and goes up only once the connection has
+//! had room for more for a while (ADR 0027).
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
