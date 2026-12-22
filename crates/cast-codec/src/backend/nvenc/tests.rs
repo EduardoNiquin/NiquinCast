@@ -204,6 +204,7 @@ fn the_floor_on_quality_is_the_one_measured_on_the_card() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
+    let _alone = alone();
     let device = device();
 
     assert!(NvencEncoder::of(Codec::Raw, target(1_000_000), device.clone()).is_none());
@@ -218,6 +219,7 @@ fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_stream_starts_with_a_frame_it_can_be_picked_up_at_and_goes_on_from_there() {
+    let _alone = alone();
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
 
@@ -241,6 +243,7 @@ fn a_stream_starts_with_a_frame_it_can_be_picked_up_at_and_goes_on_from_there() 
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_keyframe_that_is_asked_for_is_the_next_frame_and_no_other() {
+    let _alone = alone();
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
         stream(&mut encoder, 0..3, moving);
@@ -257,6 +260,7 @@ fn a_keyframe_that_is_asked_for_is_the_next_frame_and_no_other() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_picture_that_does_not_change_costs_next_to_nothing() {
+    let _alone = alone();
     for codec in CODECS {
         let mut encoder = encoder(codec, 20_000_000);
 
@@ -275,6 +279,7 @@ fn a_picture_that_does_not_change_costs_next_to_nothing() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_picture_that_is_all_new_keeps_to_the_rate() {
+    let _alone = alone();
     for codec in CODECS {
         let mut encoder = encoder(codec, 20_000_000);
 
@@ -291,6 +296,7 @@ fn a_picture_that_is_all_new_keeps_to_the_rate() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn frames_of_another_size_start_the_stream_anew() {
+    let _alone = alone();
     let smaller = Size::new(640, 480);
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
@@ -307,6 +313,7 @@ fn frames_of_another_size_start_the_stream_anew() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_size_the_card_cannot_encode_is_an_error_and_the_encoder_goes_on_after_it() {
+    let _alone = alone();
     let mut encoder = encoder(Codec::H264, 10_000_000);
     // Wider than H.264 goes on any card.
     let too_wide = frame(Size::new(8192, 16), 0, still);
@@ -330,6 +337,7 @@ fn a_still_picture_is_refined_until_it_is_as_fine_as_the_floor_lets_it_be() {
     /// More than the card took at this rate when it was measured: 20 for a
     /// screen four times as large.
     const PATIENCE: u32 = 60;
+    let _alone = alone();
     for codec in CODECS {
         // Little to spend on each frame: the first one has to be coarse.
         let mut encoder = encoder(codec, 2_000_000);
@@ -359,6 +367,7 @@ fn a_still_picture_is_refined_until_it_is_as_fine_as_the_floor_lets_it_be() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_new_rate_is_kept_to_from_the_next_frame_without_a_keyframe() {
+    let _alone = alone();
     for codec in CODECS {
         // Rates the card can keep to: at 10 Mbit/s noise of this size
         // takes more in H.264 than its coarsest quantizer lets it shed.
@@ -390,6 +399,7 @@ fn a_new_rate_is_kept_to_from_the_next_frame_without_a_keyframe() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_source_that_gives_half_the_frames_gets_frames_twice_as_large() {
+    let _alone = alone();
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
         let before = stream(&mut encoder, 0..60, noise);
@@ -415,6 +425,7 @@ fn a_source_that_gives_half_the_frames_gets_frames_twice_as_large() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn the_rate_the_encoder_keeps_to_already_changes_nothing() {
+    let _alone = alone();
     for codec in CODECS {
         let mut encoder = encoder(codec, 10_000_000);
         stream(&mut encoder, 0..3, moving);
@@ -430,6 +441,7 @@ fn the_rate_the_encoder_keeps_to_already_changes_nothing() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_lost_frame_and_those_after_it_are_left_out_of_what_the_next_one_refers_to() {
+    let _alone = alone();
     let total =
         |frames: &[EncodedFrame]| frames.iter().map(|frame| frame.data.len()).sum::<usize>();
     for codec in CODECS {
@@ -465,6 +477,7 @@ fn a_lost_frame_and_those_after_it_are_left_out_of_what_the_next_one_refers_to()
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_frame_is_left_out_only_while_one_before_it_is_still_referred_to() {
+    let _alone = alone();
     let references = usize::try_from(REFERENCES).unwrap();
     for codec in CODECS {
         let mut encoder = encoder(codec, 4_000_000);
@@ -486,6 +499,7 @@ fn a_frame_is_left_out_only_while_one_before_it_is_still_referred_to() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_keyframe_starts_what_can_be_left_out_anew() {
+    let _alone = alone();
     for codec in CODECS {
         let mut encoder = encoder(codec, 4_000_000);
         stream(&mut encoder, 0..10, typing);
@@ -552,6 +566,7 @@ fn index_of(decoded: &Frame) -> u32 {
 #[ignore = "needs an NVIDIA card"]
 fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
     type Picture = fn(u32, u32, u32) -> [u8; 4];
+    let _alone = alone();
     let pictures: [(&str, Picture); 2] = [("a desktop", desktop), ("stripes that move", moving)];
     // Only the codecs this machine also decodes can be looked at.
     for mut decoder in decoders() {
@@ -600,6 +615,7 @@ fn pictures_of(
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_decoder_that_never_got_the_lost_frames_decodes_those_after_them_whole() {
+    let _alone = alone();
     // Only the codecs this machine also decodes can be looked at: Fedora's
     // H.264, through OpenH264, which gives up on a stream whose frames
     // leave a gap its parameters do not allow.
@@ -666,6 +682,7 @@ fn on_card(
 #[ignore = "needs an NVIDIA card"]
 fn a_picture_on_a_card_the_encoder_was_not_given_is_refused() {
     use std::sync::Arc;
+    let _alone = alone();
 
     let elsewhere = cast_frame::GpuDevice::new(0x1000, Arc::new(()));
     let picture = cast_frame::GpuPicture::new(elsewhere, 0xA000, 5120, Box::new(()));
@@ -684,6 +701,7 @@ fn a_picture_on_a_card_the_encoder_was_not_given_is_refused() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_picture_on_the_card_comes_back_as_good_as_the_same_picture_in_memory() {
+    let _alone = alone();
     let device = device();
     // Only the codecs this machine also decodes can be looked at.
     for mut decoder in decoders() {
@@ -715,6 +733,7 @@ fn a_picture_on_the_card_comes_back_as_good_as_the_same_picture_in_memory() {
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
+    let _alone = alone();
     let device = device();
     for codec in usable(&device) {
         let mut encoder = NvencEncoder::of(codec, target(8_000_000), device.clone()).unwrap();
@@ -753,6 +772,7 @@ fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
 #[test]
 #[ignore = "needs an NVIDIA card, and writes into the source tree"]
 fn the_streams_that_decoders_are_tested_with_are_made() {
+    let _alone = alone();
     if std::env::var_os("CAST_REMAKE_TESTDATA").is_none() {
         return;
     }

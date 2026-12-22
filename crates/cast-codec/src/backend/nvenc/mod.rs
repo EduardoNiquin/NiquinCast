@@ -33,6 +33,18 @@ pub(crate) use self::no_device::Device;
 use self::session::{FLOOR, Input, Pixels, REFERENCES, Session, SessionError, Shape};
 use crate::{CodecError, Encoder, Target};
 
+/// Keeps the tests that open sessions of NVENC from doing so side by side:
+/// sessions of one process, one closed and another opened while a third
+/// runs, now and then crash a thread of driver 620.85.02 (ADR 0036). A host
+/// never holds two at once.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static SESSIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SESSIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The video codecs NVENC encodes for this project, most wanted first.
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 

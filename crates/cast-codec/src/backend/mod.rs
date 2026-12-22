@@ -143,6 +143,8 @@ mod tests {
             frame_rate: NonZeroU32::new(60).unwrap(),
         };
 
+        #[cfg(feature = "nvenc")]
+        let _alone = nvenc::alone();
         // Where there is no card this is the way every start of a host
         // goes: asking must fail quietly, encoder by encoder.
         let hardware = Hardware::probe();
