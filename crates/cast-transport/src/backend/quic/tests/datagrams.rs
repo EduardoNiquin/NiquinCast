@@ -9,8 +9,7 @@ use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, Delivery};
 
 /// A host and a client connected through a fast link that loses what it is
-/// told to, once the connection has found the size of the datagrams the
-/// path carries.
+/// told to, once the connection has settled.
 fn connected_through_a_lossy_link() -> (Connection, Connection, SlowLink) {
     let identity = Identity::generate().unwrap();
     let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
@@ -78,5 +77,29 @@ fn a_message_that_lost_more_than_its_parity_is_asked_for_until_it_arrives() {
         "{} messages arrived, of {:?} bytes",
         received.len(),
         received.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_message_is_cut_into_datagrams_that_every_path_carries() {
+    // The least UDP payload that QUIC requires of a path: a larger one,
+    // which the loopback interface carries, may be taken back after a burst
+    // of losses, and every datagram cut for it would be lost.
+    const EVERY_PATH: usize = 1_200;
+    let (mut host, mut client, link) = connected_through_a_lossy_link();
+    let large = pattern(100_000, 4);
+
+    host.sender
+        .send(Delivery::Unreliable, large.clone())
+        .unwrap();
+    host.sender.close().unwrap();
+
+    assert_eq!(receive_all(&mut client), vec![large]);
+    let sizes = link.datagrams_from_host();
+    let largest = sizes.iter().max().copied().unwrap_or(0);
+    assert!(
+        largest <= EVERY_PATH,
+        "the host sent a datagram of {largest} bytes, among {} of them",
+        sizes.len()
     );
 }

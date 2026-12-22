@@ -242,15 +242,21 @@ fn answer(
     let mut kept = repairs.kept.lock().unwrap_or_else(PoisonError::into_inner);
     let datagrams = kept.answer(&request, now, keep)?;
     drop(kept);
+    let found = datagrams.len();
+    // What leaves, and not what was found: an answer is dropped when too
+    // many wait, and a datagram QUIC refuses is said so where it is given.
+    let queued = if datagrams.is_empty() || !repairs.outgoing.repair(datagrams) {
+        0
+    } else {
+        found
+    };
     tracing::debug!(
         number = request.message,
         asked = request.places.len(),
-        sent = datagrams.len(),
+        found,
+        queued,
         "fragments were asked for again"
     );
-    if !datagrams.is_empty() {
-        repairs.outgoing.repair(datagrams);
-    }
     Ok(())
 }
 

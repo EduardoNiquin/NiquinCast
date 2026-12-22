@@ -79,13 +79,15 @@ impl Outgoing {
 
     /// Queues datagrams sent again, ahead of the messages that wait. Drops
     /// them if as many as [`REPAIRS_WAITING`] answers wait already: their
-    /// receiver asks again.
-    pub(super) fn repair(&self, datagrams: Vec<Bytes>) {
+    /// receiver asks again. Returns whether they were queued.
+    pub(super) fn repair(&self, datagrams: Vec<Bytes>) -> bool {
         let bytes = datagrams.iter().map(len).sum();
-        if self.repairs.try_send(datagrams).is_ok() {
+        let queued = self.repairs.try_send(datagrams).is_ok();
+        if queued {
             self.counters.waiting.fetch_add(bytes, Ordering::Relaxed);
             self.counters.repaired.fetch_add(bytes, Ordering::Relaxed);
         }
+        queued
     }
 
     /// Bytes of datagrams sent again since the last call.
@@ -170,11 +172,15 @@ async fn give(connection: &quinn::Connection, datagrams: Vec<Bytes>, counters: &
         counters.waiting.fetch_sub(bytes, Ordering::Relaxed);
         match given {
             Ok(()) => {}
-            // The path carries smaller datagrams than when the message
-            // was cut, which QUIC learns as it goes. This one is lost,
-            // as one the path dropped would be.
+            // Every message is cut for the least that QUIC requires of a
+            // path, and QUIC looks for no larger packets (ADR 0037): this
+            // is not expected. The datagram is lost, as one the path
+            // dropped would be, and so is every answer that repeats it.
             Err(SendDatagramError::TooLarge) => {
-                tracing::debug!(bytes, "a datagram grew too large for the path");
+                tracing::warn!(
+                    bytes,
+                    "a datagram was larger than the path carries, and was lost"
+                );
             }
             // The connection has ended: nothing more leaves.
             Err(_) => return false,
