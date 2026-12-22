@@ -4,8 +4,9 @@
 
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig, test_pattern};
@@ -586,5 +587,38 @@ impl MessageReceiver for WatchedReceiver {
             });
         }
         Ok(received)
+    }
+}
+
+/// A thread that sees how long this machine holds it up: it sleeps for a
+/// millisecond at a time and notes how late it wakes.
+pub(crate) struct Pauses {
+    watching: Arc<AtomicBool>,
+    thread: JoinHandle<Duration>,
+}
+
+impl Pauses {
+    pub(crate) fn watch() -> Self {
+        const TICK: Duration = Duration::from_millis(1);
+        let watching = Arc::new(AtomicBool::new(true));
+        let thread = {
+            let watching = Arc::clone(&watching);
+            thread::spawn(move || {
+                let mut longest = Duration::ZERO;
+                while watching.load(Ordering::Relaxed) {
+                    let asleep = Instant::now();
+                    thread::sleep(TICK);
+                    longest = longest.max(asleep.elapsed().saturating_sub(TICK));
+                }
+                longest
+            })
+        };
+        Self { watching, thread }
+    }
+
+    /// Stops watching, and returns the longest the thread was held up.
+    pub(crate) fn longest(self) -> Duration {
+        self.watching.store(false, Ordering::Relaxed);
+        self.thread.join().unwrap()
     }
 }

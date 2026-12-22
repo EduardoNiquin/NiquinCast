@@ -26,7 +26,7 @@ use cast_session::{ClientPipeline, HostPipeline, HostSummary, SessionError, Stop
 use cast_transport::backend::quic::{self, Identity, QuicListener};
 use cast_transport::{Connection, Delivery, Received};
 
-use crate::common::{Background, PATIENCE, in_background};
+use crate::common::{Background, PATIENCE, Pauses, in_background};
 
 /// What the encoder is made for: the most the stream may take.
 const MOST: u32 = 8_000_000;
@@ -259,4 +259,58 @@ fn the_stream_takes_the_room_back_when_the_link_widens() {
         "frames of {wide} bytes arrived after the link widened, {frames} of them, \
          and of {narrow} before"
     );
+}
+
+/// Runs of a test made while this machine paused it for longer than
+/// [`PAUSE_LIMIT`], which the connection takes for a queue, are made
+/// again, up to this many in all (ADR 0024).
+const ATTEMPTS: usize = 3;
+const PAUSE_LIMIT: Duration = Duration::from_millis(30);
+
+/// The longest that no frame arrived from `from` on, the end included.
+fn longest_gap(arrived: &[Arrival], from: Duration, end: Duration) -> Duration {
+    let mut last = from;
+    let mut longest = Duration::ZERO;
+    for arrival in arrived.iter().filter(|arrival| arrival.at >= from) {
+        longest = longest.max(arrival.at.saturating_sub(last));
+        last = arrival.at;
+    }
+    longest.max(end.saturating_sub(last))
+}
+
+#[test]
+fn the_stream_follows_a_link_that_narrows_under_it_without_a_stall() {
+    // How long frames may stop arriving once the link is a twentieth as
+    // wide, and the stream four times what it carries. Here 75 to 80 ms
+    // did; 225 to 320 ms while the host judged the queue by the smoothed
+    // round trip, and frames were still four times as large three seconds
+    // later while the connection came down by 15% a round trip
+    // (ADR 0037).
+    const LONGEST_GAP: Duration = Duration::from_millis(200);
+    let narrowed_at = Duration::from_secs(2);
+    let last_second = Duration::from_secs(4);
+    let end = Duration::from_secs(5);
+    let mut failures = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let pauses = Pauses::watch();
+        let stream = Stream::through(WIDE);
+        std::thread::sleep(narrowed_at.saturating_sub(stream.started.elapsed()));
+        stream.relay.set_rate(NARROW.bytes_per_second);
+        let (summary, arrived) = stream.after(end);
+        let pause = pauses.longest();
+
+        let gap = longest_gap(&arrived, narrowed_at, end);
+        let (_, average) = between(&arrived, last_second, Duration::MAX);
+        if gap <= LONGEST_GAP && average * 3 <= LARGEST_FRAME {
+            return;
+        }
+        failures.push(format!(
+            "no frame arrived for {gap:?} after the link narrowed, and the last ones took \
+             {average} bytes; {summary:?}, and the machine held the run up for {pause:?}"
+        ));
+        if pause <= PAUSE_LIMIT {
+            break;
+        }
+    }
+    panic!("{}", failures.join("; then "));
 }

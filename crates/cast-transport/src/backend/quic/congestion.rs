@@ -8,12 +8,12 @@
 //!
 //! This one goes by delay instead. It holds a rate, and allows in flight
 //! twice what that rate carries in the shortest round trip. A lost packet
-//! alone does not lower it: it goes down by a little once per round trip
-//! while packets queue, or while many are lost, and it goes up while the
-//! window is what holds the sender back, or while the sender uses half the
-//! rate or more. A sender that follows the rate, as a host does, never
-//! fills the window, and finds out that the path carries more by using
-//! what it is given (ADR 0027).
+//! alone does not lower it: it goes down once per round trip while packets
+//! queue, or while many are lost, by a little or to what came through the
+//! queue, and it goes up while the window is what holds the sender back, or
+//! while the sender uses half the rate or more. A sender that follows the
+//! rate, as a host does, never fills the window, and finds out that the
+//! path carries more by using what it is given (ADR 0027, ADR 0037).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -76,6 +76,12 @@ const USED_TO_GROW: (u64, u64) = (1, 2);
 /// trip is a millisecond, too short to grow or back off by.
 const SHORTEST_ROUND: Duration = Duration::from_millis(50);
 
+/// The fewest bytes acknowledged, of packets that met a queue, by which the
+/// rate that came through the queue is judged: four of the smallest packets
+/// QUIC sends. Fewer are a keyframe's last packets, or a round trip that
+/// jittered, and say nothing of the path.
+const LEAST_QUEUED: u64 = 4 * 1_200;
+
 /// What the controller believes the path carries, and what it learns in the
 /// round trip in progress.
 #[derive(Debug, Clone)]
@@ -91,7 +97,24 @@ struct Estimate {
     shortest: RoundTripFloor,
     /// The shortest recent round trip, as last seen.
     floor: Duration,
+    /// The round trip of the packet sent last of those acknowledged, and
+    /// when it was sent: what the path is like now, where the smoothed
+    /// round trip is what it was like over the last few.
+    newest: Option<(Instant, Duration)>,
+    /// The batch of acknowledgements in progress.
+    batch: Batch,
+    /// When the batch of acknowledgements before it came.
+    last_batch: Option<Instant>,
     round: Round,
+}
+
+/// The acknowledgements that came together, as QUIC hands them over.
+#[derive(Debug, Clone, Copy, Default)]
+struct Batch {
+    bytes: u64,
+    /// When the packet sent last of them was sent, and whether it met a
+    /// queue on its way.
+    newest: Option<(Instant, bool)>,
 }
 
 /// What happened in one round trip.
@@ -104,6 +127,25 @@ struct Round {
     marked: bool,
     /// Whether the window was full when acknowledgements came.
     held_back: bool,
+    /// The acknowledgements of packets that met a queue on their way.
+    queued: Option<Queued>,
+}
+
+/// The acknowledgements, in one round trip, of packets that met a queue.
+///
+/// A packet that met a queue found the path busy when it came, and kept it
+/// busy until it left: since the acknowledgements before it, the path did
+/// nothing but carry it and those queued ahead of it. Its acknowledgement
+/// comes back as long after theirs as that took, so the bytes of such
+/// acknowledgements over the time since the ones before them are what the
+/// path carries. A path that stood idle while the sender held back gives no
+/// such time: the packet after it met no queue. Nor does a machine that held
+/// the acknowledgements up for longer than a round trip of the path.
+#[derive(Debug, Clone, Copy, Default)]
+struct Queued {
+    bytes: u64,
+    /// The time they took since the acknowledgements before each of them.
+    busy: Duration,
 }
 
 impl Estimate {
@@ -114,6 +156,9 @@ impl Estimate {
             round_trip: INITIAL_ROUND_TRIP,
             shortest: RoundTripFloor::default(),
             floor: INITIAL_ROUND_TRIP,
+            newest: None,
+            batch: Batch::default(),
+            last_batch: None,
             round: Round::starting_at(now),
         }
     }
@@ -130,6 +175,35 @@ impl Estimate {
         self.round_trip = round_trip;
         let sample = now.saturating_duration_since(sent);
         self.floor = self.shortest.observe(sample, now);
+        if self.newest.is_none_or(|(newest, _)| sent >= newest) {
+            self.newest = Some((sent, sample));
+        }
+        let queued = sample.saturating_sub(self.floor) > QUEUE_LIMIT;
+        self.batch.bytes = self.batch.bytes.saturating_add(bytes);
+        if self.batch.newest.is_none_or(|(newest, _)| sent >= newest) {
+            self.batch.newest = Some((sent, queued));
+        }
+    }
+
+    /// Takes note that the acknowledgements that came at `now` are all
+    /// there.
+    fn batch_ended(&mut self, now: Instant) {
+        let Batch { bytes, newest } = std::mem::take(&mut self.batch);
+        // An acknowledgement of nothing tells nothing of the path.
+        if bytes == 0 {
+            return;
+        }
+        let queued = newest.is_some_and(|(_, queued)| queued);
+        let Some(last) = self.last_batch.replace(now) else {
+            return;
+        };
+        // Acknowledgements that came more than a round trip of the path
+        // after those before them waited for something else: a machine
+        // that held the sender or its peer up, as Windows does (ADR 0024).
+        let busy = now.saturating_duration_since(last);
+        if queued && busy <= self.floor {
+            self.round.queued(bytes, busy);
+        }
     }
 
     /// Takes note that the window was full when the last acknowledgements
@@ -168,6 +242,7 @@ impl Estimate {
             lost,
             marked,
             held_back,
+            queued: through_a_queue,
             ..
         } = self.round;
         let queued = self.round_trip.saturating_sub(self.floor) > QUEUE_LIMIT;
@@ -180,6 +255,14 @@ impl Estimate {
             >= self.rate.saturating_mul(USED_TO_GROW.0);
         if queued || losing || marked {
             let mut rate = scale(self.rate, BACK_OFF);
+            // Packets that waited in a queue left it at the rate the path
+            // carries. A rate far above it, as one that grew while the
+            // sender used half of it, or doubled at the start, or one that
+            // the path narrowed under, comes down to it at once instead of
+            // a little each round trip while the queue fills.
+            if let Some(carried) = through_a_queue.and_then(Queued::rate) {
+                rate = rate.min(carried);
+            }
             // A rate that doubled until the window it gave was too much for
             // the path is far above what the path carries, which is what
             // came through while the window was full.
@@ -191,7 +274,28 @@ impl Estimate {
             let growth = if self.starting { (2, 1) } else { GROWTH };
             self.rate = scale(self.rate, growth);
         }
+        tracing::trace!(
+            rate = self.rate,
+            starting = self.starting,
+            acknowledged,
+            lasted_ms = lasted.as_millis(),
+            through_a_queue = through_a_queue.and_then(Queued::rate),
+            round_trip_ms = self.round_trip.as_millis(),
+            floor_ms = self.floor.as_millis(),
+            lost,
+            queued,
+            losing,
+            held_back,
+            used,
+            "a round trip of the congestion controller"
+        );
         self.round = Round::starting_at(now);
+    }
+
+    /// The round trip of the packet sent last of those acknowledged, if any
+    /// was.
+    fn newest(&self) -> Option<Duration> {
+        self.newest.map(|(_, round_trip)| round_trip)
     }
 }
 
@@ -203,7 +307,24 @@ impl Round {
             lost: 0,
             marked: false,
             held_back: false,
+            queued: None,
         }
+    }
+
+    /// Takes note of `bytes` acknowledged, of packets that met a queue,
+    /// `busy` after the acknowledgements before them.
+    fn queued(&mut self, bytes: u64, busy: Duration) {
+        let queued = self.queued.get_or_insert_default();
+        queued.bytes = queued.bytes.saturating_add(bytes);
+        queued.busy = queued.busy.saturating_add(busy);
+    }
+}
+
+impl Queued {
+    /// Bytes a second that came through the queue, if enough did to tell.
+    fn rate(self) -> Option<u64> {
+        (self.bytes >= LEAST_QUEUED && !self.busy.is_zero())
+            .then(|| per_second(self.bytes, self.busy))
     }
 }
 
@@ -263,6 +384,13 @@ impl RealTimeController {
         let Estimate { rate, starting, .. } = self.estimate;
         (!starting).then(|| rate.saturating_mul(8))
     }
+
+    /// The round trip of the packet sent last of those acknowledged: how
+    /// long the path takes now, queue included. None before the first
+    /// acknowledgement.
+    pub(super) fn newest_round_trip(&self) -> Option<Duration> {
+        self.estimate.newest()
+    }
 }
 
 impl Controller for RealTimeController {
@@ -291,6 +419,7 @@ impl Controller for RealTimeController {
         if before.saturating_add(self.mtu) > self.window() {
             self.estimate.held_back();
         }
+        self.estimate.batch_ended(now);
         self.estimate.end_round_if_due(now);
     }
 
@@ -376,6 +505,7 @@ mod tests {
             let sent = self.now.checked_sub(round_trip).unwrap();
             self.estimate
                 .acknowledged(bytes, sent, self.now, round_trip);
+            self.estimate.batch_ended(self.now);
         }
 
         /// One round trip in which `bytes` were acknowledged, over packets
@@ -537,10 +667,11 @@ mod tests {
         let mut path = Path::new(FAR);
         let queued = FAR + 40 * MS;
 
-        // More came through than the rate: it was not too far above.
+        // More came through than the rate, each time: it was not too far
+        // above.
         path.round(1_000_000, queued, true);
         assert_eq!(path.rate(), INITIAL_RATE * 85 / 100);
-        path.round(10_000, queued, true);
+        path.round(1_000_000, queued, true);
         assert_eq!(path.rate(), INITIAL_RATE * 85 / 100 * 85 / 100);
     }
 
@@ -562,6 +693,136 @@ mod tests {
         path.round(10_000, FAR + 40 * MS, false);
 
         assert_eq!(path.rate(), INITIAL_RATE * 85 / 100);
+    }
+
+    /// The packets of 2 Mbit/s, one every 4.8 ms, that waited `waited` in
+    /// a queue and are acknowledged as they leave it: what ends a round.
+    fn through_a_queue(path: &mut Path, packets: u32, waited: Duration) {
+        for _ in 0..packets {
+            path.now += Duration::from_micros(4_800);
+            path.acknowledge(MTU, FAR + waited);
+        }
+        path.estimate.end_round_if_due(path.now);
+    }
+
+    /// A rate of 4 Mbit/s, found once the start was over.
+    fn found_at_four_megabits(path: &mut Path) {
+        path.estimate.rate = 4 * INITIAL_RATE;
+        path.estimate.starting = false;
+    }
+
+    #[test]
+    fn a_rate_far_above_the_path_comes_down_to_what_came_through_its_queue() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        through_a_queue(&mut path, 100, 100 * MS);
+
+        // 250 kB a second, where 15% less would have been 425.
+        assert_eq!(path.rate(), 250_000);
+    }
+
+    #[test]
+    fn a_start_that_met_a_queue_with_room_in_the_window_falls_to_what_came_through_it() {
+        let mut path = Path::new(FAR);
+        path.estimate.rate = 4 * INITIAL_RATE;
+
+        through_a_queue(&mut path, 100, 100 * MS);
+
+        assert_eq!(path.rate(), 250_000);
+        assert!(!path.estimate.starting);
+    }
+
+    #[test]
+    fn a_path_that_stood_idle_between_two_queues_is_not_taken_for_a_slower_one() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        // A queue, then half a second in which the sender held back and
+        // the queue drained: the next packet met none. Then a queue again.
+        for _ in 0..50 {
+            path.now += Duration::from_micros(4_800);
+            path.acknowledge(MTU, FAR + 100 * MS);
+        }
+        path.now += 500 * MS;
+        path.acknowledge(MTU, FAR);
+        through_a_queue(&mut path, 50, 100 * MS);
+
+        assert_eq!(path.rate(), 250_000);
+    }
+
+    #[test]
+    fn acknowledgements_held_up_for_longer_than_a_round_trip_say_nothing_of_the_path() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        // A machine that paused for 400 ms, and handed over what came
+        // meanwhile: a queue of its own making, not the path's.
+        for _ in 0..4 {
+            path.now += 400 * MS;
+            path.acknowledge(10 * MTU, FAR + 400 * MS);
+        }
+        path.estimate.end_round_if_due(path.now);
+
+        assert_eq!(path.rate(), 4 * INITIAL_RATE * 85 / 100);
+    }
+
+    #[test]
+    fn a_queue_of_a_few_packets_says_nothing_of_what_the_path_carries() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        // Three packets of a keyframe that waited; the round lasts long
+        // enough for the smoothed round trip to say that packets queue.
+        through_a_queue(&mut path, 3, 100 * MS);
+        path.now += FAR + 100 * MS;
+        let sent = path.now.checked_sub(FAR).unwrap();
+        path.estimate
+            .acknowledged(MTU, sent, path.now, FAR + 100 * MS);
+        path.estimate.batch_ended(path.now);
+        path.estimate.end_round_if_due(path.now);
+
+        assert_eq!(path.rate(), 4 * INITIAL_RATE * 85 / 100);
+    }
+
+    #[test]
+    fn packets_that_met_no_queue_say_nothing_of_what_the_path_carries() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        // The smoothed round trip still says that packets queue, but these
+        // came straight through: the sender was what set their pace.
+        for _ in 0..100 {
+            path.now += Duration::from_micros(4_800);
+            let sent = path.now.checked_sub(FAR).unwrap();
+            path.estimate
+                .acknowledged(MTU, sent, path.now, FAR + 100 * MS);
+            path.estimate.batch_ended(path.now);
+        }
+        path.estimate.end_round_if_due(path.now);
+
+        assert_eq!(path.rate(), 4 * INITIAL_RATE * 85 / 100);
+    }
+
+    #[test]
+    fn the_newest_round_trip_is_that_of_the_last_packet_sent_of_those_acknowledged() {
+        let mut path = Path::new(FAR);
+        assert_eq!(path.estimate.newest(), Some(FAR));
+        let start = path.now;
+
+        // A packet that waited in a queue, and one sent after the queue
+        // drained, which the smoothed round trip does not see yet.
+        path.now += 600 * MS;
+        path.acknowledge(MTU, 600 * MS);
+        assert_eq!(path.estimate.newest(), Some(600 * MS));
+        path.now += FAR;
+        path.acknowledge(MTU, FAR);
+        assert_eq!(path.estimate.newest(), Some(FAR));
+
+        // One sent before it that comes later tells nothing newer.
+        let sent = start + 100 * MS;
+        path.estimate.acknowledged(MTU, sent, path.now, 600 * MS);
+        assert_eq!(path.estimate.newest(), Some(FAR));
     }
 
     #[test]
