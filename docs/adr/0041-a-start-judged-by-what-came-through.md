@@ -107,3 +107,19 @@ beside it:
 With nothing beside it, 8 of 8 runs passed on each side. With congestion
 judged by the smoothed round trip, as before ADR 0037, the test as it is
 now failed 4 runs of 4, with 2% to 3% of its frames sent.
+
+End to end on a machine with nothing else to do, where the start's rule
+seldom met a late round trip, nothing changed. A 1080p test pattern by
+NVENC, host, relay and client on one machine, runs of the two sides in
+turn:
+
+| Link | Runs a side | Frames shown, ADR 0037 | Frames shown, this one | Frames lost |
+|---|---|---|---|---|
+| 2.5 Mbit/s, 260 ms, one packet lost in 50 | 3 of 32 s | 1690 to 1725 | 1691 to 1702 | 0 and 0 |
+| 2.5 Mbit/s, 30 ms, bursts of five | 3 of 32 s | 1839 to 1860 | 1806 to 1849 | 0 and 0 |
+| the same | 5 of 12 s | 644 to 667 | 655 to 669 | 0 and 0 |
+| 20 Mbit/s, 260 ms, bursts of five | 3 of 32 s | 1773 to 1825 | 1805 to 1819 | 2 to 10, 2 to 15 |
+| 20 Mbit/s, 260 ms, no loss | 3 of 32 s | 1856 | 1856 | 0 and 0 |
+
+Over the narrow link with bursts the host sent 24 to 37 frames in the first
+second on the one side and 24 to 32 on the other, eight runs each.
