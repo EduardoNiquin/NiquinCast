@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **7**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **9**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -31,6 +31,7 @@ provides:
 | Hello | Reliable | The connection cannot start without it |
 | Video | Unreliable | A frame that arrives late is worthless: a newer one replaces it |
 | Keyframe request | Reliable | The stream cannot go on without its answer |
+| Missing | Reliable | The stream cannot go on without its answer |
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 
 The class of a message also limits its size. A side ends the connection when
@@ -55,6 +56,7 @@ it receives a larger one:
 | `0x03` | Keyframe request |
 | `0x04` | Ping |
 | `0x05` | Pong |
+| `0x06` | Missing |
 
 Any other tag is an error.
 
@@ -86,6 +88,7 @@ One encoded frame, sent by the host.
 | Field | Type | Meaning |
 |---|---|---|
 | sequence | `u64` | Frame counter, starting at 0 |
+| independent from | `u64` | The frame depends on no frame numbered this or higher |
 | captured | time | What the stream clock read when the frame was captured |
 | sent | time | What it read when the host handed the frame to the transport |
 | flags | `u8` | Bit 0: keyframe. Other bits are reserved, sent as 0 and ignored |
@@ -102,9 +105,22 @@ A keyframe can be decoded without any frame before it. In H.264 and HEVC it
 carries the parameter sets it needs, so a stream can be picked up at any
 keyframe. Every other frame depends on frames before it, and on none after.
 
+`independent from` says which of the frames before it a frame may depend
+on: none numbered `independent from` or higher. A client that decoded
+every frame before that number, and none from it on, decodes the frame
+whole. It is the frame's own number for a frame that may depend on every
+frame before it, zero for a keyframe, and the number a client said in
+[Missing](#missing) for the frame that answers it. A value above the
+frame's own number is an error. A frame never depends on a frame that a
+frame before it said it is independent of: what the host left out of what
+it refers to stays out.
+
 H.264 and HEVC carry pictures of 8 bits a sample, with colour at half the
 size in each direction (4:2:0), in the colours of BT.601 and in limited
-range. The stream says so itself.
+range. The stream says so itself. Every sequence parameter set of H.264
+allows gaps in the numbers of frames (`gaps_in_frame_num_value_allowed_flag`),
+so that a decoder that never got the frames a later one is independent of
+goes on from it.
 
 ### Raw payload
 
@@ -142,9 +158,9 @@ call for is an error.
    client ends the connection when it receives a frame of another codec.
 
 A second Hello after the first is an error. After its Hello a client sends
-requests for a keyframe and pings and nothing else: a host ends the
-connection when it receives anything else from it. A client ends it when its
-host asks for a keyframe, sends a ping, or sends a pong that answers no ping
+requests for a keyframe, Missing and pings and nothing else: a host ends
+the connection when it receives anything else from it. A client ends it when its
+host asks for a keyframe, sends Missing, sends a ping, or sends a pong that answers no ping
 the client is waiting on.
 
 ## Sending video
@@ -159,41 +175,68 @@ The first frame of a stream is a keyframe. After it the host sends one when
 its client asks, in the next frame it sends, and no more often than every
 250 ms: a client that asks more often is given fewer than it asks for.
 
+A client that says it lacks the frames from a number on is sent, in the
+next frame, one independent of them, where the encoder can leave them out
+of what it refers to: it can while it still refers to a frame before them,
+about the last 16 frames it made since its last keyframe. Otherwise the
+answer is a keyframe, at the spacing of keyframes. Several reports before a
+frame are answered together, by the earliest number they say; a keyframe
+answers them too. While the screen stands still, the host sends the last
+picture again to answer.
+
 ## Receiving video
 
 Unreliable delivery means frames can go missing or arrive out of order. The
 client keeps the sequence number it expects next and, for each frame:
 
 - **Lower than expected:** discards it. A newer frame arrived before it.
-- **Higher, and no keyframe:** the frame arrived before frames it depends
-  on, which may still come: a frame that lost a packet arrives after the
-  frames sent after it. It waits for them, no more than 128 frames or
-  32 MiB of them at once. When they come, they and the frames that waited
-  are taken in order. Once the frame has waited a round trip and a half and
-  30 ms, at most 500 ms, the client asks for a keyframe, and the frame
-  waits on: the frames it depends on and the keyframe may each come first.
-- **Equal, or a keyframe, or once the wait is given up:** the frames
-  skipped in between count as lost. If any was skipped and the frame is no
-  keyframe, it depends on a frame that is missing. The wait is given up
-  when more frames would wait than may, and when the stream ends.
+- **Higher, and dependent on the one expected:** the frame arrived before
+  frames it depends on, which may still come: a frame that lost a packet
+  arrives after the frames sent after it. It waits for them, no more than
+  128 frames or 32 MiB of them at once. When they come, they and the frames
+  that waited are taken in order. Once the frame has waited a round trip
+  and a half and 30 ms, at most 500 ms, the client sends Missing with the
+  number it expects, and the frame waits on: the frames it depends on and
+  the answer may each come first.
+- **Equal, or independent of the one expected, or once the wait is given
+  up:** the frames skipped in between count as lost. If any was skipped and
+  the frame depends on one of them, it depends on a frame that is missing.
+  The wait is given up when more frames would wait than may, and when the
+  stream ends.
 
 A frame that depends on a missing one cannot be decoded, and neither can
-those after it, until a keyframe. The same holds from a frame that is no
-keyframe and fails to decode. The client discards such frames and asks its
-host for a keyframe. It asks again when another such frame arrives, or
-while frames wait beyond their time, and no more often than every 500 ms: a
-request is delivered reliably, and the host remembers it. A stream starts
-the same way: nothing is decoded before its first keyframe.
+those after it, until a frame independent of the first missing one, or a
+keyframe. The client discards such frames and sends Missing with the number
+of the first frame it lacks. A frame that is no keyframe and fails to
+decode breaks the stream until a keyframe: the client asks for one. It asks
+again when another such frame arrives, or while frames wait beyond their
+time, and no more often than every 500 ms: a request is delivered reliably,
+and the host remembers it. A stream starts the same way: nothing is decoded
+before its first keyframe, and a client that lacks frames from number 0 on
+asks for a keyframe.
 
 A client that falls behind its host may also leave frames out, and then
-asks for a keyframe in the same way.
+sends Missing with the first it left out, in the same way.
 
 A keyframe that cannot be decoded is an error, and ends the connection.
 
 ## Keyframe request
 
-Sent by a client that cannot decode what it receives, or that left frames
-out to catch up. It has no body; extra bytes are an error.
+Sent by a client whose decoder failed, or that has decoded nothing. It has
+no body; extra bytes are an error.
+
+## Missing
+
+Sent by a client that lacks the frames from a number on, and decoded
+every frame before it: one never arrived, waited beyond its time, or was
+left out to catch up.
+
+| Field | Type | Meaning |
+|---|---|---|
+| since | `u64` | The first frame the client lacks |
+
+Extra bytes are an error. See [Sending video](#sending-video) for the
+answer.
 
 ## Ping and Pong
 
