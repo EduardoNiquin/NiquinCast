@@ -532,6 +532,11 @@ it is in the way, or between steps.
       `systemd-run --user --scope -p MemoryMax=8G` contains it meanwhile
 - [ ] A way to shorten the idle timeout in tests; one test waits the full
       five seconds
+- [ ] `the_stream_takes_the_room_back_when_the_link_widens` (cast-session)
+      fails on a busy machine, with and without ADR 0037 alike: 2 runs of 8
+      each, the stream one step short at 2.1 Mbit/s, frames of 4369 bytes
+      where 4688. It measures nothing again when the machine paused it, as
+      the tests of ADR 0024 do
 - [ ] A congestion controller that tells a machine that pauses from a
       queue: one that pauses for more than 30 ms, often, slows its stream
       down. The shortest round trip of a round, instead of the smoothed
