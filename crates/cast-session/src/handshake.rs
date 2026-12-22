@@ -82,6 +82,7 @@ pub(crate) fn perform(
             // Sent in order with the greeting, so it cannot have overtaken
             // it: the peer left its greeting out.
             message @ (Message::KeyframeRequest
+            | Message::Missing { .. }
             | Message::Ping { .. }
             | Message::Pong { .. }
             | Message::DecodeRate { .. }) => {
@@ -133,6 +134,7 @@ mod tests {
         };
         let packet = VideoPacket {
             sequence: 0,
+            independent_from: 0,
             sent: Duration::ZERO,
             frame,
         };
@@ -207,6 +209,7 @@ mod tests {
         };
         for said in [
             Message::KeyframeRequest,
+            Message::Missing { since: 3 },
             Message::Ping { asked: time },
             pong,
             Message::DecodeRate { most: None },

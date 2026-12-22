@@ -100,6 +100,7 @@ const fn delivery_of(message: &Message) -> Delivery {
     match message {
         Message::Hello { .. }
         | Message::KeyframeRequest
+        | Message::Missing { .. }
         | Message::Ping { .. }
         | Message::Pong { .. }
         // What a client decodes holds until it says otherwise: it must

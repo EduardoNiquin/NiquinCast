@@ -51,9 +51,10 @@ pub(crate) struct StillPicture {
 pub(crate) struct Sent {
     /// It was the picture sent again, and not a change of the screen.
     pub(crate) again: bool,
-    /// It was a keyframe that was asked for. Made without the frames before
-    /// it, it is refined anew.
-    pub(crate) keyframe_asked: bool,
+    /// It answered what the client asked for: a keyframe, or a frame made
+    /// from older ones than the frame before it. It is refined anew, and
+    /// sent again for a decoder that is a frame late.
+    pub(crate) answered: bool,
     /// The encoder could make it finer: what [`cast_codec::Encoder::can_refine`]
     /// said after it.
     pub(crate) refinable: bool,
@@ -74,7 +75,7 @@ impl StillPicture {
     /// Takes note that `frame` was sent at `now`, as `how` says, and keeps
     /// it to send again.
     pub(crate) fn sent(&mut self, frame: Frame, now: Instant, how: Sent) {
-        if how.again && !how.keyframe_asked {
+        if how.again && !how.answered {
             self.repeats = self.repeats.saturating_add(1);
             // A frame that is as fine as the one before it, which was as
             // fine as it gets, refines nothing. It went for a decoder that
@@ -137,7 +138,7 @@ mod tests {
 
     const CHANGE: Sent = Sent {
         again: false,
-        keyframe_asked: false,
+        answered: false,
         refinable: false,
     };
     const AGAIN: Sent = Sent {
@@ -285,7 +286,7 @@ mod tests {
         let frame = still.take_if_due(later, true).unwrap();
 
         let keyframe = Sent {
-            keyframe_asked: true,
+            answered: true,
             refinable: true,
             ..AGAIN
         };

@@ -9,7 +9,7 @@ use cast_transport::Connection;
 
 use super::Ready;
 use super::backlog::{Backlog, Waiting};
-use super::continuity::{Continuity, Standing};
+use super::continuity::{Continuity, Standing, Wanted};
 use super::journey::{Arrival, InDecoder, Journey, Way};
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
@@ -21,9 +21,10 @@ use crate::measure;
 use crate::messaging::{self, Incoming};
 use crate::{SessionError, StopSignal};
 
-/// How long a client waits for the keyframe it asked for before it asks
-/// again. A request, like the keyframe that answers it, can be late.
-const KEYFRAME_PATIENCE: Duration = Duration::from_millis(500);
+/// How long a client waits for the frame it asked for, a keyframe or one
+/// independent of those it lacks, before it asks again. A request, like the
+/// frame that answers it, can be late.
+const REQUEST_PATIENCE: Duration = Duration::from_millis(500);
 
 /// Receives the stream of a host and decodes it.
 pub(super) struct Reception {
@@ -119,8 +120,8 @@ impl Reception {
     /// A client that falls behind leaves frames of it out, and when its
     /// decoder is why, tells its host how many frames it decodes. A frame
     /// that arrives before one it depends on waits for it before it joins
-    /// the backlog: a little, and then, once a keyframe has been asked for,
-    /// until either comes.
+    /// the backlog: a little, and then, once the host has been asked for a
+    /// frame independent of it, until either comes.
     fn receive(
         &mut self,
         decoder: &mut dyn Decoder,
@@ -134,7 +135,7 @@ impl Reception {
         let mut reorder = Reorder::new();
         let mut backlog = Backlog::new();
         let mut speed = Speed::new();
-        // When the host was last asked for a keyframe that has not come.
+        // When the host was last asked for a frame that has not come.
         let mut asked = None;
         // Whether the host has closed the connection. What arrived before
         // it did is still shown.
@@ -191,9 +192,9 @@ impl Reception {
                 return Ok((Ending::Stopped, tally(&stream)));
             }
 
-            // A keyframe would let the stream go on as soon as the frame
-            // before those that wait would, by now. They wait on all the
-            // same, for the one that comes first.
+            // A frame independent of the one awaited would let the stream go
+            // on as soon as that one would, by now. Those that wait wait on
+            // all the same, for the one that comes first.
             let waited_their_time = reorder
                 .deadline(clocks.round_trip())
                 .is_some_and(|deadline| deadline <= Instant::now());
@@ -201,7 +202,7 @@ impl Reception {
                 overdue = reorder.awaited();
                 tracing::debug!(
                     awaited = overdue,
-                    "frames waited their time for one before them: a keyframe is asked for"
+                    "frames waited their time for one before them: one independent of it is asked for"
                 );
             }
             // A host that has closed the connection sends nothing more.
@@ -211,13 +212,14 @@ impl Reception {
             let (lost_before, skipped_before) = (stream.lost, stream.skipped);
             let next = backlog.next(Instant::now(), clocks.round_trip());
             for frame in &next.left_out {
-                stream.left_out(frame.sequence, frame.keyframe);
+                let independent_from = if frame.keyframe { 0 } else { frame.sequence };
+                stream.left_out(frame.sequence, independent_from);
             }
-            let mut needs_keyframe = next.needs_keyframe || waited_their_time;
+            let mut stuck = next.needs_keyframe || waited_their_time;
             if !next.left_out.is_empty() {
                 tracing::debug!(
                     frames = next.left_out.len(),
-                    keyframe_needed = needs_keyframe,
+                    stuck,
                     "frames left out to catch up"
                 );
             }
@@ -226,7 +228,7 @@ impl Reception {
             let mut turn = Turn::default();
             if let Some(frame) = next.frame {
                 turn = take_turn(frame, &mut stream, &mut in_decoder, decoder)?;
-                needs_keyframe |= turn.needs_keyframe;
+                stuck |= turn.stuck;
                 if let Some(took) = turn.decoding {
                     speed.decoded(took);
                 }
@@ -236,15 +238,15 @@ impl Reception {
             if finished {
                 return Ok((Ending::ClosedByHost, tally(&stream)));
             }
-            // A host that has closed the connection sends no keyframe.
-            if needs_keyframe && !ended {
-                self.ask_for_a_keyframe(&mut asked)?;
+            // A host that has closed the connection sends nothing more.
+            if stuck && !ended {
+                self.ask(&mut asked, wanted(&stream, &reorder))?;
             }
 
-            let Some((ready, keyframe)) = turn.ready else {
+            let Some((ready, answers)) = turn.ready else {
                 continue;
             };
-            if keyframe {
+            if answers {
                 asked = None;
             }
             frames.put(ready);
@@ -275,28 +277,44 @@ impl Reception {
         Ok(())
     }
 
-    /// Asks the host for a keyframe, unless it was asked less than
-    /// [`KEYFRAME_PATIENCE`] ago and may still be about to answer.
-    fn ask_for_a_keyframe(&mut self, asked: &mut Option<Instant>) -> Result<(), SessionError> {
+    /// Asks the host for what is `wanted`, unless it was asked less than
+    /// [`REQUEST_PATIENCE`] ago and may still be about to answer.
+    fn ask(&mut self, asked: &mut Option<Instant>, wanted: Wanted) -> Result<(), SessionError> {
         let now = Instant::now();
-        let waiting = |at: Instant| now.saturating_duration_since(at) < KEYFRAME_PATIENCE;
+        let waiting = |at: Instant| now.saturating_duration_since(at) < REQUEST_PATIENCE;
         if asked.is_some_and(waiting) {
             return Ok(());
         }
-        messaging::send(self.connection.sender.as_mut(), &Message::KeyframeRequest)?;
+        let request = match wanted {
+            Wanted::IndependentFrom(since) => Message::Missing { since },
+            Wanted::Keyframe => Message::KeyframeRequest,
+        };
+        tracing::debug!(?wanted, "the host is asked for a frame to go on from");
+        messaging::send(self.connection.sender.as_mut(), &request)?;
         *asked = Some(now);
         Ok(())
     }
+}
+
+/// What a client that is stuck asks its host for: a frame independent of
+/// the first it lacks, by what `stream` knows, or of the one the frames in
+/// `reorder` wait for, which have not reached the stream yet and leave it
+/// whole up to them; a keyframe where nothing less will do.
+fn wanted(stream: &Continuity, reorder: &Reorder) -> Wanted {
+    let awaited = || reorder.awaited().map(Wanted::IndependentFrom);
+    stream.wanted().or_else(awaited).unwrap_or(Wanted::Keyframe)
 }
 
 /// What came of the frame whose turn it was.
 #[derive(Default)]
 struct Turn {
     /// The picture the decoder has ready, and whether the frame it was
-    /// given was a keyframe.
+    /// given answers what a client asks for: a keyframe, or a frame
+    /// independent of some before it.
     ready: Option<(Ready, bool)>,
-    /// Whether nothing can be decoded until a keyframe comes.
-    needs_keyframe: bool,
+    /// Whether nothing can be decoded until the host sends a frame that
+    /// does not depend on the missing ones.
+    stuck: bool,
     /// How long the decoder took over the frame, if it was given one that
     /// was no keyframe. A keyframe is larger than the frames a decoder is
     /// mostly given, and comes when it was asked for: it says little of
@@ -317,12 +335,18 @@ fn take_turn(
         packet, arrival, ..
     } = frame;
     let keyframe = packet.frame.keyframe;
+    let independent_from = if keyframe {
+        0
+    } else {
+        packet.independent_from.min(packet.sequence)
+    };
+    let answers = independent_from < packet.sequence;
     let mut turn = Turn::default();
-    match stream.arrival(packet.sequence, keyframe) {
+    match stream.arrival(packet.sequence, independent_from) {
         // A frame older than one already decoded would move the picture
         // backwards. It was counted as lost when it was found missing.
         Standing::Late => {}
-        Standing::Undecodable => turn.needs_keyframe = true,
+        Standing::Undecodable => turn.stuck = true,
         Standing::Decodable => {
             in_decoder.took(packet.frame.pts, arrival);
             let given = Instant::now();
@@ -338,14 +362,14 @@ fn take_turn(
                         arrival,
                         decoded: decoded_at,
                     });
-                    turn.ready = Some((Ready { frame, journey }, keyframe));
+                    turn.ready = Some((Ready { frame, journey }, answers));
                 }
                 Err(Undecodable::ForGood(failure)) => return Err(failure),
                 Err(Undecodable::UntilAKeyframe(failure)) => {
                     let failure = cast_core::app::chain(&failure);
                     tracing::debug!(failure, "a frame could not be decoded");
                     stream.broke();
-                    turn.needs_keyframe = true;
+                    turn.stuck = true;
                 }
             }
         }
@@ -355,7 +379,7 @@ fn take_turn(
 
 /// Says when `frame`, which arrives at `now`, is the one that frames in
 /// `reorder` have waited for beyond their time: the stream goes on from it,
-/// without the keyframe they asked for.
+/// without the frame they asked for.
 fn note_a_mended_stream(
     reorder: &Reorder,
     frame: &Delivered,
@@ -367,7 +391,7 @@ fn note_a_mended_stream(
     if let Some(deadline) = deadline.filter(|deadline| awaited && *deadline <= now) {
         tracing::debug!(
             late_ms = measure::millis(now.saturating_duration_since(deadline)),
-            "a frame came after those that waited for it had asked for a keyframe"
+            "a frame came after those that waited for it had asked for another"
         );
     }
 }
@@ -424,6 +448,7 @@ impl Heard {
             }
             Message::Hello { .. }
             | Message::KeyframeRequest
+            | Message::Missing { .. }
             | Message::Ping { .. }
             | Message::DecodeRate { .. } => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));

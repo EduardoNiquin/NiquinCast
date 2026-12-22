@@ -1,6 +1,7 @@
 # 0031. A screen that stays on the graphics card
 
-- Status: accepted
+- Status: accepted; refined by 0036 (the context of CUDA made by the
+  encoder's own backend, not by FFmpeg)
 - Date: 2026-12-21
 - Refines: 0009 (a native library loaded when a program runs, not
   linked), 0011 (frames in memory), 0013 (the copies on the way to the

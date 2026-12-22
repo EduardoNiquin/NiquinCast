@@ -235,7 +235,9 @@ fn a_client_whose_decoder_is_slower_than_its_stream_says_so_once_and_catches_up_
         panic!("the client did not say how many frames it decodes");
     };
     assert!(most.get() <= ASKED_OF_SLOW, "it asked for {most}");
-    assert_eq!(client.says(), Some(Message::KeyframeRequest));
+    // It has every frame before those it left out: one independent of
+    // them will do.
+    assert_eq!(client.says(), Some(Message::Missing { since: 25 }));
 
     let (summary, decoded) = client.closed_having_said_nothing_more();
     assert_eq!(decoded, (16..25).collect::<Vec<_>>());
@@ -262,7 +264,7 @@ fn a_client_behind_with_a_decoder_that_keeps_up_with_its_stream_says_nothing_of_
     // Behind as a machine that paused is: the frames arrived a second
     // before the client could look at them.
     client.host.hand(frames(40..80, before_now(LONG_AGO)));
-    assert_eq!(client.says(), Some(Message::KeyframeRequest));
+    assert_eq!(client.says(), Some(Message::Missing { since: 40 }));
 
     let (summary, decoded) = client.closed_having_said_nothing_more();
     assert_eq!(decoded, (0..40).collect::<Vec<_>>());

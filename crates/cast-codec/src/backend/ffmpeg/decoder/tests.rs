@@ -2,7 +2,7 @@
 
 use cast_frame::FrameBuffer;
 
-use super::super::testdata::{self, Color};
+use super::super::super::testdata::{self, Color};
 use super::*;
 
 /// The decoder of `codec`, in a build of FFmpeg that has one.

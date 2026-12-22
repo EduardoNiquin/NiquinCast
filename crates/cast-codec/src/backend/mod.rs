@@ -2,7 +2,12 @@
 
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
+#[cfg(feature = "nvenc")]
+mod nvenc;
 pub mod raw;
+#[cfg(test)]
+#[cfg(any(feature = "ffmpeg", feature = "nvenc"))]
+mod testdata;
 
 use cast_frame::{Codec, GpuDevice};
 
@@ -12,35 +17,33 @@ use crate::{Decoder, Encoder, Target};
 #[derive(Debug, Clone)]
 pub struct Hardware {
     codecs: Vec<Codec>,
-    /// The graphics card its encoders take pictures on, if they take any.
-    #[cfg(feature = "ffmpeg")]
-    card: Option<ffmpeg::CardDevice>,
+    /// The graphics card its encoders encode on, and take pictures on.
+    #[cfg(feature = "nvenc")]
+    device: Option<nvenc::Device>,
 }
 
 impl Hardware {
     /// Finds out which codecs the hardware of this machine encodes, by
-    /// trying each, and opens the graphics card its encoders take pictures
-    /// on where they take any. That takes a moment, and is done once.
+    /// trying each on the graphics card it opens for them. That takes a
+    /// moment, and is done once.
     ///
     /// A build without a backend, like a machine without such hardware,
     /// finds none.
     #[must_use]
     pub fn probe() -> Self {
-        #[cfg(feature = "ffmpeg")]
+        #[cfg(feature = "nvenc")]
         {
-            let codecs = ffmpeg::usable();
-            let card = if codecs.is_empty() {
-                None
-            } else {
-                ffmpeg::CardDevice::open()
-                    .inspect_err(|failure| {
-                        tracing::info!(%failure, "the encoders take no pictures on the graphics card");
-                    })
-                    .ok()
-            };
-            Self { codecs, card }
+            let device = nvenc::Device::open()
+                .inspect_err(|failure| {
+                    tracing::info!(%failure, "this machine has no graphics card that NVENC encodes on");
+                })
+                .ok();
+            let codecs = device.as_ref().map_or_else(Vec::new, nvenc::usable);
+            // A card that encodes nothing is not held.
+            let device = device.filter(|_| !codecs.is_empty());
+            Self { codecs, device }
         }
-        #[cfg(not(feature = "ffmpeg"))]
+        #[cfg(not(feature = "nvenc"))]
         Self { codecs: Vec::new() }
     }
 
@@ -55,11 +58,11 @@ impl Hardware {
     /// them the way through memory (ADR 0031).
     #[must_use]
     pub fn gpu_device(&self) -> Option<GpuDevice> {
-        #[cfg(feature = "ffmpeg")]
+        #[cfg(feature = "nvenc")]
         {
-            self.card.as_ref().map(ffmpeg::CardDevice::gpu_device)
+            self.device.as_ref().map(nvenc::Device::gpu_device)
         }
-        #[cfg(not(feature = "ffmpeg"))]
+        #[cfg(not(feature = "nvenc"))]
         None
     }
 
@@ -68,15 +71,18 @@ impl Hardware {
     /// it encodes.
     #[must_use]
     pub fn encoders(&self, target: Target) -> Vec<Box<dyn Encoder>> {
-        #[cfg(feature = "ffmpeg")]
+        #[cfg(feature = "nvenc")]
         {
+            let Some(device) = &self.device else {
+                return Vec::new();
+            };
             let encoder = |codec: &Codec| {
-                let encoder = ffmpeg::NvencEncoder::of(*codec, target, self.card.clone())?;
+                let encoder = nvenc::NvencEncoder::of(*codec, target, device.clone())?;
                 Some(Box::new(encoder) as Box<dyn Encoder>)
             };
             self.codecs.iter().filter_map(encoder).collect()
         }
-        #[cfg(not(feature = "ffmpeg"))]
+        #[cfg(not(feature = "nvenc"))]
         {
             let _ = target;
             Vec::new()
@@ -110,12 +116,13 @@ pub fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
     }
 }
 
-#[cfg(all(test, feature = "ffmpeg"))]
+#[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
 
+    #[cfg(feature = "ffmpeg")]
     #[test]
     fn a_build_with_ffmpeg_has_a_decoder_of_h264_and_none_of_raw_pixels() {
         let codecs: Vec<Codec> = decoders(None)
@@ -136,6 +143,8 @@ mod tests {
             frame_rate: NonZeroU32::new(60).unwrap(),
         };
 
+        #[cfg(feature = "nvenc")]
+        let _alone = nvenc::alone();
         // Where there is no card this is the way every start of a host
         // goes: asking must fail quietly, encoder by encoder.
         let hardware = Hardware::probe();
@@ -152,11 +161,13 @@ mod tests {
             .map(|encoder| encoder.codec())
             .collect();
         assert_eq!(made, found);
+        // Where it found any, they take pictures on the card it holds.
+        assert_eq!(hardware.gpu_device().is_some(), !found.is_empty());
     }
 
     /// On Windows FFmpeg is built for this program, so what it decodes is
     /// this project's to keep: both codecs a host may want.
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "ffmpeg"))]
     #[test]
     fn the_ffmpeg_built_for_windows_decodes_hevc_and_h264() {
         let codecs: Vec<Codec> = decoders(None)

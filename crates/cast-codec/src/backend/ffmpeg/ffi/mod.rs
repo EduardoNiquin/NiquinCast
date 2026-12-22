@@ -8,14 +8,9 @@
     reason = "every function in this module is a call into FFmpeg's C interface"
 )]
 
-#[cfg(target_os = "linux")]
-mod card;
 #[cfg(target_os = "windows")]
 mod d3d11;
 mod decode;
-mod encode;
-#[cfg(not(target_os = "linux"))]
-mod no_card;
 #[cfg(not(target_os = "windows"))]
 mod no_gpu;
 
@@ -28,14 +23,6 @@ use ffmpeg_sys_next as av;
 #[cfg(target_os = "windows")]
 use self::d3d11 as gpu;
 pub(super) use self::decode::{Decoded, Decoder, Stream};
-#[cfg(not(target_os = "linux"))]
-use self::no_card as card;
-
-pub(in crate::backend) use self::card::CardDevice;
-pub(super) use self::card::CardPicture;
-#[cfg(all(test, target_os = "linux"))]
-pub(super) use self::card::uploaded;
-pub(super) use self::encode::{Config, Encoder, Input, Layout, Packet, Picture};
 #[cfg(not(target_os = "windows"))]
 use self::no_gpu as gpu;
 
@@ -95,15 +82,6 @@ fn out_of_memory<T>(doing: &'static str, made: *mut T) -> Result<NonNull<T>, Err
     NonNull::new(made).ok_or(Error {
         doing,
         code: av::AVERROR(av::ENOMEM),
-    })
-}
-
-/// Converts a number to the type FFmpeg wants it in. One that does not fit
-/// is one FFmpeg could not work with either.
-fn fitting<T: TryFrom<u32>>(doing: &'static str, value: u32) -> Result<T, Error> {
-    T::try_from(value).map_err(|_| Error {
-        doing,
-        code: av::AVERROR(av::EINVAL),
     })
 }
 

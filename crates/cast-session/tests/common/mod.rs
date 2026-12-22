@@ -118,6 +118,8 @@ pub(crate) fn video_message(index: u64) -> Vec<u8> {
     let frame = RawEncoder.encode(&frame).unwrap();
     Message::Video(VideoPacket {
         sequence: index,
+        // Raw pixels depend on no frame.
+        independent_from: 0,
         sent: pts_of(index),
         frame,
     })
@@ -388,6 +390,7 @@ pub(crate) fn video_frame(
     let frame = encoded(codec, keyframe, pts);
     let packet = VideoPacket {
         sequence,
+        independent_from: if keyframe { 0 } else { sequence },
         sent: pts,
         frame,
     };
@@ -465,6 +468,13 @@ impl NotingClient {
     pub(crate) fn asks_for_a_keyframe(&mut self) {
         let said = next_message(&mut self.host.hears);
         assert_eq!(said, Some(Message::KeyframeRequest));
+    }
+
+    /// Waits for the client to ask for a frame that depends on none from
+    /// `since` on, and for nothing else but its pings.
+    pub(crate) fn asks_for_one_independent_from(&mut self, since: u64) {
+        let said = next_message(&mut self.host.hears);
+        assert_eq!(said, Some(Message::Missing { since }));
     }
 }
 

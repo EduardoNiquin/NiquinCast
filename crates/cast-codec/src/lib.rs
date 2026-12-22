@@ -8,6 +8,7 @@
 pub mod backend;
 
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Frame, FrameError};
 
@@ -64,6 +65,20 @@ pub trait Encoder: Send {
     /// frame a keyframe. An encoder that keeps to no bitrate takes no
     /// notice.
     fn retarget(&mut self, target: Target);
+
+    /// Leaves the frame shown at `lost`, and every frame made after it, out
+    /// of what later frames refer to: the next frame refers only to frames
+    /// made before `lost`, so that a decoder that has those, and none of
+    /// the others, decodes it whole. It may be a keyframe, where nothing
+    /// is left to refer to.
+    ///
+    /// Returns whether it did. An encoder that cannot, or does not know a
+    /// frame shown at `lost` among those it may still refer to, leaves its
+    /// stream as it was: a keyframe is then the way back.
+    fn forget(&mut self, lost: Duration) -> bool {
+        let _ = lost;
+        false
+    }
 
     /// Whether the encoder takes frames whose picture is on the graphics
     /// card: those of the device its hardware hands out

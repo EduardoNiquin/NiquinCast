@@ -17,7 +17,8 @@ both sides have, the stream is sent uncompressed.
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
 - The libraries of the native backends: SDL3 for the client's window and,
-  on Linux, PipeWire for capturing the screen, and FFmpeg for the codecs.
+  on Linux, PipeWire for capturing the screen, and FFmpeg for the client's
+  decoders.
   - Linux: the development packages of the distribution, and `clang`:
     `sudo dnf install SDL3-devel pipewire-devel libavcodec-free-devel
     libavutil-free-devel clang` or
@@ -29,9 +30,12 @@ both sides have, the stream is sent uncompressed.
     to where it is. The first build compiles SDL3, which takes a few
     minutes. FFmpeg is built once, beforehand, which takes longer:
     `vcpkg install "ffmpeg[core,avcodec]:x64-windows-static-md"`.
-- Nothing more for a screen that stays on the graphics card: the host loads
-  `libEGL.so.1` and `libcuda.so.1`, which NVIDIA's driver brings, when it
-  starts to capture, and captures in memory where they are missing.
+- Nothing more for the host's encoder, nor for a screen that stays on the
+  graphics card: the host loads `libnvidia-encode.so.1` and `libcuda.so.1`,
+  which NVIDIA's driver brings, when it starts, and `libEGL.so.1` when it
+  starts to capture. A driver that serves NVENC's interface 13.0 or later
+  (570 and later) encodes; without one the host streams uncompressed, and
+  captures in memory where EGL is missing.
 - Optional: [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) for the
   dependency audit. The gate is skipped locally when it is missing and always
   runs in CI.
@@ -110,8 +114,9 @@ refresh of the display that began to show it, on Windows, which says when
 that was; elsewhere the system does not say, and the caption has no
 `screen`. The host's own line splits
 its part into capture, encoding and sending, says how many keyframes it
-sent a second and how large its largest frame was (`keyframes`,
-`largest_kb`), and says what the encoder was asked for (`asked_mbit`,
+sent a second, how many frames that let a client that lacked some go on
+without one (`recoveries`), and how large its largest frame was
+(`keyframes`, `largest_kb`), and says what the encoder was asked for (`asked_mbit`,
 `asked_fps`) and what the connection was found to carry (`carried_mbit`,
 once it has found a limit). When the link cannot carry
 every frame even so, the host skips some instead of falling behind; the

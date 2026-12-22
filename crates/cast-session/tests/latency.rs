@@ -124,6 +124,7 @@ impl Host {
         .unwrap();
         let packet = VideoPacket {
             sequence: self.frames_sent,
+            independent_from: 0,
             sent: now.saturating_sub(sent_ago),
             frame: RawEncoder.encode(&frame).unwrap(),
         };

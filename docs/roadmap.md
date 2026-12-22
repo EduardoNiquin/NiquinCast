@@ -210,14 +210,31 @@ Next, in order:
   - [ ] Checked on the real link to the laptop: frames shown a second, how
         often the bitrate changes, and the picture by eye, with a desktop
         and with the test pattern
-- [ ] A change of NVENC's rate without a keyframe. FFmpeg 9.0 starts the
-      card's rate control anew at every change, from a keyframe, which
-      NVENC itself does not need; the host changes its rate seldom for it
-      ([ADR 0027](adr/0027-rate-control.md)). Over a link of 2.5 Mbit/s
-      and 260 ms it still changes it 17 to 22 times in 30 seconds, and a
-      keyframe of a change that comes while frames wait for one sent
-      again drops them: 5 to 45 frames lost in 30 seconds, with or without
-      video on datagrams ([ADR 0030](adr/0030-video-on-datagrams.md))
+- [x] A change of NVENC's rate without a keyframe. The host encodes
+      through NVENC's own interface, which changes the rate in the stream
+      that runs: no keyframe and no frame out of budget at the change, and
+      the new rate kept to within ten frames. Over a link of 2.5 Mbit/s and
+      260 ms that loses one packet in 50 or in 500, a 1080p test pattern
+      took 2 or 3 keyframes in 30 s where it took 15 to 21, and its frames
+      waited as long. It lost 17 to 24 frames, all in the first three
+      seconds (below), where `main` lost none at one in 50, and 25 to 34
+      over the whole run at one in 500
+      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#33)
+  - [ ] Rate control measured anew for an encoder whose changes cost
+        nothing: its steps, the waits before going up, and the share of
+        what the connection carries. Nothing measured asks for a change
+        yet: on video on datagrams the 30 ms more that frames waited on
+        streams are gone. At one packet in 500 lost, the stream goes up
+        whenever the connection says it carries 3 Mbit/s over a link of
+        2.5, and comes down within seconds, as before
+  - [ ] The start of a stream over a link narrower than `--bitrate`: the
+        encoder is asked for all of it until the connection finds what it
+        carries, and the connection grows past the link first. Over 2.5
+        Mbit/s and 260 ms, 17 to 24 frames are lost in the first three
+        seconds and the host sends nothing for a second. The host of `main`
+        escaped it by accident: FFmpeg opened its encoder 110 ms late, and
+        the connection found its limit at 0.7 Mbit/s; with that delay put
+        back, this host does too (ADR 0036)
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
@@ -269,13 +286,35 @@ Next, in order:
       are lost in 30 seconds where 260 to 380 were. The host's report
       counts keyframes and its largest frame
       ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md)) (#30)
-- [ ] Recovery from a lost frame without a keyframe, through NVENC's own
-      interface instead of FFmpeg's: the client says which frame it lost,
-      and the host encodes the next one from a frame the client has, or
-      starts a refresh of the picture then. The video message then says
-      from which frame on a picture is whole, which FFmpeg's decoders do
-      not tell. The same interface would change the rate without a
-      keyframe ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
+- [x] Recovery from a lost frame without a keyframe, through NVENC's own
+      interface: the client says which frame is the first it lacks
+      (protocol version 9), the host has NVENC leave it and those after it
+      out of what the next frame refers to, and the video message says
+      from which frame on a frame is independent. NVENC keeps 16 pictures
+      to refer to; beyond them, and for a frame that fails to decode, a
+      keyframe as before. H.264 allows gaps in frame numbers, so that
+      OpenH264 goes on. On the card, the frames after a lost one decode
+      bit for bit as if it had come, in NVDEC, FFmpeg's own decoders and
+      OpenH264, and ten of them cost 20 to 40 kB where a keyframe and its
+      nine cost 49 kB. Repair by request comes first: the client says
+      Missing when it asked for a keyframe before, by when the next repair
+      is about to land, and the answer reaches back far enough on round
+      trips up to about 90 ms; beyond, a keyframe. In every run that asked,
+      the frame came before the answer, and none was dropped for it
+      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#33)
+  - [ ] Recovery that reaches further back than NVENC's 16 pictures:
+        long-term references, which HEVC takes and OpenH264 does not decode
+        in NVENC's H.264; or every other frame one that nothing refers to,
+        which doubles the reach. Being told by the transport that a frame
+        is given up would come later than Missing does, not sooner
+  - [ ] Checked on the laptop, whose decoder is HEVC through D3D11VA: a
+        stream over a link of 30 ms that loses in bursts, at 1080p and at
+        4K (levels 5.0 and 6.0, 16 pictures kept), decodes on the card with
+        no frame that fails, and the host's `recoveries` are not zero
+  - [ ] More than one NVENC session in a process (M2, more than one
+        client): opened and closed side by side, they crash a thread of
+        driver 620.85.02 now and then, in C as in Rust
+        ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
 - [ ] The time a frame waits for the one before it until a keyframe is
       asked for, by the round trip frames see then and not the shortest:
       on a path that queued, 39 of 45 keyframes asked for at 1080p were
@@ -362,7 +401,9 @@ Next, in order:
 ## M4 Symmetry
 
 - [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
-      WASAPI capture
+      WASAPI capture. NVENC's own interface already loads its library
+      there; what it lacks is a device of Direct3D 11 to open a session on
+      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
 - [ ] Linux client: hardware decoding and presentation
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest

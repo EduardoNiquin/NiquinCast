@@ -1,7 +1,7 @@
 //! End-to-end checks of a client whose frames arrive out of order: one that
 //! arrives before a frame it depends on waits for it, instead of costing a
-//! keyframe. After a while the client asks for a keyframe all the same, and
-//! goes on from whichever comes first.
+//! keyframe. After a while the client asks for a frame that does not
+//! depend on it all the same, and goes on from whichever comes first.
 //!
 //! The tests say when each frame arrived instead of waiting for time to
 //! pass, so that what they check does not depend on how fast the machine
@@ -64,7 +64,8 @@ fn a_frame_that_arrives_before_the_one_it_depends_on_waits_for_it() {
 }
 
 #[test]
-fn a_frame_waits_for_the_ones_before_it_only_so_long_and_then_a_keyframe_is_asked_for() {
+fn a_frame_waits_for_the_ones_before_it_only_so_long_and_then_one_independent_of_them_is_asked_for()
+{
     let mut client = NotingClient::greeted(Codec::H264);
 
     // Frame 1 never comes, and the frames after it have waited long.
@@ -75,7 +76,7 @@ fn a_frame_waits_for_the_ones_before_it_only_so_long_and_then_a_keyframe_is_aske
         frame(2, DELTA, long_ago),
         frame(3, DELTA, long_ago),
     ]);
-    client.asks_for_a_keyframe();
+    client.asks_for_one_independent_from(1);
     client.host.hand(vec![frame(4, KEY, Instant::now())]);
 
     let (summary, decoded, said) = client.closed();
@@ -116,7 +117,7 @@ fn no_more_frames_wait_than_a_client_lets_wait() {
     let mut stream = vec![frame(0, KEY, Instant::now())];
     stream.extend((2..2 + TOO_MANY).map(|sequence| frame(sequence, DELTA, early)));
     client.host.hand(stream);
-    client.asks_for_a_keyframe();
+    client.asks_for_one_independent_from(1);
 
     let (summary, decoded, _) = client.closed();
     assert_eq!(decoded, [0]);
@@ -147,14 +148,14 @@ fn frames_that_waited_for_one_before_them_are_not_taken_for_a_client_that_fell_b
 }
 
 #[test]
-fn a_frame_that_comes_after_a_keyframe_was_asked_for_in_its_place_lets_the_stream_go_on() {
+fn a_frame_that_comes_after_another_was_asked_for_in_its_place_lets_the_stream_go_on() {
     let mut client = NotingClient::greeted(Codec::H264);
     let long_ago = before_now(LONG_AGO);
     client.host.hand(vec![
         frame(0, KEY, Instant::now()),
         frame(2, DELTA, long_ago),
     ]);
-    client.asks_for_a_keyframe();
+    client.asks_for_one_independent_from(1);
 
     // Frame 1 comes before the keyframe does: nothing is lost.
     let now = Instant::now();
@@ -168,9 +169,12 @@ fn a_frame_that_comes_after_a_keyframe_was_asked_for_in_its_place_lets_the_strea
     let (summary, decoded, said) = client.closed();
     assert_eq!(decoded, [0, 20, 40, 60, 80]);
     assert_eq!(summary.frames_lost, 0);
-    // A client asks again for a keyframe that is slow to come, and this
-    // one may have taken long on a busy machine.
-    assert!(said.iter().all(|said| *said == Message::KeyframeRequest));
+    // A client asks again for a frame that is slow to come, and this one
+    // may have taken long on a busy machine.
+    assert!(
+        said.iter()
+            .all(|said| *said == Message::Missing { since: 1 })
+    );
 }
 
 #[test]
@@ -181,7 +185,7 @@ fn a_frame_that_comes_after_the_keyframe_asked_for_in_its_place_is_of_no_use() {
         frame(0, KEY, Instant::now()),
         frame(2, DELTA, long_ago),
     ]);
-    client.asks_for_a_keyframe();
+    client.asks_for_one_independent_from(1);
     client.host.hand(vec![frame(3, KEY, Instant::now())]);
     assert!(eventually(|| client.decoded() == [0, 60]));
 
@@ -192,5 +196,50 @@ fn a_frame_that_comes_after_the_keyframe_asked_for_in_its_place_is_of_no_use() {
     // Frame 1, and frame 2 for want of it, counted as lost when the
     // keyframe came. Frame 1 is not counted again when it comes.
     assert_eq!(summary.frames_lost, 2);
-    assert!(said.iter().all(|said| *said == Message::KeyframeRequest));
+    assert!(
+        said.iter()
+            .all(|said| *said == Message::Missing { since: 1 })
+    );
+}
+
+/// The frame numbered `sequence` of an H.264 stream, as [`frame`] makes it,
+/// that depends on no frame from `independent_from` on.
+fn independent(sequence: u64, independent_from: u64, arrived: Instant) -> Arrived {
+    let (bytes, arrived) = frame(sequence, DELTA, arrived);
+    let Ok(Message::Video(mut packet)) = Message::decode(bytes) else {
+        panic!("a video message did not decode as one");
+    };
+    packet.independent_from = independent_from;
+    (Message::Video(packet).encode(), arrived)
+}
+
+#[test]
+fn a_frame_independent_of_the_one_awaited_lets_the_stream_go_on_without_a_keyframe() {
+    let mut client = NotingClient::greeted(Codec::H264);
+    let long_ago = before_now(LONG_AGO);
+    client.host.hand(vec![
+        frame(0, KEY, Instant::now()),
+        frame(1, DELTA, Instant::now()),
+        frame(3, DELTA, long_ago),
+        frame(4, DELTA, long_ago),
+    ]);
+    client.asks_for_one_independent_from(2);
+
+    // The host's answer, made from frame 1, ends the wait; frame 2, which
+    // comes after it, is of no use.
+    let now = Instant::now();
+    client
+        .host
+        .hand(vec![independent(5, 2, now), frame(6, DELTA, now)]);
+    assert!(eventually(|| client.decoded() == [0, 20, 100, 120]));
+    client.host.hand(vec![frame(2, DELTA, Instant::now())]);
+
+    let (summary, decoded, said) = client.closed();
+    assert_eq!(decoded, [0, 20, 100, 120]);
+    // Frame 2, and frames 3 and 4 for want of it.
+    assert_eq!(summary.frames_lost, 3);
+    assert!(
+        said.iter()
+            .all(|said| *said == Message::Missing { since: 2 })
+    );
 }

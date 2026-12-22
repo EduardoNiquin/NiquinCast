@@ -18,7 +18,7 @@ use cast_frame::{Codec, EncodedFrame};
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +40,14 @@ pub enum Message {
     /// Sent by a client that cannot go on from the frames it has: asks its
     /// host for a keyframe.
     KeyframeRequest,
+    /// Sent by a client that has decoded no frame numbered `since` or
+    /// higher, and every frame before it: it asks its host for a frame
+    /// [independent](VideoPacket::independent_from) of `since` on, or a
+    /// keyframe.
+    Missing {
+        /// The first frame the client lacks.
+        since: u64,
+    },
     /// Sent by a client to learn how far its host is and what its host's
     /// clock reads: the host answers with a [`Pong`](Self::Pong).
     Ping {
@@ -74,6 +82,7 @@ impl Message {
             Self::Hello { .. } => "hello",
             Self::Video(_) => "video",
             Self::KeyframeRequest => "keyframe request",
+            Self::Missing { .. } => "missing frames",
             Self::Ping { .. } => "ping",
             Self::DecodeRate { .. } => "decode rate",
             Self::Pong { .. } => "pong",
@@ -106,6 +115,11 @@ pub struct VideoPacket {
     /// Counts frames from zero. The receiver uses it to notice lost frames and
     /// to discard the ones that arrive after a newer frame.
     pub sequence: u64,
+    /// The frame depends on no frame numbered this or higher: a client
+    /// that has every frame before this number, and none of those from it
+    /// on, decodes it whole. Its own number for a frame that may depend on
+    /// every frame before it, and zero for a keyframe.
+    pub independent_from: u64,
     /// What the stream clock of the host read when it handed the frame to
     /// the transport.
     pub sent: Duration,
@@ -133,4 +147,8 @@ pub enum ProtoError {
     /// The codec identifier is not part of this protocol version.
     #[error("unknown codec identifier {0:#04x}")]
     UnknownCodec(u8),
+    /// A frame says it is independent of frames from one later than
+    /// itself, which says nothing.
+    #[error("a frame is said to be independent of frames from a later one")]
+    IndependentOfLaterFrames,
 }

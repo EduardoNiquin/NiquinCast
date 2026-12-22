@@ -1,25 +1,16 @@
-//! The codecs of FFmpeg.
-//!
-//! FFmpeg is the one interface to the encoders of every graphics card, of
-//! which this backend uses those of NVIDIA cards so far, and it brings
-//! decoders that need no hardware.
+//! The decoders of FFmpeg: in software everywhere, and on the graphics
+//! card where FFmpeg can share it with a renderer.
 
 mod decoder;
 mod ffi;
-mod nvenc;
-#[cfg(test)]
-mod testdata;
 
 use std::time::Duration;
 
 use cast_frame::Codec;
 
 pub(super) use self::decoder::FfmpegDecoder;
-pub(super) use self::ffi::CardDevice;
-pub(super) use self::nvenc::{NvencEncoder, usable};
 
-/// The video codecs this backend knows, most wanted first: the ones a card
-/// may encode and FFmpeg may decode.
+/// The video codecs this backend decodes, most wanted first.
 const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 
 /// A timestamp as FFmpeg counts it. One too far off to count cannot occur

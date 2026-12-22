@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Frame, PixelFormat, Size};
+use cast_frame::{Codec, EncodedFrame, Size};
 
 /// Size of the pictures of a stream.
 pub(super) const SIZE: Size = Size::new(256, 144);
@@ -55,7 +55,8 @@ pub(super) fn pts_of(index: u32) -> Duration {
 }
 
 /// Picture `index` as a screen would hold it.
-pub(super) fn picture(index: u32) -> Frame {
+#[cfg(feature = "nvenc")]
+pub(super) fn picture(index: u32) -> cast_frame::Frame {
     let colors = quarters(index);
     let quarter =
         |x: u32, y: u32| usize::from(y >= SIZE.height / 2) * 2 + usize::from(x >= SIZE.width / 2);
@@ -63,10 +64,12 @@ pub(super) fn picture(index: u32) -> Frame {
         .flat_map(|y| (0..SIZE.width).map(move |x| (x, y)))
         .flat_map(|(x, y)| colors[quarter(x, y)].bgrx)
         .collect();
-    Frame::from_packed(SIZE, PixelFormat::Bgrx8, pixels, pts_of(index)).unwrap()
+    cast_frame::Frame::from_packed(SIZE, cast_frame::PixelFormat::Bgrx8, pixels, pts_of(index))
+        .unwrap()
 }
 
 /// The stream of `codec` that is kept here, if one is.
+#[cfg(feature = "ffmpeg")]
 pub(super) fn stream(codec: Codec) -> Option<Vec<EncodedFrame>> {
     let kept: &[u8] = match codec {
         Codec::H264 => include_bytes!("quarters.h264.bin"),
@@ -90,6 +93,7 @@ pub(super) fn stream(codec: Codec) -> Option<Vec<EncodedFrame>> {
 }
 
 /// The name of the file a stream of `codec` is kept in.
+#[cfg(feature = "nvenc")]
 pub(super) fn file_of(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => "quarters.h264.bin",
@@ -100,6 +104,7 @@ pub(super) fn file_of(codec: Codec) -> &'static str {
 
 /// `frames` as [`stream`] reads them: for each, whether it is a keyframe,
 /// its length and its bytes.
+#[cfg(feature = "nvenc")]
 pub(super) fn kept(frames: &[EncodedFrame]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for frame in frames {

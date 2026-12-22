@@ -145,9 +145,10 @@ fn a_client_that_falls_behind_again_and_again_asks_for_keyframes_ever_more_rarel
         client.decoded()
     );
     // Behind again after a second: it catches up, and next time it will
-    // wait for two.
+    // wait for two. It has every frame before those it left out, so a
+    // frame independent of them will do.
     client.hand_old(16..24, DELTA, 1_200 * MS);
-    client.asks_for_a_keyframe();
+    client.asks_for_one_independent_from(16);
     client.hand_old(24..32, KEY, 2_400 * MS);
 
     let (summary, decoded, said) = client.closed();
