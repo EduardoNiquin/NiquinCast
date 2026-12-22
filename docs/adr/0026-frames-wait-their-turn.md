@@ -1,7 +1,9 @@
 # 0026. Frames wait their turn
 
-- Status: accepted; refined by 0033 (a frame that has waited its time
-  asks for a keyframe and waits on, for whichever comes first)
+- Status: accepted; refined by 0030 (a frame is not sent again on its
+  own: one that parity cannot rebuild is asked for) and 0033 (a frame
+  that has waited its time asks for a keyframe and waits on, for
+  whichever comes first)
 - Date: 2026-12-21
 - Refines: 0014 (a frame that arrives out of order), 0018 (what `queue`
   holds), 0019 (what a lost packet costs), 0025 (when a frame that waited

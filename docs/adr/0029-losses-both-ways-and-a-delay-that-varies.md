@@ -1,6 +1,6 @@
 # 0029. Losses both ways, and a delay that varies
 
-- Status: accepted
+- Status: accepted; refined by 0030 (losses at scattered places)
 - Date: 2026-12-21
 - Refines: 0023 (the link of `cast-impair`: what it loses, and how long
   it delays)

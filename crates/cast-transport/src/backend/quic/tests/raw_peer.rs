@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use bytes::Bytes;
 use quinn::{SendStream, TransportConfig, VarInt};
 use tokio::runtime::Runtime;
 
 use super::ROOMY;
-use crate::backend::quic::link::SINGLE_MESSAGE_STREAM;
+use crate::backend::quic::link::RELIABLE_STREAM;
 use crate::backend::quic::{Fingerprint, SERVER_NAME, tls};
 
 pub(super) struct RawPeer {
@@ -72,6 +73,18 @@ impl RawPeer {
         let _ = self.runtime.block_on(stream.stopped());
     }
 
+    /// Sends a datagram that holds `bytes`, and waits until it has left.
+    pub(super) fn datagram(&self, bytes: &[u8]) {
+        let empty = self.connection.datagram_send_buffer_space();
+        self.connection
+            .send_datagram(Bytes::copy_from_slice(bytes))
+            .unwrap();
+        // So that what the peer does next comes after it.
+        while self.connection.datagram_send_buffer_space() < empty {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Gives up `stream` half-way.
     pub(super) fn abandon(&self, mut stream: SendStream) {
         let _context = self.runtime.enter();
@@ -112,14 +125,22 @@ impl RawPeer {
     }
 
     /// Takes the next stream the host opens, `pace` bytes every `interval`,
-    /// and returns how many bytes it carried.
-    pub(super) fn take_a_stream_slowly(&self, pace: usize, interval: Duration) -> usize {
+    /// until it has taken `len` bytes or the stream ends, and returns how
+    /// many bytes it took.
+    pub(super) fn take_a_stream_slowly(
+        &self,
+        len: usize,
+        pace: usize,
+        interval: Duration,
+    ) -> usize {
         self.runtime.block_on(async {
             let mut stream = self.connection.accept_uni().await.unwrap();
             let mut part = vec![0; pace];
             let mut taken = 0;
-            while let Some(len) = stream.read(&mut part).await.unwrap() {
-                taken += len;
+            while taken < len
+                && let Some(read) = stream.read(&mut part).await.unwrap()
+            {
+                taken += read;
                 tokio::time::sleep(interval).await;
             }
             taken
@@ -134,10 +155,10 @@ impl RawPeer {
             let Ok(mut stream) = connection.open_uni().await else {
                 return;
             };
-            // A message that never ends, which the unreliable class allows.
-            let mut next = SINGLE_MESSAGE_STREAM;
-            while stream.write_all(&[next]).await.is_ok() {
-                next = 0;
+            // A reliable message of 64 KiB, which takes a byte at a time.
+            let mut next = [RELIABLE_STREAM, 0, 0, 1, 0].to_vec();
+            while stream.write_all(&next).await.is_ok() {
+                next = vec![0];
                 tokio::time::sleep(interval).await;
             }
         });

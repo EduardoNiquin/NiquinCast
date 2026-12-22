@@ -213,7 +213,11 @@ Next, in order:
 - [ ] A change of NVENC's rate without a keyframe. FFmpeg 9.0 starts the
       card's rate control anew at every change, from a keyframe, which
       NVENC itself does not need; the host changes its rate seldom for it
-      ([ADR 0027](adr/0027-rate-control.md))
+      ([ADR 0027](adr/0027-rate-control.md)). Over a link of 2.5 Mbit/s
+      and 260 ms it still changes it 17 to 22 times in 30 seconds, and a
+      keyframe of a change that comes while frames wait for one sent
+      again drops them: 5 to 45 frames lost in 30 seconds, with or without
+      video on datagrams ([ADR 0030](adr/0030-video-on-datagrams.md))
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
@@ -240,8 +244,19 @@ Next, in order:
   - [ ] Counted on the laptop: "Receive Errors" of `netstat -s -p udp`
         over a minute of a busy screen, with the client of `main` and with
         this one, as the ADR says
-- [ ] Video on QUIC datagrams with fragmentation and forward error
-      correction, as a new version of the QUIC mapping
+- [x] Video on QUIC datagrams with fragmentation and forward error
+      correction, as a new version of the QUIC mapping. An unreliable
+      message is cut into datagrams, a Reed-Solomon code over all of them
+      adds the parity that the losses of the last second or two call for,
+      and the receiver asks for what parity could not rebuild (QUIC
+      mapping 3). Over a link of 100 ms that loses one packet in 50, a
+      720p stream showed 60 frames a second, lost none, and took 74 ms
+      from capture to the client instead of 108, for three tenths more on
+      the wire; in bursts of five, none lost either, as before
+      ([ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
+  - [ ] Checked on the real link to the laptop: frames shown and lost,
+        `queue`, and what the parity costs, with a desktop and with the
+        test pattern
 - [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
       looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
       all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
@@ -321,13 +336,14 @@ Next, in order:
       and counts the losses each way
       ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
       (#21)
-- [ ] Losses at places that do not fall in step with a regular stream.
+- [x] Losses at places that do not fall in step with a regular stream.
       One in N at fixed places loses the same packet of every frame when N
       is a multiple of the packets in a frame, so forward error correction
-      would meet one pattern only; the mixing of places that varies the
-      delay can choose them instead, still the same every run.
-      Needed by video on QUIC datagrams
-      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md))
+      would meet one pattern only. With `--scatter-losses` the burst of
+      each period falls at a place that the mixing function of the delay
+      chooses, still the same every run
+      ([ADR 0029](adr/0029-losses-both-ways-and-a-delay-that-varies.md),
+      [ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
 - [x] The display of the client in the measured latency. On Windows a
       frame's way ends at the refresh that began to show it, which the
       statistics of the swap chain say, in the new stage `screen`; a frame
@@ -398,9 +414,10 @@ it is in the way, or between steps.
 - [ ] A limit on the size of a picture a decoder accepts, and a capture
       that survives one buffer that does not add up
 - [ ] Limits of a client that follow its stream instead of the protocol:
-      it accepts messages of up to 64 MiB, and its windows let its host
-      have it hold about 1 GiB
-      ([ADR 0020](adr/0020-a-frame-where-it-arrived.md))
+      it accepts messages of up to 64 MiB, and its host can have it hold
+      about 640 MiB, eight such messages waiting and two being put
+      together ([ADR 0020](adr/0020-a-frame-where-it-arrived.md),
+      [ADR 0030](adr/0030-video-on-datagrams.md))
 - [ ] A picture decoded on the processor handed to the renderer in
       FFmpeg's memory, as one on the card is, instead of copied out of it:
       0.06 ms at 1080p ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md))
@@ -408,10 +425,12 @@ it is in the way, or between steps.
       in a layer crate; no dependency for one platform outside a layer;
       `std::env::consts::OS`, `std::os::fd` and the like count as naming a
       platform; `unsafe` outside `backend/` is reported
-- [ ] A rate of `cast-impair` that changes while the relay runs. The tests
-      of rate control narrow a link by dropping what goes beyond a rate,
-      where a real link would queue it
-      ([ADR 0027](adr/0027-rate-control.md))
+- [x] A rate of `cast-impair` that changes while the relay runs. The tests
+      of rate control narrowed a link by dropping what goes beyond a rate,
+      where a real link would queue it, and parity took the drops for
+      losses of the path
+      ([ADR 0027](adr/0027-rate-control.md),
+      [ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
 - [ ] A gate that builds each layer without its features
 - [ ] `cargo xtask hardware`, for the tests that need the card or a node of
       PipeWire: twenty are ignored and no gate runs them

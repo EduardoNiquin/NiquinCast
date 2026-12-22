@@ -21,6 +21,10 @@ use cast_impair::{Relay, Way};
 pub(super) const QUEUE_BYTES: usize = 128 * 1024;
 /// How many of the sizes of the host's datagrams are kept.
 const RECORDED: usize = 1_000;
+/// The least size of a datagram of the host that [`SlowLink::lose`]
+/// counts: one that carries a fragment of a message of a kilobyte or more,
+/// and none that only acknowledges.
+const COUNTED: usize = 1_000;
 
 /// Relays datagrams between clients and a host until dropped.
 pub(super) struct SlowLink {
@@ -30,6 +34,9 @@ pub(super) struct SlowLink {
     /// The size of every datagram the host sent, in order, up to
     /// [`RECORDED`] of them.
     from_host: Arc<Mutex<Vec<usize>>>,
+    /// The places of the datagrams of the host to lose, counted among
+    /// those of [`COUNTED`] bytes or more, and how many were counted.
+    losses: Arc<Mutex<(Vec<usize>, usize)>>,
 }
 
 impl SlowLink {
@@ -51,9 +58,11 @@ impl SlowLink {
     pub(super) fn with(host: SocketAddr, conditions: Conditions) -> Self {
         let deaf_clients = Arc::new(AtomicBool::new(false));
         let from_host = Arc::new(Mutex::new(Vec::new()));
+        let losses = Arc::new(Mutex::new((Vec::new(), 0)));
         let filter = {
             let deaf_clients = Arc::clone(&deaf_clients);
             let from_host = Arc::clone(&from_host);
+            let losses = Arc::clone(&losses);
             move |way, datagram: &[u8]| {
                 if way == Way::ToHost {
                     return true;
@@ -61,6 +70,15 @@ impl SlowLink {
                 let mut sizes = from_host.lock().unwrap_or_else(PoisonError::into_inner);
                 if sizes.len() < RECORDED {
                     sizes.push(datagram.len());
+                }
+                let mut losses = losses.lock().unwrap_or_else(PoisonError::into_inner);
+                let (places, counted) = &mut *losses;
+                if datagram.len() >= COUNTED {
+                    let lost = places.contains(counted);
+                    *counted += 1;
+                    if lost {
+                        return false;
+                    }
                 }
                 !deaf_clients.load(Ordering::Relaxed)
             }
@@ -72,6 +90,7 @@ impl SlowLink {
             relay,
             deaf_clients,
             from_host,
+            losses,
         }
     }
 
@@ -86,6 +105,15 @@ impl SlowLink {
     /// still hears them: to the host, a client that stops acknowledging.
     pub(super) fn stop_carrying_to_clients(&self) {
         self.deaf_clients.store(true, Ordering::Relaxed);
+    }
+}
+
+impl SlowLink {
+    /// From now on, loses the datagrams of the host at `places`, counted
+    /// from 0 among those of a kilobyte or more that it sends from now on.
+    pub(super) fn lose(&self, places: &[usize]) {
+        let mut losses = self.losses.lock().unwrap_or_else(PoisonError::into_inner);
+        *losses = (places.to_vec(), 0);
     }
 }
 
