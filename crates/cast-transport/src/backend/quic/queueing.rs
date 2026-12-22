@@ -34,7 +34,9 @@ pub(super) struct PathState {
     pub(super) in_flight: u64,
     /// Bytes QUIC allows on the network at once.
     pub(super) congestion_window: u64,
-    /// Estimated round trip time.
+    /// The round trip of the packet sent last of those acknowledged: what
+    /// the path takes now, which a smoothed round trip says only after many
+    /// more packets.
     pub(super) round_trip: Duration,
 }
 

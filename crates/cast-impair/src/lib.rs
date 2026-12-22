@@ -19,5 +19,5 @@ mod relay;
 mod report;
 
 pub use conditions::{Conditions, Jitter, Link, Loss};
-pub use relay::{Relay, RelayError, Way};
+pub use relay::{Dial, Relay, RelayError, Way};
 pub use report::{Counts, Totals};

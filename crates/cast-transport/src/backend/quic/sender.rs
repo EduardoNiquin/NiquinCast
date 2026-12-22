@@ -172,18 +172,25 @@ impl MessageSender for QuicSender {
 
         let now = Instant::now();
         let path = self.link.connection.stats().path;
+        // The round trip of the last packet acknowledged, not the smoothed
+        // one: a host that holds its frames back while packets queue sends
+        // little, and the smoothed round trip, which only moves as packets
+        // are acknowledged, would keep a queue that has drained for seconds
+        // (ADR 0037).
+        let round_trip =
+            newest_round_trip(self.link.connection.congestion_state()).unwrap_or(path.rtt);
         // What QUIC holds back for a moment as it paces its packets is not
         // counted: the window holds back what is more than it allows in
         // flight, which `in_flight` says.
         let waiting = self.outgoing.waiting();
         // What left less than a round trip ago, and the time a peer may
         // wait before it acknowledges, may not have been acknowledged.
-        let in_flight = self.outgoing.in_flight(now, path.rtt + MAX_ACK_DELAY);
+        let in_flight = self.outgoing.in_flight(now, round_trip + MAX_ACK_DELAY);
         let state = PathState {
             waiting,
             in_flight,
             congestion_window: path.cwnd,
-            round_trip: path.rtt,
+            round_trip,
         };
         let backed_up = self.queueing.is_backed_up(state, now);
         // What the path is like explains most of what a stream does on it,
@@ -192,6 +199,7 @@ impl MessageSender for QuicSender {
             self.path_logged = now;
             tracing::debug!(
                 round_trip_ms = path.rtt.as_millis(),
+                newest_round_trip_ms = round_trip.as_millis(),
                 congestion_window = path.cwnd,
                 waiting,
                 backed_up,
@@ -334,6 +342,15 @@ fn messages_carried(controller: Box<dyn Controller>, carried: &Carried) -> Optio
         .downcast::<RealTimeController>()
         .ok()?;
     controller.carried().map(|bits| carried.of(bits))
+}
+
+/// The round trip of the last packet acknowledged, by `controller`.
+fn newest_round_trip(controller: Box<dyn Controller>) -> Option<Duration> {
+    let controller = controller
+        .into_any()
+        .downcast::<RealTimeController>()
+        .ok()?;
+    controller.newest_round_trip()
 }
 
 /// Waits for one step of a send that needs the peer to take data: a stream

@@ -10,9 +10,9 @@
 mod common;
 
 use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_capture::Capturer;
@@ -26,8 +26,8 @@ use cast_transport::backend::loopback;
 use cast_transport::{Delivery, Received};
 
 use crate::common::{
-    Arrived, Background, BatchingHost, Crossed, SIZE, before_now, eventually, in_background,
-    next_message, video_frame, watched,
+    Arrived, Background, BatchingHost, Crossed, Pauses, SIZE, before_now, eventually,
+    in_background, next_message, video_frame, watched,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -531,37 +531,4 @@ fn a_slow_decoder_is_sent_what_it_decodes_and_every_frame_again_once_it_is_fast(
         }
     }
     panic!("{}", failures.join("; then "));
-}
-
-/// A thread that sees how long this machine holds it up: it sleeps for a
-/// millisecond at a time and notes how late it wakes.
-struct Pauses {
-    watching: Arc<AtomicBool>,
-    thread: JoinHandle<Duration>,
-}
-
-impl Pauses {
-    fn watch() -> Self {
-        const TICK: Duration = Duration::from_millis(1);
-        let watching = Arc::new(AtomicBool::new(true));
-        let thread = {
-            let watching = Arc::clone(&watching);
-            thread::spawn(move || {
-                let mut longest = Duration::ZERO;
-                while watching.load(Ordering::Relaxed) {
-                    let asleep = Instant::now();
-                    thread::sleep(TICK);
-                    longest = longest.max(asleep.elapsed().saturating_sub(TICK));
-                }
-                longest
-            })
-        };
-        Self { watching, thread }
-    }
-
-    /// Stops watching, and returns the longest the thread was held up.
-    fn longest(self) -> Duration {
-        self.watching.store(false, Ordering::Relaxed);
-        self.thread.join().unwrap()
-    }
 }

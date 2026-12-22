@@ -402,7 +402,11 @@ first byte each has a header:
   of the path, `k = ⌈L / R⌉` where `R` is the largest even payload the
   path carries after the header, and `S` is `L / k` rounded up to an even
   number. So `L ≤ k·S ≤ L + 2k`; a fragment that says otherwise breaks the
-  rules.
+  rules. This sender takes the path to carry QUIC's least, a UDP payload
+  of 1,200 bytes, and does not look for more: a path that QUIC found to
+  carry more may stop, and a fragment cut for it could then not be sent,
+  nor sent again ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)).
+  A receiver takes fragments of any size the rules allow.
 - A sender sends the fragments of a message in order, data then parity,
   and every fragment of one message before any of the next.
 - `m` is the least with which a message has to be asked for no more than
