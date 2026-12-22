@@ -336,11 +336,11 @@ Next, in order:
       it costs a keyframe where it cost a frame made from an older
       picture
       ([ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md)) (#PR)
-  - [ ] Frames given up mid-run by the transport after five requests, each
-        answered in full by the host, with nothing dropped by the link's
-        queue: one in a run or two over 20 Mbit/s at 100 and 260 ms in
-        bursts of five. Each costs a keyframe and the whole wait
-        (ADR 0038)
+  - [ ] Frames given up mid-run by the transport after five requests: the
+        host's answers never left, each dropped as a datagram grown too
+        large for the path while its log counted it sent. One in a run or
+        two over 20 Mbit/s at 100 and 260 ms in bursts of five; each costs
+        a keyframe and the whole wait (ADR 0038)
 - [x] Zero-copy capture: the screen goes from the desktop to NVENC without
       leaving the card. KWin lends it as a DMA-BUF in NVIDIA's tiles,
       which CUDA cannot read: the capturer reads it through EGL, draws it

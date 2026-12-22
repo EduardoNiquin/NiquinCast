@@ -175,8 +175,9 @@ client.
 - A frame lost for good stands the picture still longer, as above, and a
   stream at 45 to 75 ms of round trip recovers from one with a keyframe
   where it recovered with a frame made from an older picture. In the runs
-  below these are frames whose every request the host answered in full;
-  were that mended in the transport, they would be rarer.
+  below these are frames whose repairs the host could not send, grown too
+  large for the path; once that is mended in the transport, they are
+  rarer.
 - Frames that wait hold up to a second of the stream, within the bounds of
   128 frames and 32 MiB, which do not change.
 - The wait follows the transport's schedule of requests, which the QUIC
@@ -228,9 +229,13 @@ each run, and the worst second of the client's report:
   differ from side to side.
 - The frames given up mid-run, at 100 and 260 ms, had been asked for five
   times, three at 260 ms where the host no longer kept them for the last
-  two, and every request had been answered in full by the host, with no
-  datagram dropped by the link's queue and 2% of them lost on it. That is
-  the transport's to look at.
+  two, and the host's log counts every request answered in full, with no
+  datagram dropped by the link's queue and 2% of them lost on it. The
+  answers never left the host: each fell at the same millisecond as
+  datagrams dropped because they had grown too large for the path, 1,309
+  to 1,401 bytes, in every run that gave a frame up and in no other. It
+  is the fault [ADR 0036](0036-nvenc-by-its-own-interface.md) saw cost 43
+  frames, and the transport's to mend.
 - The fewest frames shown and the highest latency in a second over the
   narrow link of 260 ms are those of its stalls, at the start and every
   ten seconds or so, on both sides. Over 2.5 Mbit/s and 30 ms the host
