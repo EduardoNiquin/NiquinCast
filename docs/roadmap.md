@@ -220,21 +220,39 @@ Next, in order:
       seconds (below), where `main` lost none at one in 50, and 25 to 34
       over the whole run at one in 500
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md)) (#33)
+  - [x] The start of a stream over a link narrower than `--bitrate`, the
+        climb of the connection past the link every ten seconds, and the
+        second the host then sent nothing. The connection comes down at once
+        to what came through a queue, from the start as after it; whether
+        it is congested goes by the round trip of the newest packet
+        acknowledged; and every datagram is of QUIC's least size, so that
+        QUIC never refuses one, nor its repair. Over 2.5 Mbit/s and 260 ms
+        that loses one packet in 50 or in 500, a 1080p test pattern showed
+        1645 to 1750 frames in 32 s and lost none, where it showed 1413 to
+        1548 and lost 17 to 48, and `main` 1585 to 1725 and lost 0 to 34;
+        no second without frames, where there were up to three. A link that
+        narrows from 20 to 2.5 Mbit/s under the stream costs it a second of
+        17 frames where it cost three of none. Datagrams of 1,200 bytes
+        cost a fifth more packets, and at 720p over 260 ms in bursts some
+        7 to 20 ms more from capture to presentation
+        ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)) (#PR)
   - [ ] Rate control measured anew for an encoder whose changes cost
         nothing: its steps, the waits before going up, and the share of
-        what the connection carries. Nothing measured asks for a change
-        yet: on video on datagrams the 30 ms more that frames waited on
-        streams are gone. At one packet in 500 lost, the stream goes up
-        whenever the connection says it carries 3 Mbit/s over a link of
-        2.5, and comes down within seconds, as before
-  - [ ] The start of a stream over a link narrower than `--bitrate`: the
-        encoder is asked for all of it until the connection finds what it
-        carries, and the connection grows past the link first. Over 2.5
-        Mbit/s and 260 ms, 17 to 24 frames are lost in the first three
-        seconds and the host sends nothing for a second. The host of `main`
-        escaped it by accident: FFmpeg opened its encoder 110 ms late, and
-        the connection found its limit at 0.7 Mbit/s; with that delay put
-        back, this host does too (ADR 0036)
+        what the connection carries. Measured with the step above, nothing
+        changed: over 2.5 Mbit/s and 260 ms the host changes its rate 19 to 30 times
+        in 32 s, and a step up by two steps into what the connection says
+        it carries, some 40% more than the link once the encoder's
+        overspending and the parity are on the wire, costs about a second
+        of fewer frames every ten seconds or so; steps of one, which now
+        cost nothing, would cost less (ADR 0037) (#PR)
+  - [ ] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5, with
+        `--bitrate 8`, went on sending 5 Mbit/s of the 1080p test pattern
+        for three to five seconds, and the host held it at its floor
+        meanwhile; with `--bitrate 20` it kept to 1.3. Seen on both sides of
+        ADR 0037, over a link that widened from 2.5 to 20 Mbit/s
+  - [ ] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
+        burst of five exceeds the parity of more frames, and their repairs
+        cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037)
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
