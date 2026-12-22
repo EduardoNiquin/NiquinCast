@@ -36,15 +36,20 @@ const DISTANT: Conditions = Conditions {
     loss: Some(Loss {
         one_in: NonZeroU64::new(200).unwrap(),
         in_bursts_of: NonZeroU64::MIN,
+        scattered: false,
     }),
 };
 
 /// A source like a host's: a message every frame, of a size that adds up
-/// to four fifths of what the link carries.
+/// to four fifths of what the link carries once the transport has added
+/// its parity. On a path that loses one packet in 200, a message of four
+/// datagrams gets two of parity: 7.6 kB in all, as a message of 8 kB took
+/// on a stream.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
-const MESSAGE_LEN: usize = 8_000;
-/// The first message is a keyframe, ten times as large, as a stream starts.
-const KEYFRAME_LEN: usize = 10 * MESSAGE_LEN;
+const MESSAGE_LEN: usize = 5_000;
+/// The first message is a keyframe, sixteen times as large, as a stream
+/// starts: 80 kB, as large as it was before the transport added parity.
+const KEYFRAME_LEN: usize = 16 * MESSAGE_LEN;
 
 /// How long the stream runs, and how long it is given to find its rate.
 const DURATION: Duration = Duration::from_secs(8);

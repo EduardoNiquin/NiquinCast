@@ -1,5 +1,6 @@
 //! What a host says, once a second, about the stream it sends.
 
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use cast_core::metrics::{self, Unit};
@@ -42,6 +43,8 @@ pub(crate) struct Window {
     latency: Span,
     /// What the encoder was last asked for, if it keeps to a bitrate.
     asked: Option<Asked>,
+    /// The most frames a second the client is sent, if it said so.
+    client_most: Option<NonZeroU16>,
 }
 
 /// How a stream went over one window.
@@ -67,6 +70,10 @@ pub(crate) struct Report {
     /// What the encoder was asked for at the end of the window, if it
     /// keeps to a bitrate.
     pub(crate) asked: Option<Asked>,
+    /// The most frames a second the client was sent at the end of the
+    /// window, if it said so: why fewer frames are sent than the source
+    /// gives.
+    pub(crate) client_most: Option<NonZeroU16>,
 }
 
 impl Window {
@@ -84,6 +91,7 @@ impl Window {
             send: Span::default(),
             latency: Span::default(),
             asked: None,
+            client_most: None,
         }
     }
 
@@ -91,6 +99,12 @@ impl Window {
     /// window, as what it was asked for goes on.
     pub(crate) fn asked(&mut self, asked: Asked) {
         self.asked = Some(asked);
+    }
+
+    /// Takes note of the most frames a second the client is sent now, if
+    /// it said so. It outlives the window, as what it said holds.
+    pub(crate) fn client_most(&mut self, most: Option<NonZeroU16>) {
+        self.client_most = most;
     }
 
     /// Counts a frame of `bytes` bytes, a keyframe or not as `keyframe`
@@ -155,9 +169,11 @@ impl Window {
             stages: stages(),
             latency: self.latency.mean().zip(self.latency.longest()),
             asked: self.asked,
+            client_most: self.client_most,
         };
         *self = Self {
             asked: self.asked,
+            client_most: self.client_most,
             ..Self::starting_at(now)
         };
         Some(report)
@@ -193,6 +209,10 @@ impl Report {
         if let Some(carried) = carried {
             metrics::record("host.carried", bits(carried), Unit::BitsPerSecond);
         }
+        let client_fps = self.client_most.map(NonZeroU16::get);
+        if let Some(frames) = client_fps {
+            metrics::record("host.client.fps", f64::from(frames), Unit::FramesPerSecond);
+        }
 
         tracing::info!(
             fps = measure::tenths(self.fps),
@@ -204,6 +224,7 @@ impl Report {
             asked_mbit = target.map(|target| megabits(u64::from(target.bitrate.get()))),
             asked_fps = target.map(|target| target.frame_rate.get()),
             carried_mbit = carried.map(megabits),
+            client_fps,
             latency_ms = self.latency.map(|(mean, _)| measure::millis(mean)),
             capture_ms = self.stages.map(|stages| measure::millis(stages.capture)),
             encode_ms = self.stages.map(|stages| measure::millis(stages.encode)),
@@ -273,6 +294,7 @@ mod tests {
             stages: Some(stages(2, 3, 6)),
             latency: Some((11 * MS, 21 * MS)),
             asked: None,
+            client_most: None,
         };
         assert_eq!(report, Some(expected));
     }
@@ -297,6 +319,23 @@ mod tests {
         let said = |report: Option<Report>| report.unwrap().asked;
         assert_eq!(said(first), Some(asked(2, Some(2_500_000))));
         assert_eq!(said(second), Some(asked(2, Some(2_500_000))));
+    }
+
+    #[test]
+    fn a_report_says_how_many_frames_the_client_is_sent_at_the_most_and_keeps_saying_it() {
+        let start = Instant::now();
+        let mut window = Window::starting_at(start);
+        window.client_most(NonZeroU16::new(40));
+
+        let first = window.frame(1_000, false, stages(1, 1, 1), start + 1_000 * MS);
+        let second = window.frame(1_000, false, stages(1, 1, 1), start + 2_000 * MS);
+        window.client_most(None);
+        let third = window.frame(1_000, false, stages(1, 1, 1), start + 3_000 * MS);
+
+        let said = |report: Option<Report>| report.unwrap().client_most;
+        assert_eq!(said(first), NonZeroU16::new(40));
+        assert_eq!(said(second), NonZeroU16::new(40));
+        assert_eq!(said(third), None);
     }
 
     #[test]

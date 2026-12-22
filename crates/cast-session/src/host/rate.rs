@@ -16,9 +16,13 @@
 //! it can (ADR 0036). The bitrate moves in steps, comes down at once when
 //! the connection carries less, and goes up only once the connection has
 //! had room for more for a while (ADR 0027).
+//!
+//! A client that decodes fewer frames a second than the source gives is
+//! sent no more than it said, and the encoder is told so at once: each frame
+//! it is sent then gets a larger share of the bitrate (ADR 0035).
 
 use std::collections::VecDeque;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::time::{Duration, Instant};
 
 use cast_codec::Target;
@@ -170,9 +174,20 @@ impl RateControl {
     }
 
     /// What the encoder should be told from `now` on, when the connection
-    /// says it carries `carried` bits a second: a new target, if it is due.
-    pub(crate) fn decide(&mut self, now: Instant, carried: Option<u64>) -> Option<Target> {
+    /// says it carries `carried` bits a second and the client is sent no
+    /// more than `client_most` frames a second, if it said so: a new
+    /// target, if it is due.
+    pub(crate) fn decide(
+        &mut self,
+        now: Instant,
+        carried: Option<u64>,
+        client_most: Option<NonZeroU16>,
+    ) -> Option<Target> {
         let frame_rate = self.frame_rate(now);
+        // The frames the client is not sent are left out before they reach
+        // the encoder, so it is given no more than that, from now on: told
+        // more, it would spend less on each frame than it may.
+        let frame_rate = client_most.map_or(frame_rate, |most| frame_rate.min(most.into()));
         let bitrate = self.bitrate(now, carried, frame_rate);
         let decided = Target {
             bitrate,

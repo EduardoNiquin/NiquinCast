@@ -1084,8 +1084,8 @@ fn host_serves_a_client_that_greets() {
 
 #[test]
 fn host_ends_the_session_of_a_client_that_speaks_after_its_greeting() {
-    // A client may ask for a keyframe and for what the clock reads, and
-    // neither is among these.
+    // A client may ask for a keyframe and for what the clock reads, and say
+    // how many frames it decodes, and none of that is among these.
     let pong = Message::Pong {
         asked: Duration::ZERO,
         heard: Duration::ZERO,
@@ -1921,6 +1921,18 @@ fn client_rejects_a_second_greeting() {
     let error = client_outcome(&[greeting(), greeting()]).unwrap_err();
 
     assert!(matches!(error, SessionError::UnexpectedMessage("hello")));
+}
+
+#[test]
+fn client_rejects_a_host_that_says_how_many_frames_it_decodes() {
+    let said = Message::DecodeRate { most: None }.encode();
+
+    let error = client_outcome(&[greeting(), said]).unwrap_err();
+
+    assert!(matches!(
+        error,
+        SessionError::UnexpectedMessage("decode rate")
+    ));
 }
 
 #[test]

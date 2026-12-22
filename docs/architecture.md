@@ -38,10 +38,10 @@ Crates are created when their first real code is written.
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
 | `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video |
+| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, and unreliable messages in datagrams rebuilt by parity |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
@@ -111,10 +111,14 @@ all the same, and the frame waits on for whichever comes first. When the
 frame it is about to decode has waited more than 100 ms for the decoder,
 and a newer one waits behind it, it catches up: it goes on from the newest
 keyframe that waits, or leaves every frame out and asks its host for a
-frame independent of them. See
+frame independent of them. If its decoder is why, because it takes longer
+over a frame than there is between frames, the client also tells its host
+how many frames a second it decodes, and is sent no more. It measures its
+decoder all along, and asks for more again once it has room for them. See
 [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md),
 [ADR 0026](adr/0026-frames-wait-their-turn.md),
-[ADR 0033](adr/0033-recovery-from-a-lost-frame.md) and
+[ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md) and
 [ADR 0036](adr/0036-nvenc-by-its-own-interface.md).
 
 The window waits for the display to refresh before it shows a frame, so
@@ -162,10 +166,18 @@ orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
 The host treats its client as a stranger. Before every frame it takes what
 the client has sent: the end of the connection ends the stream, a request
 for a keyframe or for what the clock reads, and a report of the frames it
-lacks, are served, and anything else ends the session. Its connection accepts only what a client may send,
+lacks, are served, how many frames the client decodes is taken at once and
+then no more often than every second, and anything else ends the session. Its connection accepts only what a client may send,
 and its listener spends nothing on a client before the client has proved its
 address and has a place to wait. See
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
+
+Video travels in QUIC datagrams. Each frame carries parity, as much as the
+losses the connection has lately seen call for, so that one that lost some
+of its datagrams is rebuilt at once; one that lost more is asked for by
+the client's transport and sent again. What parity and repairs take of the
+connection is not counted in what it carries. See
+[ADR 0030](adr/0030-video-on-datagrams.md).
 
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
@@ -174,10 +186,14 @@ frames a second it is really given: on a slower link the frames get
 smaller instead of fewer. NVENC changes its rate in the stream that runs,
 without a keyframe. Before encoding a frame the host still asks the
 transport whether the connection is congested. If it is, the frame is held
-back until there is room, and left out when a newer one comes first. See
+back until there is room, and left out when a newer one comes first. A
+frame is held back the same way until the client is due one, when the
+client has said how many frames a second it decodes; the encoder is then
+told that many, so that each frame gets more of the bitrate. See
 [ADR 0006](adr/0006-real-time-flow.md),
-[ADR 0016](adr/0016-second-audit.md) and
-[ADR 0027](adr/0027-rate-control.md).
+[ADR 0016](adr/0016-second-audit.md),
+[ADR 0027](adr/0027-rate-control.md) and
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md).
 
 Once the screen stops changing, the host sends its last picture again every
 50 ms: while the encoder can make it finer, and once more after that, for a
@@ -238,11 +254,26 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0027](adr/0027-rate-control.md),
   [ADR 0033](adr/0033-recovery-from-a-lost-frame.md) and
   [ADR 0036](adr/0036-nvenc-by-its-own-interface.md).
-- **Slow decoders:** a client that decodes fewer frames than its host sends
-  cannot tell its host so. After a few catch-ups it asks for a keyframe
-  every 8 seconds of the stream, and in between frames wait for it up to
-  the limits of its backlog and the transport, more than a second. See
-  [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md).
+- **Losses:** parity is sized for losses that fall apart, at the share the
+  connection saw over the last second or two, and leaves one frame in a
+  hundred short of what it lost. Such a frame, and one hit by a burst
+  longer than its parity, is asked for again: it waits a round trip and
+  a little more, and the frames after it wait with it. Losses that begin
+  on a clean path meet frames without parity. Parity is at most as much
+  as the frame, and takes its share of the rate from the encoder: at 2%
+  of losses, about a fifth of what a 720p stream sends. See
+  [ADR 0026](adr/0026-frames-wait-their-turn.md) and
+  [ADR 0030](adr/0030-video-on-datagrams.md).
+- **Slow decoders:** a client asks for nine tenths of what its decoder
+  decodes, and falls behind first: a decoder is judged only once it is
+  more than 100 ms late. A software decoder takes longer over the larger
+  frames a lower rate brings, so the stream may settle below what the
+  decoder would take of smaller ones. A client times its decoder by the
+  clock, so a machine that pauses inside a decode makes it ask for fewer
+  frames than it could take, until it has timed enough frames since. The host takes what a client says once a second at the
+  most. See
+  [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md) and
+  [ADR 0035](adr/0035-a-client-says-what-it-decodes.md).
 - **Sockets:** each one asks for buffers that hold a keyframe of up to
   768 KiB that arrives at once. Linux before 6.18 grants 208 KiB of the
   1.5 MiB asked unless its limit is raised, and Windows counts what a
@@ -257,8 +288,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
-  keyframe, which frames it lacks, and ask what the clock of its host
-  reads.
+  keyframe, which frames it lacks, how many frames a second it decodes,
+  and ask what the clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host until a refresh of the client's display begins to
   show it, where the system says when that was: on Windows, by the

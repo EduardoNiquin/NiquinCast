@@ -26,7 +26,7 @@ use cast_transport::backend::loopback;
 
 use crate::common::{
     Arrived, NotingClient, RecordingRenderer, SIZE, before_now, eventually, in_background,
-    start_host, video_frame,
+    start_host, video_frame, watched,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -180,11 +180,13 @@ impl Decoder for Slow {
 
 #[test]
 fn a_decoder_slower_than_its_host_is_given_the_newest_frames_and_shows_the_last() {
-    // A host that sends a frame every 10 ms, to a decoder that takes four
-    // times as long over each. Both only wait, so a machine that is slow
-    // slows them alike.
+    // A host that captures a frame every 10 ms, for a decoder that takes
+    // four times as long over each. Both only wait, so a machine that is
+    // slow slows them alike. The client tells its host what it decodes
+    // once it has fallen behind, and is sent fewer frames from then on.
     const SENT: u64 = 100;
     let (host, client) = loopback::pair(NonZeroUsize::new(16).unwrap());
+    let (client, crossings) = watched(client);
     let config = SyntheticConfig {
         size: SIZE,
         frame_rate: NonZeroU32::new(100).unwrap(),
@@ -214,12 +216,16 @@ fn a_decoder_slower_than_its_host_is_given_the_newest_frames_and_shows_the_last(
     let host = host.finished().unwrap();
     let client = client.finished().unwrap();
 
-    assert_eq!(host.frames_sent, SENT);
+    assert_eq!(host.frames_sent + host.frames_skipped, SENT);
     let decoded = *decoded.lock().unwrap();
     assert!(decoded < SENT, "every frame was decoded");
     assert_eq!(client.frames_lost, 0);
-    assert_eq!(client.frames_presented + client.frames_skipped, SENT);
+    assert_eq!(
+        client.frames_presented + client.frames_skipped,
+        host.frames_sent
+    );
     let presented = presented.lock().unwrap();
     let last = presented.last().map(|frame| frame.pts);
-    assert_eq!(last, Some(10 * MS * u32::try_from(SENT - 1).unwrap()));
+    let last_sent = crossings.frames().last().map(|frame| frame.pts);
+    assert_eq!(last, last_sent);
 }

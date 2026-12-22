@@ -1,8 +1,9 @@
 # 0004. Transport contract and its QUIC mapping
 
 - Status: accepted; refined by 0006 (flow, close and limits), 0007
-  (receiving with a time limit) and 0008 (limits by class, stalled peers
-  and the listener)
+  (receiving with a time limit), 0008 (limits by class, stalled peers
+  and the listener) and 0030 (unreliable messages in datagrams, with
+  forward error correction)
 - Date: 2026-12-15
 - Refines: 0001 (transport), 0003 (wire format)
 

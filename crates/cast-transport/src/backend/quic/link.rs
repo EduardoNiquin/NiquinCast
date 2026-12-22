@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use quinn::{ConnectionError, EndpointConfig, ServerConfig, TokioRuntime, VarInt};
@@ -10,15 +10,15 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use super::config::{DRAIN_TIMEOUT, RECEIVE_QUEUE_CAPACITY};
-use super::receiver::{self, QuicReceiver};
+use super::outgoing::Outgoing;
+use super::receiver::{self, QuicReceiver, Repairs};
+use super::repair::Kept;
 use super::sender::QuicSender;
 use super::socket::{Buffers, Drops, Sizes, Socket};
 use crate::{Connection, ReceiveLimits, TransportError};
 
 /// First byte of the stream that carries every reliable message.
 pub(super) const RELIABLE_STREAM: u8 = 0x00;
-/// First byte of a stream that carries one unreliable message.
-pub(super) const SINGLE_MESSAGE_STREAM: u8 = 0x01;
 
 // Codes sent when closing a connection. Zero is what QUIC itself sends for a
 // connection that is dropped without a word, so it has no meaning here.
@@ -235,11 +235,17 @@ pub(super) fn establish(
 ) -> Connection {
     let fate = Arc::new(Fate::default());
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
+    let outgoing = Outgoing::start(connection.clone(), &endpoint.runtime);
+    let kept = Arc::new(Mutex::new(Kept::default()));
     endpoint.runtime.spawn(receiver::run(
         connection.clone(),
         events,
         limits,
         Arc::clone(&fate),
+        Repairs {
+            kept: Arc::clone(&kept),
+            outgoing: outgoing.clone(),
+        },
     ));
 
     let link = Arc::new(Link {
@@ -249,7 +255,7 @@ pub(super) fn establish(
         endpoint: Arc::clone(endpoint),
     });
     Connection {
-        sender: Box::new(QuicSender::new(Arc::clone(&link))),
+        sender: Box::new(QuicSender::new(Arc::clone(&link), outgoing, kept)),
         receiver: Box::new(QuicReceiver::new(link, queue)),
     }
 }

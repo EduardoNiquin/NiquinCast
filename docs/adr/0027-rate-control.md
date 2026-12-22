@@ -1,7 +1,9 @@
 # 0027. Rate control
 
-- Status: accepted; refined by 0036 (a change of rate that costs NVENC no
-  keyframe)
+- Status: accepted; refined by 0030 (parity comes out of what a
+  connection carries, and the tests narrow a link by its rate), 0035
+  (the encoder is told no more frames a second than the client is sent)
+  and 0036 (a change of rate that costs NVENC no keyframe)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow), 0013 (a bitrate set when an encoder is
   made), 0016 (the rate a desktop gives), 0019 (a controller that grows

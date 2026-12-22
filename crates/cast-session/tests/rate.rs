@@ -15,14 +15,12 @@ mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
 use cast_codec::{CodecError, Encoder, Target};
 use cast_frame::{Codec, EncodedFrame, Frame};
-use cast_impair::{Conditions, Relay, Way};
+use cast_impair::{Conditions, Relay};
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_session::{ClientPipeline, HostPipeline, HostSummary, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, Identity, QuicListener};
@@ -100,30 +98,22 @@ struct Arrival {
 const MOST_RECORDED: usize = 10_000;
 
 /// A stream of a host to a client that records what arrives, through a
-/// relay in `conditions` that also lets through no more than what
-/// `policed` says, in bytes a second, towards the client: none while it
-/// is zero.
+/// relay that starts in `conditions`.
 struct Stream {
     started: Instant,
     stop: StopSignal,
     host: Background<Result<HostSummary, SessionError>>,
     client: Background<Vec<Arrival>>,
-    _relay: Relay,
+    relay: Relay,
 }
 
 impl Stream {
-    fn through(conditions: Conditions, policed: &Arc<AtomicU64>) -> Self {
+    fn through(conditions: Conditions) -> Self {
         let identity = Identity::generate().unwrap();
         let localhost = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let mut listener =
             QuicListener::bind(localhost, &identity, HostPipeline::RECEIVE_LIMITS).unwrap();
-        let relay = Relay::filtered(
-            localhost,
-            listener.local_address(),
-            conditions,
-            policer(Arc::clone(policed)),
-        )
-        .unwrap();
+        let relay = Relay::start(localhost, listener.local_address(), conditions).unwrap();
 
         let fingerprint = identity.fingerprint();
         let limits = ClientPipeline::RECEIVE_LIMITS;
@@ -141,7 +131,7 @@ impl Stream {
             stop,
             host,
             client,
-            _relay: relay,
+            relay,
         }
     }
 
@@ -172,32 +162,6 @@ fn host(connection: Connection) -> HostPipeline {
         keyframe_wanted: false,
     };
     HostPipeline::new(Box::new(capturer), vec![Box::new(encoder)], connection)
-}
-
-/// Lets through towards the client no more than `policed` bytes a second,
-/// beyond a burst of a few packets, while it is not zero: what a link that
-/// drops what it has no room for does.
-fn policer(policed: Arc<AtomicU64>) -> impl Fn(Way, &[u8]) -> bool + Send + Sync {
-    const BURST: f64 = 16_000.0;
-    let bucket = Mutex::new((BURST, Instant::now()));
-    move |way, datagram| {
-        let rate = policed.load(Ordering::Relaxed);
-        let mut bucket = bucket.lock().unwrap_or_else(PoisonError::into_inner);
-        let (tokens, filled) = &mut *bucket;
-        let now = Instant::now();
-        let rate = f64::from(u32::try_from(rate).unwrap());
-        *tokens = (*tokens + rate * now.duration_since(*filled).as_secs_f64()).min(BURST);
-        *filled = now;
-        if way == Way::ToHost || rate == 0.0 {
-            return true;
-        }
-        let len = f64::from(u32::try_from(datagram.len()).unwrap());
-        let fits = *tokens >= len;
-        if fits {
-            *tokens -= len;
-        }
-        fits
-    }
 }
 
 /// Greets as a client that shows HEVC, and records every frame that
@@ -243,8 +207,7 @@ fn between(arrived: &[Arrival], from: Duration, to: Duration) -> (usize, usize) 
 
 #[test]
 fn on_a_link_narrower_than_the_stream_the_frames_get_smaller_and_are_not_left_out() {
-    let unpoliced = Arc::new(AtomicU64::new(0));
-    let stream = Stream::through(NARROW, &unpoliced);
+    let stream = Stream::through(NARROW);
 
     let (summary, arrived) = stream.after(Duration::from_secs(4));
 
@@ -266,14 +229,19 @@ fn on_a_link_narrower_than_the_stream_the_frames_get_smaller_and_are_not_left_ou
 
 #[test]
 fn the_stream_takes_the_room_back_when_the_link_widens() {
-    // 1.5 Mbit/s for the first seconds: a frame of 3 kB at the most.
-    const NARROW_RATE: u64 = 187_500;
-    let narrowest_frame = usize::try_from(NARROW_RATE).unwrap() / 60;
-    let policed = Arc::new(AtomicU64::new(NARROW_RATE));
-    let stream = Stream::through(WIDE, &policed);
+    // 1.5 Mbit/s for the first seconds: a frame of 3 kB at the most. The
+    // link narrows as a real one does, queueing what it has no room for:
+    // what it dropped instead would be losses of the path, which the
+    // transport spends parity on.
+    const NARROW_RATE: NonZeroU32 = NonZeroU32::new(187_500).unwrap();
+    let narrowest_frame = usize::try_from(NARROW_RATE.get()).unwrap() / 60;
+    let stream = Stream::through(Conditions {
+        bytes_per_second: NARROW_RATE,
+        ..WIDE
+    });
     let narrow_until = Duration::from_millis(2_500);
     std::thread::sleep(narrow_until);
-    policed.store(0, Ordering::Relaxed);
+    stream.relay.set_rate(WIDE.bytes_per_second);
 
     let (summary, arrived) = stream.after(Duration::from_millis(6_500));
 

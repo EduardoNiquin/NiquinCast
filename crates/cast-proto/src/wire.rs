@@ -1,5 +1,6 @@
 //! Binary encoding of [`Message`]. Integers are little-endian.
 
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Payload};
@@ -11,7 +12,8 @@ const TAG_VIDEO: u8 = 0x02;
 const TAG_KEYFRAME_REQUEST: u8 = 0x03;
 const TAG_PING: u8 = 0x04;
 const TAG_PONG: u8 = 0x05;
-const TAG_MISSING: u8 = 0x06;
+const TAG_DECODE_RATE: u8 = 0x06;
+const TAG_MISSING: u8 = 0x07;
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 const MAGIC: [u8; 4] = *b"NQCT";
@@ -69,6 +71,12 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
         Message::KeyframeRequest => vec![TAG_KEYFRAME_REQUEST],
         Message::Missing { since } => [&[TAG_MISSING][..], &since.to_le_bytes()].concat(),
         Message::Ping { asked } => [&[TAG_PING][..], &micros(*asked)].concat(),
+        Message::DecodeRate { most } => {
+            // No limit travels as none at all: a rate of zero means
+            // nothing else.
+            let most = most.map_or(0, NonZeroU16::get);
+            [&[TAG_DECODE_RATE][..], &most.to_le_bytes()].concat()
+        }
         Message::Pong {
             asked,
             heard,
@@ -145,6 +153,10 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
         TAG_PING => {
             let asked = reader.time()?;
             reader.finished(Message::Ping { asked })
+        }
+        TAG_DECODE_RATE => {
+            let most = NonZeroU16::new(u16::from_le_bytes(reader.array()?));
+            reader.finished(Message::DecodeRate { most })
         }
         TAG_PONG => {
             let asked = reader.time()?;
@@ -266,7 +278,7 @@ mod tests {
 
         #[rustfmt::skip]
         let expected = [
-            0x06, // tag
+            0x07, // tag
             0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // since
         ];
         assert_eq!(bytes, expected);
@@ -350,6 +362,37 @@ mod tests {
                 Err(ProtoError::TrailingBytes)
             );
         }
+    }
+
+    #[test]
+    fn a_decode_rate_has_the_documented_layout() {
+        let most = NonZeroU16::new(0x0124);
+        let limited = Message::DecodeRate { most };
+        let unlimited = Message::DecodeRate { most: None };
+
+        #[rustfmt::skip]
+        let expected_limited = [
+            0x06, // tag
+            0x24, 0x01, // most: 292 frames a second
+        ];
+        let expected_unlimited = [0x06, 0x00, 0x00];
+        assert_eq!(encode(&limited), expected_limited);
+        assert_eq!(encode(&unlimited), expected_unlimited);
+        assert_eq!(decode(expected_limited.to_vec()), Ok(limited));
+        assert_eq!(decode(expected_unlimited.to_vec()), Ok(unlimited));
+    }
+
+    #[test]
+    fn a_decode_rate_is_exactly_its_field() {
+        let bytes = encode(&Message::DecodeRate {
+            most: NonZeroU16::new(40),
+        });
+
+        assert_eq!(decode(bytes[..2].to_vec()), Err(ProtoError::Truncated));
+        assert_eq!(
+            decode([&bytes[..], &[0]].concat()),
+            Err(ProtoError::TrailingBytes)
+        );
     }
 
     #[test]

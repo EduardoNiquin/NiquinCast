@@ -16,7 +16,7 @@ use std::collections::binary_heap::PeekMut;
 use std::collections::{BinaryHeap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -38,6 +38,8 @@ pub(crate) struct Lane {
     /// With the losses of this way.
     pub(crate) conditions: Conditions,
     pub(crate) jitter: Option<Jitter>,
+    /// What the link carries each second, which may change while it runs.
+    pub(crate) rate: Arc<AtomicU32>,
     /// Where datagrams of this way arrive.
     pub(crate) entrance: UdpSocket,
     pub(crate) exit: Exit,
@@ -67,6 +69,7 @@ impl Lane {
             way,
             conditions,
             jitter,
+            rate,
             entrance,
             exit,
             client,
@@ -95,7 +98,17 @@ impl Lane {
 
         let carrying = {
             let (counters, stopped) = (Arc::clone(&counters), Arc::clone(&stopped));
-            move || carry(&queue, conditions, jitter, &on_the_way, &counters, &stopped)
+            move || {
+                carry(
+                    &queue,
+                    conditions,
+                    &rate,
+                    jitter,
+                    &on_the_way,
+                    &counters,
+                    &stopped,
+                );
+            }
         };
         threads.push(thread::Builder::new().name(name("link")).spawn(carrying)?);
 
@@ -204,24 +217,20 @@ impl Queue {
 
 /// When a link is free to take the next datagram.
 struct Link {
-    conditions: Conditions,
     free_at: Instant,
 }
 
 impl Link {
-    fn free_from(now: Instant, conditions: Conditions) -> Self {
-        Self {
-            conditions,
-            free_at: now,
-        }
+    fn free_from(now: Instant) -> Self {
+        Self { free_at: now }
     }
 
-    /// Takes a datagram of `len` bytes that came at `arrived`, and returns
-    /// when the link started to carry it: when it came, or when the one
-    /// before it was through.
-    fn take(&mut self, arrived: Instant, len: usize) -> Instant {
+    /// Takes a datagram of `len` bytes that came at `arrived`, at a rate of
+    /// `bytes_per_second`, and returns when the link started to carry it:
+    /// when it came, or when the one before it was through.
+    fn take(&mut self, arrived: Instant, len: usize, bytes_per_second: u32) -> Instant {
         let start = self.free_at.max(arrived);
-        self.free_at = start + airtime(len, self.conditions);
+        self.free_at = start + airtime(len, bytes_per_second);
         start
     }
 }
@@ -270,23 +279,24 @@ fn receive(
 }
 
 /// Takes datagrams from `queue` one after another, each holding the link
-/// for as long as its size takes at the link's rate, and hands those the
-/// link does not lose to the far end.
+/// for as long as its size takes at the link's rate when it is taken, and
+/// hands those the link does not lose to the far end.
 fn carry(
     queue: &Queue,
     conditions: Conditions,
+    rate: &AtomicU32,
     jitter: Option<Jitter>,
     on_the_way: &mpsc::Sender<InTransit>,
     counters: &Counters,
     stopped: &AtomicBool,
 ) {
-    let mut link = Link::free_from(Instant::now(), conditions);
+    let mut link = Link::free_from(Instant::now());
     let mut taken = 0_u64;
     while !stopped.load(Ordering::Relaxed) {
         let Some(Arrival { at, datagram }) = queue.pop(POLL_INTERVAL) else {
             continue;
         };
-        let started = link.take(at, datagram.len());
+        let started = link.take(at, datagram.len(), rate.load(Ordering::Relaxed));
         if conditions.loss.is_some_and(|loss| loss.loses(taken)) {
             counters.lost();
         } else {
@@ -375,13 +385,12 @@ fn deliver_by_due(
     }
 }
 
-/// How long a datagram of `len` bytes holds a link in `conditions`.
-fn airtime(len: usize, conditions: Conditions) -> Duration {
+/// How long a datagram of `len` bytes holds a link that carries
+/// `bytes_per_second`, which is never zero.
+fn airtime(len: usize, bytes_per_second: u32) -> Duration {
     const NANOS_IN_ONE: u64 = 1_000_000_000;
     let len = u64::try_from(len).unwrap_or(u64::MAX);
-    Duration::from_nanos(
-        len.saturating_mul(NANOS_IN_ONE) / u64::from(conditions.bytes_per_second.get()),
-    )
+    Duration::from_nanos(len.saturating_mul(NANOS_IN_ONE) / u64::from(bytes_per_second.max(1)))
 }
 
 /// Sleeps until `deadline`, a little at a time. Returns false if `stopped`
@@ -415,8 +424,9 @@ mod tests {
 
     #[test]
     fn a_datagram_holds_the_link_for_as_long_as_its_size_takes() {
-        assert_eq!(airtime(1_000, QUARTER_MEGABYTE), Duration::from_millis(4));
-        assert_eq!(airtime(0, QUARTER_MEGABYTE), Duration::ZERO);
+        let rate = QUARTER_MEGABYTE.bytes_per_second.get();
+        assert_eq!(airtime(1_000, rate), Duration::from_millis(4));
+        assert_eq!(airtime(0, rate), Duration::ZERO);
     }
 
     #[test]
@@ -449,22 +459,35 @@ mod tests {
         // Both came a second ago, and the thread of the link takes them only
         // now. A datagram of 1000 bytes holds this link for 4 ms.
         let start = a_second_ago();
-        let mut link = Link::free_from(start, QUARTER_MEGABYTE);
+        let mut link = Link::free_from(start);
         let ms = Duration::from_millis;
 
-        assert_eq!(link.take(start, 1_000), start);
+        assert_eq!(
+            link.take(start, 1_000, QUARTER_MEGABYTE.bytes_per_second.get()),
+            start
+        );
         // The second came while the first held the link.
-        assert_eq!(link.take(start + ms(1), 1_000), start + ms(4));
+        assert_eq!(
+            link.take(
+                start + ms(1),
+                1_000,
+                QUARTER_MEGABYTE.bytes_per_second.get()
+            ),
+            start + ms(4)
+        );
         assert_eq!(link.free_at, start + ms(8));
     }
 
     #[test]
     fn a_datagram_that_finds_the_link_free_starts_when_it_came() {
         let start = a_second_ago();
-        let mut link = Link::free_from(start, QUARTER_MEGABYTE);
+        let mut link = Link::free_from(start);
         let came = start + Duration::from_millis(20);
 
-        assert_eq!(link.take(came, 1_000), came);
+        assert_eq!(
+            link.take(came, 1_000, QUARTER_MEGABYTE.bytes_per_second.get()),
+            came
+        );
         assert_eq!(link.free_at, came + Duration::from_millis(4));
     }
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 use quinn::{IdleTimeout, TransportConfig, VarInt};
 
 use super::congestion::RealTimeControllers;
+use super::socket::RECEIVE_BUFFER;
 
 use crate::ReceiveLimits;
 
@@ -16,8 +17,18 @@ use crate::ReceiveLimits;
 /// connection to say.
 pub(super) const MAX_MESSAGE_LEN: usize = 64 * 1024 * 1024;
 
-/// Messages that may wait for the receiver before the peer is slowed down.
+/// Messages that may wait for the receiver before the peer is slowed down,
+/// or, unreliable ones, lost.
 pub(super) const RECEIVE_QUEUE_CAPACITY: usize = 8;
+
+/// Unreliable messages that may wait to leave, besides the one leaving,
+/// before a sender is made to wait. A sender that heeds congestion never
+/// has more than one waiting.
+pub(super) const SEND_QUEUE_CAPACITY: usize = 8;
+
+/// The time a peer may wait before it acknowledges what it received:
+/// QUIC's default.
+pub(super) const MAX_ACK_DELAY: Duration = Duration::from_millis(25);
 
 /// Clients that may wait to be accepted at once, counting those that are
 /// still connecting.
@@ -37,14 +48,28 @@ const IDLE_TIMEOUT_MILLIS: u32 = 5_000;
 /// Keeps a connection alive while no messages flow, well inside the timeout.
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Streams the peer may have open at once: the unreliable messages that can
-/// be in transit together. At 60 messages per second that is one second of
-/// round trip; a sender that needs more is told the connection is congested.
-pub(super) const MAX_CONCURRENT_STREAMS: u32 = 64;
+/// Streams the peer may have open at once: the one that carries its
+/// reliable messages. Unreliable messages travel in datagrams.
+pub(super) const MAX_CONCURRENT_STREAMS: u32 = 1;
 
-/// Bytes that come with a message on its stream: the kind of the stream and
-/// the length of a reliable message.
+/// Bytes that come with a reliable message on its stream: the kind of the
+/// stream and the length of the message.
 const FRAMING: u64 = 1 + 4;
+
+/// Bytes of datagrams that QUIC holds for sending, beyond which the rest of
+/// a message waits whole in its queue: a little more than a burst of the
+/// pacer at a rate of a few megabits a second, so that QUIC always has
+/// what it may send next.
+const DATAGRAM_SEND_BUFFER: usize = 64 * 1024;
+
+/// Bytes of datagrams that QUIC holds after they arrived until they are
+/// taken, beyond which it drops the oldest: what the socket holds. The
+/// task that takes them only waits while the receiver falls behind.
+const DATAGRAM_RECEIVE_BUFFER: usize = RECEIVE_BUFFER;
+
+/// The same, for a side that accepts no unreliable message: room for a
+/// datagram to arrive and be refused.
+const REFUSED_DATAGRAM_BUFFER: usize = 4 * 1024;
 
 /// How an end that accepts messages within `limits` runs QUIC.
 ///
@@ -53,36 +78,36 @@ const FRAMING: u64 = 1 + 4;
 /// what nobody will ever read: on streams it never names, or to a host that
 /// has not accepted it yet.
 pub(super) fn transport(limits: ReceiveLimits) -> Arc<TransportConfig> {
-    let largest = u64::try_from(limits.reliable.max(limits.unreliable))
+    // A whole reliable message on the one stream there is. A stream that
+    // holds a whole message lets it be sent at once, instead of a round
+    // trip at a time while its reader makes room.
+    let window = u64::try_from(limits.reliable)
         .unwrap_or(u64::MAX)
         .saturating_add(FRAMING);
-    // One message on a stream, and as many in all as may wait to be taken.
-    // A stream that holds a whole message lets it be sent at once, instead
-    // of a round trip at a time while its reader makes room.
-    let stream_window = largest;
-    let connection_window =
-        largest.saturating_mul(u64::try_from(RECEIVE_QUEUE_CAPACITY).unwrap_or(1));
+    let datagrams = if limits.unreliable == 0 {
+        REFUSED_DATAGRAM_BUFFER
+    } else {
+        DATAGRAM_RECEIVE_BUFFER
+    };
 
     let mut transport = TransportConfig::default();
     transport
         .max_idle_timeout(Some(IdleTimeout::from(VarInt::from_u32(IDLE_TIMEOUT_MILLIS))))
         .keep_alive_interval(Some(KEEP_ALIVE_INTERVAL))
-        .stream_receive_window(window(stream_window))
-        .receive_window(window(connection_window))
-        // This transport carries nothing in datagrams, so it holds none.
-        .datagram_receive_buffer_size(None)
+        .stream_receive_window(flow_window(window))
+        .receive_window(flow_window(window))
+        // Also what a side must hold to send any: a side that accepts no
+        // unreliable message still sends them.
+        .datagram_receive_buffer_size(Some(datagrams))
+        .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER)
         .max_concurrent_uni_streams(VarInt::from_u32(MAX_CONCURRENT_STREAMS))
         // Every stream of this transport is unidirectional.
         .max_concurrent_bidi_streams(VarInt::from_u32(0))
-        // Messages leave in the order they were sent, each one whole before
-        // the next. Taking turns would let a small message overtake a large
-        // one sent before it, and delay both.
-        .send_fairness(false)
         .congestion_controller_factory(Arc::new(RealTimeControllers));
     Arc::new(transport)
 }
 
 /// `bytes` as a flow-control window, or the largest window QUIC has.
-fn window(bytes: u64) -> VarInt {
+fn flow_window(bytes: u64) -> VarInt {
     VarInt::from_u64(bytes).unwrap_or(VarInt::MAX)
 }

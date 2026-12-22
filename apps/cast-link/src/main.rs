@@ -82,6 +82,13 @@ struct Cli {
         requires = "lose_one_in_to_host"
     )]
     in_bursts_of_to_host: NonZeroU64,
+
+    /// Lose at places that differ from one period of the loss to the
+    /// next, the same every run, instead of at its end: a stream that
+    /// sends each message in the same number of datagrams then loses
+    /// different ones of each.
+    #[arg(long)]
+    scatter_losses: bool,
 }
 
 impl Cli {
@@ -90,6 +97,7 @@ impl Cli {
             one_in.map(|one_in| Loss {
                 one_in,
                 in_bursts_of,
+                scattered: self.scatter_losses,
             })
         };
         Link {
@@ -158,6 +166,7 @@ fn relay(cli: &Cli) -> anyhow::Result<()> {
         in_bursts_of = cli.lose_one_in.map(|_| cli.in_bursts_of),
         lose_one_in_to_host = cli.lose_one_in_to_host,
         in_bursts_of_to_host = cli.lose_one_in_to_host.map(|_| cli.in_bursts_of_to_host),
+        scatter_losses = cli.scatter_losses,
         "relaying: a client connects to this address, with the fingerprint of the host"
     );
     // It says what it did, once a second and at the end.
@@ -198,6 +207,7 @@ mod tests {
         Loss {
             one_in: NonZeroU64::new(one_in).unwrap(),
             in_bursts_of: NonZeroU64::new(in_bursts_of).unwrap(),
+            scattered: false,
         }
     }
 
@@ -224,6 +234,20 @@ mod tests {
         let to_host = parse("--lose-one-in-to-host 7").unwrap();
         assert_eq!(to_host.loss_to_host, Some(loss(7, 1)));
         assert!(parse("--in-bursts-of-to-host 2").is_err());
+    }
+
+    #[test]
+    fn losses_are_scattered_only_when_asked_to() {
+        let both = parse("--lose-one-in 50 --lose-one-in-to-host 20 --scatter-losses").unwrap();
+        let scattered = |loss: Loss| Loss {
+            scattered: true,
+            ..loss
+        };
+        assert_eq!(both.conditions.loss, Some(scattered(loss(50, 1))));
+        assert_eq!(both.loss_to_host, Some(scattered(loss(20, 1))));
+
+        let regular = parse("--lose-one-in 50").unwrap();
+        assert_eq!(regular.conditions.loss, Some(loss(50, 1)));
     }
 
     #[test]

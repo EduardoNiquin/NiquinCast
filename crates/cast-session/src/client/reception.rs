@@ -13,6 +13,7 @@ use super::continuity::{Continuity, Standing, Wanted};
 use super::journey::{Arrival, InDecoder, Journey, Way};
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
+use super::speed::{Speed, Word};
 use crate::clock::ClockSync;
 use crate::handshake::{self, Outcome};
 use crate::latest::Latest;
@@ -116,9 +117,10 @@ impl Reception {
     /// Everything that has arrived is taken before a frame is decoded, so
     /// that frames wait in a backlog of this side's, where it is known how
     /// long they have waited, and not in the transport, where it is not.
-    /// A client that falls behind leaves frames of it out. A frame that
-    /// arrives before one it depends on waits for it before it joins the
-    /// backlog: a little, and then, once the host has been asked for a
+    /// A client that falls behind leaves frames of it out, and when its
+    /// decoder is why, tells its host how many frames it decodes. A frame
+    /// that arrives before one it depends on waits for it before it joins
+    /// the backlog: a little, and then, once the host has been asked for a
     /// frame independent of it, until either comes.
     fn receive(
         &mut self,
@@ -132,6 +134,7 @@ impl Reception {
         let mut in_decoder = InDecoder::default();
         let mut reorder = Reorder::new();
         let mut backlog = Backlog::new();
+        let mut speed = Speed::new();
         // When the host was last asked for a frame that has not come.
         let mut asked = None;
         // Whether the host has closed the connection. What arrived before
@@ -172,14 +175,15 @@ impl Reception {
                             let now = Instant::now();
                             note_a_mended_stream(&reorder, &frame, now, clocks.round_trip());
                             let in_order = reorder.arrive(frame, now);
-                            join(&mut backlog, in_order, &clocks);
+                            join(&mut backlog, &mut speed, in_order, &clocks);
                         }
                         continue;
                     }
                     Incoming::Ended => {
                         ended = true;
                         // No frame will come that they could wait for.
-                        join(&mut backlog, reorder.give_up(Instant::now()), &clocks);
+                        let given_up = reorder.give_up(Instant::now());
+                        join(&mut backlog, &mut speed, given_up, &clocks);
                     }
                     Incoming::Stopped => return Ok((Ending::Stopped, tally(&stream))),
                     Incoming::TimedOut => {}
@@ -201,6 +205,10 @@ impl Reception {
                     "frames waited their time for one before them: one independent of it is asked for"
                 );
             }
+            // A host that has closed the connection sends nothing more.
+            if !ended {
+                self.tell_what_it_decodes(&mut speed, &mut backlog)?;
+            }
             let (lost_before, skipped_before) = (stream.lost, stream.skipped);
             let next = backlog.next(Instant::now(), clocks.round_trip());
             for frame in &next.left_out {
@@ -221,6 +229,9 @@ impl Reception {
             if let Some(frame) = next.frame {
                 turn = take_turn(frame, &mut stream, &mut in_decoder, decoder)?;
                 stuck |= turn.stuck;
+                if let Some(took) = turn.decoding {
+                    speed.decoded(took);
+                }
             }
             meter.lost(stream.lost - lost_before);
             meter.skipped(stream.skipped - skipped_before);
@@ -229,11 +240,7 @@ impl Reception {
             }
             // A host that has closed the connection sends nothing more.
             if stuck && !ended {
-                // The frames that wait their time for one have not reached
-                // the stream yet, which is whole up to them.
-                let awaited = || reorder.awaited().map(Wanted::IndependentFrom);
-                let wanted = stream.wanted().or_else(awaited).unwrap_or(Wanted::Keyframe);
-                self.ask(&mut asked, wanted)?;
+                self.ask(&mut asked, wanted(&stream, &reorder))?;
             }
 
             let Some((ready, answers)) = turn.ready else {
@@ -244,6 +251,30 @@ impl Reception {
             }
             frames.put(ready);
         }
+    }
+
+    /// Tells the host how many frames a second its decoder decodes, if
+    /// `speed` says it is time to, by how late `backlog` is. Asking for
+    /// fewer, the client catches up at the next chance: the frames that wait
+    /// were sent before the host knew.
+    fn tell_what_it_decodes(
+        &mut self,
+        speed: &mut Speed,
+        backlog: &mut Backlog,
+    ) -> Result<(), SessionError> {
+        let now = Instant::now();
+        let Some(word) = speed.word(now, backlog.is_behind(now)) else {
+            return Ok(());
+        };
+        tracing::debug!(
+            ?word,
+            "the host is told how many frames the decoder decodes"
+        );
+        messaging::send(self.connection.sender.as_mut(), &word.message())?;
+        if matches!(word, Word::Fewer(_)) {
+            backlog.catch_up_anew();
+        }
+        Ok(())
     }
 
     /// Asks the host for what is `wanted`, unless it was asked less than
@@ -265,6 +296,15 @@ impl Reception {
     }
 }
 
+/// What a client that is stuck asks its host for: a frame independent of
+/// the first it lacks, by what `stream` knows, or of the one the frames in
+/// `reorder` wait for, which have not reached the stream yet and leave it
+/// whole up to them; a keyframe where nothing less will do.
+fn wanted(stream: &Continuity, reorder: &Reorder) -> Wanted {
+    let awaited = || reorder.awaited().map(Wanted::IndependentFrom);
+    stream.wanted().or_else(awaited).unwrap_or(Wanted::Keyframe)
+}
+
 /// What came of the frame whose turn it was.
 #[derive(Default)]
 struct Turn {
@@ -275,6 +315,11 @@ struct Turn {
     /// Whether nothing can be decoded until the host sends a frame that
     /// does not depend on the missing ones.
     stuck: bool,
+    /// How long the decoder took over the frame, if it was given one that
+    /// was no keyframe. A keyframe is larger than the frames a decoder is
+    /// mostly given, and comes when it was asked for: it says little of
+    /// how many frames a second the decoder decodes.
+    decoding: Option<Duration>,
 }
 
 /// Gives `frame` to `decoder` if every frame it depends on was decoded, as
@@ -289,7 +334,8 @@ fn take_turn(
     let Waiting {
         packet, arrival, ..
     } = frame;
-    let independent_from = if packet.frame.keyframe {
+    let keyframe = packet.frame.keyframe;
+    let independent_from = if keyframe {
         0
     } else {
         packet.independent_from.min(packet.sequence)
@@ -303,7 +349,12 @@ fn take_turn(
         Standing::Undecodable => turn.stuck = true,
         Standing::Decodable => {
             in_decoder.took(packet.frame.pts, arrival);
-            match decode(decoder, packet) {
+            let given = Instant::now();
+            let outcome = decode(decoder, packet);
+            // A frame that answers a request is larger than most, as a
+            // keyframe is.
+            turn.decoding = (!keyframe && !answers).then(|| given.elapsed());
+            match outcome {
                 // A decoder that is a frame late has nothing yet. Nothing
                 // is wrong with the stream.
                 Ok(None) => {}
@@ -347,9 +398,11 @@ fn note_a_mended_stream(
     }
 }
 
-/// Lets `frames`, in order now, wait in `backlog` for the decoder.
-fn join(backlog: &mut Backlog, frames: Vec<Delivered>, clocks: &ClockSync) {
+/// Lets `frames`, in order now, wait in `backlog` for the decoder, and
+/// counts them in `speed` as frames of the stream.
+fn join(backlog: &mut Backlog, speed: &mut Speed, frames: Vec<Delivered>, clocks: &ClockSync) {
     for frame in frames {
+        speed.arrived(frame.packet.frame.pts);
         backlog.push(waiting(frame, clocks));
     }
 }
@@ -398,7 +451,8 @@ impl Heard {
             Message::Hello { .. }
             | Message::KeyframeRequest
             | Message::Missing { .. }
-            | Message::Ping { .. } => {
+            | Message::Ping { .. }
+            | Message::DecodeRate { .. } => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }
         };

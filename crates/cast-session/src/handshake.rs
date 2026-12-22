@@ -84,7 +84,8 @@ pub(crate) fn perform(
             message @ (Message::KeyframeRequest
             | Message::Missing { .. }
             | Message::Ping { .. }
-            | Message::Pong { .. }) => {
+            | Message::Pong { .. }
+            | Message::DecodeRate { .. }) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }
         }
@@ -211,6 +212,7 @@ mod tests {
             Message::Missing { since: 3 },
             Message::Ping { asked: time },
             pong,
+            Message::DecodeRate { most: None },
         ] {
             let early = Received::Message(said.encode(), Instant::now());
 
