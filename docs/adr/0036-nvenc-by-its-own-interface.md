@@ -1,6 +1,7 @@
 # 0036. NVENC through its own interface
 
-- Status: accepted
+- Status: accepted; refined by 0038 (Missing once a second repair has had
+  its time, by the round trip frames see)
 - Date: 2026-12-21
 - Refines: 0009 (bindings of a driver's library, written by hand and held
   to its header), 0013 (the encoder is no longer FFmpeg's), 0014 (what a

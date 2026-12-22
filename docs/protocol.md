@@ -210,9 +210,13 @@ client keeps the sequence number it expects next and, for each frame:
   them, or the transport may be asking for what it lost. It waits for
   them, no more than 128 frames or 32 MiB of them at once. When they come,
   they and the frames that waited are taken in order. Once the frame has
-  waited a round trip and a half and 30 ms, at most 500 ms, the client
-  sends Missing with the number it expects, and the frame waits on: the
-  frames it depends on and the answer may each come first.
+  waited as long as the transport takes to repair the one it waits for
+  twice, by the round trip that frames see then, the client sends Missing
+  with the number it expects, and the frame waits on: the frames it depends
+  on and the answer may each come first. That round trip is the shortest
+  the client knows from its pings and the least queue that the frames
+  which wait found on their way; the wait is two of those round trips and a
+  quarter and 65 ms, at most a second.
 - **Equal, or independent of the one expected, or once the wait is given
   up:** the frames skipped in between count as lost. If any was skipped and
   the frame depends on one of them, it depends on a frame that is missing.
