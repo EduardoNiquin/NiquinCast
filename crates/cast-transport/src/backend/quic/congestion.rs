@@ -106,6 +106,10 @@ struct Estimate {
     /// When the batch of acknowledgements before it came.
     last_batch: Option<Instant>,
     round: Round,
+    /// Whether the window held the sender back in the round trip before
+    /// the one in progress: what is acknowledged in this one then left
+    /// while the window was full.
+    held_back_before: bool,
 }
 
 /// The acknowledgements that came together, as QUIC hands them over.
@@ -160,6 +164,7 @@ impl Estimate {
             batch: Batch::default(),
             last_batch: None,
             round: Round::starting_at(now),
+            held_back_before: false,
         }
     }
 
@@ -227,6 +232,7 @@ impl Estimate {
         self.rate = LEAST_RATE;
         self.starting = true;
         self.round = Round::starting_at(now);
+        self.held_back_before = false;
     }
 
     /// Ends the round at `now` if it has lasted a round trip, and changes
@@ -260,13 +266,22 @@ impl Estimate {
             // sender used half of it, or doubled at the start, or one that
             // the path narrowed under, comes down to it at once instead of
             // a little each round trip while the queue fills.
-            if let Some(carried) = through_a_queue.and_then(Queued::rate) {
+            let carried = through_a_queue.and_then(Queued::rate);
+            if let Some(carried) = carried {
                 rate = rate.min(carried);
             }
             // A rate that doubled until the window it gave was too much for
-            // the path is far above what the path carries, which is what
-            // came through while the window was full.
-            if std::mem::replace(&mut self.starting, false) && held_back {
+            // the path is far above what the path carries. On a path that
+            // loses packets instead of queueing them, nothing above says
+            // what that is: it is what came through in a round trip whose
+            // packets left while the window was full, as they did if the
+            // window held the sender back in the round trip before this one
+            // too. After a round trip with room in the window, what is
+            // acknowledged is what the sender chose to send: the packets
+            // that set a connection up, while its first keyframe fills the
+            // window, are no measure of the path.
+            let started = std::mem::replace(&mut self.starting, false);
+            if started && carried.is_none() && held_back && self.held_back_before {
                 rate = rate.min(per_second(acknowledged, lasted));
             }
             self.rate = rate.max(LEAST_RATE);
@@ -289,6 +304,7 @@ impl Estimate {
             used,
             "a round trip of the congestion controller"
         );
+        self.held_back_before = held_back;
         self.round = Round::starting_at(now);
     }
 
@@ -676,14 +692,52 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_overshot_falls_to_what_came_through() {
+    fn a_start_that_overshot_a_path_that_loses_falls_to_what_came_through() {
         let mut path = Path::new(FAR);
-        let queued = FAR + 40 * MS;
+        path.round(60_000, FAR, true);
+        assert_eq!(path.rate(), 2 * INITIAL_RATE);
 
-        path.round(10_000, queued, true);
+        // One packet in eight lost, of those that left while the window
+        // was full, and no queue to say what the path carries.
+        path.estimate.lost(6_000);
+        path.round(40_000, FAR, true);
 
-        // The packet of the first round trip and these, over 310 ms.
-        assert_eq!(path.rate(), (MTU + 10_000) * 1_000 / 310);
+        // 15% less would have been 212 kB a second.
+        assert_eq!(path.rate(), 40_000 * 1_000 / 270);
+    }
+
+    #[test]
+    fn a_window_filled_before_anything_came_back_says_nothing_of_the_path() {
+        let mut path = Path::new(FAR);
+
+        // A keyframe filled the window, and all that came back in that
+        // round trip were the packets that set the connection up, late.
+        path.round(300, FAR + 40 * MS, true);
+
+        // Taken for what the path carries, they made the least rate of it.
+        assert_eq!(path.rate(), INITIAL_RATE * 85 / 100);
+    }
+
+    #[test]
+    fn a_start_that_filled_a_queue_falls_to_what_came_through_it_not_to_what_a_round_trip_held() {
+        let mut path = Path::new(FAR);
+        path.round(60_000, FAR, true);
+        path.round(120_000, FAR, true);
+        assert_eq!(path.rate(), 4 * INITIAL_RATE);
+
+        // The last packets of a burst leave a queue at 250 kB a second, and
+        // nothing follows them for the rest of the round trip.
+        for _ in 0..50 {
+            path.now += Duration::from_micros(4_800);
+            path.acknowledge(MTU, FAR + 100 * MS);
+        }
+        path.estimate.held_back();
+        path.now += 200 * MS;
+        path.acknowledge(0, FAR + 100 * MS);
+        path.estimate.end_round_if_due(path.now);
+
+        // Over the whole round trip they were 136 kB a second.
+        assert_eq!(path.rate(), 250_000);
     }
 
     #[test]
