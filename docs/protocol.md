@@ -345,7 +345,9 @@ tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0030](adr/0030-video-on-datagrams.md).
 
 The connection uses TLS 1.3 with the ALPN name `niquincast/3`, where the
-number is the version of this mapping. The host proves an identity that the
+number is the version of this mapping. A side that looks for a
+[direct path](#a-direct-path) offers or takes `niquincast/3+direct` too,
+and prefers it. The host proves an identity that the
 client recognizes by its fingerprint
 ([ADR 0005](adr/0005-host-identity.md)).
 
@@ -504,6 +506,37 @@ its reliable stream, and closes the connection once the peer has
 acknowledged that: what left before had its chance to arrive. The
 connection ended in an orderly way when the peer finished its reliable
 stream or closed with code 1. Any other end means the connection was lost.
+
+### A direct path
+
+With the ALPN name `niquincast/3+direct`, and only then, the client opens a
+bidirectional stream before anything else, and the two sides tell each
+other on it where the internet sees them
+([ADR 0043](adr/0043-a-direct-path.md)). It carries words of seven bytes:
+
+| Field | Type | Meaning |
+|---|---|---|
+| kind | `u8` | `0x00` stay, `0x01` at |
+| address | 4 bytes | For *at*, an IPv4 address in network order; otherwise zero |
+| port | `u16` | For *at*, its UDP port; otherwise zero |
+
+1. The client says at which address the internet sees a socket it has just
+   opened. The host answers with the address of a socket of its own, the
+   same one each time, or with *stay* if it does not know it.
+2. Both send STUN binding requests (RFC 8489, no attributes) from those
+   sockets to the address the other named, every 50 ms, and answer each
+   other's with a success response that has `XOR-MAPPED-ADDRESS`.
+3. If none of the client's is answered in a second it opens another socket
+   and starts again at 1, up to four times.
+4. If one is, and the path is the faster one, the client opens a second
+   QUIC connection over it, with the ALPN name `niquincast/3`. Everything
+   in this document then happens on that connection, and the client closes
+   the first with code 1.
+5. Otherwise the client says *stay*, and everything happens on the first
+   connection.
+
+A host takes no address of a private network, and accepts on that socket
+nothing but one connection from the address the client named last.
 
 ## Changing the protocol
 

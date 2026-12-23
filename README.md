@@ -167,6 +167,12 @@ To connect from another machine, start the host with
 the client the host's network address. The host does not authenticate clients
 yet, so do this only on a network you trust. `--help` lists the other options.
 
+If that address leads the long way round, as one of a VPN may, start both
+programs with `--direct`. They then look for a path between the public
+addresses of the two machines, through the routers of both and without
+opening a port in either, and use it if it is the faster one. Each asks a
+public STUN server for its own address. The client says which way it took.
+
 To try a stream over a link worse than the network, put `cast-link` between
 the two. It carries what they send each way at a chosen rate, delays it, and
 loses some of what the host sends, always at the same places, which

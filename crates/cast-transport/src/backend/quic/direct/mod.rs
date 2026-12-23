@@ -4,7 +4,7 @@
 //! through a private network that takes the long way. Over that first
 //! connection, encrypted and with the host's identity proved, each side
 //! tells the other the address the internet sees it at. Both then open a
-//! [path](path) between those, and the client connects again over it. The
+//! [`path`] between those, and the client connects again over it. The
 //! first connection is there if none of it works. See ADR 0043.
 
 mod path;
@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use quinn::crypto::rustls::HandshakeData;
 use quinn::{RecvStream, SendStream, VarInt};
+use tokio::runtime::Runtime;
 use tokio::time::timeout;
 
 use self::path::{Heard, Path};
@@ -117,6 +118,7 @@ pub(super) fn to_the_host(
     let Some((path, host)) = found else {
         // The host waits to hear which connection the client goes on with.
         runtime.block_on(talk.say(Word::Stay));
+        give_back(runtime);
         return None;
     };
     let endpoint = Endpoint::on(path.into_socket().ok()?, runtime, None).ok()?;
@@ -196,7 +198,10 @@ pub(super) fn to_the_client(
         Some(Talk::over(send, receive))
     })?;
 
-    let (path, client) = runtime.block_on(open_to_the_client(direct, &mut talk))?;
+    let Some((path, client)) = runtime.block_on(open_to_the_client(direct, &mut talk)) else {
+        give_back(runtime);
+        return None;
+    };
     let endpoint = Endpoint::on(path.into_socket().ok()?, runtime, Some(config)).ok()?;
     let connection = endpoint.runtime.block_on(async {
         timeout(HANDSHAKE_TIMEOUT, accept_only(&endpoint, client.into()))
@@ -213,6 +218,12 @@ pub(super) fn to_the_client(
         .runtime
         .block_on(timeout(WORD_TIMEOUT, talk.hear()));
     None
+}
+
+/// Ends `runtime` without waiting for what it still does: the name of a
+/// server may take the system long to look up, or for ever.
+fn give_back(runtime: Runtime) {
+    runtime.shutdown_background();
 }
 
 /// Waits until the client begins to speak QUIC over a path to the last

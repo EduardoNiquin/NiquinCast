@@ -41,7 +41,7 @@ Crates are created when their first real code is written.
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, and unreliable messages in datagrams rebuilt by parity |
+| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input capture (client) and injection (host) | planned |
 | `cast-audio` | Audio capture, coding and playback | planned |
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
@@ -181,6 +181,12 @@ size QUIC requires every path to carry, 1,200 bytes, so that what is sent
 again always fits. See
 [ADR 0030](adr/0030-video-on-datagrams.md) and
 [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md).
+
+The address a client is given may lead to its host by a long way. When both
+were told to, they tell each other over that first connection where the
+internet sees them, open a path between those addresses with the
+connectivity checks of ICE, and go on over it if it is the faster one. See
+[ADR 0043](adr/0043-a-direct-path.md).
 
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
