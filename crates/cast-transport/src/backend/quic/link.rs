@@ -235,8 +235,8 @@ pub(super) fn establish(
 ) -> Connection {
     let fate = Arc::new(Fate::default());
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
-    let outgoing = Outgoing::start(connection.clone(), &endpoint.runtime);
     let kept = Arc::new(Mutex::new(Kept::default()));
+    let outgoing = Outgoing::start(connection.clone(), Arc::clone(&kept), &endpoint.runtime);
     endpoint.runtime.spawn(receiver::run(
         connection.clone(),
         events,
