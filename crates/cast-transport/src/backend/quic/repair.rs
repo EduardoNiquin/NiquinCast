@@ -1,8 +1,12 @@
 //! What a sender keeps of the unreliable messages it sent, to send again
 //! the fragments its peer asks for.
 //!
+//! A peer that has heard nothing of a message for a while asks for all it
+//! lacks of it, and cannot tell what was lost from what has not left yet.
+//! This side can: only what has left is sent again (ADR 0042).
+//!
 //! A peer is a stranger: what its requests make this side hold and send is
-//! bounded. A message is kept for a few round trips, no more than
+//! bounded. A message is kept for a few round trips after it left, no more than
 //! [`MOST_KEPT`] of them and no more than [`KEPT_BYTES`]; it is sent again
 //! in answer to no more requests than a receiver of this mapping makes, and
 //! never more of it than a request names. Everything sent again leaves
@@ -48,14 +52,17 @@ struct Message {
     datagrams: Vec<Bytes>,
     /// How many of its datagrams carry data.
     data: usize,
-    sent: Instant,
+    /// How many of its datagrams have left, in their order.
+    left: usize,
+    /// When the last of them all left.
+    left_at: Option<Instant>,
     answers: u8,
 }
 
 impl Kept {
     /// Keeps the datagrams of message `number`, the next one sent, `data`
-    /// of which carry data, sent at `now`.
-    pub(super) fn keep(&mut self, number: u32, datagrams: Vec<Bytes>, data: usize, now: Instant) {
+    /// of which carry data. None of them has left yet.
+    pub(super) fn keep(&mut self, number: u32, datagrams: Vec<Bytes>, data: usize) {
         let bytes: usize = datagrams.iter().map(Bytes::len).sum();
         while self.messages.len() >= MOST_KEPT
             || (!self.messages.is_empty() && self.bytes + bytes > KEPT_BYTES)
@@ -72,14 +79,29 @@ impl Kept {
             number,
             datagrams,
             data,
-            sent: now,
+            left: 0,
+            left_at: None,
             answers: 0,
         });
     }
 
-    /// The datagrams that answer `request` at `now`, when what was sent
-    /// longer than `keep` ago is no longer kept. Nothing for a message no
-    /// longer kept, or asked for more often than a receiver asks.
+    /// Takes note that the next datagram of message `number` left at `now`.
+    pub(super) fn left(&mut self, number: u32, now: Instant) {
+        // The newest messages are the ones that leave.
+        let mut newest_first = self.messages.iter_mut().rev();
+        let Some(message) = newest_first.find(|message| message.number == number) else {
+            return;
+        };
+        message.left += 1;
+        if message.left == message.datagrams.len() {
+            message.left_at = Some(now);
+        }
+    }
+
+    /// The datagrams that answer `request` at `now`, of those that have
+    /// left, when a message that left longer than `keep` ago is no longer
+    /// kept. Nothing for a message no longer kept, or asked for more often
+    /// than a receiver asks.
     ///
     /// # Errors
     ///
@@ -94,7 +116,8 @@ impl Kept {
         while self
             .messages
             .front()
-            .is_some_and(|message| now.saturating_duration_since(message.sent) > keep)
+            .and_then(|message| message.left_at)
+            .is_some_and(|left_at| now.saturating_duration_since(left_at) > keep)
         {
             self.forget_oldest();
         }
@@ -120,15 +143,21 @@ impl Kept {
         if message.answers >= MOST_ANSWERS {
             return Ok(Vec::new());
         }
-        message.answers += 1;
-        if request.places.is_empty() {
-            return Ok(message.datagrams[..message.data].to_vec());
+        // The rest is on its way, and comes without being asked for.
+        let left = &message.datagrams[..message.left];
+        let again: Vec<Bytes> = if request.places.is_empty() {
+            left.iter().take(message.data).cloned().collect()
+        } else {
+            request
+                .places
+                .iter()
+                .filter_map(|&place| left.get(usize::from(place)).cloned())
+                .collect()
+        };
+        if !again.is_empty() {
+            message.answers += 1;
         }
-        Ok(request
-            .places
-            .iter()
-            .map(|&place| message.datagrams[usize::from(place)].clone())
-            .collect())
+        Ok(again)
     }
 
     /// Bytes of the datagrams kept.
@@ -156,6 +185,15 @@ mod tests {
             .collect()
     }
 
+    /// Keeps the datagrams of message `number`, all of which left at `now`.
+    fn send(kept: &mut Kept, number: u32, datagrams: Vec<Bytes>, data: usize, now: Instant) {
+        let count = datagrams.len();
+        kept.keep(number, datagrams, data);
+        for _ in 0..count {
+            kept.left(number, now);
+        }
+    }
+
     fn asking(message: u32, places: &[u16]) -> Request {
         Request {
             message,
@@ -167,7 +205,7 @@ mod tests {
     fn the_fragments_asked_for_are_sent_again() {
         let mut kept = Kept::default();
         let now = Instant::now();
-        kept.keep(0, datagrams(5), 3, now);
+        send(&mut kept, 0, datagrams(5), 3, now);
 
         let answer = kept.answer(&asking(0, &[4, 1]), now, KEEP).unwrap();
 
@@ -178,7 +216,7 @@ mod tests {
     fn a_request_of_no_place_is_answered_with_every_fragment_of_data() {
         let mut kept = Kept::default();
         let now = Instant::now();
-        kept.keep(0, datagrams(5), 3, now);
+        send(&mut kept, 0, datagrams(5), 3, now);
 
         let answer = kept.answer(&asking(0, &[]), now, KEEP).unwrap();
 
@@ -186,10 +224,47 @@ mod tests {
     }
 
     #[test]
+    fn what_has_not_left_yet_is_not_sent_again() {
+        let mut kept = Kept::default();
+        let now = Instant::now();
+        kept.keep(0, datagrams(5), 4);
+
+        // Nothing left, and none of these counts as an answer.
+        for _ in 0..=MOST_ANSWERS {
+            assert_eq!(kept.answer(&asking(0, &[]), now, KEEP), Ok(Vec::new()));
+        }
+        kept.left(0, now);
+        kept.left(0, now);
+
+        let whole = kept.answer(&asking(0, &[]), now, KEEP).unwrap();
+        assert_eq!(whole, datagrams(5)[..2]);
+        let lacking = kept.answer(&asking(0, &[1, 2, 3]), now, KEEP).unwrap();
+        assert_eq!(lacking, datagrams(5)[1..2]);
+    }
+
+    #[test]
+    fn a_message_that_takes_long_to_leave_is_kept_from_when_it_has() {
+        let mut kept = Kept::default();
+        let start = Instant::now();
+        kept.keep(0, datagrams(2), 2);
+        kept.left(0, start);
+
+        let long_after = start + 3 * KEEP;
+        let leaving = kept.answer(&asking(0, &[0]), long_after, KEEP).unwrap();
+        assert_eq!(leaving.len(), 1);
+
+        kept.left(0, long_after);
+        let soon = kept.answer(&asking(0, &[0]), long_after + KEEP, KEEP);
+        assert_eq!(soon.unwrap().len(), 1);
+        let late = long_after + KEEP + Duration::from_millis(1);
+        assert_eq!(kept.answer(&asking(0, &[0]), late, KEEP), Ok(Vec::new()));
+    }
+
+    #[test]
     fn a_message_is_answered_no_more_often_than_a_receiver_asks() {
         let mut kept = Kept::default();
         let now = Instant::now();
-        kept.keep(0, datagrams(2), 1, now);
+        send(&mut kept, 0, datagrams(2), 1, now);
 
         for _ in 0..MOST_ANSWERS {
             assert_eq!(kept.answer(&asking(0, &[1]), now, KEEP).unwrap().len(), 1);
@@ -201,8 +276,8 @@ mod tests {
     fn a_message_no_longer_kept_costs_nothing() {
         let mut kept = Kept::default();
         let start = Instant::now();
-        kept.keep(0, datagrams(2), 1, start);
-        kept.keep(1, datagrams(2), 1, start + KEEP);
+        send(&mut kept, 0, datagrams(2), 1, start);
+        send(&mut kept, 1, datagrams(2), 1, start + KEEP);
 
         let later = start + KEEP + Duration::from_millis(1);
         assert_eq!(kept.answer(&asking(0, &[1]), later, KEEP), Ok(Vec::new()));
@@ -215,13 +290,13 @@ mod tests {
         let mut kept = Kept::default();
         let now = Instant::now();
         for number in 0..u32::try_from(2 * MOST_KEPT).unwrap() {
-            kept.keep(number, datagrams(10), 10, now);
+            send(&mut kept, number, datagrams(10), 10, now);
         }
         assert_eq!(kept.bytes(), MOST_KEPT * 10_000);
 
         let large = vec![Bytes::from(vec![0; KEPT_BYTES / 2 + 1])];
-        kept.keep(128, large.clone(), 1, now);
-        kept.keep(129, large, 1, now);
+        send(&mut kept, 128, large.clone(), 1, now);
+        send(&mut kept, 129, large, 1, now);
         assert!(kept.bytes() <= KEPT_BYTES, "{}", kept.bytes());
     }
 
@@ -231,7 +306,7 @@ mod tests {
         let now = Instant::now();
         assert_eq!(kept.answer(&asking(0, &[0]), now, KEEP), Err(NEVER_SENT));
 
-        kept.keep(0, datagrams(2), 1, now);
+        send(&mut kept, 0, datagrams(2), 1, now);
         assert_eq!(kept.answer(&asking(1, &[0]), now, KEEP), Err(NEVER_SENT));
         assert_eq!(kept.answer(&asking(7, &[0]), now, KEEP), Err(NEVER_SENT));
     }
@@ -240,7 +315,7 @@ mod tests {
     fn a_request_for_a_fragment_past_the_last_is_a_violation() {
         let mut kept = Kept::default();
         let now = Instant::now();
-        kept.keep(0, datagrams(2), 1, now);
+        send(&mut kept, 0, datagrams(2), 1, now);
 
         assert_eq!(
             kept.answer(&asking(0, &[2]), now, KEEP),

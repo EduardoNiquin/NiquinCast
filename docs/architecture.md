@@ -271,7 +271,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   connection saw over the last second or two, and leaves one frame in a
   hundred short of what it lost. Such a frame, and one hit by a burst
   longer than its parity, is asked for again: it waits a round trip and
-  a little more, and the frames after it wait with it. Datagrams of
+  a little more, and the frames after it wait with it. A frame held up on
+  its way is asked for too, and what of it was in flight is sent twice
+  ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)). Datagrams of
   1,200 bytes make a burst exceed the parity of more frames than larger
   ones did. Losses that begin
   on a clean path meet frames without parity. Parity is at most as much

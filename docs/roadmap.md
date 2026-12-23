@@ -272,12 +272,27 @@ Next, in order:
         carry each time; and one such round trip that carried a few
         hundred bytes ends the doubling of the start, at 850 kbit/s
         (ADR 0041)
+  - [x] A message that takes long to cross its link, as a keyframe over a
+        narrow one, was given up after one pause of the path or of either
+        machine, while it went on arriving: the client asked for all it
+        lacked, the host sent what had not left yet twice over, and the
+        client counted the requests to the end all the same. The host sends
+        again only what has left, and keeps a message from when it has; the
+        client does not give up a message that goes on arriving. It made
+        `a_delivery_that_takes_long_is_waited_for_at_the_close` fail on
+        CI's Windows runner in three runs; held up for 150 ms, the test
+        failed 5 times of 5, and in none of 54 with one to eight pauses now
+        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38)
   - [ ] `a_datagram_delayed_less_overtakes_one_before_it_when_the_link_reorders`
         of `cast-impair` failed on CI's Windows runner twice on 2026-12-22:
         the second datagram to the client did not come in 20 s. Not seen on
-        Linux in 40 runs with every processor taken three times over. The
-        test now says what the relay did, which tells a datagram lost in
-        the relay from one lost outside it
+        Linux in 40 runs with every processor taken three times over, nor
+        on that runner in 320 runs, 64 at a time, on 2026-12-23. Both
+        failures took 22.1 s, what the test takes if one of the two never
+        entered the relay; one lost in it later would have made it 21.7. A
+        receive that gives up as a datagram comes was suspected of it, and
+        lost none of 1,920 sent about when the relay's gives up. The test
+        now says what the relay did
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
@@ -516,6 +531,13 @@ it is in the way, or between steps.
 - [ ] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
       ([audit 0002](audits/0002-after-the-first-stream.md))
+- [x] The client on Windows ended in an access violation whenever its
+      window closed, since video is decoded on the graphics card: SDL
+      unloads the library of Direct3D 11 with its window, and the client
+      let go of the device after that. The renderer now keeps the library
+      loaded once it hands the device out. Seen on the laptop on
+      2026-12-23, in every run with a window; nothing of the stream was
+      lost to it (#37)
 - [ ] The renderer after a reset of the graphics device on Windows: its
       textures are gone and the next frame ends the session
 - [ ] A host that goes on after an `encode` that failed: the encoder opens

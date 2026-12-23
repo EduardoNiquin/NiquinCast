@@ -14,14 +14,38 @@ use sdl3::sys::render::{
     SDL_GetRendererProperties, SDL_GetTextureProperties, SDL_PROP_RENDERER_D3D11_DEVICE_POINTER,
     SDL_PROP_TEXTURE_D3D11_TEXTURE_POINTER,
 };
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BOX, D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
-use windows::core::Interface;
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+};
+use windows::core::{Interface, PCWSTR};
 
 use super::backend;
 use crate::RenderError;
+
+/// Keeps the library `device` is made of loaded for as long as the process
+/// runs. SDL loads it for its window and unloads it when the window is
+/// gone, and whoever was handed the device may let go of it after that: a
+/// call into a library that is no longer there.
+#[allow(unsafe_code, reason = "Windows is reached only through unsafe calls")]
+fn keep_loaded(device: &ID3D11Device) -> windows::core::Result<()> {
+    let within = ptr::from_ref(device.vtable()).cast();
+    let mut library = HMODULE::default();
+    // SAFETY: with these flags the name is not read: it is an address in
+    // the library, here that of the methods of a device that is alive. The
+    // handle is written where it is asked for.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            PCWSTR(within),
+            &raw mut library,
+        )
+    }
+}
 
 /// The device SDL draws with, protected for use from several threads.
 /// None when SDL draws with something else than Direct3D 11.
@@ -45,6 +69,7 @@ pub(super) fn device(canvas: &WindowCanvas) -> Option<GpuDevice> {
     // SAFETY: what SDL keeps under this name is a device of Direct3D 11,
     // alive while its renderer is. The clone is a reference of its own.
     let device = unsafe { ID3D11Device::from_raw_borrowed(&raw) }?.clone();
+    keep_loaded(&device).ok()?;
 
     // SDL made the device for several threads when it was told to
     // (`SDL_RENDER_DIRECT3D_THREADSAFE`). The context it draws with is the
@@ -160,7 +185,6 @@ mod tests {
     use std::time::Duration;
 
     use cast_frame::Frame;
-    use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_FLAG, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
