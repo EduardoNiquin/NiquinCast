@@ -491,6 +491,13 @@ it is in the way, or between steps.
 - [ ] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
       ([audit 0002](audits/0002-after-the-first-stream.md))
+- [x] The client on Windows ended in an access violation whenever its
+      window closed, since video is decoded on the graphics card: SDL
+      unloads the library of Direct3D 11 with its window, and the client
+      let go of the device after that. The renderer now keeps the library
+      loaded once it hands the device out. Seen on the laptop on
+      2026-12-23, in every run with a window; nothing of the stream was
+      lost to it (#PR)
 - [ ] The renderer after a reset of the graphics device on Windows: its
       textures are gone and the next frame ends the session
 - [ ] A host that goes on after an `encode` that failed: the encoder opens
