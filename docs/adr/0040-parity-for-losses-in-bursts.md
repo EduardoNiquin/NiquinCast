@@ -70,18 +70,32 @@ carry what a receiver would report.
 ## Decision
 
 **The controller counts runs.** A lost packet belongs to the run before it
-unless a packet sent between them was acknowledged; the controller keeps,
-for each run, the bytes lost in it, and adds up their squares. The order
-of packets is that of the times they were sent, which QUIC gives with each
-acknowledgement and each loss.
+if neither of these tells them apart:
+
+- *A packet sent between them was acknowledged.* The order of packets is
+  that of the times they were sent, which QUIC gives with each
+  acknowledgement and each loss. The controller remembers the last 64 such
+  times, because what lies between two losses is acknowledged before the
+  first of them is found lost.
+- *The acknowledgements had reached further more than once since the run was
+  last added to.* QUIC finds a packet lost when one sent three or more
+  after it is acknowledged, so the rest of a run is found lost with the
+  next acknowledgements that reach further. This is what tells losses apart
+  among packets that left together, which share one time: often a whole
+  frame.
+
+It keeps the bytes lost in each run and adds up their squares. A mark of a
+queue, which QUIC reports as a loss of no bytes, is none.
 
 **The sender measures how long the runs are**, over the same one to two
-seconds as the share of losses: the run each lost packet was in, on
-average over the packets lost. In bytes, that is the sum of the squares of
-the runs over the bytes lost; over the bytes of the average lost packet,
-from QUIC's counts, it is a number of packets. Losses that fall apart make
-it 1, bursts of five 5. A burst the path no longer has stops counting two
-periods later, as losses that stopped do.
+seconds as the share of losses: the bytes of the run each lost byte was in,
+on average, over the bytes of the packet each acknowledged byte was in, on
+average. Losses that fall apart make it 1, bursts of five 5. Both averages
+are over bytes, so that a stream of small and large packets that loses them
+apart makes 1 too: over the bytes of the average lost packet, as this step
+first had it, one large packet to each small one made it nearly 2. A burst
+the path no longer has stops counting two periods later, as losses that
+stopped do.
 
 **Parity covers whole runs.** Runs of that length, rounded to a whole
 number, are taken to begin at independent places, with the chance that

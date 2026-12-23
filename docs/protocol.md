@@ -416,13 +416,16 @@ first byte each has a header:
   packets, in runs of the length it found them lost in over the same
   time, at independent places; and no more than `k`, nor more than the
   code supports with `k`. A sender that found nothing lost sends no
-  parity. The length of a run is what QUIC's acknowledgements say: lost
-  packets with none acknowledged between them are one run, and a run is
-  the bytes of its packets lost, weighed by those bytes, over the bytes
-  of the average lost packet, to the nearest whole number. Where it is
+  parity. The length of a run is what QUIC's acknowledgements say: a
+  lost packet is one more of the run before it unless a packet sent
+  between them was acknowledged, or acknowledgements reached further more
+  than once since the last of that run was found lost. It is the bytes of
+  the run a lost byte was in, on average, over those of the packet an
+  acknowledged byte was in, to the nearest whole number. Where it is
   more than one, `m` covers whole runs: each run that reaches a message,
   beginning in it or up to a run's length before it, is taken to cost it
-  a run's length of fragments
+  a run's length of fragments. Where it is more than `k`, no `m` covers a
+  run, and `m` is what it is in runs of one
   ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md)). This is the
   sender's choice: a receiver takes any `m` the rules allow.
 
