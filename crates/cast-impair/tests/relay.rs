@@ -50,6 +50,20 @@ fn receive(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
     (buffer[..len].to_vec(), sender)
 }
 
+/// The first byte of the next datagram `socket` receives through `relay`.
+/// If none comes, the failure says what the relay did: whether the
+/// datagram was lost before the relay, in it, or after it.
+fn first_byte_through(relay: &Relay, socket: &UdpSocket) -> u8 {
+    let mut buffer = [0; 2_048];
+    match socket.recv_from(&mut buffer) {
+        Ok(_) => buffer[0],
+        Err(error) => panic!(
+            "no datagram came: {error}; the relay did {:?}",
+            relay.totals()
+        ),
+    }
+}
+
 /// Waits for something that happens in the background, within reason.
 fn eventually(mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -292,14 +306,14 @@ fn two_each_way(link: Link) -> (Vec<u8>, Vec<u8>) {
     client.send_to(&[1], relay.address()).unwrap();
     let (first, relay_seen_by_host) = receive(&host);
     assert!(sent.elapsed() >= delay, "it took {:?}", sent.elapsed());
-    let to_host = vec![first[0], receive(&host).0[0]];
+    let to_host = vec![first[0], first_byte_through(&relay, &host)];
 
     let sent = Instant::now();
     host.send_to(&[0], relay_seen_by_host).unwrap();
     host.send_to(&[1], relay_seen_by_host).unwrap();
-    let first = receive(&client).0;
+    let first = first_byte_through(&relay, &client);
     assert!(sent.elapsed() >= delay, "it took {:?}", sent.elapsed());
-    let to_client = vec![first[0], receive(&client).0[0]];
+    let to_client = vec![first, first_byte_through(&relay, &client)];
 
     (to_host, to_client)
 }
