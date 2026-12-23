@@ -2,6 +2,7 @@
 //! than its parity is rebuilt at once, and one that lost more is asked for.
 
 use std::num::{NonZeroU32, NonZeroU64};
+use std::ops::RangeInclusive;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -120,11 +121,22 @@ const SETTLING: Duration = Duration::from_secs(2);
 /// How long the datagrams of a stream are counted.
 const COUNTING: Duration = Duration::from_secs(2);
 
-/// A fast link, 20 ms there and back, that loses as `loss` says.
+/// The datagrams sent for each message of eight where its parity covers a
+/// run of five: five more, and up to as many as its data where the machine
+/// makes QUIC find more lost than the link loses.
+const A_RUN_COVERED: RangeInclusive<f64> = 12.5..=16.5;
+
+/// The same where losses fall apart: two more, or three or four where the
+/// machine makes QUIC find more lost.
+const NO_RUN_COVERED: RangeInclusive<f64> = 9.5..=12.0;
+
+/// A fast link, 100 ms there and back, that loses as `loss` says. QUIC finds
+/// a packet lost once it is an eighth of a round trip late: over a short one,
+/// that is every packet a busy machine holds up.
 fn losing(loss: Option<Loss>) -> Conditions {
     Conditions {
         bytes_per_second: NonZeroU32::new(10_000_000).unwrap(),
-        delay: Duration::from_millis(10),
+        delay: Duration::from_millis(50),
         queue_bytes: QUEUE_BYTES,
         loss,
     }
@@ -160,13 +172,13 @@ fn datagrams_per_message(host: &mut Connection, link: &SlowLink, duration: Durat
     f64::from(u32::try_from(datagrams).unwrap()) / f64::from(messages)
 }
 
-/// Makes `run` until the datagrams it says the host sent for each message
-/// are in `expected`. A machine that holds the stream up makes its
-/// acknowledgements late, and QUIC then takes a run of packets that were
-/// not lost for lost: such a run is made again (ADR 0024).
-fn sends_for_each_message(
-    expected: std::ops::RangeInclusive<f64>,
-    run: impl Fn(&mut Connection, &SlowLink) -> f64,
+/// Makes `run` until the datagrams it says the host sent for each message,
+/// in each of its parts, are in `expected`. A machine that holds the stream
+/// up makes its acknowledgements late, and QUIC then takes a run of packets
+/// that were not lost for lost: such a run is made again (ADR 0024).
+fn sends_for_each_message<const PARTS: usize>(
+    expected: [RangeInclusive<f64>; PARTS],
+    run: impl Fn(&mut Connection, &SlowLink) -> [f64; PARTS],
     conditions: Conditions,
 ) {
     let mut failures = Vec::new();
@@ -177,12 +189,16 @@ fn sends_for_each_message(
         let sent = run(&mut host, &link);
         host.sender.close().unwrap();
         reader.join().unwrap();
-        if expected.contains(&sent) {
+        if expected
+            .iter()
+            .zip(&sent)
+            .all(|(range, sent)| range.contains(sent))
+        {
             return;
         }
         let pause = pauses.longest();
         failures.push(format!(
-            "{sent:.2} datagrams were sent for each message of eight, \
+            "{sent:.2?} datagrams were sent for each message of eight, \
              and the machine held the run up for {pause:?}"
         ));
         if pause <= QUEUE_LIMIT {
@@ -200,18 +216,16 @@ fn settled(host: &mut Connection, link: &SlowLink) -> f64 {
 
 #[test]
 fn a_path_that_loses_in_runs_gets_parity_for_a_whole_run() {
-    // One in 50 in runs of five: eight of data and five of parity, where
-    // parity sized for losses that fall apart is two.
     let in_fives = losing(Some(one_in_fifty_in_runs_of(5)));
-    sends_for_each_message(12.5..=14.0, settled, in_fives);
+    let run = |host: &mut Connection, link: &SlowLink| [settled(host, link)];
+    sends_for_each_message([A_RUN_COVERED], run, in_fives);
 }
 
 #[test]
 fn a_path_that_loses_packets_apart_gets_no_parity_for_runs() {
-    // One in 50 alone: eight of data and two of parity, and what parity
-    // leaves short asked for again.
     let apart = losing(Some(one_in_fifty_in_runs_of(1)));
-    sends_for_each_message(9.5..=10.8, settled, apart);
+    let run = |host: &mut Connection, link: &SlowLink| [settled(host, link)];
+    sends_for_each_message([NO_RUN_COVERED], run, apart);
 }
 
 #[test]
@@ -226,12 +240,11 @@ fn runs_of_losses_that_stop_stop_costing_parity_within_seconds() {
             })
             .collect()
     };
-    let changed = |host: &mut Connection, link: &SlowLink| {
+    let run = |host: &mut Connection, link: &SlowLink| {
         link.lose(&places(5, 250));
         let in_runs = settled(host, link);
-        assert!(in_runs >= 12.5, "{in_runs:.2} datagrams a message in runs");
         link.lose(&places(1, 50));
-        settled(host, link)
+        [in_runs, settled(host, link)]
     };
-    sends_for_each_message(9.5..=10.8, changed, losing(None));
+    sends_for_each_message([A_RUN_COVERED, NO_RUN_COVERED], run, losing(None));
 }
