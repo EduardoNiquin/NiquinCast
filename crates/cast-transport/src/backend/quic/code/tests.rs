@@ -84,6 +84,10 @@ fn a_message_on_a_path_that_loses_in_runs_gets_parity_for_whole_runs() {
     // that fall apart.
     assert_eq!(parity(in_runs(0.02, 5.0), &sizes), [1, 1, 1, 5, 5, 15, 35]);
     assert_eq!(parity(in_runs(0.01, 2.0), &sizes), [1, 2, 2, 2, 2, 6, 16]);
+    // On either side of the length of a run.
+    assert_eq!(parity(in_runs(0.02, 5.0), &[3, 4, 5, 6]), [1, 1, 5, 5]);
+    // Bursts so rare that fewer than one message in a hundred meets one.
+    assert_eq!(parity(in_runs(0.002, 5.0), &[8]), [0]);
     // A run is a whole number of packets, the nearest.
     assert_eq!(
         parity(in_runs(0.02, 4.6), &sizes),

@@ -43,10 +43,6 @@ const MOST_PARITY_PER_DATA: usize = 1;
 /// numbers in the header of a fragment are 16 bits wide.
 const MOST_FRAGMENTS: usize = u16::MAX as usize;
 
-/// The longest run of losses parity is sized for, in packets: longer ones
-/// get the most parity there is all the same.
-const MOST_RUN: f64 = 1_024.0;
-
 /// How a message is cut: into `data` fragments of `shard` bytes, the last
 /// one filled with zeros past the end of the message, and `parity` more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,33 +191,32 @@ fn failure(fragments: usize, runs: usize, run: usize, loss: f64) -> f64 {
 /// The chance that more than `most` of `trials` happen, each with the
 /// chance `chance` and independently of the others.
 fn more_than(trials: usize, most: usize, chance: f64) -> f64 {
-    let total = trials;
     let first = most + 1;
-    if first > total {
+    if first > trials {
         return 0.0;
     }
     let count = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
     // From the expected number on, the chance of one more is smaller each
     // time; below it, more than `most` is all but certain.
-    if count(first) <= count(total) * chance {
+    if count(first) <= count(trials) * chance {
         return 1.0;
     }
     let ratio = chance / (1.0 - chance);
     // The chance of exactly `first`, through logarithms: the factors on
     // their own overflow or vanish.
     let ln_choose: f64 = (0..first)
-        .map(|taken| (count(total - taken) / count(taken + 1)).ln())
+        .map(|taken| (count(trials - taken) / count(taken + 1)).ln())
         .sum();
     let mut term =
-        (ln_choose + count(first) * chance.ln() + count(total - first) * (-chance).ln_1p()).exp();
+        (ln_choose + count(first) * chance.ln() + count(trials - first) * (-chance).ln_1p()).exp();
     let mut sum = 0.0;
     let mut happened = first;
     while term > 0.0 && term > sum * 1e-12 {
         sum += term;
-        if happened == total {
+        if happened == trials {
             break;
         }
-        term *= count(total - happened) / count(happened + 1) * ratio;
+        term *= count(trials - happened) / count(happened + 1) * ratio;
         happened += 1;
     }
     sum
@@ -340,19 +335,15 @@ pub(super) fn rebuild(
     Some(message)
 }
 
-/// The whole number of packets nearest to a run of `run`, from one to
-/// [`MOST_RUN`]; one for a run that is not a number.
+/// The whole number of packets nearest to a run of `run`, one at the least;
+/// one for a run that is not a number.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the run is rounded and kept between 1 and MOST_RUN first"
+    reason = "the run is 1.5 or more, and one too long for a usize becomes the largest"
 )]
 fn packets_in_a_run(run: f64) -> usize {
-    if run >= 1.5 {
-        run.round().min(MOST_RUN) as usize
-    } else {
-        1
-    }
+    if run >= 1.5 { run.round() as usize } else { 1 }
 }
 
 /// `bytes` rounded up to an even number.
