@@ -207,9 +207,12 @@ Next, in order:
       pattern showed 52 frames a second instead of 16, and arrived 165 ms
       after its capture instead of 272
       ([ADR 0027](adr/0027-rate-control.md)) (#25)
-  - [ ] Checked on the real link to the laptop: frames shown a second, how
-        often the bitrate changes, and the picture by eye, with a desktop
-        and with the test pattern
+  - [x] Checked on the real link to the laptop with the test pattern, on
+        2026-12-23: at 1080p, 267 ms there and back, `--bitrate 20`, seven
+        runs of 12 to 30 s showed 55 to 60 frames a second in their median
+        second and lost none; the host asked for 20 Mbit/s all along in six
+        of them, of which the pattern took 5.6, and changed it twice in one
+  - [ ] The same with a desktop, and the picture by eye
 - [x] A change of NVENC's rate without a keyframe. The host encodes
       through NVENC's own interface, which changes the rate in the stream
       that runs: no keyframe and no frame out of budget at the change, and
@@ -303,7 +306,9 @@ Next, in order:
       ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md)) (#22)
   - [ ] Counted on the laptop: "Receive Errors" of `netstat -s -p udp`
         over a minute of a busy screen, with the client of `main` and with
-        this one, as the ADR says
+        this one, as the ADR says. With the test pattern at 1080p, on
+        2026-12-23, it stayed at 0 in seven runs; Windows gives a socket
+        64 KiB unasked and gave the client the 1.5 MiB it asked for
 - [x] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping. An unreliable
       message is cut into datagrams, a Reed-Solomon code over all of them
@@ -314,9 +319,14 @@ Next, in order:
       from capture to the client instead of 108, for three tenths more on
       the wire; in bursts of five, none lost either, as before
       ([ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
-  - [ ] Checked on the real link to the laptop: frames shown and lost,
-        `queue`, and what the parity costs, with a desktop and with the
-        test pattern
+  - [x] Checked on the real link to the laptop with the test pattern, in
+        the same runs: no frame lost, 2 to 42 packets of 6,500 to 19,300
+        lost, some of them in bursts, `queue` 6 to 9 ms in the median
+        second, and headers, parity and repairs 1.5 to 5.5% of the wire.
+        A frame that lost more than its parity came 316 to 334 ms after it
+        was known short, and those after it waited: a second or two of
+        390 to 480 ms from capture to presentation in four of the runs
+  - [ ] The same with a desktop
 - [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
       looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
       all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
@@ -404,6 +414,10 @@ Next, in order:
   - [ ] Checked on the laptop with a stream as fast as its display, with
         the client of before and this one: `show` and `screen` together,
         `decode`, and the picture by eye
+  - [ ] On the laptop, with the display waited for, the picture stood still
+        for a moment twice in 15 s with no packet lost: a second with 39
+        frames shown, then one of 60 with 17 or 18 left out and 230 to
+        250 ms in `decode`. Not seen with `--no-vsync` (2026-12-23)
 - [x] A tool that adds loss and delay to a link between two machines, to
       test all of the above. `cast-link` puts the relay of the transport's
       tests, now the crate `cast-impair`, between a client and its host,
@@ -433,8 +447,10 @@ Next, in order:
       there the stage is absent. The host's screen is not on the way of a
       stream, and nothing is built on the host
       ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md)) (#27)
-  - [ ] Checked on the laptop: that the caption has `screen`, and what it
-        reads with and without `--no-vsync`
+  - [ ] Checked on the laptop: that the caption has `screen`. What it
+        reads there at 1080p, on 2026-12-23, by the client's log: 25 to
+        33 ms with the display waited for, 22 to 27 with `--no-vsync`, in
+        the median second
 - [ ] A capture dated by the desktop: KWin writes into the header of each
       PipeWire buffer the refresh at which it recorded the picture, a
       little before the capturer has it. With zero-copy capture, which
