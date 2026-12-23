@@ -126,6 +126,15 @@ impl SlowLink {
 }
 
 impl SlowLink {
+    /// Bytes of the host's datagrams that have left the link for a client
+    /// so far. While any wait for the link, or are on their way through
+    /// it, this goes on growing.
+    pub(super) fn carried_to_clients(&self) -> u64 {
+        self.relay.totals().to_client.forwarded_bytes
+    }
+}
+
+impl SlowLink {
     /// The size of every datagram the host has sent so far, in order.
     pub(super) fn datagrams_from_host(&self) -> Vec<usize> {
         let sizes = self.from_host.lock();

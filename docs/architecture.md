@@ -249,7 +249,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   it, and whether the connection is congested goes by the round trip of
   the newest packet acknowledged, so a link that narrows under a stream
   costs it frames for a round trip or two, not seconds
-  ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)). A frame that loses a packet waits a round trip for its
+  ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md),
+  [ADR 0041](adr/0041-a-start-judged-by-what-came-through.md)). A frame that loses a packet waits a round trip for its
   retransmission, and the frames after it wait with it: the picture stands
   still meanwhile. Error correction is a step of M3. A frame that does not
   come before the frame asked for in its place costs a frame that NVENC
