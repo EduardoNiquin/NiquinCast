@@ -21,11 +21,26 @@ use crate::{ReceiveLimits, TransportError};
 /// connect.
 pub(super) const ALPN: &[u8] = b"niquincast/3";
 
-/// Settings for the end that accepts connections, proves `identity` and
-/// takes messages within `limits`.
+/// The same protocol, named so by an end that looks for a direct path to
+/// its peer before the first message. It is spoken when both ends name it.
+pub(super) const DIRECT_ALPN: &[u8] = b"niquincast/3+direct";
+
+/// The names an end offers or takes, the one it wants most first.
+fn protocols(direct: bool) -> Vec<Vec<u8>> {
+    let names: &[&[u8]] = if direct {
+        &[DIRECT_ALPN, ALPN]
+    } else {
+        &[ALPN]
+    };
+    names.iter().map(|name| name.to_vec()).collect()
+}
+
+/// Settings for the end that accepts connections, proves `identity`, takes
+/// messages within `limits` and may look for a `direct` path.
 pub(super) fn server(
     identity: &Identity,
     limits: ReceiveLimits,
+    direct: bool,
 ) -> Result<quinn::ServerConfig, TransportError> {
     let certificate = CertificateDer::from(identity.certificate.clone());
     let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.private_key.clone()));
@@ -36,7 +51,7 @@ pub(super) fn server(
         .with_no_client_auth()
         .with_single_cert(vec![certificate], private_key)
         .map_err(setup_error)?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = protocols(direct);
 
     let crypto = QuicServerConfig::try_from(tls).map_err(setup_error)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
@@ -49,10 +64,12 @@ pub(super) fn server(
 pub(super) type RefusedIdentity = Arc<OnceLock<Fingerprint>>;
 
 /// Settings for the end that connects, accepts only the host with the
-/// fingerprint `host` and takes messages within `limits`.
+/// fingerprint `host`, takes messages within `limits` and may look for a
+/// `direct` path.
 pub(super) fn client(
     host: Fingerprint,
     limits: ReceiveLimits,
+    direct: bool,
 ) -> Result<(quinn::ClientConfig, RefusedIdentity), TransportError> {
     let provider = provider();
     let refused = RefusedIdentity::default();
@@ -68,7 +85,7 @@ pub(super) fn client(
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(verifier))
         .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = protocols(direct);
 
     let crypto = QuicClientConfig::try_from(tls).map_err(setup_error)?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));

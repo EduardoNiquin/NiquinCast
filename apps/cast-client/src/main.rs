@@ -20,7 +20,7 @@ use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, StopSignal};
-use cast_transport::backend::quic::{self, Fingerprint};
+use cast_transport::backend::quic::{self, Direct, Fingerprint};
 use clap::Parser;
 
 /// What the title bar of the window says.
@@ -37,6 +37,13 @@ struct Cli {
     /// connection is refused if the host proves any other identity.
     #[arg(long)]
     fingerprint: Fingerprint,
+
+    /// Look for a shorter way to the host than the address given, between
+    /// the public addresses of both machines and through their routers. A
+    /// public STUN server is asked for the one of this machine. The host
+    /// has to be started with `--direct` too.
+    #[arg(long)]
+    direct: bool,
 
     /// Receive and count the frames without showing them, as a machine
     /// without a display needs.
@@ -76,8 +83,13 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
         .host
         .to_socket_addrs()
         .with_context(|| format!("`{}` is not a valid host address", cli.host))?;
-    let connection = quic::connect(addresses, cli.fingerprint, ClientPipeline::RECEIVE_LIMITS)
-        .with_context(|| format!("could not reach `{}`", cli.host))?;
+    let limits = ClientPipeline::RECEIVE_LIMITS;
+    let connection = if cli.direct {
+        quic::connect_directly(addresses, cli.fingerprint, limits, &Direct::default())
+    } else {
+        quic::connect(addresses, cli.fingerprint, limits)
+    }
+    .with_context(|| format!("could not reach `{}`", cli.host))?;
 
     // Only now is there something to end in an orderly way: until here, a
     // request to stop ends the process at once.
