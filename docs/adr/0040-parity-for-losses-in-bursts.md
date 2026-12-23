@@ -1,7 +1,7 @@
 # 0040. Parity for losses in bursts
 
 - Status: accepted
-- Date: 2026-12-22
+- Date: 2026-12-23
 - Refines: 0030 (how much parity a message gets, and what the sender
   knows of bursts), 0037 (what datagrams of 1,200 bytes cost in bursts)
 
@@ -17,7 +17,7 @@ one of 720p 4 to 6 with 1. A burst of five takes more of such a frame than
 its parity covers, and the frame is asked for again: a round trip or two,
 for it and the frames after it.
 
-**What the bursts cost.** On `main` (5594031), host, `cast-link` and
+**What the bursts cost.** On `main` as it was when this step began (5594031), host, `cast-link` and
 client on the loopback interface, a 1080p test pattern at `--bitrate 8`
 over 20 Mbit/s that loses one packet in 50
 (`--lose-one-in 50 --scatter-losses`) needed no repair at all in 32 s, at
@@ -116,9 +116,9 @@ One of fewer data than a run's length could have parity as large as
 itself and still lose a run that falls inside it. Its frames are those
 of a narrow link: over 2.5 Mbit/s and 30 ms in bursts, with the 1080p
 test pattern at `--bitrate 20`, frames are of two or three datagrams, and
-parity as large as each frame took half of the stream from the encoder,
-which was at its least; the host held frames back and showed 1,378 in
-32 s where 1,852 (one run; below).
+parity as large as each frame took half of what the host sent; it held
+frames back and showed 987 to 1037 in 24 s where this step shows 1316 to
+1358 (below).
 
 **What stays.** The wire, its version and the receiver; the target of one
 frame in a hundred asked for again; the share of losses and its periods;
@@ -137,19 +137,116 @@ the least share until 500 packets have been sent.
   in ten thousand gives a frame of 8 to 14 fragments 3 or 4 of parity,
   still short of a run of five, and costs every link that loses packets
   apart; ADR 0030 found that it kept no frame sooner there.
-- *Parity as large as the data for messages smaller than a run.* It is
-  the first version of this step, measured in the same rows (below): at
-  720p over 20 Mbit/s and 260 ms it made the median TBD where this step
-  makes TBD, and over 2.5 Mbit/s and 30 ms it cost a quarter of the
-  frames.
+- *Parity as large as the data for messages smaller than a run*, whatever
+  the link has room for: this step with that one choice, in two of the rows
+  below ("full"). At 720p over 20 Mbit/s and 260 ms, a link
+  with room to spare, it is better: 157, 211 and 157 ms from capture to
+  presentation where this step takes 215 to 220, for 4.6 Mbit/s on the wire
+  instead of 3.9. Over 2.5 Mbit/s and 30 ms, which the stream fills, it
+  costs almost a quarter of the frames. Which of the two a link is, the sender
+  would have to judge by what the connection carries; that is in the
+  roadmap.
+- *Runs told by the order of the times of sending alone*, and measured in
+  the bytes of the average lost packet, as this step first had it. Packets
+  that left together have one time, and what was acknowledged before a loss
+  was found was forgotten: with one packet in 12 lost at scattered places
+  it measured runs of 2.5 where QUIC's own list of lost packets had 1.01,
+  and the stream took 1.68 times its video on the wire instead of 1.40.
 - *More parity than data.* A receiver of this mapping refuses it; it
   would be a new version, for frames of 720p and smaller over a link with
-  room to spare. In the roadmap.
+  room to spare.
 
 ## Consequences
 
-- TBD
+- Bursts no longer cost a 1080p stream over a link with room for it: it
+  takes the same time as with losses that fall apart, within a few
+  milliseconds, and needs one or two repairs in 24 s instead of 65 to 73.
+  At 260 ms it no longer loses the 10 to 21 frames it lost. A second with
+  a repair still shows there: the worst took 176 to 244 ms on average,
+  where scattered losses made it 167 to 176.
+- It pays for that with a quarter more on the wire, 7.8 Mbit/s where it
+  took 6.2, for as long as the bursts last and two seconds more. Where
+  losses fall apart nothing changes.
+- At 720p and `--bitrate 4` the gain is partial: frames are of four to six
+  datagrams, and those of four have no parity for a run. Latency over
+  260 ms falls from 239 to 255 ms to 215 to 220, where scattered losses
+  take 156 to 162, for a third more on the wire.
+- Over 2.5 Mbit/s and 30 ms it does not pay for itself. Few frames are long
+  enough to cover a run, and what theirs takes comes from the others: 28 to
+  35 repairs in 24 s instead of 33 to 39, the same latency, and one frame
+  in a hundred fewer, 1333 on average where 1350, which is about as much as
+  runs differ among themselves.
+- The length is an average over the packets lost. Where long and short runs
+  mix, the longest exceed it, and frames hit by them are asked for again.
+- Losses that fall apart are now and then taken for a pair, where one batch
+  of acknowledgements says both: at 40 Mbit/s and one packet in 50 the
+  length measured was 1.06, and 1.24 at most. It is rounded to 1 below 1.5.
+- Bursts so rare that fewer than one message in a hundred meets one get no
+  parity, where losses taken to fall apart at the same share gave one
+  fragment.
+- Each message asks the connection for a copy of its controller, as the two
+  other questions a host asks for each frame do. A copy takes about 0.13 µs.
 
 ## Measurements
 
-TBD
+All on the development machine, host with NVENC, `cast-link` and
+`cast-client --no-window` on the loopback interface, `cast-host
+--test-pattern`, 24 s a run, one run at a time. "Before" is `main` with
+[ADR 0041](0041-a-start-judged-by-what-came-through.md) (5dfcecc),
+"after" this step; "full" is the variant ruled out above. The sides took
+turns, and which went first changed from round to round. Every link loses
+one packet in 50 (`--lose-one-in 50 --scatter-losses`), one at a time or
+five in a row (`--in-bursts-of 5`), the same ones in every run; times are
+there and back, and bitrates megabits a second.
+
+Each cell lists the runs. Frames and repairs are the client's. Latency is
+from capture to presentation: the median, and the worst, of the client's
+averages of each second, the first two left out. "Path and wait" is the
+part of it that the network makes, the way and the wait for frames before,
+as the median of the same seconds. "Sent over video" is what the host
+sends, parity, headers and repairs included, over the video in it.
+
+| Stream and link | | Frames shown | Lost | Repaired | Latency, ms | Worst second, ms | Path and wait, ms | Sent over video | On the wire, Mbit/s |
+|---|---|---|---|---|---|---|---|---|---|
+| 1080p at 8, 20 Mbit/s, 30 ms, in fives | before | 1425, 1425, 1425 | 0, 0, 0 | 71, 68, 67 | 59, 60, 61 | 70, 72, 75 | 24, 25, 25 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+|  | after | 1425, 1425, 1425 | 0, 0, 0 | 1, 1, 2 | 52, 51, 52 | 53, 51, 56 | 20, 20, 19 | 1.54, 1.54, 1.54 | 7.9, 7.8, 7.8 |
+| The same, 100 ms, in fives | before | 1405, 1404, 1404 | 0, 0, 0 | 69, 67, 73 | 130, 133, 130 | 154, 165, 152 | 81, 82, 82 | 1.22, 1.23, 1.22 | 6.2, 6.3, 6.2 |
+|  | after | 1409, 1411, 1411 | 0, 0, 0 | 1, 1, 2 | 90, 87, 85 | 92, 88, 105 | 55, 54, 54 | 1.54, 1.54, 1.54 | 7.8, 7.9, 7.8 |
+| The same, 260 ms, in fives | before | 1303, 1279, 1310 | 10, 10, 21 | 65, 65, 65 | 414, 368, 385 | 530, 441, 573 | 263, 259, 259 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+|  | after | 1378, 1373, 1373 | 0, 0, 0 | 1, 2, 2 | 172, 167, 167 | 176, 244, 241 | 135, 134, 135 | 1.54, 1.54, 1.54 | 7.8, 7.9, 7.8 |
+| 720p at 4, 20 Mbit/s, 260 ms, in fives | before | 1370, 1371, 1370 | 0, 0, 0 | 37, 43, 39 | 239, 243, 255 | 421, 417, 456 | 197, 200, 204 | 1.27, 1.27, 1.27 | 2.9, 3.0, 2.9 |
+|  | after | 1388, 1385, 1368 | 0, 0, 0 | 16, 22, 24 | 215, 220, 215 | 304, 267, 301 | 179, 184, 182 | 1.67, 1.68, 1.68 | 3.9, 3.9, 3.9 |
+|  | full | 1376, 1385, 1385 | 0, 0, 0 | 12, 19, 13 | 157, 211, 157 | 250, 262, 263 | 133, 178, 132 | 1.98, 1.98, 1.98 | 4.6, 4.6, 4.6 |
+| 1080p at 20, 2.5 Mbit/s, 30 ms, in fives | before | 1327, 1367, 1343, 1349, 1355, 1356 | 0, 0, 0, 0, 0, 0 | 35, 35, 33, 39, 37, 36 | 62, 60, 60, 60, 60, 60 | 107, 82, 85, 79, 72, 81 | 30, 27, 28, 30, 30, 30 | 1.35, 1.35, 1.36, 1.34, 1.34, 1.34 | 1.9, 2.0, 2.0, 2.0, 2.1, 2.1 |
+|  | after | 1358, 1328, 1316, 1319, 1324, 1351 | 0, 0, 0, 0, 0, 0 | 28, 33, 34, 29, 35, 33 | 73, 61, 63, 57, 59, 56 | 84, 81, 133, 72, 72, 70 | 32, 30, 29, 26, 28, 28 | 1.42, 1.45, 1.43, 1.41, 1.42, 1.42 | 2.1, 2.0, 2.0, 1.9, 1.9, 1.9 |
+|  | full | 987, 1037, 1033 | 0, 0, 0 | 19, 19, 22 | 87, 78, 83 | 98, 93, 101 | 37, 37, 40 | 1.98, 2.02, 2.00 | 2.1, 2.2, 2.2 |
+| 1080p at 8, 20 Mbit/s, 30 ms, scattered | before | 1425, 1425, 1425 | 0, 0, 0 | 0, 0, 0 | 51, 51, 51 | 52, 52, 52 | 19, 19, 19 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+|  | after | 1425, 1425, 1407 | 0, 0, 0 | 0, 0, 0 | 51, 50, 57 | 52, 50, 105 | 20, 19, 20 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+| The same, 100 ms, scattered | before | 1409, 1412, 1411 | 0, 0, 0 | 0, 0, 0 | 88, 88, 86 | 90, 89, 87 | 54, 54, 54 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+|  | after | 1408, 1410, 1411 | 0, 0, 0 | 0, 0, 0 | 88, 88, 87 | 90, 89, 87 | 55, 54, 54 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+| The same, 260 ms, scattered | before | 1371, 1374, 1375 | 0, 0, 0 | 0, 0, 0 | 175, 166, 168 | 181, 168, 172 | 135, 134, 134 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+|  | after | 1377, 1373, 1375 | 0, 0, 0 | 0, 0, 0 | 172, 167, 166 | 176, 167, 172 | 135, 134, 135 | 1.22, 1.22, 1.22 | 6.2, 6.2, 6.2 |
+| 720p at 4, 20 Mbit/s, 260 ms, scattered | before | 1383, 1375, 1385 | 0, 0, 0 | 1, 1, 0 | 157, 162, 156 | 227, 227, 157 | 132, 133, 132 | 1.24, 1.24, 1.24 | 2.9, 2.9, 2.9 |
+|  | after | 1384, 1384, 1385 | 0, 0, 0 | 1, 0, 0 | 156, 156, 156 | 222, 166, 157 | 132, 132, 132 | 1.24, 1.24, 1.24 | 2.9, 2.9, 2.9 |
+| 1080p at 20, 2.5 Mbit/s, 30 ms, scattered | before | 1377, 1290, 1329 | 0, 0, 0 | 0, 0, 0 | 51, 56, 56 | 64, 115, 71 | 22, 25, 25 | 1.34, 1.32, 1.32 | 1.9, 1.9, 2.0 |
+|  | after | 1363, 1336, 1354 | 0, 0, 0 | 1, 0, 0 | 54, 55, 57 | 68, 71, 72 | 24, 24, 24 | 1.33, 1.32, 1.32 | 2.0, 2.0, 2.0 |
+
+Other agents compiled on the machine between runs and at times during
+them, which shows in the time to encode and decode and not in "path and
+wait": the third run after, at 30 ms and scattered, took 107 ms to decode a
+frame in its first second and 26 at its end.
+
+**The length of runs measured**, against the numbers of the packets QUIC
+found lost, from its log, in runs of 12 s with this step:
+
+| Stream and link | Packets lost | Length of runs, from their numbers | Length measured: median, least and most of each second |
+|---|---|---|---|
+| 1080p at 8, 20 Mbit/s, 260 ms, in fives | 195 | 5.00 | 4.97, 4.78 to 5.10 |
+| 720p at 4, 20 Mbit/s, 260 ms, in fives | 105 | 5.00 | 4.91, 4.70 to 5.15 |
+| 1080p at 20, 2.5 Mbit/s, 30 ms, in fives | 65 | 5.00 | 4.90, 4.39 to 5.33 |
+| 1080p at 8, 20 Mbit/s, 260 ms, scattered | 155 | 1.00 | 1.00, 1.00 to 1.00 |
+| 720p at 4, 20 Mbit/s, 260 ms, scattered | 78 | 1.00 | 1.01, 1.00 to 1.16 |
+| 1080p at 20, 2.5 Mbit/s, 30 ms, scattered | 58 | 1.00 | 1.00, 1.00 to 1.00 |
+| 1080p at 40, 200 Mbit/s, 40 ms, scattered | 166 | 1.00 | 1.06, 1.00 to 1.24 |
+| 1080p at 8, 20 Mbit/s, 100 ms, one in 12 scattered | 777 | 1.01 | 1.11, 1.04 to 1.17 |
+| The same, as this step first measured it | 933 | 1.01 | 2.46, 2.28 to 2.61 |

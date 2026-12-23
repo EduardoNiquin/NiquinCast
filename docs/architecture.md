@@ -266,18 +266,23 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
   [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
   [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md).
-- **Losses:** parity is sized for losses that fall apart, at the share the
-  connection saw over the last second or two, and leaves one frame in a
-  hundred short of what it lost. Such a frame, and one hit by a burst
-  longer than its parity, is asked for again: it waits a round trip and
-  a little more, and the frames after it wait with it. Datagrams of
-  1,200 bytes make a burst exceed the parity of more frames than larger
-  ones did. Losses that begin
-  on a clean path meet frames without parity. Parity is at most as much
-  as the frame, and takes its share of the rate from the encoder: at 2%
-  of losses, about a fifth of what a 720p stream sends. See
-  [ADR 0026](adr/0026-frames-wait-their-turn.md) and
-  [ADR 0030](adr/0030-video-on-datagrams.md).
+- **Losses:** parity is sized for the share of losses and the length of
+  their runs that the connection saw over the last second or two, and
+  leaves one frame in a hundred short of what it lost. Such a frame is
+  asked for again: it waits a round trip and a little more, and the frames
+  after it wait with it. A frame of fewer datagrams than a run has gets
+  the parity of losses that fall apart, and waits when a run hits it: at 5
+  in a row, those of 720p at 4 Mbit/s that take four, and most over a link
+  of a few megabits a second. The length is an average: where short and
+  long runs mix, the longest are not covered. Losses that begin on a clean
+  path meet frames without parity. Parity is at most as much as the frame,
+  and takes its share of the rate from the encoder: at 2% of losses, about
+  a fifth of what a 720p stream sends, and about a third of a 1080p stream
+  at 8 Mbit/s where they come five in a row. Over a link that the stream
+  fills, parity for runs gains nothing. See
+  [ADR 0026](adr/0026-frames-wait-their-turn.md),
+  [ADR 0030](adr/0030-video-on-datagrams.md) and
+  [ADR 0040](adr/0040-parity-for-losses-in-bursts.md).
 - **Slow decoders:** a client asks for nine tenths of what its decoder
   decodes, and falls behind first: a decoder is judged only once it is
   more than 100 ms late. A software decoder takes longer over the larger

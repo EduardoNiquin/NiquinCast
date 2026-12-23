@@ -250,9 +250,31 @@ Next, in order:
         for three to five seconds, and the host held it at its floor
         meanwhile; with `--bitrate 20` it kept to 1.3. Seen on both sides of
         ADR 0037, over a link that widened from 2.5 to 20 Mbit/s
-  - [ ] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
-        burst of five exceeds the parity of more frames, and their repairs
-        cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037)
+  - [x] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
+        burst of five exceeded the parity of more frames, and their repairs
+        cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037).
+        The sender measures how many packets the path loses in a row, from
+        QUIC's acknowledgements, and parity covers whole runs of that
+        length. With one packet in 50 lost, five in a row, a 1080p test
+        pattern at 8 Mbit/s over 20 took 167 to 172 ms from capture to
+        presentation at 260 ms where it took 368 to 414 and lost 10 to 21
+        frames in 24 s, and 85 to 90 at 100 ms where it took 130 to 133,
+        for a quarter more on the wire; 720p over 260 ms took 215 to 220
+        where it took 239 to 255. Losses that fall apart get the parity
+        they got. Over 2.5 Mbit/s and 30 ms it gains nothing, and shows one
+        frame in a hundred fewer
+        ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md)) (#PR)
+  - [ ] Parity for runs by the room the link has. A frame of fewer datagrams
+        than a run gets the parity of losses that fall apart; as much
+        parity as data took 720p over 20 Mbit/s and 260 ms in bursts from
+        215 to 220 ms to 157, 211 and 157, and cost almost a quarter of the
+        frames over 2.5 Mbit/s, where parity for whole runs gains nothing
+        either. What the connection carries, against what the stream
+        sends, would tell the two apart (ADR 0040)
+  - [ ] `messages_that_lost_datagrams_arrive_whole` of `cast-transport`
+        fails with every processor taken twice over: the second message
+        does not arrive before the connection closes. 7 runs of 40 with
+        ADR 0041, 4 of 40 with ADR 0040, on Linux
   - [x] A start whose first keyframe filled the window while only the
         packets that set the connection up came back, 30 ms late, fell to
         the least rate, 128 kbit/s, and grew from there by 5% a round
