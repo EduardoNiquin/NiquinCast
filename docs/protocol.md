@@ -440,17 +440,24 @@ it cannot put together from what came:
 - for as many fragments as it lacks, those it lacks first in order, and as
   many again for each time it asked for it before;
 - again after each retry time while it is still short, five times in all.
-  The next retry time after the fifth, it gives the message up.
+  The next retry time after the fifth, it gives the message up;
+- while no later message, nor the last fragment of this one, has arrived,
+  what it lacks may not have been sent yet: any fragment of it that comes
+  starts the retry time again, and one that had not come before starts the
+  five requests again. A message held up on its way is not given up while
+  it goes on arriving
+  ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)).
 
 It also gives up a message when 64 others are being put together, or when
 the fragments of incomplete messages would hold more than twice the
 largest unreliable message it accepts, the oldest first.
 
 A sender keeps the datagrams of the last 64 messages it sent, of 8 MiB in
-all at the most, each for seven retry times by its own round trip. It
-answers a request for a message it keeps with the fragments named, at most
-six times for one message, ahead of the messages that wait to leave and
-within the congestion window. A request for a message it no longer keeps,
+all at the most, each for seven retry times by its own round trip after the
+last of its fragments left. It answers a request for a message it keeps
+with those of the fragments named that have left already, at most six times
+for one message, ahead of the messages that wait to leave and within the
+congestion window: the others are on their way. A request for a message it no longer keeps,
 or asked for more often, is ignored. A side closes the connection when a
 request names a message it never sent, or a place past the last fragment
 of the message.

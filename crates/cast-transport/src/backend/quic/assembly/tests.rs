@@ -134,6 +134,79 @@ fn a_message_nothing_more_of_which_comes_is_asked_for_after_a_round_trip() {
 }
 
 #[test]
+fn a_message_that_goes_on_arriving_after_a_pause_is_not_given_up() {
+    let start = Instant::now();
+    let mut assembly = Assembly::new(LIMITS);
+    let (message, datagrams) = cut(0, 20 * ROOM, 0);
+    assembly.take(&datagrams[0], start, TIMING).unwrap();
+
+    // Nothing comes for as long as a repair takes, and it is asked for.
+    let mut now = start + TIMING.retry;
+    assert_eq!(asked(&mut assembly, now).len(), 1);
+
+    // Then the rest of it comes, over longer than all the requests for a
+    // message that does not come take.
+    let (last, rest) = datagrams[1..].split_last().unwrap();
+    for datagram in rest {
+        now += TIMING.retry / 2;
+        assert_eq!(asked(&mut assembly, now), []);
+        assert_eq!(assembly.take(datagram, now, TIMING), Ok(None));
+    }
+    assert!(now > start + TIMING.retry * (u32::from(MOST_REQUESTS) + 2));
+    assert_eq!(assembly.take(last, now, TIMING), Ok(Some(message)));
+}
+
+#[test]
+fn a_message_held_up_more_often_than_it_may_be_asked_for_is_not_given_up() {
+    let mut now = Instant::now();
+    let mut assembly = Assembly::new(LIMITS);
+    let pauses = usize::from(MOST_REQUESTS) + 3;
+    let (message, datagrams) = cut(0, (pauses + 1) * ROOM, 0);
+
+    let (last, rest) = datagrams.split_last().unwrap();
+    for datagram in rest {
+        assert_eq!(assembly.take(datagram, now, TIMING), Ok(None));
+        now += TIMING.retry;
+        assert_eq!(asked(&mut assembly, now).len(), 1);
+    }
+    assert_eq!(assembly.take(last, now, TIMING), Ok(Some(message)));
+}
+
+#[test]
+fn a_fragment_that_comes_again_says_that_its_message_is_still_being_sent() {
+    let start = Instant::now();
+    let mut assembly = Assembly::new(LIMITS);
+    let (_, datagrams) = cut(0, 3 * ROOM, 0);
+    assembly.take(&datagrams[0], start, TIMING).unwrap();
+
+    let again = start + TIMING.retry / 2;
+    assembly.take(&datagrams[0], again, TIMING).unwrap();
+
+    assert_eq!(asked(&mut assembly, start + TIMING.retry), []);
+    assert_eq!(asked(&mut assembly, again + TIMING.retry).len(), 1);
+}
+
+#[test]
+fn a_message_asked_for_after_a_pause_has_the_time_of_a_repair_when_a_later_one_arrives() {
+    let start = Instant::now();
+    let mut assembly = Assembly::new(LIMITS);
+    let (_, first) = cut(0, 3 * ROOM, 0);
+    let (_, second) = cut(1, 3 * ROOM, 0);
+    assembly.take(&first[0], start, TIMING).unwrap();
+    let paused = start + TIMING.retry;
+    assert_eq!(asked(&mut assembly, paused), [(0, vec![1, 2])]);
+
+    let later = paused + TIMING.reorder / 2;
+    assembly.take(&second[0], later, TIMING).unwrap();
+
+    // What was asked for is on its way: asked for again only once it is
+    // late.
+    assert_eq!(asked(&mut assembly, later + TIMING.reorder), []);
+    let late = asked(&mut assembly, paused + TIMING.retry);
+    assert_eq!(late, [(0, vec![1, 2])]);
+}
+
+#[test]
 fn a_message_is_asked_for_again_for_more_and_then_given_up_and_freed() {
     let mut assembly = Assembly::new(LIMITS);
     let (_, datagrams) = cut(0, 3_500, 1);
