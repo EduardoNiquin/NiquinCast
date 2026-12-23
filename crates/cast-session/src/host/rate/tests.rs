@@ -18,6 +18,7 @@ fn target(bitrate: u64, frame_rate: u32) -> Target {
 /// The steps of the bitrate between 1 and 4 Mbit/s, as `STEPS` makes
 /// them.
 const STEP_1_76: u64 = 1_763_704;
+const STEP_2_10: u64 = 2_097_152;
 const STEP_2_49: u64 = 2_493_513;
 const STEP_2_97: u64 = 2_965_372;
 const STEP_3_53: u64 = 3_527_409;
@@ -140,16 +141,20 @@ fn a_connection_that_carries_less_than_the_stream_takes_brings_it_down_again() {
 }
 
 #[test]
-fn the_stream_takes_more_room_once_the_connection_has_had_it_for_a_second() {
+fn the_stream_takes_more_room_a_step_at_a_time_once_the_connection_has_had_it_for_a_second() {
     let mut host = Host::new();
     host.run(MS, Some(2_500_000));
 
     // The room is first seen a millisecond in.
     assert_eq!(host.run(1_000 * MS, Some(5 * MBIT)), STEP_1_76);
-    // Two steps up: half as much again, and the step below.
+    // One step up, and another once there has been room for it for a
+    // second.
+    assert_eq!(host.run(MS, Some(5 * MBIT)), STEP_2_10);
+    assert_eq!(host.run(1_000 * MS, Some(5 * MBIT)), STEP_2_10);
     assert_eq!(host.run(MS, Some(5 * MBIT)), STEP_2_49);
-    // Four fifths of 5 Mbit/s, and the step below.
-    assert_eq!(host.run(1_001 * MS, Some(5 * MBIT)), STEP_3_53);
+    // Up to four fifths of 5 Mbit/s, and the step below.
+    assert_eq!(host.run(2_002 * MS, Some(5 * MBIT)), STEP_3_53);
+    assert_eq!(host.run(5_000 * MS, Some(5 * MBIT)), STEP_3_53);
 }
 
 #[test]
@@ -165,12 +170,12 @@ fn room_that_comes_and_goes_is_not_taken() {
     assert_eq!(host.bitrate(), STEP_1_76);
 }
 
-/// A host that came down from the most and went up again to 3.53 Mbit/s,
-/// more than two seconds ago.
+/// A host that came down from the most, more than two seconds ago, and
+/// went up again to 3.53 Mbit/s.
 fn at_3_53() -> Host {
     let mut host = Host::new();
     host.run(MS, Some(2_500_000));
-    host.run(2_002 * MS, Some(5 * MBIT));
+    host.run(4_004 * MS, Some(5 * MBIT));
     assert_eq!(host.bitrate(), STEP_3_53);
     host
 }
@@ -218,7 +223,7 @@ fn a_stream_still_coming_down_from_a_bitrate_that_was_too_much_waits_for_that_on
     assert_eq!(host.bitrate(), STEP_1_76);
 
     // It is 3.53 that was too much, and waits; 2.49 does not.
-    assert_eq!(host.run(1_001 * MS, Some(5 * MBIT)), STEP_2_49);
+    assert_eq!(host.run(2_002 * MS, Some(5 * MBIT)), STEP_2_49);
 }
 
 #[test]
@@ -231,7 +236,7 @@ fn a_higher_bitrate_that_is_too_much_soon_after_keeps_the_lower_one_waiting_long
 
     // 2.97 is too much, and then 3.53, as soon as it may be tried.
     host.run(MS, Some(2_900_000));
-    assert_eq!(host.run(2_002 * MS, Some(5 * MBIT)), STEP_3_53);
+    assert_eq!(host.run(3_003 * MS, Some(5 * MBIT)), STEP_3_53);
     host.run(MS, Some(3_000_000));
     let fell = host.now;
     while host.bitrate() < STEP_2_97 {
@@ -263,8 +268,8 @@ fn a_connection_that_finds_no_limit_any_more_has_the_stream_go_back_to_the_most(
     let mut host = Host::new();
     host.run(MS, Some(2_500_000));
 
-    assert_eq!(host.run(9_000 * MS, None), 20 * MBIT);
-    // Two steps up at a time, once a second.
+    assert_eq!(host.run(17_000 * MS, None), 20 * MBIT);
+    // A step up at a time, once a second.
     let told: Vec<u64> = host.told[1..]
         .iter()
         .map(|(_, target)| u64::from(target.bitrate.get()))
@@ -272,8 +277,8 @@ fn a_connection_that_finds_no_limit_any_more_has_the_stream_go_back_to_the_most(
     assert_eq!(
         told,
         [
-            STEP_2_49, STEP_3_53, 4_987_027, 7_054_819, 9_974_054, 14_109_638, 19_948_109,
-            20_000_000
+            STEP_2_10, STEP_2_49, STEP_2_97, STEP_3_53, 4_194_304, 4_987_027, 5_930_745, 7_054_819,
+            8_388_608, 9_974_054, 11_861_491, 14_109_638, 16_777_216, 19_948_109, 20_000_000
         ]
     );
 }
