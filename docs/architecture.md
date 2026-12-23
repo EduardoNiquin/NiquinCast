@@ -173,14 +173,16 @@ address and has a place to wait. See
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md).
 
 Video travels in QUIC datagrams. Each frame carries parity, as much as the
-losses the connection has lately seen call for, so that one that lost some
-of its datagrams is rebuilt at once; one that lost more is asked for by
+losses the connection has lately seen call for, their share and how many
+come in a row, so that one that lost some of its datagrams is rebuilt at
+once; one that lost more is asked for by
 the client's transport and sent again. What parity and repairs take of the
 connection is not counted in what it carries. Every datagram is of the
 size QUIC requires every path to carry, 1,200 bytes, so that what is sent
 again always fits. See
-[ADR 0030](adr/0030-video-on-datagrams.md) and
-[ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md).
+[ADR 0030](adr/0030-video-on-datagrams.md),
+[ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md) and
+[ADR 0040](adr/0040-parity-for-losses-in-bursts.md).
 
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four

@@ -1,10 +1,14 @@
 //! Unreliable messages in datagrams: a message that lost no more datagrams
 //! than its parity is rebuilt at once, and one that lost more is asked for.
 
+use std::num::{NonZeroU32, NonZeroU64};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use super::slow_link::SlowLink;
-use super::{LOCALHOST, ROOMY, SETTLE, accept, connect, pattern, receive_all};
+use super::rate::{ATTEMPTS, Pauses, connected_through};
+use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
+use super::{LOCALHOST, ROOMY, SETTLE, accept, connect, next, pattern, receive_all};
+use crate::backend::quic::congestion::QUEUE_LIMIT;
 use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, Delivery};
 
@@ -102,4 +106,132 @@ fn a_message_is_cut_into_datagrams_that_every_path_carries() {
         "the host sent a datagram of {largest} bytes, among {} of them",
         sizes.len()
     );
+}
+
+/// A message of eight datagrams: a frame of 1080p at a few megabits a
+/// second.
+const EIGHT_DATAGRAMS: usize = 9_000;
+
+/// How long a stream sends before its datagrams are counted: past the 500
+/// packets after which a connection's own losses alone count, and a period
+/// of measuring them; or past a change of the losses of its link.
+const SETTLING: Duration = Duration::from_secs(2);
+
+/// How long the datagrams of a stream are counted.
+const COUNTING: Duration = Duration::from_secs(2);
+
+/// A fast link, 20 ms there and back, that loses as `loss` says.
+fn losing(loss: Option<Loss>) -> Conditions {
+    Conditions {
+        bytes_per_second: NonZeroU32::new(10_000_000).unwrap(),
+        delay: Duration::from_millis(10),
+        queue_bytes: QUEUE_BYTES,
+        loss,
+    }
+}
+
+/// One in 50 of the host's datagrams lost, `run` in a row.
+fn one_in_fifty_in_runs_of(run: u64) -> Loss {
+    Loss {
+        one_in: NonZeroU64::new(50).unwrap(),
+        in_bursts_of: NonZeroU64::new(run).unwrap(),
+        scattered: true,
+    }
+}
+
+/// Sends messages of eight datagrams, sixty a second, for `duration`, and
+/// returns how many datagrams of a kilobyte or more the host sent through
+/// `link` for each: the message's own, its parity, and what was asked for
+/// again.
+fn datagrams_per_message(host: &mut Connection, link: &SlowLink, duration: Duration) -> f64 {
+    let before = link.fragments_from_host();
+    let started = Instant::now();
+    let mut due = started;
+    let mut messages = 0_u32;
+    while started.elapsed() < duration {
+        host.sender
+            .send(Delivery::Unreliable, vec![7; EIGHT_DATAGRAMS])
+            .unwrap();
+        messages += 1;
+        due += Duration::from_micros(16_667);
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+    }
+    let datagrams = link.fragments_from_host() - before;
+    f64::from(u32::try_from(datagrams).unwrap()) / f64::from(messages)
+}
+
+/// Makes `run` until the datagrams it says the host sent for each message
+/// are in `expected`. A machine that holds the stream up makes its
+/// acknowledgements late, and QUIC then takes a run of packets that were
+/// not lost for lost: such a run is made again (ADR 0024).
+fn sends_for_each_message(
+    expected: std::ops::RangeInclusive<f64>,
+    run: impl Fn(&mut Connection, &SlowLink) -> f64,
+    conditions: Conditions,
+) {
+    let mut failures = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let (mut host, mut client, link) = connected_through(conditions);
+        let reader = thread::spawn(move || while next(&mut client).is_some() {});
+        let pauses = Pauses::watch();
+        let sent = run(&mut host, &link);
+        host.sender.close().unwrap();
+        reader.join().unwrap();
+        if expected.contains(&sent) {
+            return;
+        }
+        let pause = pauses.longest();
+        failures.push(format!(
+            "{sent:.2} datagrams were sent for each message of eight, \
+             and the machine held the run up for {pause:?}"
+        ));
+        if pause <= QUEUE_LIMIT {
+            break;
+        }
+    }
+    panic!("{}", failures.join("; then "));
+}
+
+/// What a stream that has settled sends for each message.
+fn settled(host: &mut Connection, link: &SlowLink) -> f64 {
+    datagrams_per_message(host, link, SETTLING);
+    datagrams_per_message(host, link, COUNTING)
+}
+
+#[test]
+fn a_path_that_loses_in_runs_gets_parity_for_a_whole_run() {
+    // One in 50 in runs of five: eight of data and five of parity, where
+    // parity sized for losses that fall apart is two.
+    let in_fives = losing(Some(one_in_fifty_in_runs_of(5)));
+    sends_for_each_message(12.5..=14.0, settled, in_fives);
+}
+
+#[test]
+fn a_path_that_loses_packets_apart_gets_no_parity_for_runs() {
+    // One in 50 alone: eight of data and two of parity, and what parity
+    // leaves short asked for again.
+    let apart = losing(Some(one_in_fifty_in_runs_of(1)));
+    sends_for_each_message(9.5..=10.8, settled, apart);
+}
+
+#[test]
+fn runs_of_losses_that_stop_stop_costing_parity_within_seconds() {
+    // Runs of five in every 250 datagrams for seconds, then one alone in
+    // every 50, at places that differ from one period to the next.
+    let places = |run: usize, period: usize| -> Vec<usize> {
+        (0..10_000 / period)
+            .flat_map(|index| {
+                let first = index * period + (index * 37) % (period - run);
+                first..first + run
+            })
+            .collect()
+    };
+    let changed = |host: &mut Connection, link: &SlowLink| {
+        link.lose(&places(5, 250));
+        let in_runs = settled(host, link);
+        assert!(in_runs >= 12.5, "{in_runs:.2} datagrams a message in runs");
+        link.lose(&places(1, 50));
+        settled(host, link)
+    };
+    sends_for_each_message(9.5..=10.8, changed, losing(None));
 }

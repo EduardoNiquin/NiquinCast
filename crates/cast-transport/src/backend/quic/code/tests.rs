@@ -27,6 +27,16 @@ fn rebuilt(shape: Shape, datagrams: &[Bytes], lost: impl Fn(usize) -> bool) -> O
     rebuild(shape, &fragments, 0)
 }
 
+/// Losses of `share` of the packets, which fall apart.
+fn apart(share: f64) -> Losses {
+    Losses { share, run: 1.0 }
+}
+
+/// Losses of `share` of the packets, in runs of `run`.
+fn in_runs(share: f64, run: f64) -> Losses {
+    Losses { share, run }
+}
+
 fn close(actual: f64, expected: f64) -> bool {
     (actual - expected).abs() <= expected * 1e-6
 }
@@ -34,19 +44,22 @@ fn close(actual: f64, expected: f64) -> bool {
 #[test]
 fn the_chance_of_losing_a_message_is_that_of_losing_more_fragments_than_its_parity() {
     // Worked out apart, with exact binomial sums.
-    assert!(close(failure(4, 1, 0.02), 0.003_842_387_2));
-    assert!(close(failure(4, 2, 0.02), 0.000_152_914_56));
-    assert!(close(failure(100, 9, 0.02), 7.205_946_908e-5));
-    assert!(close(failure(5, 1, 0.002), 5.968_071_923e-5));
-    assert!(close(failure(1, 0, 0.5), 0.5));
+    assert!(close(failure(5, 1, 1, 0.02), 0.003_842_387_2));
+    assert!(close(failure(6, 2, 1, 0.02), 0.000_152_914_56));
+    assert!(close(failure(109, 9, 1, 0.02), 7.205_946_908e-5));
+    assert!(close(failure(6, 1, 1, 0.002), 5.968_071_923e-5));
+    assert!(close(failure(1, 0, 1, 0.5), 0.5));
     // Below the number expected to be lost, as good as certain.
-    assert!(failure(100, 1, 0.02) >= 0.5);
+    assert!(failure(101, 1, 1, 0.02) >= 0.5);
 }
 
 #[test]
 fn a_message_gets_the_least_parity_that_leaves_one_in_a_hundred_short_or_as_much_as_its_data() {
     let parity = |loss, sizes: &[usize]| -> Vec<usize> {
-        sizes.iter().map(|&data| parity_for(data, loss)).collect()
+        sizes
+            .iter()
+            .map(|&data| parity_for(data, apart(loss)))
+            .collect()
     };
     let sizes = [1, 2, 4, 8, 20, 100, 600];
 
@@ -59,16 +72,53 @@ fn a_message_gets_the_least_parity_that_leaves_one_in_a_hundred_short_or_as_much
 }
 
 #[test]
+fn a_message_on_a_path_that_loses_in_runs_gets_parity_for_whole_runs() {
+    let parity = |losses, sizes: &[usize]| -> Vec<usize> {
+        sizes.iter().map(|&data| parity_for(data, losses)).collect()
+    };
+    let sizes = [1, 2, 4, 8, 20, 100, 600];
+
+    // Worked out apart, from the same sums: a frame of 1080p is 7 to 14
+    // fragments, and a run of five covered takes five. A message of fewer
+    // fragments than a run cannot cover one, and gets the parity of losses
+    // that fall apart.
+    assert_eq!(parity(in_runs(0.02, 5.0), &sizes), [1, 1, 1, 5, 5, 15, 35]);
+    assert_eq!(parity(in_runs(0.01, 2.0), &sizes), [1, 2, 2, 2, 2, 6, 16]);
+    // A run is a whole number of packets, the nearest.
+    assert_eq!(
+        parity(in_runs(0.02, 4.6), &sizes),
+        parity(in_runs(0.02, 5.0), &sizes)
+    );
+    assert_eq!(
+        parity(in_runs(0.02, 1.4), &sizes),
+        parity(apart(0.02), &sizes)
+    );
+    assert_eq!(
+        parity(in_runs(0.02, f64::NAN), &sizes),
+        parity(apart(0.02), &sizes)
+    );
+}
+
+#[test]
 fn a_path_that_loses_nothing_gets_no_parity() {
-    assert_eq!(parity_for(4, 0.0), 0);
-    assert_eq!(parity_for(4, f64::NAN), 0);
-    assert_eq!(parity_for(0, 0.5), 0);
+    assert_eq!(parity_for(4, apart(0.0)), 0);
+    assert_eq!(parity_for(4, apart(f64::NAN)), 0);
+    assert_eq!(parity_for(0, apart(0.5)), 0);
+    assert_eq!(parity_for(4, in_runs(0.0, 5.0)), 0);
 }
 
 #[test]
 fn a_path_that_loses_most_of_its_packets_gets_no_more_parity_than_the_most() {
-    assert_eq!(parity_for(1, 0.9), MOST_PARITY_PER_DATA);
-    assert_eq!(parity_for(10, 1.0), parity_for(10, LOSS_CEILING));
+    assert_eq!(parity_for(1, apart(0.9)), MOST_PARITY_PER_DATA);
+    assert_eq!(
+        parity_for(10, apart(1.0)),
+        parity_for(10, apart(LOSS_CEILING))
+    );
+    assert_eq!(parity_for(20, in_runs(0.5, 5.0)), 20);
+    assert_eq!(
+        parity_for(10, in_runs(0.5, 1e9)),
+        parity_for(10, apart(0.5))
+    );
 }
 
 #[test]
@@ -114,7 +164,7 @@ fn parity_is_kept_within_what_the_code_and_the_header_allow() {
 fn every_shape_a_sender_cuts_is_one_a_receiver_takes() {
     for len in (0..5_000).chain([65_000, 1 << 20]) {
         for room in [2, 6, 100, 1_186, 1_438] {
-            let Some(shape) = Shape::cut(len, room, |data| parity_for(data, 0.05)) else {
+            let Some(shape) = Shape::cut(len, room, |data| parity_for(data, apart(0.05))) else {
                 continue;
             };
             for index in [0, shape.total() - 1] {
@@ -195,7 +245,7 @@ fn a_message_that_lost_no_more_fragments_than_its_parity_is_rebuilt() {
 fn a_burst_as_long_as_the_parity_is_survived_anywhere_in_a_large_message() {
     // A keyframe of 4K, about the largest one measured.
     let message = pattern(761_000);
-    let shape = Shape::cut(message.len(), 1_386, |data| parity_for(data, 0.02)).unwrap();
+    let shape = Shape::cut(message.len(), 1_386, |data| parity_for(data, apart(0.02))).unwrap();
     let datagrams = Encoder::default().fragments(0, &message, shape);
     let burst = shape.parity;
 

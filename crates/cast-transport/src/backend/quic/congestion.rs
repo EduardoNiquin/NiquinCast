@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use quinn::congestion::{Controller, ControllerFactory};
 use quinn_proto::RttEstimator;
 
+use super::loss::Runs;
 use super::queueing::RoundTripFloor;
 
 /// What the round trip is taken to be before it is measured: what QUIC
@@ -362,6 +363,9 @@ pub(super) struct RealTimeController {
     mtu: u64,
     /// Bytes acknowledged by the batch of acknowledgements in progress.
     batch: u64,
+    /// The runs of packets lost in a row, which only the controller is
+    /// told of: what sizes parity (ADR 0040).
+    runs: Runs,
 }
 
 impl RealTimeController {
@@ -375,6 +379,7 @@ impl RealTimeController {
             estimate,
             mtu: 1_200,
             batch: 0,
+            runs: Runs::default(),
         }
     }
 
@@ -391,6 +396,12 @@ impl RealTimeController {
     pub(super) fn newest_round_trip(&self) -> Option<Duration> {
         self.estimate.newest()
     }
+
+    /// The bytes of each run of packets lost in a row so far, squared and
+    /// added up.
+    pub(super) fn runs_lost(&self) -> u128 {
+        self.runs.squares()
+    }
 }
 
 impl Controller for RealTimeController {
@@ -404,6 +415,7 @@ impl Controller for RealTimeController {
     ) {
         self.batch = self.batch.saturating_add(bytes);
         self.estimate.acknowledged(bytes, sent, now, rtt.get());
+        self.runs.acknowledged(sent);
     }
 
     fn on_end_acks(
@@ -426,10 +438,11 @@ impl Controller for RealTimeController {
     fn on_congestion_event(
         &mut self,
         now: Instant,
-        _sent: Instant,
+        sent: Instant,
         is_persistent_congestion: bool,
         lost_bytes: u64,
     ) {
+        self.runs.lost(sent, lost_bytes);
         if is_persistent_congestion {
             self.estimate.lost_everything(now);
         } else {
@@ -468,6 +481,7 @@ impl ControllerFactory for RealTimeControllers {
             estimate: Estimate::starting_at(now),
             mtu: u64::from(current_mtu),
             batch: 0,
+            runs: Runs::default(),
         })
     }
 }
@@ -609,6 +623,7 @@ mod tests {
                 estimate: estimate.clone(),
                 mtu: MTU,
                 batch: 0,
+                runs: Runs::default(),
             }
             .carried()
         };
@@ -618,6 +633,19 @@ mod tests {
         // What QUIC is given is the same controller.
         let controller = controller.into_any().downcast::<RealTimeController>();
         assert_eq!(controller.unwrap().carried(), None);
+    }
+
+    #[test]
+    fn the_controller_counts_the_runs_of_packets_lost_in_a_row() {
+        let mut controller = Arc::new(RealTimeControllers).build(Instant::now(), 1_200);
+        let sent = Instant::now();
+
+        // Five packets in a row, found lost three and two at a time.
+        controller.on_congestion_event(sent + MS, sent, false, 3_600);
+        controller.on_congestion_event(sent + 2 * MS, sent + MS, false, 2_400);
+
+        let controller = controller.into_any().downcast::<RealTimeController>();
+        assert_eq!(controller.unwrap().runs_lost(), 6_000 * 6_000);
     }
 
     #[test]

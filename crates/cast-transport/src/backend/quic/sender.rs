@@ -12,7 +12,7 @@ use super::config::{MAX_ACK_DELAY, MAX_MESSAGE_LEN};
 use super::congestion::RealTimeController;
 use super::fragment::HEADER_LEN;
 use super::link::{CLOSE_ABORTED, Link, RELIABLE_STREAM, Violation};
-use super::loss::{Counts, LossEstimate};
+use super::loss::{Counts, LossEstimate, Losses};
 use super::outgoing::Outgoing;
 use super::queueing::{PathState, Queueing};
 use super::repair::Kept;
@@ -47,7 +47,8 @@ pub(super) struct QuicSender {
     /// The share of the bytes of datagrams that is messages.
     carried: Carried,
     queueing: Queueing,
-    loss_seen: f64,
+    /// What the path was last seen to lose.
+    losses: Losses,
     closed: bool,
     /// When the state of the path was last written to the log.
     path_logged: Instant,
@@ -67,7 +68,10 @@ impl QuicSender {
             loss: LossEstimate::default(),
             carried: Carried::default(),
             queueing: Queueing::default(),
-            loss_seen: 0.0,
+            losses: Losses {
+                share: 0.0,
+                run: 1.0,
+            },
             closed: false,
             path_logged: Instant::now(),
         }
@@ -112,11 +116,13 @@ impl QuicSender {
         let counts = Counts {
             sent: path.sent_packets,
             lost: path.lost_packets,
+            lost_bytes: path.lost_bytes,
+            runs: runs_lost(link.connection.congestion_state()).unwrap_or(0),
         };
-        let loss = self.loss.observe(counts, Instant::now());
-        self.loss_seen = loss;
+        let losses = self.loss.observe(counts, Instant::now());
+        self.losses = losses;
         let room = largest.saturating_sub(HEADER_LEN);
-        let shape = Shape::cut(message.len(), room, |data| code::parity_for(data, loss)).ok_or(
+        let shape = Shape::cut(message.len(), room, |data| code::parity_for(data, losses)).ok_or(
             TransportError::MessageTooLarge {
                 len: message.len(),
                 limit: room.saturating_mul(usize::from(u16::MAX)),
@@ -207,6 +213,8 @@ impl MessageSender for QuicSender {
                 sent_packets = path.sent_packets,
                 congestion_events = path.congestion_events,
                 carried_share = self.carried.share(),
+                loss_share = self.losses.share,
+                loss_run = self.losses.run,
                 "the path"
             );
         }
@@ -351,6 +359,16 @@ fn newest_round_trip(controller: Box<dyn Controller>) -> Option<Duration> {
         .downcast::<RealTimeController>()
         .ok()?;
     controller.newest_round_trip()
+}
+
+/// The runs of packets `controller` saw lost in a row, as [`Counts`] holds
+/// them.
+fn runs_lost(controller: Box<dyn Controller>) -> Option<u128> {
+    let controller = controller
+        .into_any()
+        .downcast::<RealTimeController>()
+        .ok()?;
+    Some(controller.runs_lost())
 }
 
 /// Waits for one step of a send that needs the peer to take data: a stream
