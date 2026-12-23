@@ -212,7 +212,10 @@ Next, in order:
         runs of 12 to 30 s showed 55 to 60 frames a second in their median
         second and lost none; the host asked for 20 Mbit/s all along in six
         of them, of which the pattern took 5.6, and changed it twice in one
-  - [ ] The same with a desktop, and the picture by eye
+  - [x] The same with a desktop, and the picture by eye, by the user on the
+        same day: a desktop of 2560x1440 with a moving test page, 74 busy
+        seconds at 9.4 Mbit/s, 55 frames a second in the median one and
+        fewer than 45 in 17 of them, none lost, no tearing seen
 - [x] A change of NVENC's rate without a keyframe. The host encodes
       through NVENC's own interface, which changes the rate in the stream
       that runs: no keyframe and no frame out of budget at the change, and
@@ -341,7 +344,9 @@ Next, in order:
         A frame that lost more than its parity came 316 to 334 ms after it
         was known short, and those after it waited: a second or two of
         390 to 480 ms from capture to presentation in four of the runs
-  - [ ] The same with a desktop
+  - [x] The same with a desktop, in the user's own run above: no frame
+        lost, `queue` 5.3 ms in the median second, and six seconds of more
+        than 230 ms from capture to presentation
 - [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
       looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
       all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
@@ -501,9 +506,22 @@ Next, in order:
       Parsec connects: each side learns its public address from a STUN
       server, the signaling service exchanges them, and both send to each
       other at once so that each router takes the other's packets for
-      answers. Measure first what it gains: on 2026-12-21 the path to the
-      laptop was already direct through Tailscale, which connects the
-      same way, and it takes 260 ms
+      answers. What it gains on a way measured on 2026-12-23:
+      7.5 ms there and back instead of 270. A network may send plain QUIC
+      a long way round, and a session that begins with the connectivity
+      checks of ICE (STUN binding requests, both ways) by the short one,
+      with whatever follows them. Through a
+      bridge that opens the path so and carries the datagrams of
+      NiquinCast, the test pattern at 1080p took 59 ms from capture to
+      presentation in the median second instead of 183 to 205, and 53
+      with `--no-vsync` instead of 169 to 177, in one run of each, with
+      no frame lost
+  - [ ] The checks go out of the socket QUIC uses, before its handshake, and
+        again when nobody answers: on both ports tried, the first session
+        that began with them did not arrive, and all those after it did
+  - [ ] Until there is a signaling service, host and client can hand each
+        other their addresses over a connection they already have, such as
+        the one through Tailscale
 - [ ] A relay both sides connect out to when traversal fails: symmetric
       NAT, or a carrier's
 
