@@ -519,10 +519,10 @@ Next, in order:
   - [x] The checks go out of the socket QUIC uses, before its handshake, and
         again when nobody answers: on both ports tried, the first session
         that began with them did not arrive, and all those after it did
-        ([ADR 0043](adr/0043-a-direct-path.md), #NN)
+        ([ADR 0043](adr/0043-a-direct-path.md), #40)
   - [x] Until there is a signaling service, host and client hand each other
         their addresses over a connection they already have, such as the one
-        through Tailscale: `--direct` on both (#NN)
+        through Tailscale: `--direct` on both (#40)
   - [ ] A stream whose direct path stops working goes back to the first
         connection instead of ending
   - [ ] Without being asked, once the user has lived with `--direct` for a
