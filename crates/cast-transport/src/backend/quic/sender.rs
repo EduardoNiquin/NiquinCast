@@ -12,7 +12,7 @@ use super::config::{MAX_ACK_DELAY, MAX_MESSAGE_LEN};
 use super::congestion::RealTimeController;
 use super::fragment::HEADER_LEN;
 use super::link::{CLOSE_ABORTED, Link, RELIABLE_STREAM, Violation};
-use super::loss::{Counts, LossEstimate, Losses};
+use super::loss::{Counts, LossEstimate, Losses, Told};
 use super::outgoing::Outgoing;
 use super::queueing::{PathState, Queueing};
 use super::repair::Kept;
@@ -116,8 +116,7 @@ impl QuicSender {
         let counts = Counts {
             sent: path.sent_packets,
             lost: path.lost_packets,
-            lost_bytes: path.lost_bytes,
-            runs: runs_lost(link.connection.congestion_state()).unwrap_or(0),
+            told: told(link.connection.congestion_state()).unwrap_or_default(),
         };
         let losses = self.loss.observe(counts, Instant::now());
         self.losses = losses;
@@ -361,14 +360,13 @@ fn newest_round_trip(controller: Box<dyn Controller>) -> Option<Duration> {
     controller.newest_round_trip()
 }
 
-/// The runs of packets `controller` saw lost in a row, as [`Counts`] holds
-/// them.
-fn runs_lost(controller: Box<dyn Controller>) -> Option<u128> {
+/// What `controller` was told of the packets lost and acknowledged.
+fn told(controller: Box<dyn Controller>) -> Option<Told> {
     let controller = controller
         .into_any()
         .downcast::<RealTimeController>()
         .ok()?;
-    Some(controller.runs_lost())
+    Some(controller.told())
 }
 
 /// Waits for one step of a send that needs the peer to take data: a stream

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use quinn::congestion::{Controller, ControllerFactory};
 use quinn_proto::RttEstimator;
 
-use super::loss::Runs;
+use super::loss::{Runs, Told};
 use super::queueing::RoundTripFloor;
 
 /// What the round trip is taken to be before it is measured: what QUIC
@@ -413,10 +413,9 @@ impl RealTimeController {
         self.estimate.newest()
     }
 
-    /// The bytes of each run of packets lost in a row so far, squared and
-    /// added up.
-    pub(super) fn runs_lost(&self) -> u128 {
-        self.runs.squares()
+    /// What it was told of the packets lost and acknowledged so far.
+    pub(super) fn told(&self) -> Told {
+        self.runs.told()
     }
 }
 
@@ -431,7 +430,7 @@ impl Controller for RealTimeController {
     ) {
         self.batch = self.batch.saturating_add(bytes);
         self.estimate.acknowledged(bytes, sent, now, rtt.get());
-        self.runs.acknowledged(sent);
+        self.runs.acknowledged(sent, bytes);
     }
 
     fn on_end_acks(
@@ -439,7 +438,7 @@ impl Controller for RealTimeController {
         now: Instant,
         in_flight: u64,
         _app_limited: bool,
-        _largest_packet_num_acked: Option<u64>,
+        largest_packet_num_acked: Option<u64>,
     ) {
         // What was in flight before these acknowledgements came: if the
         // window had no room for another packet, it held the sender back.
@@ -447,6 +446,7 @@ impl Controller for RealTimeController {
         if before.saturating_add(self.mtu) > self.window() {
             self.estimate.held_back();
         }
+        self.runs.batch_ended(largest_packet_num_acked);
         self.estimate.batch_ended(now);
         self.estimate.end_round_if_due(now);
     }
@@ -653,15 +653,33 @@ mod tests {
 
     #[test]
     fn the_controller_counts_the_runs_of_packets_lost_in_a_row() {
-        let mut controller = Arc::new(RealTimeControllers).build(Instant::now(), 1_200);
         let sent = Instant::now();
+        // Five packets, found lost three and two at a time: the two by the
+        // acknowledgements right after those that found the three, or later.
+        let told = |acknowledgements_between: u64| {
+            let mut controller = Arc::new(RealTimeControllers).build(sent, 1_200);
+            controller.on_end_acks(sent + FAR, 0, false, Some(6));
+            controller.on_congestion_event(sent + FAR, sent, false, 3_600);
+            for number in 0..acknowledgements_between {
+                controller.on_end_acks(sent + FAR, 0, false, Some(8 + number));
+            }
+            controller.on_congestion_event(sent + FAR, sent, false, 2_400);
 
-        // Five packets in a row, found lost three and two at a time.
-        controller.on_congestion_event(sent + MS, sent, false, 3_600);
-        controller.on_congestion_event(sent + 2 * MS, sent + MS, false, 2_400);
+            let controller = controller.into_any().downcast::<RealTimeController>();
+            controller.unwrap().told()
+        };
+        let runs = |lost: &[u64]| {
+            let mut runs = Runs::default();
+            for (number, &bytes) in (0..).zip(lost) {
+                runs.batch_ended(Some(2 * number));
+                runs.batch_ended(Some(2 * number + 1));
+                runs.lost(sent, bytes);
+            }
+            runs.told()
+        };
 
-        let controller = controller.into_any().downcast::<RealTimeController>();
-        assert_eq!(controller.unwrap().runs_lost(), 6_000 * 6_000);
+        assert_eq!(told(1), runs(&[6_000]));
+        assert_eq!(told(2), runs(&[3_600, 2_400]));
     }
 
     #[test]
