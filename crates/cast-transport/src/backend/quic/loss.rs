@@ -318,11 +318,13 @@ mod tests {
     const FULL: u64 = 1_200;
 
     /// Acknowledgements and losses as QUIC tells a controller of them: for
-    /// packets that are acknowledged one at a time and in order, each found
-    /// lost once a packet sent three or more after it is acknowledged.
+    /// packets that are acknowledged in order, each found lost once a packet
+    /// sent three or more after it is acknowledged.
     #[derive(Default)]
     struct Path {
         runs: Runs,
+        /// The time between a packet of a frame and the next.
+        spacing: Duration,
         sent: u64,
         lost: u64,
         /// The packets not yet acknowledged or found lost: their numbers,
@@ -331,11 +333,12 @@ mod tests {
     }
 
     impl Path {
-        /// Sends packets of `sizes` at `at`, all together, and loses those
-        /// at `lost`; `acknowledged_by` at a time are acknowledged.
+        /// Sends a frame of packets of `sizes` from `at` on, and loses those
+        /// at the places `lost`; `acknowledged_by` at a time are acknowledged.
         fn send(&mut self, at: Instant, sizes: &[u64], lost: &[usize], acknowledged_by: usize) {
             let mut batch = 0;
             for (place, &bytes) in sizes.iter().enumerate() {
+                let at = at + self.spacing * u32::try_from(place).unwrap();
                 let number = self.sent;
                 self.sent += 1;
                 if lost.contains(&place) {
@@ -388,22 +391,17 @@ mod tests {
     #[test]
     fn a_run_is_how_many_packets_in_a_row_a_lost_one_is_lost_with() {
         let start = Instant::now();
-        // Frames of 20 packets that leave together, or each on its own.
-        for apart in [Duration::ZERO, Duration::from_micros(100)] {
+        // Frames of 20 packets that leave together, or one after another.
+        for spacing in [Duration::ZERO, Duration::from_micros(100)] {
             for acknowledged_by in [1, 2, 5] {
                 let run = |lost: &[&[usize]]| {
-                    let mut path = Path::default();
+                    let mut path = Path {
+                        spacing,
+                        ..Path::default()
+                    };
                     for (frame, lost) in (0..).zip(lost) {
                         let at = start + Duration::from_millis(16) * frame;
-                        if apart.is_zero() {
-                            path.send(at, &[FULL; 20], lost, acknowledged_by);
-                        } else {
-                            for place in 0..20_usize {
-                                let at = at + apart * u32::try_from(place).unwrap();
-                                let lost: &[usize] = if lost.contains(&place) { &[0] } else { &[] };
-                                path.send(at, &[FULL], lost, 1);
-                            }
-                        }
+                        path.send(at, &[FULL; 20], lost, acknowledged_by);
                     }
                     path.run()
                 };
@@ -435,13 +433,13 @@ mod tests {
     #[test]
     fn a_packet_acknowledged_between_two_losses_before_either_was_found_ends_a_run() {
         // Lost, acknowledged, lost: the first is found lost after the one
-        // between them was acknowledged, and the second right after it.
-        let mut path = Path::default();
-        let start = Instant::now();
-        for place in 0..10 {
-            let lost: &[usize] = if [2, 4].contains(&place) { &[0] } else { &[] };
-            path.send(start + Duration::from_millis(place), &[FULL], lost, 1);
-        }
+        // between them was acknowledged, and the second with the next
+        // acknowledgements, as the rest of a run is.
+        let mut path = Path {
+            spacing: Duration::from_micros(100),
+            ..Path::default()
+        };
+        path.send(Instant::now(), &[FULL; 20], &[2, 4], 2);
         assert!(close(path.run(), 1.0), "{}", path.run());
     }
 
