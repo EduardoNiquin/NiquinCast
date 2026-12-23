@@ -7,7 +7,8 @@
 //! arrive, or its own last fragment did, and the path has had a moment to
 //! deliver what it reordered; or once nothing of it has come for a round
 //! trip. A message of which nothing came at all is known by its number,
-//! when a later one arrives. After a few requests a message is given up.
+//! when a later one arrives. After a few requests a message is given up,
+//! but not one that was only held up, and goes on arriving.
 //! Too many messages at once, or too much held for them, gives up the
 //! oldest first. What a peer can make this side hold stays bounded,
 //! whatever it sends.
@@ -84,7 +85,8 @@ struct Partial {
     /// When it is asked for next, or given up once it has been asked for
     /// [`MOST_REQUESTS`] times.
     due: Instant,
-    /// How many times it was asked for.
+    /// How many times it was asked for, since something new of it came if
+    /// what it lacks may not have been sent yet.
     requests: u8,
     /// When it was first known to lack fragments that were sent.
     short_since: Option<Instant>,
@@ -144,6 +146,11 @@ impl Assembly {
         if partial.arrived.is_empty() {
             partial.arrived = vec![0; shape.total().div_ceil(64)];
         }
+        // A message of which something comes is still being sent, for all
+        // that is known: it is asked for once nothing more of it comes.
+        if !partial.known_short {
+            partial.due = now + timing.retry;
+        }
         let index = usize::from(header.index);
         let (word, bit) = (index / 64, 1 << (index % 64));
         if partial.arrived[word] & bit != 0 {
@@ -175,10 +182,14 @@ impl Assembly {
             let message = code::rebuild(shape, &partial.fragments, self.limits.tailroom);
             return message.map(Some).ok_or(MALFORMED);
         }
+        // One that was asked for in a pause and goes on arriving was held
+        // up, not lost: its requests start again from none, so that it is
+        // not given up for the pauses of a path it takes long to cross.
+        if !partial.known_short {
+            partial.requests = 0;
+        }
         if index + 1 == shape.total() {
             partial.short(now, timing);
-        } else if !partial.known_short {
-            partial.due = now + timing.retry;
         }
 
         // Older messages make room for the newest one, which is the one
@@ -200,7 +211,6 @@ impl Assembly {
             } else if partial.requests < MOST_REQUESTS {
                 requests.push(partial.request());
                 partial.requests += 1;
-                partial.known_short = true;
                 partial.due = now + timing.retry;
                 index += 1;
             } else {
@@ -335,12 +345,15 @@ impl Partial {
     }
 
     /// Takes note at `now` that what the message lacks was sent: it is
-    /// asked for once the path has had a moment to deliver it.
+    /// asked for once the path has had a moment to deliver it. One that was
+    /// asked for already waits for what was asked for.
     fn short(&mut self, now: Instant, timing: Timing) {
         self.short_since.get_or_insert(now);
         if !self.known_short {
             self.known_short = true;
-            self.due = self.due.min(now + timing.reorder);
+            if self.requests == 0 {
+                self.due = self.due.min(now + timing.reorder);
+            }
         }
     }
 
