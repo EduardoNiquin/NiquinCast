@@ -5,8 +5,9 @@
   measured again), 0026 (what a lost packet costs the frames after it),
   0027 (the rate grows while the sender uses half of it, and is what the
   connection says it carries), 0030 (a lost packet is not sent again,
-  and parity takes some of the rate) and 0037 (a queue brings the rate down
-  to what came through it, the start included)
+  and parity takes some of the rate), 0037 (a queue brings the rate down
+  to what came through it, the start included) and 0041 (what the rate
+  falls to when the start ends)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow)
 

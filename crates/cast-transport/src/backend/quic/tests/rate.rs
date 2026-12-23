@@ -267,19 +267,36 @@ const QUEUEING: Conditions = Conditions {
     loss: None,
 };
 
-/// What a source like a host's, of a kilobyte a frame, saw of a link once
-/// a queue on it had drained.
+/// A frame that, with the parity the transport adds to a message of one
+/// datagram, makes a stream of half of what [`QUEUEING`] carries. The
+/// controller slows down by 15% each round trip while the queue of the
+/// burst drains, four or five times over, and what is left of its rate has
+/// to carry the stream: at a kilobyte a frame, 97% of the link, this
+/// measured how far the controller had backed off instead of how soon the
+/// connection stops holding frames back.
+const SMALL_FRAME_LEN: usize = 500;
+
+/// How long the link has carried nothing to the client before its queue is
+/// taken to have drained. While the burst waits there, a datagram of it
+/// leaves the link every 8 ms.
+const QUIET: Duration = Duration::from_millis(100);
+
+/// What a source like a host's, of small frames, saw of a link once a queue
+/// on it had drained.
 struct AfterTheQueue {
     /// The share of its frames that were sent in the last second.
     sent: f64,
+    /// Bytes a second the connection found the path to carry, at the end.
+    capacity: Option<u64>,
     longest_pause: Duration,
 }
 
 impl AfterTheQueue {
-    /// Fills the queue of [`QUEUEING`], waits until the connection says
-    /// that nothing waits, and streams small frames for two seconds.
+    /// Fills the queue of [`QUEUEING`], waits until it has drained and the
+    /// connection says that nothing waits, and streams small frames for two
+    /// seconds.
     fn run() -> Self {
-        let (mut host, mut client, _link) = connected_through(QUEUEING);
+        let (mut host, mut client, link) = connected_through(QUEUEING);
         let reader = thread::spawn(move || while next(&mut client).is_some() {});
         let pauses = Pauses::watch();
 
@@ -288,10 +305,19 @@ impl AfterTheQueue {
                 .send(Delivery::Unreliable, vec![0; MESSAGE_LEN])
                 .unwrap();
         }
-        let drained = Instant::now();
-        while host.sender.is_congested() {
-            assert!(drained.elapsed() < DURATION, "the queue never drained");
+        // The connection alone does not say when: it holds nothing back
+        // once nothing it sent is in flight, and before the first packets
+        // of the burst come back late, while most of the burst still waits
+        // for the link.
+        let filled = Instant::now();
+        let mut carried = (link.carried_to_clients(), Instant::now());
+        while host.sender.is_congested() || carried.1.elapsed() < QUIET {
+            assert!(filled.elapsed() < DURATION, "the queue never drained");
             thread::sleep(FRAME_INTERVAL);
+            let so_far = link.carried_to_clients();
+            if so_far != carried.0 {
+                carried = (so_far, Instant::now());
+            }
         }
 
         let started = Instant::now();
@@ -301,13 +327,14 @@ impl AfterTheQueue {
             let send = !host.sender.is_congested();
             if send {
                 host.sender
-                    .send(Delivery::Unreliable, vec![0; 1_000])
+                    .send(Delivery::Unreliable, vec![0; SMALL_FRAME_LEN])
                     .unwrap();
             }
             offered.push((started.elapsed(), send));
             due += FRAME_INTERVAL;
             thread::sleep(due.saturating_duration_since(Instant::now()));
         }
+        let capacity = host.sender.capacity();
         host.sender.close().unwrap();
         reader.join().unwrap();
 
@@ -319,6 +346,7 @@ impl AfterTheQueue {
         let sent = last.iter().filter(|sent| **sent).count();
         Self {
             sent: count(sent) / count(last.len()),
+            capacity,
             longest_pause: pauses.longest(),
         }
     }
@@ -336,9 +364,10 @@ fn a_connection_whose_queue_drained_carries_every_frame_again_within_a_second() 
         let Err(failure) = sent_at_least(run.sent, 0.9) else {
             return;
         };
-        let pause = run.longest_pause;
+        let (capacity, pause) = (run.capacity, run.longest_pause);
         failures.push(format!(
-            "{failure}, and the machine held the run up for {pause:?}"
+            "{failure}, the path was found to carry {capacity:?} bytes a second, and the machine \
+             held the run up for {pause:?}"
         ));
         if pause <= QUEUE_LIMIT {
             break;
