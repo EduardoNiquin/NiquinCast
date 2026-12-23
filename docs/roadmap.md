@@ -516,12 +516,18 @@ Next, in order:
       presentation in the median second instead of 183 to 205, and 53
       with `--no-vsync` instead of 169 to 177, in one run of each, with
       no frame lost
-  - [ ] The checks go out of the socket QUIC uses, before its handshake, and
+  - [x] The checks go out of the socket QUIC uses, before its handshake, and
         again when nobody answers: on both ports tried, the first session
         that began with them did not arrive, and all those after it did
-  - [ ] Until there is a signaling service, host and client can hand each
-        other their addresses over a connection they already have, such as
-        the one through Tailscale
+        ([ADR 0043](adr/0043-a-direct-path.md), #NN)
+  - [x] Until there is a signaling service, host and client hand each other
+        their addresses over a connection they already have, such as the one
+        through Tailscale: `--direct` on both (#NN)
+  - [ ] A stream whose direct path stops working goes back to the first
+        connection instead of ending
+  - [ ] Without being asked, once the user has lived with `--direct` for a
+        while: it asks a public STUN server, and costs some seconds where
+        no path opens
 - [ ] A relay both sides connect out to when traversal fails: symmetric
       NAT, or a carrier's
 

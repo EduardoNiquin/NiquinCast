@@ -146,13 +146,20 @@ impl Path {
                 _ = self.checks.tick() => self.check(peer).await,
                 // Looked at before it is taken: what is not for this end
                 // has to be there still when QUIC gets the socket.
-                Ok((len, from)) = self.socket.peek_from(&mut buffer) => {
+                looked = self.socket.peek_from(&mut buffer) => {
+                    let Ok((len, from)) = looked else {
+                        // Windows says here that nobody listened where
+                        // something was sent before, and says it again
+                        // until it is taken.
+                        self.take();
+                        continue;
+                    };
                     let datagram = &buffer[..len];
                     if from == peer && !is_stun(datagram) {
                         return Heard::Quic;
                     }
                     let message = Message::read(datagram);
-                    let _ = self.socket.try_recv_from(&mut [0; LARGEST_DATAGRAM]);
+                    self.take();
                     if from != peer {
                         continue;
                     }
@@ -179,6 +186,11 @@ impl Path {
             buffers: self.buffers,
             drops: self.drops,
         })
+    }
+
+    /// Takes from the socket what was looked at.
+    fn take(&self) {
+        let _ = self.socket.try_recv_from(&mut [0; LARGEST_DATAGRAM]);
     }
 
     async fn check(&mut self, peer: SocketAddr) {

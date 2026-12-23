@@ -79,6 +79,10 @@ What a stranger gains by it was looked at as in
 
 ## Consequences
 
+- To the laptop, two streams of the test pattern in a row, on 2026-12-23:
+  the first, to a port that network had never seen, found the path at its
+  second attempt, and the other at its first. The checks took 7 and 10 ms
+  there and back, where the first connection took 295 and 290.
 - With `--direct`, connecting takes a moment longer: a question to the
   STUN server, one round trip of the first connection, and a handshake.
   Where no path opens it takes about five seconds.
