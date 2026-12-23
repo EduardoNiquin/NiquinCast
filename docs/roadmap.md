@@ -497,7 +497,7 @@ it is in the way, or between steps.
       let go of the device after that. The renderer now keeps the library
       loaded once it hands the device out. Seen on the laptop on
       2026-12-23, in every run with a window; nothing of the stream was
-      lost to it (#PR)
+      lost to it (#37)
 - [ ] The renderer after a reset of the graphics device on Windows: its
       textures are gone and the next frame ends the session
 - [ ] A host that goes on after an `encode` that failed: the encoder opens
