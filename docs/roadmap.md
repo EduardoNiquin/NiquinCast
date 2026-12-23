@@ -282,7 +282,7 @@ Next, in order:
         `a_delivery_that_takes_long_is_waited_for_at_the_close` fail on
         CI's Windows runner in three runs; held up for 150 ms, the test
         failed 5 times of 5, and in none of 54 with one to eight pauses now
-        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#PR)
+        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38)
   - [ ] `a_datagram_delayed_less_overtakes_one_before_it_when_the_link_reorders`
         of `cast-impair` failed on CI's Windows runner twice on 2026-12-22:
         the second datagram to the client did not come in 20 s. Not seen on
