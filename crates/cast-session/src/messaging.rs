@@ -105,7 +105,10 @@ const fn delivery_of(message: &Message) -> Delivery {
         | Message::Pong { .. }
         // What a client decodes holds until it says otherwise: it must
         // arrive, and after what it said before.
-        | Message::DecodeRate { .. } => Delivery::Reliable,
+        | Message::DecodeRate { .. }
+        | Message::Control { .. }
+        // The last place is where the pointer stays, so it must arrive.
+        | Message::Pointer(_) => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }

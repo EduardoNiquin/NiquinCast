@@ -4,7 +4,7 @@ pub mod backend;
 
 use std::time::{Duration, Instant};
 
-use cast_frame::{Frame, FrameError};
+use cast_frame::{Frame, FrameError, Size};
 
 /// A source of raw frames.
 ///
@@ -29,12 +29,34 @@ pub trait Capturer: Send {
     /// Returns a [`CaptureError`] when the frame cannot be captured.
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError>;
 
+    /// The part of the desktop this source shows, for whoever is to act on
+    /// what they see in its frames.
+    ///
+    /// None where it shows no part of a desktop, or its system does not say
+    /// which, and that is what a source says unless it says otherwise.
+    fn region(&self) -> Option<Region> {
+        None
+    }
+
     /// Gives frames in memory alone from now on, for an encoder that takes
     /// none on the graphics card. A frame on the card that waits is left
     /// out, and so is any that comes before the source has changed over.
     ///
     /// A source that never puts a frame on the card has nothing to do.
     fn keep_to_memory(&mut self) {}
+}
+
+/// A part of a desktop, in the units in which the desktop arranges its
+/// displays. A display of twice the scale has half as many of them as
+/// pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    /// Its left edge, from that of the desktop.
+    pub x: i32,
+    /// Its top edge, from that of the desktop.
+    pub y: i32,
+    /// How large it is, in the same units.
+    pub size: Size,
 }
 
 /// What a capturer has for a caller that waited.

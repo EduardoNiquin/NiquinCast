@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **9**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **10**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -34,6 +34,8 @@ provides:
 | Missing | Reliable | The stream cannot go on without its answer |
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
+| Control | Reliable | It holds until the host says otherwise |
+| Pointer | Reliable | The last place is where the pointer stays |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -59,6 +61,8 @@ it receives a larger one:
 | `0x05` | Pong |
 | `0x06` | Decode rate |
 | `0x07` | Missing |
+| `0x08` | Control |
+| `0x09` | Pointer |
 
 Any other tag is an error.
 
@@ -160,11 +164,11 @@ call for is an error.
    client ends the connection when it receives a frame of another codec.
 
 A second Hello after the first is an error. After its Hello a client sends
-requests for a keyframe, Missing, pings and decode rates and nothing
-else: a host ends the connection when it receives anything else from it. A
-client ends it when its host asks for a keyframe, sends Missing, a ping or
-a decode rate, or sends a pong that answers no ping the client is waiting
-on.
+requests for a keyframe, Missing, pings and decode rates, Pointer once its
+host has [let it](#control-and-pointer), and nothing else: a host ends the
+connection when it receives anything else from it. A client ends it when its
+host asks for a keyframe, sends Missing, a ping, a decode rate or a Pointer,
+or sends a pong that answers no ping the client is waiting on.
 
 ## Sending video
 
@@ -277,6 +281,36 @@ sends: how many frames a second it is to be sent at the most.
 Extra bytes are an error. Any number is taken as it is: one above what the
 host has changes nothing, and one below what the decoder decodes costs the
 client its own frames. It holds until the client says another one.
+
+## Control and Pointer
+
+How a client moves the pointer of its host.
+
+**Control**, sent by a host:
+
+| Field | Type | Meaning |
+|---|---|---|
+| allowed | `u8` | 1 if the client may control the host from now on, 0 if it no longer may |
+
+**Pointer**, sent by a client:
+
+| Field | Type | Meaning |
+|---|---|---|
+| x | `u16` | Where in the picture the user points, in 1/65,536 of its width from the left edge |
+| y | `u16` | The same, of its height from the top edge |
+
+Any other value of `allowed`, and extra bytes in either, are errors.
+
+A client may not control its host until it is told so. A host that lets it
+says so before its first frame, and says when that ends; one that does not
+says nothing. A host ends the connection when a client sends Pointer that was
+never let. Once the control has ended it ignores what was on its way.
+
+A host moves its pointer to what the picture shows at that place: for a
+display of `W` units at `X`, to `X + x · W / 65,536`. A client rounds a place
+up to the next share, so that it comes back in the pixel it was made from. It
+sends one when the pointer has moved within the picture, and none while it is
+outside; of places that wait to be sent, only the newest.
 
 ## Ping and Pong
 

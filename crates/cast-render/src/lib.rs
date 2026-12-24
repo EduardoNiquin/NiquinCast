@@ -4,7 +4,7 @@ pub mod backend;
 
 use std::time::Instant;
 
-use cast_frame::Frame;
+use cast_frame::{Frame, Place};
 
 /// A surface that shows frames to the user.
 ///
@@ -42,6 +42,21 @@ pub trait Renderer {
     fn caption(&mut self, _caption: &str) -> Result<(), RenderError> {
         Ok(())
     }
+
+    /// Where in the picture the user has moved the pointer to, if they have
+    /// since the last call: the newest place, as far as
+    /// [`attend`](Self::attend) has learned.
+    ///
+    /// None while the pointer is outside the picture, or there is none, and
+    /// that is what a renderer says unless it says otherwise.
+    fn pointer(&mut self) -> Option<Place> {
+        None
+    }
+
+    /// Hides the pointer of this machine while it is over the picture, or
+    /// no longer does: the picture may have a pointer of its own that
+    /// follows it.
+    fn hide_pointer(&mut self, _hidden: bool) {}
 
     /// When the frames presented so far reached the screen, as far as the
     /// system says. It learns of them some time after `present` has

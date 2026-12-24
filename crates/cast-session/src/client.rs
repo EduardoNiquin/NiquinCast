@@ -1,12 +1,15 @@
 //! The receiving side: receive, decode, present.
 //!
-//! A client runs on two threads. The one that calls [`ClientPipeline::run`]
-//! presents, because a window belongs to the thread that made it. The other
+//! A client runs on three threads. The one that calls [`ClientPipeline::run`]
+//! presents, because a window belongs to the thread that made it. Another
 //! receives and decodes, and leaves each frame where the first one finds
 //! it. Only the newest frame waits there: one that was not shown before the
 //! next arrived is no longer worth showing.
 //!
-//! Both threads measure what they see of the stream. Once a second the one
+//! A third thread tells the host where the user points, once the host lets
+//! this client control it.
+//!
+//! The first two measure what they see of the stream. Once a second the one
 //! that presents says how the stream went: in the metrics, in a line of the
 //! log and in the caption of the renderer.
 
@@ -18,6 +21,8 @@ mod reception;
 mod reorder;
 mod report;
 mod speed;
+mod steering;
+mod voice;
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +37,7 @@ use self::awaiting::Awaiting;
 use self::journey::Journey;
 use self::reception::Reception;
 use self::report::Meter;
+use self::steering::Steering;
 use crate::latest::{Latest, Taken};
 use crate::stop::RequestOnDrop;
 use crate::{SessionError, StopSignal, measure, messaging};
@@ -39,6 +45,11 @@ use crate::{SessionError, StopSignal, measure, messaging};
 /// How long the renderer goes unattended while no frame arrives. Short
 /// enough for a window to answer its user without a delay that is felt.
 const ATTEND_INTERVAL: Duration = Duration::from_millis(10);
+
+/// The same for a client that controls its host: a pointer that moves is
+/// only seen when the renderer is attended to, and what it waits until then
+/// is felt.
+const STEER_INTERVAL: Duration = Duration::from_millis(2);
 
 /// Presents the stream of one host.
 pub struct ClientPipeline {
@@ -117,13 +128,14 @@ impl ClientPipeline {
         // Raised by the thread that presents when the other one has to end:
         // on a request from outside, a closed window or a failure.
         let leave = StopSignal::new();
+        let steering = Steering::new();
 
         let (presented, received) = thread::scope(|threads| {
             let receiving = thread::Builder::new()
                 .name("cast-receive".to_owned())
                 .spawn_scoped(threads, || {
                     let _finished = Finished(&frames);
-                    reception.run(&frames, &meter, &leave)
+                    reception.run(&frames, &meter, &steering, &leave)
                 })
                 .map_err(SessionError::Thread)?;
 
@@ -131,10 +143,10 @@ impl ClientPipeline {
             // be left running: the scope waits for it.
             let presented = {
                 let _left = RequestOnDrop(&leave);
-                let presented = present(renderer.as_mut(), &frames, &meter, stop, &leave);
-                drop(renderer);
-                presented
+                let renderer = renderer.as_mut();
+                present(renderer, &frames, &meter, &steering, stop, &leave)
             };
+            drop(renderer);
             let received = match receiving.join() {
                 Ok(received) => received,
                 Err(panic) => std::panic::resume_unwind(panic),
@@ -190,19 +202,22 @@ struct Ready {
 /// one another in the slot instead of waiting behind one another in the
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
-/// Between frames it attends to the renderer, and once a second it reports
-/// what `meter` measured. A frame is measured once the renderer says when
+/// Between frames it attends to the renderer, leaves in `steering` where
+/// the user points, if the host lets them, and once a second reports what
+/// `meter` measured. A frame is measured once the renderer says when
 /// it reached the screen, or that it does not know.
 fn present(
     renderer: &mut dyn Renderer,
     frames: &Latest<Ready>,
     meter: &Meter,
+    steering: &Steering,
     stop: &StopSignal,
     leave: &StopSignal,
 ) -> Result<u64, SessionError> {
     let measured = |stages| meter.presented(stages);
     let mut presented = 0;
     let mut awaiting = Awaiting::default();
+    let mut steers = false;
     loop {
         awaiting.learn(renderer.on_screen(), measured);
         let closed = renderer.attend()? == SurfaceState::Closed;
@@ -212,6 +227,19 @@ fn present(
             leave.request();
             break;
         }
+        if steers != steering.is_allowed() {
+            steers = !steers;
+            // The host's own pointer is part of the picture.
+            renderer.hide_pointer(steers);
+        }
+        if let Some(place) = renderer.pointer().filter(|_| steers) {
+            steering.point_at(place);
+        }
+        let interval = if steers {
+            STEER_INTERVAL
+        } else {
+            ATTEND_INTERVAL
+        };
         if let Some(report) = meter.report_if_due(frames.replaced(), Instant::now()) {
             // A stream that stands still says so to whoever looks at it,
             // and leaves the log alone.
@@ -224,10 +252,10 @@ fn present(
         let taken = match renderer.next_handover(Instant::now()) {
             Some(handover) => {
                 let wait = handover.saturating_duration_since(Instant::now());
-                if wait > ATTEND_INTERVAL {
+                if wait > interval {
                     // The renderer is attended to meanwhile, and asked
                     // again: the moment may move.
-                    thread::sleep(ATTEND_INTERVAL);
+                    thread::sleep(interval);
                     continue;
                 }
                 // Asked again now, it would name the moment after this
@@ -235,7 +263,7 @@ fn present(
                 thread::sleep(wait);
                 frames.take(Duration::ZERO)
             }
-            None => frames.take(ATTEND_INTERVAL),
+            None => frames.take(interval),
         };
         match taken {
             Taken::Value(ready) => {
@@ -331,8 +359,8 @@ mod tests {
     /// Presents what `frames` holds until no more will come.
     fn run(renderer: &mut Refreshing, frames: &Latest<Ready>) -> u64 {
         let meter = Meter::starting_at(Instant::now());
-        let stop = StopSignal::new();
-        present(renderer, frames, &meter, &stop, &StopSignal::new()).unwrap()
+        let (stop, leave) = (StopSignal::new(), StopSignal::new());
+        present(renderer, frames, &meter, &Steering::new(), &stop, &leave).unwrap()
     }
 
     #[test]

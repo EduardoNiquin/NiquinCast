@@ -12,13 +12,13 @@ mod wire;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame};
+use cast_frame::{Codec, EncodedFrame, Place};
 
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +72,16 @@ pub enum Message {
         /// The time between the two is the host's, and no part of the way.
         answered: Duration,
     },
+    /// Sent by a host to a client that may control it, and again when that
+    /// ends.
+    Control {
+        /// Whether the client may control the host from now on. Before a
+        /// host has said so, it may not.
+        allowed: bool,
+    },
+    /// Sent by a client that may control its host: where in the picture its
+    /// user has moved the pointer to.
+    Pointer(Place),
 }
 
 impl Message {
@@ -86,6 +96,8 @@ impl Message {
             Self::Ping { .. } => "ping",
             Self::DecodeRate { .. } => "decode rate",
             Self::Pong { .. } => "pong",
+            Self::Control { .. } => "control",
+            Self::Pointer(_) => "pointer",
         }
     }
 
@@ -151,4 +163,7 @@ pub enum ProtoError {
     /// itself, which says nothing.
     #[error("a frame is said to be independent of frames from a later one")]
     IndependentOfLaterFrames,
+    /// A yes or no is neither.
+    #[error("{0:#04x} is neither yes nor no")]
+    NeitherYesNorNo(u8),
 }

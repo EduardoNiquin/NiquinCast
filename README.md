@@ -74,6 +74,17 @@ Connect a client, giving it the host's fingerprint:
 cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint>
 ```
 
+A client only watches, unless the host is started with its fingerprint, which
+the client says when it starts:
+
+```bash
+cargo run --release -p cast-host -- --allow-control <client fingerprint>
+```
+
+That client moves the host's pointer, on a Linux desktop, by moving its own
+over the picture. The first time, the desktop asks its user for the pointer
+too, and remembers the answer.
+
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`
 when it stays on the graphics card, `place=Memory` when it comes through
