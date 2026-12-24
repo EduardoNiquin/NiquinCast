@@ -23,16 +23,16 @@ whoever finishes a step ticks it here, in the same pull request.
 |---|---|---|---|
 | M0 Foundations | Workspace, CI, hardware-free backends, protocol skeleton | Synthetic host to null client over loopback, green on Linux and Windows | done |
 | M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | exit check left |
-| M2 Interaction | Input, gamepads, audio | Playable on a LAN | |
-| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | **in progress** |
+| M2 Interaction | Input, gamepads, audio | Playable on a LAN | **in progress** |
+| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | steps left |
 | M4 Symmetry | Windows host, Linux client | All four host and client combinations work | |
 | M5 Internet | Signaling, pairing, NAT traversal, relay | Connects outside the LAN without opening ports | |
 | M6 Product | Graphical interface, installers, updates, unattended access | Installable by a third party | |
 
-M3 is the current milestone by the user's decision of 2026-12-21. The exit
-check of M1 waits for both machines to be on one network, and M2 comes after
-M3. Steps of M3 that do not touch the same code are worked on side by side,
-each on its own branch and pull request.
+M2 is the current milestone by the user's decision of 2026-12-24: the host
+is to be controlled from the client, the pointer first. What is unticked in
+M3, the current one from 2026-12-21 until then, waits. The exit check of M1
+waits for both machines to be on one network.
 
 ## M0 Foundations
 
@@ -143,12 +143,33 @@ Next, in order:
 
 ## M2 Interaction
 
-- [ ] Messages from client to host, on a reliable stream with priority over
-      video and a receive queue of its own
-- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`. A host
-      takes no input from a client it has not authenticated
-      ([ADR 0012](adr/0012-first-audit.md)): pairing, or a first form of it,
-      comes before this step. Moving it up from M5 is the user's decision
+The pointer of the host, moved from the client, in order:
+
+- [x] **1. A client proves who it is**, as a host does, and the host is told
+      which one it serves (QUIC mapping 4). A first form of the pairing of
+      M5, moved up by the user on 2026-12-24: a host takes no input from a
+      client it has not authenticated
+      ([ADR 0012](adr/0012-first-audit.md),
+      [ADR 0044](adr/0044-a-client-proves-who-it-is.md))
+- [ ] **2. The host hears its client on a thread of its own.** It takes one
+      message for each frame, and waits up to 50 ms for a frame while the
+      screen stands still: a pointer that moves 125 times a second would
+      fall ever further behind
+- [ ] **3. `cast-input`:** moves the pointer of this machine. On Linux
+      through the desktop's portal for remote control and libei, instead of
+      the `uinput` of [ADR 0001](adr/0001-technology-stack.md), by the
+      user's decision of 2026-12-24: it knows where each display is
+- [ ] **4. The pointer, end to end.** The window says where in the picture
+      the pointer is, the client sends the newest place, and the host moves
+      its own there, for the clients whose fingerprint it was started with
+      (`--allow-control`). With the delay measured
+
+Then:
+
+- [ ] Buttons and the wheel, and the keyboard, by the same way
+- [ ] The host's pointer drawn by the client, so that it follows the hand
+      at once instead of coming with the picture
+- [ ] A pointer that a program holds, as games do: motion instead of places
 - [ ] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
       a title bar has nowhere to show it

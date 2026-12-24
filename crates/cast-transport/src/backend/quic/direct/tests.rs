@@ -89,14 +89,18 @@ impl Pair {
         let slow_way = Relay::start(LOCALHOST, listener.local_address(), conditions).unwrap();
 
         let address = [slow_way.address()];
+        let prover = Identity::generate().unwrap();
         let client = match client {
-            Some(direct) => connect_directly(address, identity.fingerprint(), LIMITS, direct),
-            None => connect(address, identity.fingerprint(), LIMITS),
+            Some(direct) => {
+                connect_directly(address, identity.fingerprint(), &prover, LIMITS, direct)
+            }
+            None => connect(address, identity.fingerprint(), &prover, LIMITS),
         }
         .unwrap();
-        let host = listener.accept(PATIENCE).expect("no client arrived");
+        let accepted = listener.accept(PATIENCE).expect("no client arrived");
+        assert_eq!(accepted.client, prover.fingerprint());
         Self {
-            host,
+            host: accepted.connection,
             client,
             slow_way,
         }
@@ -184,7 +188,10 @@ fn the_socket_of_a_direct_path_is_for_one_client_only() {
     let address = endpoint.quic.local_addr().unwrap();
     let fingerprint = identity.fingerprint();
 
-    let stranger = thread::spawn(move || connect([address], fingerprint, LIMITS));
+    let stranger = thread::spawn(move || {
+        let own = Identity::generate().unwrap();
+        connect([address], fingerprint, &own, LIMITS)
+    });
     let accepted = endpoint.runtime.block_on(async {
         let waited = Duration::from_millis(500);
         timeout(waited, accept_only(&endpoint, NOBODY.into())).await
@@ -201,7 +208,8 @@ fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
     let mut listener =
         QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest()).unwrap();
     let address = listener.local_address();
-    let (config, _) = tls::client(identity.fingerprint(), LIMITS, true).unwrap();
+    let own = Identity::generate().unwrap();
+    let (config, _) = tls::client(identity.fingerprint(), &own, LIMITS, true).unwrap();
 
     // They connect, and are gone without a word about a path.
     for _ in 0..2 * super::super::config::WAITING_CLIENTS {
@@ -214,7 +222,7 @@ fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
         });
     }
 
-    let _client = connect([address], identity.fingerprint(), LIMITS).unwrap();
+    let _client = connect([address], identity.fingerprint(), &own, LIMITS).unwrap();
     assert!(listener.accept(PATIENCE).is_some());
 }
 

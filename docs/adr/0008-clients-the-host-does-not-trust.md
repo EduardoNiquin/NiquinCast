@@ -5,8 +5,9 @@
   that holds a whole one), 0030 (what a peer can make a side hold of
   messages in datagrams, and the stall of a sender of them), 0035 (a
   client may say how many frames it decodes, which only ever makes its
-  host send less) and 0043 (what a client can make a host send while they
-  look for a direct path, and where to)
+  host send less), 0043 (what a client can make a host send while they
+  look for a direct path, and where to) and 0044 (every client proves who
+  it is)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)

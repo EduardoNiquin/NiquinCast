@@ -1,4 +1,4 @@
-//! The identity a host proves to its clients.
+//! The identity a host proves to its clients, and a client to its host.
 //!
 //! An identity is a self-signed certificate with its private key. Peers do
 //! not trust it through a certificate authority: they recognize it by its
@@ -18,7 +18,7 @@ const PRIVATE_KEY_FILE: &str = "private-key.der";
 const UNFINISHED_EXTENSION: &str = "unfinished";
 
 /// Name written into the certificate. Peers ignore it: only the fingerprint
-/// identifies a host.
+/// identifies a machine.
 const SUBJECT_NAME: &str = "niquincast";
 
 /// SHA-256 digest of a certificate, by which a peer is recognized.
@@ -103,7 +103,7 @@ impl Identity {
     ///
     /// Returns an [`IdentityError`] when the files cannot be read or written,
     /// or when only one of the two files exists. A damaged identity is never
-    /// replaced silently: clients would stop recognizing the host.
+    /// replaced silently: peers would stop recognizing this machine.
     pub fn load_or_generate(directory: &Path) -> Result<Self, IdentityError> {
         let certificate_path = directory.join(CERTIFICATE_FILE);
         let private_key_path = directory.join(PRIVATE_KEY_FILE);

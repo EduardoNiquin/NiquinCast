@@ -338,18 +338,22 @@ way.
 
 ## QUIC mapping
 
-Version: **3**. Implemented by the `quic` backend of `cast-transport`; its
+Version: **4**. Implemented by the `quic` backend of `cast-transport`; its
 tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0006](adr/0006-real-time-flow.md),
-[ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
-[ADR 0030](adr/0030-video-on-datagrams.md).
+[ADR 0008](adr/0008-clients-the-host-does-not-trust.md),
+[ADR 0030](adr/0030-video-on-datagrams.md) and
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md).
 
-The connection uses TLS 1.3 with the ALPN name `niquincast/3`, where the
+The connection uses TLS 1.3 with the ALPN name `niquincast/4`, where the
 number is the version of this mapping. A side that looks for a
-[direct path](#a-direct-path) offers or takes `niquincast/3+direct` too,
+[direct path](#a-direct-path) offers or takes `niquincast/4+direct` too,
 and prefers it. The host proves an identity that the
 client recognizes by its fingerprint
-([ADR 0005](adr/0005-host-identity.md)).
+([ADR 0005](adr/0005-host-identity.md)). The client proves an identity of the
+same kind: the host asks for its certificate in the handshake, and turns away
+a client that shows none or does not hold its private key. Which identity it
+is does not matter to the connection; the host is told.
 
 Reliable messages travel on a unidirectional stream opened by their
 sender, and unreliable ones in QUIC datagrams (RFC 9221), which are never
@@ -509,7 +513,7 @@ stream or closed with code 1. Any other end means the connection was lost.
 
 ### A direct path
 
-With the ALPN name `niquincast/3+direct`, and only then, the client opens a
+With the ALPN name `niquincast/4+direct`, and only then, the client opens a
 bidirectional stream before anything else, and the two sides tell each
 other on it where the internet sees them
 ([ADR 0043](adr/0043-a-direct-path.md)). It carries words of seven bytes:
@@ -529,7 +533,7 @@ other on it where the internet sees them
 3. If none of the client's is answered in a second it opens another socket
    and starts again at 1, up to four times.
 4. If one is, and the path is the faster one, the client opens a second
-   QUIC connection over it, with the ALPN name `niquincast/3`. Everything
+   QUIC connection over it, with the ALPN name `niquincast/4`. Everything
    in this document then happens on that connection, and the client closes
    the first with code 1.
 5. Otherwise the client says *stay*, and everything happens on the first

@@ -7,11 +7,21 @@ use std::time::Duration;
 
 use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
 use super::direct::{self, Direct};
-use super::identity::Identity;
+use super::identity::{Fingerprint, Identity};
 use super::link::{self, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Place, WaitingRoom};
 use crate::{Connection, ReceiveLimits, TransportError};
+
+/// A client that was accepted.
+#[derive(Debug)]
+pub struct Accepted {
+    /// The connection to it.
+    pub connection: Connection,
+    /// The identity it proved. Any client proves one: that it is one whose
+    /// user the host trusts is for the program to see.
+    pub client: Fingerprint,
+}
 
 /// Accepts connections from clients.
 ///
@@ -109,9 +119,9 @@ impl QuicListener {
         self.local_address
     }
 
-    /// Waits up to `timeout` for a client and returns the connection to it,
-    /// or `None` when no client arrived in that time.
-    pub fn accept(&mut self, timeout: Duration) -> Option<Connection> {
+    /// Waits up to `timeout` for a client and returns it, or `None` when no
+    /// client arrived in that time.
+    pub fn accept(&mut self, timeout: Duration) -> Option<Accepted> {
         let Self {
             endpoint,
             room,
@@ -123,13 +133,14 @@ impl QuicListener {
         // client that already waits wins over a timeout that has run out.
         let waited = async { tokio::time::timeout(timeout, room.next()).await };
         let client = endpoint.runtime.block_on(waited).ok()?;
+        // The handshake fails without one, so this lets nobody go.
+        let fingerprint = tls::proved_by(&client.connection)?;
         let endpoint = client.endpoint.as_ref().unwrap_or(endpoint);
-        Some(link::establish(
-            endpoint,
-            client.connection,
-            *limits,
-            *stall_timeout,
-        ))
+        let connection = link::establish(endpoint, client.connection, *limits, *stall_timeout);
+        Some(Accepted {
+            connection,
+            client: fingerprint,
+        })
     }
 }
 

@@ -164,8 +164,9 @@ of showing them.
 
 To connect from another machine, start the host with
 `--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give
-the client the host's network address. The host does not authenticate clients
-yet, so do this only on a network you trust. `--help` lists the other options.
+the client the host's network address. The host logs the fingerprint of each
+client, but serves any that reaches it, so do this only on a network you
+trust. `--help` lists the other options.
 
 If that address leads the long way round, as one of a VPN may, start both
 programs with `--direct`. They then look for a path between the public

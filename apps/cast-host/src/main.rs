@@ -19,12 +19,8 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{GpuDevice, Size};
 use cast_session::{HostPipeline, SessionError, StopSignal};
-use cast_transport::backend::quic::{Direct, Identity, QuicListener};
+use cast_transport::backend::quic::{Accepted, Direct, Identity, QuicListener};
 use clap::Parser;
-
-/// Directory, inside the application's data directory, that holds the
-/// identity this host proves to its clients.
-const IDENTITY_DIRECTORY: &str = "identity";
 
 /// File, inside the application's data directory, in which the screen is
 /// remembered that the user of this machine agreed to share.
@@ -210,8 +206,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     // there to answer.
     drop(source.open(device.as_ref())?);
 
-    let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
-    let identity = Identity::load_or_generate(&identity_directory)
+    let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this host")?;
     let limits = HostPipeline::RECEIVE_LIMITS;
     let mut listener = if cli.direct {
@@ -229,7 +224,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     if matches!(source, Source::Screen(_)) && !cli.listen.ip().is_loopback() {
         tracing::warn!(
             address = %listener.local_address(),
-            "clients are not asked who they are: anyone who reaches this address can watch the screen"
+            "any client is served, whoever it is: anyone who reaches this address can watch the screen"
         );
     }
     tracing::info!(
@@ -239,9 +234,11 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     );
 
     while !stop.is_requested() {
-        let Some(connection) = listener.accept(StopSignal::CHECK_INTERVAL) else {
+        let Some(Accepted { connection, client }) = listener.accept(StopSignal::CHECK_INTERVAL)
+        else {
             continue;
         };
+        tracing::info!(fingerprint = %client, "serving a client");
 
         // A stream that fails must not take the host down with it.
         let outcome = source.open(device.as_ref()).and_then(|capturer| {
