@@ -4,9 +4,7 @@
 //! the desktop asks its user, and what the user picks is offered through a
 //! connection to PipeWire made for this program alone.
 //!
-//! The desktop hands out a token with its answer. Shown again the next
-//! time, it lets the desktop give the same answer without asking, so the
-//! token is kept in a file.
+//! The answer is remembered, so that the next time nobody is asked.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +15,7 @@ use ashpd::desktop::screencast::{
     StartCastOptions,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
+use cast_core::answers;
 use futures_util::StreamExt;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
@@ -118,7 +117,7 @@ async fn negotiate(
     // The task says so, or is gone: either way there is nothing to wait for.
     let _ = watching_began.await;
 
-    let remembered = remembered_in(memory);
+    let remembered = answers::remembered_in(memory);
     let wanted = SelectSourcesOptions::default()
         .set_sources(SourceType::MONITOR)
         .set_multiple(false)
@@ -134,9 +133,8 @@ async fn negotiate(
         .start(&*session, None, StartCastOptions::default())
         .await?
         .response()?;
-    // A token is good for one use: each answer brings the next one.
     if let Some(token) = shared.restore_token() {
-        remember_in(memory, token);
+        answers::remember_in(memory, token);
     }
     let screen = shared.streams().first().ok_or(ashpd::Error::NoResponse)?;
     let node = screen.pipe_wire_node_id();
@@ -187,29 +185,6 @@ async fn watch(
     }
 }
 
-/// The token of the last answer, if one was kept in `memory`.
-fn remembered_in(memory: &Path) -> Option<String> {
-    let token = std::fs::read_to_string(memory).ok()?;
-    let token = token.trim();
-    (!token.is_empty()).then(|| token.to_owned())
-}
-
-/// Keeps `token` in `memory` for the next time. If it cannot be kept, the
-/// desktop asks its user again, which is all that is lost.
-fn remember_in(memory: &Path, token: &str) {
-    let kept = memory
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(memory, token));
-    if let Err(error) = kept {
-        tracing::warn!(
-            file = %memory.display(),
-            %error,
-            "the answer of the desktop could not be remembered"
-        );
-    }
-}
-
 fn refusal(error: ashpd::Error) -> CaptureError {
     match error {
         ashpd::Error::Response(ResponseError::Cancelled) => CaptureError::Refused,
@@ -220,28 +195,6 @@ fn refusal(error: ashpd::Error) -> CaptureError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_answer_is_remembered_from_one_run_to_the_next() {
-        let directory = tempfile::tempdir().unwrap();
-        // In a directory that does not exist yet, as on a first run.
-        let memory = directory.path().join("state").join("screen");
-        assert_eq!(remembered_in(&memory), None);
-
-        remember_in(&memory, "first");
-        remember_in(&memory, "second");
-
-        assert_eq!(remembered_in(&memory).as_deref(), Some("second"));
-    }
-
-    #[test]
-    fn a_file_that_holds_no_token_remembers_nothing() {
-        let directory = tempfile::tempdir().unwrap();
-        let memory = directory.path().join("screen");
-        std::fs::write(&memory, " \n").unwrap();
-
-        assert_eq!(remembered_in(&memory), None);
-    }
 
     #[test]
     fn a_user_who_says_no_is_not_a_failure_of_the_backend() {

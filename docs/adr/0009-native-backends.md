@@ -2,9 +2,9 @@
 
 - Status: accepted; refined by 0011 (a backend of one platform, opened
   without naming it), 0013 (FFmpeg), 0014 (FFmpeg on Windows), 0031
-  (the libraries of a card's driver, loaded when a program runs) and 0036
+  (the libraries of a card's driver, loaded when a program runs), 0036
   (bindings of a driver's library, written by hand and held to its
-  header)
+  header) and 0046 (a backend that links no library)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0002 (injected backends)
 
