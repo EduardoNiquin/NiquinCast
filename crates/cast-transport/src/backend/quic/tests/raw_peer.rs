@@ -31,7 +31,7 @@ impl RawPeer {
         transport: Arc<TransportConfig>,
     ) -> Self {
         // The limits only shape how QUIC runs, which `transport` replaces.
-        let (mut config, _refused) = tls::client(host, ROOMY).unwrap();
+        let (mut config, _refused) = tls::client(host, ROOMY, false).unwrap();
         config.transport_config(transport);
 
         // With a thread of its own, so that what the peer does keeps

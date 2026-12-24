@@ -19,7 +19,7 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{GpuDevice, Size};
 use cast_session::{HostPipeline, SessionError, StopSignal};
-use cast_transport::backend::quic::{Identity, QuicListener};
+use cast_transport::backend::quic::{Direct, Identity, QuicListener};
 use clap::Parser;
 
 /// Directory, inside the application's data directory, that holds the
@@ -38,6 +38,13 @@ struct Cli {
     /// this machine only; use `0.0.0.0:47800` to accept them from the network.
     #[arg(long, default_value = "127.0.0.1:47800")]
     listen: SocketAddr,
+
+    /// Help the clients that ask for it to find a shorter way to this
+    /// machine than the address they were given, between the public
+    /// addresses of both and through their routers. A public STUN server
+    /// is asked for the one of this machine.
+    #[arg(long)]
+    direct: bool,
 
     /// Stream a moving test pattern instead of the screen.
     #[arg(long)]
@@ -206,8 +213,13 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
     let identity = Identity::load_or_generate(&identity_directory)
         .context("could not load the identity of this host")?;
-    let mut listener = QuicListener::bind(cli.listen, &identity, HostPipeline::RECEIVE_LIMITS)
-        .with_context(|| format!("could not listen on {}", cli.listen))?;
+    let limits = HostPipeline::RECEIVE_LIMITS;
+    let mut listener = if cli.direct {
+        QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, Direct::default())
+    } else {
+        QuicListener::bind(cli.listen, &identity, limits)
+    }
+    .with_context(|| format!("could not listen on {}", cli.listen))?;
 
     let stop = StopSignal::new();
     app::on_interrupt({

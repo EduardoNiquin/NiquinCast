@@ -1,0 +1,289 @@
+use std::net::UdpSocket;
+use std::num::NonZeroU32;
+use std::thread;
+
+use cast_impair::{Conditions, Relay};
+
+use super::stun::{Message, is_stun};
+use super::*;
+use crate::backend::quic::{Identity, QuicListener, connect, connect_directly, tls};
+use crate::testing::PATIENCE;
+use crate::{Connection, Delivery, ReceiveLimits, Received};
+
+const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+/// Where nobody answers: the port that throws away what it is sent, which
+/// nothing listens on here.
+const NOBODY: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9);
+
+const LIMITS: ReceiveLimits = ReceiveLimits {
+    reliable: 256 * 1024,
+    unreliable: 256 * 1024,
+    tailroom: 0,
+};
+
+/// A message long enough to tell by the bytes which way it went.
+const LONG: usize = 100_000;
+
+/// A STUN server of this machine. It answers the first requests with the
+/// addresses in `lies`, and the others with the truth.
+fn stun_server(lies: Vec<SocketAddrV4>) -> String {
+    let socket = UdpSocket::bind(LOCALHOST).unwrap();
+    let address = socket.local_addr().unwrap();
+    // It ends with the tests: nothing waits for it.
+    thread::spawn(move || {
+        let mut lies = lies.into_iter();
+        let mut buffer = [0; 512];
+        while let Ok((len, from)) = socket.recv_from(&mut buffer) {
+            let SocketAddr::V4(truth) = from else {
+                continue;
+            };
+            if let Some(Message::Request(transaction)) = Message::read(&buffer[..len]) {
+                let said = lies.next().unwrap_or(truth);
+                let answer = Message::Answer(transaction, said).write();
+                let _ = socket.send_to(&answer, from);
+            }
+        }
+    });
+    address.to_string()
+}
+
+fn honest() -> Direct {
+    Direct::within_this_machine(vec![stun_server(Vec::new())])
+}
+
+fn send_a_long_message(from: &mut Connection, to: &mut Connection) {
+    let sent = vec![7; LONG];
+    from.sender.send(Delivery::Reliable, sent.clone()).unwrap();
+    let Ok(Received::Message(received, _)) = to.receiver.recv(PATIENCE) else {
+        panic!("the message did not arrive");
+    };
+    assert!(received == sent, "the message changed");
+}
+
+/// A host, and a client that reaches it by a slow way.
+struct Pair {
+    host: Connection,
+    client: Connection,
+    slow_way: Relay,
+}
+
+impl Pair {
+    /// Connects a client that looks for a direct path as `client` says, or
+    /// not at all, to a host that does as `host` says.
+    fn connected(host: Option<Direct>, client: Option<&Direct>) -> Self {
+        let identity = Identity::generate().unwrap();
+        let mut listener = match host {
+            Some(direct) => {
+                QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, direct)
+            }
+            None => QuicListener::bind(LOCALHOST, &identity, LIMITS),
+        }
+        .unwrap();
+        let conditions = Conditions {
+            bytes_per_second: NonZeroU32::new(12_500_000).unwrap(),
+            delay: Duration::from_millis(40),
+            queue_bytes: 1024 * 1024,
+            loss: None,
+        };
+        let slow_way = Relay::start(LOCALHOST, listener.local_address(), conditions).unwrap();
+
+        let address = [slow_way.address()];
+        let client = match client {
+            Some(direct) => connect_directly(address, identity.fingerprint(), LIMITS, direct),
+            None => connect(address, identity.fingerprint(), LIMITS),
+        }
+        .unwrap();
+        let host = listener.accept(PATIENCE).expect("no client arrived");
+        Self {
+            host,
+            client,
+            slow_way,
+        }
+    }
+
+    /// Sends a long message each way, which must arrive, and says whether
+    /// they went by the slow way.
+    fn talks_by_the_slow_way(&mut self) -> bool {
+        let before = self.slow_way.totals();
+        send_a_long_message(&mut self.host, &mut self.client);
+        send_a_long_message(&mut self.client, &mut self.host);
+        let after = self.slow_way.totals();
+        let carried = |totals: cast_impair::Totals| {
+            totals.to_host.forwarded_bytes + totals.to_client.forwarded_bytes
+        };
+        carried(after) - carried(before) >= u64::try_from(LONG).unwrap()
+    }
+}
+
+#[test]
+fn both_ends_move_to_the_direct_path_they_find() {
+    let mut pair = Pair::connected(Some(honest()), Some(&honest()));
+
+    assert!(!pair.talks_by_the_slow_way());
+}
+
+#[test]
+fn a_path_that_opens_at_the_second_attempt_is_found() {
+    // As in a network that takes the first session to an address one way
+    // and those after it another: the host sends its first checks to where
+    // the client is not, and does not hear those of the client.
+    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY])]);
+
+    let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
+
+    assert!(!pair.talks_by_the_slow_way());
+}
+
+#[test]
+fn the_first_connection_goes_on_where_no_path_opens() {
+    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY; ATTEMPTS])]);
+
+    let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
+
+    assert!(pair.talks_by_the_slow_way());
+}
+
+#[test]
+fn the_first_connection_goes_on_if_either_end_does_not_know_its_address() {
+    let nobody_says = || Direct::within_this_machine(vec![NOBODY.to_string()]);
+
+    for (host, client) in [(nobody_says(), honest()), (honest(), nobody_says())] {
+        let mut pair = Pair::connected(Some(host), Some(&client));
+
+        assert!(pair.talks_by_the_slow_way());
+    }
+}
+
+#[test]
+fn an_end_that_does_not_look_for_direct_paths_connects_as_ever() {
+    for (host, client) in [(None, Some(honest())), (Some(honest()), None)] {
+        let mut pair = Pair::connected(host, client.as_ref());
+
+        assert!(pair.talks_by_the_slow_way());
+    }
+}
+
+#[test]
+fn an_address_inside_a_network_is_not_taken_from_a_peer() {
+    let careful = Direct {
+        anywhere: false,
+        ..honest()
+    };
+
+    let mut pair = Pair::connected(Some(careful), Some(&honest()));
+
+    assert!(pair.talks_by_the_slow_way());
+}
+
+#[test]
+fn the_socket_of_a_direct_path_is_for_one_client_only() {
+    let identity = Identity::generate().unwrap();
+    let config = tls::server(&identity, LIMITS, false).unwrap();
+    let endpoint = Endpoint::open(LOCALHOST, Some(config)).unwrap();
+    let address = endpoint.quic.local_addr().unwrap();
+    let fingerprint = identity.fingerprint();
+
+    let stranger = thread::spawn(move || connect([address], fingerprint, LIMITS));
+    let accepted = endpoint.runtime.block_on(async {
+        let waited = Duration::from_millis(500);
+        timeout(waited, accept_only(&endpoint, NOBODY.into())).await
+    });
+
+    assert!(accepted.is_err(), "a stranger was let in");
+    drop(endpoint);
+    assert!(stranger.join().unwrap().is_err());
+}
+
+#[test]
+fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
+    let identity = Identity::generate().unwrap();
+    let mut listener =
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest()).unwrap();
+    let address = listener.local_address();
+    let (config, _) = tls::client(identity.fingerprint(), LIMITS, true).unwrap();
+
+    // They connect, and are gone without a word about a path.
+    for _ in 0..2 * super::super::config::WAITING_CLIENTS {
+        let endpoint = Endpoint::open(LOCALHOST, None).unwrap();
+        endpoint.runtime.block_on(async {
+            let connecting = endpoint
+                .quic
+                .connect_with(config.clone(), address, SERVER_NAME);
+            connecting.unwrap().await.unwrap();
+        });
+    }
+
+    let _client = connect([address], identity.fingerprint(), LIMITS).unwrap();
+    assert!(listener.accept(PATIENCE).is_some());
+}
+
+#[test]
+fn a_word_reads_back_as_it_was_written() {
+    for word in [Word::Stay, Word::At(NOBODY)] {
+        assert_eq!(Word::read(word.write()), Some(word));
+    }
+    assert_eq!(Word::read([2; WORD_LEN]), None);
+}
+
+#[test]
+fn only_addresses_of_the_internet_are_public() {
+    let is = |text: &str| is_public(text.parse().unwrap());
+
+    for public in ["8.8.8.8", "100.63.0.1", "100.128.0.1", "172.32.0.1"] {
+        assert!(is(public), "{public}");
+    }
+    for inside in [
+        "0.0.0.0",
+        "10.1.2.3",
+        "100.64.0.1",
+        "100.127.255.1",
+        "127.0.0.1",
+        "169.254.1.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "224.0.0.1",
+        "255.255.255.255",
+    ] {
+        assert!(!is(inside), "{inside}");
+    }
+}
+
+#[test]
+fn a_packet_of_quic_is_left_in_the_socket_and_a_check_is_not() {
+    let runtime = Endpoint::runtime().unwrap();
+    runtime.block_on(async {
+        let mut path = Path::from_port(0).unwrap();
+        let peer = UdpSocket::bind(LOCALHOST).unwrap();
+        let SocketAddr::V4(from) = peer.local_addr().unwrap() else {
+            unreachable!("the peer is on IPv4");
+        };
+        let port = path.port();
+        let stranger = UdpSocket::bind(LOCALHOST).unwrap();
+        stranger
+            .send_to(&[0x55; 100], (Ipv4Addr::LOCALHOST, port))
+            .unwrap();
+        let check = Message::Request([1; 12]).write();
+        peer.send_to(&check, (Ipv4Addr::LOCALHOST, port)).unwrap();
+        peer.send_to(&[0xC0; 1_200], (Ipv4Addr::LOCALHOST, port))
+            .unwrap();
+
+        let heard = timeout(PATIENCE, path.hear(from)).await.unwrap();
+
+        assert_eq!(heard, Heard::Quic);
+        let socket = path.into_socket().unwrap().udp;
+        let mut buffer = [0; 2_048];
+        let (len, sender) = socket.recv_from(&mut buffer).unwrap();
+        assert_eq!((len, sender), (1_200, from.into()));
+        // The check was answered, among those of this side.
+        peer.set_read_timeout(Some(PATIENCE)).unwrap();
+        let answered = std::iter::from_fn(|| {
+            peer.recv_from(&mut buffer).ok().map(|(len, _)| {
+                assert!(is_stun(&buffer[..len]));
+                Message::read(&buffer[..len])
+            })
+        })
+        .any(|message| message == Some(Message::Answer([1; 12], from)));
+        assert!(answered);
+    });
+}

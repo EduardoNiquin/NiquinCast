@@ -24,6 +24,13 @@
 //! and incoming messages cross a bounded queue. The halves of a
 //! connection must not be used or dropped from inside another async runtime.
 //!
+//! # Direct paths
+//!
+//! The address a client is given may lead to its host by a long way. Where
+//! both sides were told to, they look for a shorter one between their
+//! public addresses, through the routers of both, as [`Direct`] says and
+//! ADR 0043 explains.
+//!
 //! # A peer that stalls
 //!
 //! A peer that is silent is lost after the idle timeout. One that keeps its
@@ -36,6 +43,7 @@ mod assembly;
 mod code;
 mod config;
 mod congestion;
+mod direct;
 mod fragment;
 mod identity;
 mod link;
@@ -54,7 +62,9 @@ mod waiting_room;
 mod tests;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::thread;
 
+pub use self::direct::Direct;
 pub use self::identity::{Fingerprint, Identity, IdentityError, InvalidFingerprint};
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
@@ -84,7 +94,29 @@ pub fn connect(
 ) -> Result<Connection, TransportError> {
     first_reachable(addresses, |address| {
         tracing::info!(%address, "connecting to the host");
-        connect_to(address, host, limits)
+        connect_to(address, host, limits, None)
+    })
+}
+
+/// Like [`connect`], and then looks for a `direct` path to the host, which
+/// is used if the host helps to find it and it is the faster of the two.
+///
+/// Looking takes a moment: where there is no such path, some seconds. The
+/// host helps if it was told to, with
+/// [`QuicListener::bind_with_direct_paths`].
+///
+/// # Errors
+///
+/// Those of [`connect`]. That no direct path is found is none.
+pub fn connect_directly(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    host: Fingerprint,
+    limits: ReceiveLimits,
+    direct: &Direct,
+) -> Result<Connection, TransportError> {
+    first_reachable(addresses, |address| {
+        tracing::info!(%address, "connecting to the host");
+        connect_to(address, host, limits, Some(direct))
     })
 }
 
@@ -114,8 +146,9 @@ fn connect_to(
     address: SocketAddr,
     host: Fingerprint,
     limits: ReceiveLimits,
+    direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
-    let (config, refused) = tls::client(host, limits)?;
+    let (config, refused) = tls::client(host, limits, direct.is_some())?;
     let local_address: SocketAddr = match address {
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
@@ -135,6 +168,24 @@ fn connect_to(
             .map_err(|error| connect_error(&error))?;
         connecting.await.map_err(|error| connect_error(&error))
     })?;
+
+    if let Some(direct) = direct {
+        if !direct::is_wanted_by_both(&connection) {
+            tracing::info!("the host does not look for direct paths");
+        } else if let Some((faster, over_it)) =
+            direct::to_the_host(&connection, direct, tls::client(host, limits, false)?.0)
+        {
+            connection.close(link::CLOSE_DONE, b"there is a faster way");
+            // It waits for its last packets, which nobody else has to.
+            thread::spawn(move || drop(endpoint));
+            return Ok(link::establish(
+                &faster,
+                over_it,
+                limits,
+                config::STALL_TIMEOUT,
+            ));
+        }
+    }
     Ok(link::establish(
         &endpoint,
         connection,
