@@ -157,10 +157,12 @@ The pointer of the host, moved from the client, in order:
       have fallen ever further behind. 40 messages to the host of a still
       screen are served in 0.1 s instead of 2
       ([ADR 0045](adr/0045-a-host-that-listens-all-the-time.md)) (#43)
-- [ ] **3. `cast-input`:** moves the pointer of this machine. On Linux
+- [x] **3. `cast-input`:** moves the pointer of this machine. On Linux
       through the desktop's portal for remote control and libei, instead of
       the `uinput` of [ADR 0001](adr/0001-technology-stack.md), by the
-      user's decision of 2026-12-24: it knows where each display is
+      user's decision of 2026-12-24: it knows where each display is. On the
+      user's KDE it went to the exact place on both displays
+      ([ADR 0046](adr/0046-moving-the-pointer-on-linux.md)) (#44)
 - [ ] **4. The pointer, end to end.** The window says where in the picture
       the pointer is, the client sends the newest place, and the host moves
       its own there, for the clients whose fingerprint it was started with
