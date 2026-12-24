@@ -45,14 +45,16 @@ impl Host {
     /// Waits for a client, which must arrive.
     fn accept(&mut self) -> Connection {
         let accepted = self.listener.accept(PATIENCE);
-        accepted.expect("no client arrived")
+        accepted.expect("no client arrived").connection
     }
 
     /// Connects to this host as a client does.
     fn connect(&self) -> Connection {
         let address = self.listener.local_address();
         let fingerprint = self.identity.fingerprint();
-        quic::connect([address], fingerprint, ClientPipeline::RECEIVE_LIMITS).unwrap()
+        let own = Identity::generate().unwrap();
+        let limits = ClientPipeline::RECEIVE_LIMITS;
+        quic::connect([address], fingerprint, &own, limits).unwrap()
     }
 
     /// Starts a client that presents this host's stream on `renderer` until

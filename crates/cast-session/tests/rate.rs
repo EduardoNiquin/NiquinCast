@@ -117,14 +117,15 @@ impl Stream {
 
         let fingerprint = identity.fingerprint();
         let limits = ClientPipeline::RECEIVE_LIMITS;
-        let connection = quic::connect([relay.address()], fingerprint, limits).unwrap();
+        let own = Identity::generate().unwrap();
+        let connection = quic::connect([relay.address()], fingerprint, &own, limits).unwrap();
         let started = Instant::now();
         let client = in_background(move || arrivals(connection, started));
-        let connection = listener.accept(PATIENCE).expect("no client arrived");
+        let accepted = listener.accept(PATIENCE).expect("no client arrived");
         let stop = StopSignal::new();
         let host = in_background({
             let stop = stop.clone();
-            move || host(connection).run(&stop)
+            move || host(accepted.connection).run(&stop)
         });
         Self {
             started,

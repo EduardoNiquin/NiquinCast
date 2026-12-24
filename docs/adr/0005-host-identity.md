@@ -1,8 +1,9 @@
 # 0005. Host identity by pinned fingerprint
 
 - Status: accepted; refined by 0012 (the real screen may be streamed before
-  pairing; input may not) and 0043 (a second connection to the same host,
-  over a direct path, proves the same identity)
+  pairing; input may not), 0043 (a second connection to the same host,
+  over a direct path, proves the same identity) and 0044 (a client proves
+  an identity in the same way)
 - Date: 2026-12-15
 
 ## Context

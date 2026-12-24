@@ -29,13 +29,15 @@ use crate::{Connection, Delivery, ReceiveLimits, Received, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
-/// Connects to the host at `address`, as a client of this crate does.
+/// Connects to the host at `address`, as a client of this crate does that
+/// the host has never seen.
 fn connect(
     address: SocketAddr,
     host: Fingerprint,
     limits: ReceiveLimits,
 ) -> Result<Connection, TransportError> {
-    super::connect([address], host, limits)
+    let identity = Identity::generate().unwrap();
+    super::connect([address], host, &identity, limits)
 }
 
 /// Room for any message this transport sends.
@@ -125,7 +127,7 @@ fn eventually(mut condition: impl FnMut() -> bool) -> bool {
 /// Waits for a client of `listener`, which must arrive.
 fn accept(listener: &mut QuicListener) -> Connection {
     let accepted = listener.accept(PATIENCE);
-    accepted.expect("no client arrived")
+    accepted.expect("no client arrived").connection
 }
 
 /// Waits for what `connection` receives next.
@@ -393,6 +395,23 @@ fn a_peer_dropped_without_closing_is_reported_as_lost() {
         matches!(outcome, Err(TransportError::Lost(_))),
         "receiving gave {outcome:?}"
     );
+}
+
+#[test]
+fn a_host_is_told_which_identity_each_client_proved() {
+    let host = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &host, ROOMY).unwrap();
+    let address = [listener.local_address()];
+    let [first, second] = [(); 2].map(|()| Identity::generate().unwrap());
+
+    // The first one comes back: it is known again.
+    for client in [&first, &second, &first] {
+        let _connection = super::connect(address, host.fingerprint(), client, ROOMY).unwrap();
+
+        let accepted = listener.accept(PATIENCE).expect("no client arrived");
+
+        assert_eq!(accepted.client, client.fingerprint());
+    }
 }
 
 #[test]
@@ -1019,7 +1038,7 @@ fn a_first_packet_is_answered_with_less_than_a_handshake() {
 fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     // Spelled out, not read from the code under test: a value that changes
     // here has to change in `docs/protocol.md`, with the version it names.
-    assert_eq!(super::tls::ALPN, b"niquincast/3");
+    assert_eq!(super::tls::ALPN, b"niquincast/4");
     assert_eq!(RELIABLE_STREAM, 0x00);
     assert_eq!(
         [CLOSE_DONE, CLOSE_ABORTED, CLOSE_VIOLATION].map(u64::from),

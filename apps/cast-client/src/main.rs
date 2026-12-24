@@ -14,13 +14,13 @@ use std::process::ExitCode;
 use anyhow::Context;
 use cast_codec::Decoder;
 use cast_codec::backend::raw::RawDecoder;
-use cast_core::app;
+use cast_core::{app, paths};
 use cast_frame::GpuDevice;
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, StopSignal};
-use cast_transport::backend::quic::{self, Direct, Fingerprint};
+use cast_transport::backend::quic::{self, Direct, Fingerprint, Identity};
 use clap::Parser;
 
 /// What the title bar of the window says.
@@ -83,11 +83,15 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
         .host
         .to_socket_addrs()
         .with_context(|| format!("`{}` is not a valid host address", cli.host))?;
+    let identity = Identity::load_or_generate(&paths::identity_dir()?)
+        .context("could not load the identity of this machine")?;
+    tracing::info!(fingerprint = %identity.fingerprint(), "this machine proves this identity");
     let limits = ClientPipeline::RECEIVE_LIMITS;
     let connection = if cli.direct {
-        quic::connect_directly(addresses, cli.fingerprint, limits, &Direct::default())
+        let direct = Direct::default();
+        quic::connect_directly(addresses, cli.fingerprint, &identity, limits, &direct)
     } else {
-        quic::connect(addresses, cli.fingerprint, limits)
+        quic::connect(addresses, cli.fingerprint, &identity, limits)
     }
     .with_context(|| format!("could not reach `{}`", cli.host))?;
 

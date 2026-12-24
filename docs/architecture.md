@@ -163,6 +163,11 @@ stop signal, which it looks at between two such calls; the programs raise it
 when they are interrupted, and the pipeline then closes its connection in an
 orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
 
+Every client proves an identity, as its host does, and the listener tells
+the program which. What a client may do is for the program to decide, by
+that; the pipeline never hears of it. See
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md).
+
 The host treats its client as a stranger. Before every frame it takes what
 the client has sent: the end of the connection ends the stream, a request
 for a keyframe or for what the clock reads, and a report of the frames it
@@ -226,13 +231,15 @@ and [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
 
 These gaps are deliberate and are closed by the step that first needs them.
 
-- **Security:** the host proves its identity but does not authenticate
-  clients, so it listens on the loopback address by default. Whoever reaches
-  it can watch the screen and hold its only place for as long as they like.
-  The private key of a host is readable by its owner alone on Linux; on
+- **Security:** host and client prove their identities to each other, and
+  the host serves a client whichever it proves, so it listens on the
+  loopback address by default. Whoever reaches it can watch the screen and
+  hold its only place for as long as they like.
+  The private key of a machine is readable by its owner alone on Linux; on
   Windows it has the protection of the directory it is kept in. See
-  [ADR 0005](adr/0005-host-identity.md) and
-  [ADR 0012](adr/0012-first-audit.md).
+  [ADR 0005](adr/0005-host-identity.md),
+  [ADR 0012](adr/0012-first-audit.md) and
+  [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
 - **Host:** serves one client at a time. One that connects meanwhile is
   kept waiting, and gives up after five seconds without a greeting: it is
   only served if the stream before it ends in that time.
