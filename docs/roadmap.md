@@ -168,7 +168,7 @@ The pointer of the host, moved from the client, in order:
       its own there, for the clients whose fingerprint it was started with
       (`--allow-control`). On one machine KDE had its pointer there 0.6 ms
       after the window said so, 1.1 ms at the most
-      ([ADR 0047](adr/0047-the-pointer-end-to-end.md))
+      ([ADR 0047](adr/0047-the-pointer-end-to-end.md)) (#45)
   - [ ] Tried by hand from the laptop, with the delay that is felt
 
 Then:
