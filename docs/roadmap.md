@@ -151,10 +151,12 @@ The pointer of the host, moved from the client, in order:
       client it has not authenticated
       ([ADR 0012](adr/0012-first-audit.md),
       [ADR 0044](adr/0044-a-client-proves-who-it-is.md))
-- [ ] **2. The host hears its client on a thread of its own.** It takes one
-      message for each frame, and waits up to 50 ms for a frame while the
-      screen stands still: a pointer that moves 125 times a second would
-      fall ever further behind
+- [x] **2. The host hears its client on a thread of its own.** It took one
+      message for each frame, and waited up to 50 ms for a frame while the
+      screen stood still: a pointer that moves 125 times a second would
+      have fallen ever further behind. 40 messages to the host of a still
+      screen are served in 0.1 s instead of 2
+      ([ADR 0045](adr/0045-a-host-that-listens-all-the-time.md)) (#43)
 - [ ] **3. `cast-input`:** moves the pointer of this machine. On Linux
       through the desktop's portal for remote control and libei, instead of
       the `uinput` of [ADR 0001](adr/0001-technology-stack.md), by the

@@ -41,6 +41,17 @@ impl StopSignal {
     }
 }
 
+/// Requests a stop when it is dropped: of a thread that has to end when
+/// another does, however that one ends, by returning or by panicking.
+#[derive(Debug)]
+pub(crate) struct RequestOnDrop<'a>(pub(crate) &'a StopSignal);
+
+impl Drop for RequestOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.request();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -33,6 +33,7 @@ use self::journey::Journey;
 use self::reception::Reception;
 use self::report::Meter;
 use crate::latest::{Latest, Taken};
+use crate::stop::RequestOnDrop;
 use crate::{SessionError, StopSignal, measure, messaging};
 
 /// How long the renderer goes unattended while no frame arrives. Short
@@ -129,7 +130,7 @@ impl ClientPipeline {
             // However this thread stops presenting, the other one must not
             // be left running: the scope waits for it.
             let presented = {
-                let _left = Leaving(&leave);
+                let _left = RequestOnDrop(&leave);
                 let presented = present(renderer.as_mut(), &frames, &meter, stop, &leave);
                 drop(renderer);
                 presented
@@ -261,16 +262,6 @@ struct Finished<'a>(&'a Latest<Ready>);
 impl Drop for Finished<'_> {
     fn drop(&mut self) {
         self.0.finish();
-    }
-}
-
-/// Tells the thread that receives to end when the one that presents stops,
-/// however it stops: by returning or by panicking.
-struct Leaving<'a>(&'a StopSignal);
-
-impl Drop for Leaving<'_> {
-    fn drop(&mut self) {
-        self.0.request();
     }
 }
 

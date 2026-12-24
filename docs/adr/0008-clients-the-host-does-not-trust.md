@@ -6,8 +6,8 @@
   messages in datagrams, and the stall of a sender of them), 0035 (a
   client may say how many frames it decodes, which only ever makes its
   host send less), 0043 (what a client can make a host send while they
-  look for a direct path, and where to) and 0044 (every client proves who
-  it is)
+  look for a direct path, and where to), 0044 (every client proves who
+  it is) and 0045 (a thread listens to the client all the time)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)

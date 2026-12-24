@@ -103,6 +103,12 @@ receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. See
 [ADR 0010](adr/0010-client-threads.md).
 
+A host streams on the thread that calls `run`. A second one listens to the
+client all the time, so that what it says is taken as it arrives, however
+long the other waits for a frame or takes to encode one. It leaves what it
+heard in a queue of 64, which the thread that streams empties between two
+frames. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md).
+
 That thread takes every frame that has arrived before it decodes the next.
 A frame that arrives before one it depends on waits for it instead of
 costing a keyframe; a keyframe waits for nothing. After a round trip and a
@@ -168,8 +174,8 @@ the program which. What a client may do is for the program to decide, by
 that; the pipeline never hears of it. See
 [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
 
-The host treats its client as a stranger. Before every frame it takes what
-the client has sent: the end of the connection ends the stream, a request
+The host treats its client as a stranger. Before every frame it serves what
+the client has said: the end of the connection ends the stream, a request
 for a keyframe or for what the clock reads, and a report of the frames it
 lacks, are served, how many frames the client decodes is taken at once and
 then no more often than every second, and anything else ends the session. Its connection accepts only what a client may send,
