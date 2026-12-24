@@ -146,7 +146,7 @@ Next, in order:
 The pointer of the host, moved from the client, in order:
 
 - [x] **1. A client proves who it is**, as a host does, and the host is told
-      which one it serves (QUIC mapping 4). A first form of the pairing of
+      which one it serves (QUIC mapping 4) (#42). A first form of the pairing of
       M5, moved up by the user on 2026-12-24: a host takes no input from a
       client it has not authenticated
       ([ADR 0012](adr/0012-first-audit.md),
