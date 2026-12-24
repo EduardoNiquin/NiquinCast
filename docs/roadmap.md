@@ -156,7 +156,7 @@ The pointer of the host, moved from the client, in order:
       screen stood still: a pointer that moves 125 times a second would
       have fallen ever further behind. 40 messages to the host of a still
       screen are served in 0.1 s instead of 2
-      ([ADR 0045](adr/0045-a-host-that-listens-all-the-time.md))
+      ([ADR 0045](adr/0045-a-host-that-listens-all-the-time.md)) (#43)
 - [ ] **3. `cast-input`:** moves the pointer of this machine. On Linux
       through the desktop's portal for remote control and libei, instead of
       the `uinput` of [ADR 0001](adr/0001-technology-stack.md), by the
