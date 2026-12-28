@@ -584,7 +584,7 @@ Then:
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
   - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
         Foundation, from memory or from textures of Direct3D 11
-        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md)) (#TBD)
+        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
   - [ ] That encoder tried on the laptop with the Iris Xe: its ignored tests,
         a stream of the test pattern, and what the log says it refuses
   - [ ] What the laptop's decoder and Fedora's make of its long-term
