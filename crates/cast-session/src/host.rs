@@ -41,11 +41,8 @@ use self::report::{Stages, Window};
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
 use crate::handshake::{self, Outcome};
+use crate::messaging::VERDICT_PATIENCE;
 use crate::{SessionError, StopSignal, farewell, messaging};
-
-/// How long the host waits to learn how a connection ended, once sending on
-/// it has failed.
-const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 
 /// How long the host sends nothing to a congested connection before it
 /// sends a frame anyway.

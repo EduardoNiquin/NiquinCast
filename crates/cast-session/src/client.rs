@@ -24,6 +24,7 @@ mod report;
 mod speed;
 mod steering;
 mod unsaid;
+mod verdict;
 mod voice;
 
 use std::thread;

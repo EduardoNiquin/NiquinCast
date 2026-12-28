@@ -17,6 +17,7 @@ use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
 use super::speed::{Speed, Word};
 use super::steering::Steering;
+use super::verdict::Verdict;
 use super::voice::Voice;
 use crate::clock::ClockSync;
 use crate::handshake::{self, Outcome};
@@ -105,6 +106,7 @@ impl Reception {
                 let mut receiving = Receiving {
                     receiver: receiver.as_mut(),
                     voice: &voice,
+                    verdict: Verdict::default(),
                     steering,
                 };
                 thread::scope(|threads| {
@@ -162,6 +164,8 @@ impl Drop for Finished<'_> {
 struct Receiving<'a> {
     receiver: &'a mut dyn MessageReceiver,
     voice: &'a Voice,
+    /// How the connection ended, once the host can be told nothing more.
+    verdict: Verdict,
     steering: &'a Steering,
 }
 
@@ -203,27 +207,17 @@ impl Receiving<'_> {
         loop {
             // Looked at before every wait: a host whose frames never stop
             // waiting to be taken must not keep the pings from leaving. A
-            // host that has closed the connection answers nothing.
-            if !ended && clocks.due().is_some_and(|due| due <= Instant::now()) {
+            // host that has closed the connection answers nothing, and one
+            // that cannot be told anything is not asked.
+            if !ended
+                && !self.verdict.is_awaited()
+                && clocks.due().is_some_and(|due| due <= Instant::now())
+            {
                 let ping = clocks.ask(Instant::now());
-                self.voice.say(&ping)?;
+                self.say(&ping)?;
             }
             if !ended && !backlog.is_full() {
-                // A frame that waits is decoded once nothing more has
-                // arrived. With none, the deadlines are that of the next
-                // ping and that of the frames that wait for one before
-                // them.
-                let deadline = if backlog.is_empty() {
-                    // Frames that have waited their time wait on for what
-                    // arrives, and no longer wake the client.
-                    let now = Instant::now();
-                    let reordered = reorder
-                        .deadline(clocks.round_trip())
-                        .filter(|deadline| *deadline > now);
-                    clocks.due().into_iter().chain(reordered).min()
-                } else {
-                    Some(Instant::now())
-                };
+                let deadline = self.wait_until(&backlog, &reorder, &clocks);
                 match messaging::recv(self.receiver, deadline, stop)? {
                     Incoming::Message(message, len, arrived_at) => {
                         let heard = Heard { len, arrived_at };
@@ -244,6 +238,10 @@ impl Receiving<'_> {
                         join(&mut backlog, &mut speed, given_up, &clocks);
                     }
                     Incoming::Stopped => return Ok((Ending::Stopped, tally(&stream))),
+                    // What arrived before the end is shown first.
+                    Incoming::TimedOut if backlog.is_empty() => {
+                        self.verdict.given_up(Instant::now())?;
+                    }
                     Incoming::TimedOut => {}
                 }
             } else if stop.is_requested() {
@@ -263,8 +261,10 @@ impl Receiving<'_> {
                     "frames waited their time for one before them: one independent of it is asked for"
                 );
             }
-            // A host that has closed the connection sends nothing more.
-            if !ended {
+            // A host that has closed the connection, or that cannot be told
+            // anything, sends nothing it is asked for.
+            let hears = !ended && !self.verdict.is_awaited();
+            if hears {
                 self.tell_what_it_decodes(&mut speed, &mut backlog)?;
             }
             let (lost_before, skipped_before) = (stream.lost, stream.skipped);
@@ -296,8 +296,7 @@ impl Receiving<'_> {
             if finished {
                 return Ok((Ending::ClosedByHost, tally(&stream)));
             }
-            // A host that has closed the connection sends nothing more.
-            if stuck && !ended {
+            if stuck && hears {
                 self.ask(&mut asked, wanted(&stream, &reorder))?;
             }
 
@@ -309,6 +308,33 @@ impl Receiving<'_> {
             }
             frames.put(ready);
         }
+    }
+
+    /// Until when to wait for what the host sends next.
+    ///
+    /// A frame that waits in `backlog` is decoded once nothing more has
+    /// arrived. With none, the deadlines are that of the next ping, that of
+    /// the frames that wait for one before them, and that of a connection
+    /// that has yet to say how it ended.
+    fn wait_until(
+        &self,
+        backlog: &Backlog,
+        reorder: &Reorder,
+        clocks: &ClockSync,
+    ) -> Option<Instant> {
+        let now = Instant::now();
+        if !backlog.is_empty() {
+            return Some(now);
+        }
+        // Frames that have waited their time wait on for what arrives, and
+        // no longer wake the client.
+        let reordered = reorder
+            .deadline(clocks.round_trip())
+            .filter(|deadline| *deadline > now);
+        let verdict = self.verdict.deadline();
+        // A host that cannot be told anything is not asked either.
+        let next_ping = clocks.due().filter(|_| verdict.is_none());
+        [next_ping, reordered, verdict].into_iter().flatten().min()
     }
 
     /// Tells the host how many frames a second its decoder decodes, if
@@ -328,7 +354,7 @@ impl Receiving<'_> {
             ?word,
             "the host is told how many frames the decoder decodes"
         );
-        self.voice.say(&word.message())?;
+        self.say(&word.message())?;
         if matches!(word, Word::Fewer(_)) {
             backlog.catch_up_anew();
         }
@@ -348,8 +374,17 @@ impl Receiving<'_> {
             Wanted::Keyframe => Message::KeyframeRequest,
         };
         tracing::debug!(?wanted, "the host is asked for a frame to go on from");
-        self.voice.say(&request)?;
+        self.say(&request)?;
         *asked = Some(now);
+        Ok(())
+    }
+
+    /// Says `message` to the host. One that has ended the connection does
+    /// not hear it, which is no failure of the stream: how that ended is
+    /// for the receiving half to say.
+    fn say(&mut self, message: &Message) -> Result<(), SessionError> {
+        let outcome = self.voice.say(message);
+        self.verdict.sent(outcome, Instant::now())?;
         Ok(())
     }
 }

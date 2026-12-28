@@ -1,6 +1,6 @@
 //! Puts protocol messages on a transport and takes them off it.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cast_proto::Message;
 use cast_transport::{
@@ -29,6 +29,10 @@ pub(crate) const CLIENT_RECEIVES: ReceiveLimits = ReceiveLimits {
     unreliable: MAX_UNRELIABLE_LEN,
     tailroom: cast_codec::BITSTREAM_PADDING,
 };
+
+/// How long a side waits to learn from the receiving half how a connection
+/// ended, once sending on it has failed.
+pub(crate) const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 
 /// How a wait for a message ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -121,7 +125,6 @@ const fn delivery_of(message: &Message) -> Delivery {
 mod tests {
     use std::sync::Arc;
     use std::thread;
-    use std::time::Duration;
 
     use super::*;
     use crate::testing::ScriptedPeer;
