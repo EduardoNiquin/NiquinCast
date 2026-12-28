@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use cast_codec::Decoder;
 use cast_core::metrics;
-use cast_frame::Frame;
+use cast_frame::{Frame, PadSlot};
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits};
 
@@ -242,12 +242,11 @@ struct Shown<'a> {
 /// one another in the slot instead of waiting behind one another in the
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
-/// Between frames it attends to the renderer, passes on what the user does
-/// and what became of the pointer of the host, and once a second reports what
-/// was measured. While the first frame is a long time coming, it says so on
-/// the renderer. A frame is
-/// measured once the renderer says when it reached the screen, or that it
-/// does not know.
+/// Between frames it attends to the renderer, passes on what the user does,
+/// what became of the pointer of the host and how the gamepads of the user are
+/// to rumble, and once a second reports what was measured. While the first
+/// frame is a long time coming, it says so on the renderer. A frame is measured
+/// once the renderer says when it reached the screen, or that it does not know.
 fn present(
     renderer: &mut dyn Renderer,
     stream: Shown<'_>,
@@ -287,6 +286,11 @@ fn present(
         }
         while let Some(input) = renderer.input() {
             steering.did(input);
+        }
+        for slot in PadSlot::ALL {
+            if let Some(rumble) = steering.rumbles.take(slot) {
+                renderer.rumble(slot, rumble);
+            }
         }
         let interval = if steers {
             STEER_INTERVAL

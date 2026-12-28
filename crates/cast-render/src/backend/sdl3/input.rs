@@ -31,6 +31,11 @@ impl Doings {
         self.done.clear();
     }
 
+    /// Adds what the user did elsewhere than on the picture.
+    pub(super) fn add(&mut self, input: Input) {
+        self.done.push_back(input);
+    }
+
     /// What the user did next, if that was not handed out yet.
     pub(super) fn next(&mut self) -> Option<Input> {
         self.done.pop_front()

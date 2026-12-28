@@ -89,6 +89,7 @@ impl Heard {
             | Message::Video(_)
             | Message::Pong { .. }
             | Message::Control { .. }
+            | Message::Rumble(..)
             | Message::HostPointer(_)
             | Message::Refused(_) => return Err(unexpected()),
         }))
@@ -290,6 +291,7 @@ mod tests {
     use cast_input::Action;
     use cast_transport::{Received, TransportError};
 
+    use super::super::pads::Pads;
     use super::*;
     use crate::testing::{PlayedDesktop, ScriptedPeer};
 
@@ -377,7 +379,7 @@ mod tests {
             Received::Ended,
         ]));
         let desktop = PlayedDesktop::default();
-        let control = Control::over(&desktop, Box::new(desktop.clone()));
+        let control = Control::over(&desktop, Box::new(desktop.clone()), Pads::none());
 
         let done = while_listening_to(&mut client, control, |_unserved| {
             let deadline = Instant::now() + PATIENCE;

@@ -2,6 +2,7 @@
 
 mod host_pointer;
 mod input;
+mod pad;
 
 use std::num::NonZeroU16;
 use std::time::Duration;
@@ -19,8 +20,9 @@ const TAG_DECODE_RATE: u8 = 0x06;
 const TAG_MISSING: u8 = 0x07;
 const TAG_CONTROL: u8 = 0x08;
 const TAG_REFUSED: u8 = 0x10;
-// The other tags are those of what a user does, in `input`, and of what a
-// host says of its pointer, in `host_pointer`.
+// The other tags are those of what a user does, in `input`, of their
+// gamepads, in `pad`, and of what a host says of its pointer, in
+// `host_pointer`.
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 /// This, the tag before it and the version after it are read by every
@@ -100,6 +102,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
         }
         Message::Control { allowed } => vec![TAG_CONTROL, u8::from(*allowed)],
         Message::Input(input) => input::encode(*input),
+        Message::Rumble(slot, rumble) => pad::encode_rumble(*slot, *rumble),
         Message::Refused(refusal) => vec![TAG_REFUSED, refusal_id(*refusal)],
         Message::HostPointer(pointer) => host_pointer::encode(pointer),
     }
@@ -188,6 +191,10 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
         TAG_CONTROL => {
             let allowed = reader.yes_or_no()?;
             reader.finished(Message::Control { allowed })
+        }
+        pad::TAG_RUMBLE => {
+            let (slot, rumble) = pad::decode_rumble(&mut reader)?;
+            reader.finished(Message::Rumble(slot, rumble))
         }
         TAG_REFUSED => {
             let refusal = refusal_from_id(reader.u8()?)?;
@@ -515,7 +522,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 13);
+        assert_eq!(PROTOCOL_VERSION, 14);
     }
 
     #[test]
@@ -536,7 +543,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x0D, 0x00, // version
+            0x0E, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];

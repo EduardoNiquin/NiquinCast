@@ -222,7 +222,19 @@ Then:
   - [ ] If a window beside others is still to lose that wait: a swap chain
         of our own in place of SDL's, with a waitable object, and measured
         against it
-- [ ] Gamepads
+- [x] Gamepads: up to four of the client's, plugged into a Linux host as ones
+      of the Xbox 360 through `uinput`, and rumble back. They travel in the
+      stream of the keys, of which only the newest place of a stick counts,
+      and rest and go by the same rules. On one machine a button reaches a
+      program there in 1.1 ms, and a rumble comes back in 7.9
+      ([ADR 0054](adr/0054-gamepads.md))
+  - [ ] Tried by hand from the laptop with a real one: in a game, plugged in
+        and out while the stream runs, two at once, rumble, and the window
+        without the focus
+  - [ ] What the gamepad of an Xbox 360 has no place for, once somebody
+        misses it: paddles, a touchpad, motion, motors in the triggers
+  - [ ] A gamepad the host made is not taken for one of the client's when
+        both run on one machine
 - [x] **Audio, first half: `cast-audio`.** What a Linux host plays, captured
       with PipeWire, in Opus both ways, evened out by a buffer that holds as
       little as the network allows, and played through SDL3, which is WASAPI
@@ -651,8 +663,9 @@ Then:
 ## M4 Symmetry
 
 - [ ] Windows host: capture of the screen, NVENC over D3D11, `SendInput`,
-      WASAPI capture. NVENC's own interface already loads its library
-      there; what it lacks is a device of Direct3D 11 to open a session on
+      WASAPI capture. Gamepads take a driver there. NVENC's own interface
+      already loads its library there; what it lacks is a device of Direct3D
+      11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
   - [x] The screen of Windows: the primary display, through DXGI's
         duplication and not Windows Graphics Capture, which draws a border
@@ -741,7 +754,9 @@ Then:
 ## M6 Product
 
 - [ ] Graphical interface
-- [ ] Installers: RPM with systemd unit and udev rules; MSI
+- [ ] Installers: RPM with systemd unit and udev rules; MSI. The rule that
+      lets a host make gamepads is there already, in `packaging/linux/`
+      ([ADR 0054](adr/0054-gamepads.md))
 - [ ] Updates
 - [ ] Unattended access
 

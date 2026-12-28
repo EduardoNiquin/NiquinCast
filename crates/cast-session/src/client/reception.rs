@@ -521,9 +521,10 @@ struct Heard {
 
 impl Heard {
     /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
-    /// this client controls its host in `steering`, what became of the
-    /// pointer of the host in `pointer`, and a frame is returned. A refusal
-    /// ends the session. What arrives is counted in `meter`.
+    /// this client controls its host, and what its gamepads are to do, in
+    /// `steering`, what became of the pointer of the host in `pointer`, and a
+    /// frame is returned. A refusal ends the session. What arrives is counted
+    /// in `meter`.
     fn take(
         self,
         message: Message,
@@ -552,6 +553,10 @@ impl Heard {
             Message::Control { allowed } => {
                 tracing::info!(allowed, "whether this client controls its host");
                 steering.allow(allowed);
+                return Ok(None);
+            }
+            Message::Rumble(slot, rumble) => {
+                steering.rumbles.say(slot, rumble);
                 return Ok(None);
             }
             Message::HostPointer(said) => {

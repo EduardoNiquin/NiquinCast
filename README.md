@@ -96,6 +96,20 @@ host does: the picture comes without it on a desktop that can leave it out,
 as KDE can, and is drawn with it on any other. A client that only watches
 sees the pointer of the host in the picture, beside its own.
 
+The gamepads of that client's machine are plugged into the host too, four at
+the most, while it controls it: games there see each as one of the Xbox 360,
+and have it rumble in the hands of the user. They rest while the window has
+not got the focus. For that the user of the host needs the right to make up
+devices, `/dev/uinput`. Steam gives it where it is installed. Without it the
+host says so when it starts, and goes on without gamepads; this rule gives it
+to whoever sits at the machine, and with it the programs they run may type as
+a keyboard could:
+
+```bash
+sudo cp packaging/linux/60-niquincast-uinput.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger /dev/uinput
+```
+
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`,
 or `place=Card` on Windows, when it stays on the graphics card,

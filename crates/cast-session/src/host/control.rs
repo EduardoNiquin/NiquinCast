@@ -8,9 +8,10 @@ use cast_frame::{Input, Place, Switch};
 use cast_input::{Action, Injector, InputError, Point};
 
 use super::asked::Asked;
+use super::pads::Pads;
 
 /// What a client controls: the pointer, over the part of the desktop that
-/// the client is shown, and the keyboard.
+/// the client is shown, the keyboard, and gamepads.
 ///
 /// Whatever the client holds down is let go of when this is dropped,
 /// however the stream ended: no client is there to let go of it any more.
@@ -22,12 +23,19 @@ pub(super) struct Control {
     asked: Asked,
     /// What is down on the desktop because the client pressed it.
     held: BTreeSet<Switch>,
+    /// The gamepads the client holds. They are not the desktop's, but the
+    /// client has them for as long as it controls it.
+    pads: Option<Pads>,
 }
 
 impl Control {
-    /// Control through `injector` over what `capturer` shows, or none when
-    /// that is no part of the desktop.
-    pub(super) fn over(capturer: &dyn Capturer, injector: Box<dyn Injector>) -> Option<Self> {
+    /// Control through `injector` over what `capturer` shows, and of `pads`,
+    /// or none when that is no part of the desktop.
+    pub(super) fn over(
+        capturer: &dyn Capturer,
+        injector: Box<dyn Injector>,
+        pads: Pads,
+    ) -> Option<Self> {
         let Some(screen) = capturer.region() else {
             tracing::warn!(
                 "it is not known which part of the desktop is shown: the client does not control it"
@@ -39,6 +47,7 @@ impl Control {
             screen,
             asked: Asked::on(screen.size),
             held: BTreeSet::new(),
+            pads: Some(pads),
         })
     }
 
@@ -78,22 +87,34 @@ impl Control {
                 injector.inject(Action::Release(switch)).map(drop)
             }
             Input::Up(_) => Ok(()),
-            Input::LetGo => std::mem::take(&mut self.held)
-                .into_iter()
-                .try_for_each(|switch| injector.inject(Action::Release(switch)).map(drop)),
+            Input::Pad(slot, held) => {
+                if let Some(pads) = &mut self.pads {
+                    pads.hold(slot, held, Instant::now());
+                }
+                Ok(())
+            }
+            Input::LetGo => {
+                if let Some(pads) = &mut self.pads {
+                    pads.rest();
+                }
+                std::mem::take(&mut self.held)
+                    .into_iter()
+                    .try_for_each(|switch| injector.inject(Action::Release(switch)).map(drop))
+            }
         };
         if done.is_err() {
             // The desktop has let go of everything by itself.
             self.injector = None;
             self.asked.forget();
             self.held.clear();
+            self.pads = None;
         }
         done
     }
 
     /// Whether the client holds anything down.
     pub(super) fn holds_something(&self) -> bool {
-        !self.held.is_empty()
+        !self.held.is_empty() || self.pads.as_ref().is_some_and(Pads::are_held)
     }
 }
 
@@ -119,10 +140,12 @@ fn on_desktop(screen: Region, place: Place) -> Point {
 
 #[cfg(test)]
 mod tests {
-    use cast_frame::{Button, Key, Size, Wheel};
+    use std::sync::Arc;
+
+    use cast_frame::{Button, Key, Pad, PadSlot, Size, Wheel};
 
     use super::*;
-    use crate::testing::PlayedDesktop;
+    use crate::testing::{PlayedDesktop, PlayedPads};
 
     const LEFT: Switch = Switch::Button(Button::Left);
     const SHIFT: Switch = Switch::Key(Key(0xE1));
@@ -131,7 +154,7 @@ mod tests {
     /// where the control over it is given up.
     fn done_for(inputs: &[Input]) -> Vec<Action> {
         let desktop = PlayedDesktop::default();
-        let mut control = Control::over(&desktop, Box::new(desktop.clone())).unwrap();
+        let mut control = Control::over(&desktop, Box::new(desktop.clone()), Pads::none()).unwrap();
         for &input in inputs {
             control.act(input).unwrap();
         }
@@ -208,13 +231,61 @@ mod tests {
     fn what_was_not_pressed_is_not_held() {
         let desktop = PlayedDesktop::default();
         let injector = WithoutKeys(desktop.clone());
-        let mut control = Control::over(&desktop, Box::new(injector)).unwrap();
+        let mut control = Control::over(&desktop, Box::new(injector), Pads::none()).unwrap();
 
         control.act(Input::Down(SHIFT)).unwrap();
 
         assert!(!control.holds_something());
         drop(control);
         assert_eq!(desktop.done(), []);
+    }
+
+    #[test]
+    fn a_pad_is_held_as_the_client_says_and_rests_when_it_lets_go() {
+        let desktop = PlayedDesktop::default();
+        let machine = PlayedPads::default();
+        let pads = Pads::of(Some(Box::new(machine.clone())), Arc::default());
+        let mut control = Control::over(&desktop, Box::new(desktop.clone()), pads).unwrap();
+        let slot = PadSlot::ALL[0];
+        let pulled = Pad {
+            left_trigger: 9,
+            ..Pad::default()
+        };
+
+        control.act(Input::Pad(slot, Some(pulled))).unwrap();
+        assert!(control.holds_something());
+        control.act(Input::LetGo).unwrap();
+        assert!(!control.holds_something());
+        drop(control);
+
+        let expected = [Some(pulled), Some(Pad::default()), None];
+        assert_eq!(machine.told(), expected.map(|held| (slot, held)));
+        assert_eq!(desktop.done(), []);
+    }
+
+    /// A desktop that takes no input any more.
+    struct Over;
+
+    impl Injector for Over {
+        fn inject(&mut self, _action: Action) -> Result<bool, InputError> {
+            Err(InputError::Ended)
+        }
+    }
+
+    #[test]
+    fn a_desktop_that_ends_the_control_takes_the_pads_with_it() {
+        let machine = PlayedPads::default();
+        let pads = Pads::of(Some(Box::new(machine.clone())), Arc::default());
+        let mut control = Control::over(&PlayedDesktop::default(), Box::new(Over), pads).unwrap();
+        let slot = PadSlot::ALL[0];
+        let held = Input::Pad(slot, Some(Pad::default()));
+
+        control.act(held).unwrap();
+        control.act(Input::Down(LEFT)).unwrap_err();
+        control.act(held).unwrap();
+
+        let expected = [Some(Pad::default()), None];
+        assert_eq!(machine.told(), expected.map(|held| (slot, held)));
     }
 
     #[test]

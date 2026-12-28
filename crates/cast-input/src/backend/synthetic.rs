@@ -1,13 +1,16 @@
-//! Injector that does nothing and remembers what it was told to do.
+//! Injector and gamepads that do nothing and remember what they were told.
 //!
-//! It stands in for a real desktop in tests and CI.
+//! They stand in for a real machine in tests and CI.
+
+mod gamepads;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
+pub use self::gamepads::SyntheticGamepads;
 use crate::{Action, Injector, InputError};
 
-/// The actions a [`SyntheticInjector`] remembers: the newest ones.
+/// How much each of them remembers: the newest of what it was told.
 const MOST_REMEMBERED: usize = 1_024;
 
 /// Remembers what it is told to do. A clone remembers the same, so that a

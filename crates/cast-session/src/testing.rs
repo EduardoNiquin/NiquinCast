@@ -1,4 +1,4 @@
-//! Scripted peers and a played desktop for the unit tests of this crate,
+//! Scripted peers, a played desktop and played gamepads for the unit tests of this crate,
 //! which may not name a backend.
 
 use std::collections::VecDeque;
@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cast_capture::{CaptureError, Captured, Capturer, Region};
-use cast_frame::Size;
-use cast_input::{Action, Injector, InputError};
+use cast_frame::{Pad, PadSlot, Rumble, Size};
+use cast_input::{Action, Gamepads, Injector, InputError, OnRumble};
 use cast_transport::{
     Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError,
 };
@@ -141,5 +141,63 @@ impl Injector for PlayedDesktop {
         assert!(done.len() < MAX_RECEIVES, "the test never ends");
         done.push(action);
         Ok(true)
+    }
+}
+
+/// Gamepads that no game sees. They break once they were held as often as
+/// their test lets them. A clone is the same gamepads.
+#[derive(Clone)]
+pub(crate) struct PlayedPads(Arc<Mutex<PadsPlayed>>);
+
+struct PadsPlayed {
+    told: Vec<(PadSlot, Option<Pad>)>,
+    holds_left: usize,
+    on_rumble: Option<OnRumble>,
+}
+
+impl Default for PlayedPads {
+    fn default() -> Self {
+        Self::that_break_after(MAX_RECEIVES)
+    }
+}
+
+impl PlayedPads {
+    pub(crate) fn that_break_after(holds: usize) -> Self {
+        Self(Arc::new(Mutex::new(PadsPlayed {
+            told: Vec::new(),
+            holds_left: holds,
+            on_rumble: None,
+        })))
+    }
+
+    /// How each was held, or that it was unplugged, in order.
+    pub(crate) fn told(&self) -> Vec<(PadSlot, Option<Pad>)> {
+        self.0.lock().unwrap().told.clone()
+    }
+
+    /// Has the one at `slot` rumble, as a game would.
+    pub(crate) fn rumble(&self, slot: PadSlot, rumble: Rumble) {
+        let on_rumble = self.0.lock().unwrap().on_rumble.clone();
+        on_rumble.expect("somebody listens")(slot, rumble);
+    }
+}
+
+impl Gamepads for PlayedPads {
+    fn hold(&mut self, slot: PadSlot, pad: Pad) -> Result<(), InputError> {
+        let mut played = self.0.lock().unwrap();
+        played.holds_left = played
+            .holds_left
+            .checked_sub(1)
+            .ok_or(InputError::NoGamepads)?;
+        played.told.push((slot, Some(pad)));
+        Ok(())
+    }
+
+    fn unplug(&mut self, slot: PadSlot) {
+        self.0.lock().unwrap().told.push((slot, None));
+    }
+
+    fn on_rumble(&mut self, told: OnRumble) {
+        self.0.lock().unwrap().on_rumble = Some(told);
     }
 }

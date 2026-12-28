@@ -16,20 +16,23 @@ mod clock;
 mod control;
 mod hearing;
 mod pace;
+mod pads;
 mod pointer;
 mod rate;
 mod recovery;
 mod report;
+mod rumbling;
 mod still;
 
 use std::num::NonZeroU16;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_frame::{Codec, Frame, PointerNews};
-use cast_input::Injector;
+use cast_frame::{Codec, Frame, PadSlot, PointerNews};
+use cast_input::{Gamepads, Injector};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
 
@@ -37,14 +40,17 @@ use self::clock::HostClock;
 use self::control::Control;
 use self::hearing::{Heard, Said};
 use self::pace::Pace;
+use self::pads::Pads;
 use self::pointer::ToldPointer;
 use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
 use self::report::{Stages, Window};
+use self::rumbling::Rumbling;
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
 use crate::handshake::{self, Outcome};
 use crate::messaging::VERDICT_PATIENCE;
+use crate::rumbles::Rumbles;
 use crate::{SessionError, StopSignal, farewell, messaging};
 
 /// How long the host sends nothing to a congested connection before it
@@ -81,6 +87,8 @@ pub struct HostStages {
     pub encoders: Vec<Box<dyn Encoder>>,
     /// What the client controls this machine through, if it may.
     pub injector: Option<Box<dyn Injector>>,
+    /// What such a client plugs its gamepads into, if this machine takes any.
+    pub gamepads: Option<Box<dyn Gamepads>>,
 }
 
 /// What a finished [`HostPipeline`] did.
@@ -121,6 +129,7 @@ impl HostPipeline {
             capturer,
             encoders,
             injector: None,
+            gamepads: None,
         };
         Self { stages, connection }
     }
@@ -136,6 +145,15 @@ impl HostPipeline {
     #[must_use]
     pub fn controlled_through(mut self, injector: Box<dyn Injector>) -> Self {
         self.stages.injector = Some(injector);
+        self
+    }
+
+    /// Lets a client that controls this machine plug its gamepads into it
+    /// too, through `gamepads`. What games have them do is felt in the hands
+    /// of its user. They are gone once the control ends.
+    #[must_use]
+    pub fn with_gamepads(mut self, gamepads: Box<dyn Gamepads>) -> Self {
+        self.stages.gamepads = Some(gamepads);
         self
     }
 
@@ -273,9 +291,12 @@ pub(crate) fn stream(
         mut capturer,
         encoders,
         injector,
+        gamepads,
     } = stages;
     let mut encoder = encoder_for(encoders, shown)?;
-    let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector));
+    let rumbles = Arc::new(Rumbles::default());
+    let pads = Pads::of(gamepads, Arc::clone(&rumbles));
+    let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector, pads));
     let controlled = control.is_some();
     let pointer = ToldPointer::to(control.as_ref().map(Control::asked));
     let clock = HostClock::of(capturer.epoch(), since);
@@ -289,6 +310,7 @@ pub(crate) fn stream(
             said,
             pointer,
             clock,
+            rumbling: Rumbling::of(rumbles),
         };
         if controlled && let Some(ending) = serving.tell_of_control(true)? {
             return Ok(ending);
@@ -360,6 +382,8 @@ struct Serving<'a> {
     said: &'a Said,
     pointer: ToldPointer,
     clock: HostClock,
+    /// What the client is told of its gamepads.
+    rumbling: Rumbling,
 }
 
 impl Serving<'_> {
@@ -527,8 +551,9 @@ impl Serving<'_> {
 
     /// Serves what the client has said by now: a request for a keyframe, and
     /// a report of missing frames, go to `requests`, what it decodes to
-    /// `pace`, and a ping is answered with what the clock reads. Returns how
-    /// the stream ends, if that is what the client said.
+    /// `pace`, and a ping is answered with what the clock reads. Then tells
+    /// it how its gamepads are to rumble. Returns how the stream ends, if
+    /// that is what the client said.
     ///
     /// No more is served at once than may have waited, so that a client
     /// that never stops talking does not keep the next frame from going.
@@ -567,7 +592,7 @@ impl Serving<'_> {
                 }
             }
         }
-        Ok(None)
+        self.tell_of_rumbling()
     }
 
     /// Tells the client whether it may control this machine from now on.
@@ -592,6 +617,19 @@ impl Serving<'_> {
             Ok(_) => Ok(None),
             Err(failure) => self.after(failure).map(Some),
         }
+    }
+
+    /// Tells the client how strongly its gamepads are to rumble, where that
+    /// is due. Returns how the stream ended, if the client has left.
+    fn tell_of_rumbling(&mut self) -> Result<Option<Ending>, SessionError> {
+        for slot in PadSlot::ALL {
+            if let Some(rumble) = self.rumbling.due(slot, Instant::now())
+                && let Err(failure) = messaging::send(self.sender, &Message::Rumble(slot, rumble))
+            {
+                return self.after(failure).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// Closes the connection in an orderly way, and says how the stream
