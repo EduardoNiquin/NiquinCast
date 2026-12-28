@@ -147,6 +147,29 @@ fn on_an_even_network_every_frame_is_played_soon_after_it_came() {
 }
 
 #[test]
+fn the_report_says_when_the_sound_that_is_heard_was_captured() {
+    // One in ten is lost: a frame that is guessed has its time too.
+    let packets = (0..2_000).filter(|number| number % 10 != 5);
+    let mut trial = Trial::of(packets.map(|number| (ms(3), packet(number))));
+
+    for second in 2..19 {
+        trial.play_until(ms(second * 1_000));
+
+        let (captured, turn) = trial.buffer.report().taken.unwrap();
+        let turn = turn - trial.start;
+        // What is taken now may be the end of one frame and the beginning
+        // of the next.
+        assert!(
+            turn.abs_diff(trial.now) < ms(20),
+            "its turn was at {turn:?}"
+        );
+        let (_, delay) = *trial.delays.last().unwrap();
+        let said = turn.saturating_sub(captured);
+        assert!(said.abs_diff(delay) < ms(1), "{said:?}, not {delay:?}");
+    }
+}
+
+#[test]
 fn sound_is_held_for_as_long_as_packets_vary_and_no_longer() {
     for vary in [5.0, 20.0] {
         let mut noise = noise();
