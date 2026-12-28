@@ -88,6 +88,11 @@ first time, the desktop asks its user for the pointer and the keyboard too,
 and remembers the answer. One that was asked for the pointer alone, by an
 earlier version, asks again.
 
+The pointer in the window follows the hand at once, and looks as that of the
+host does: the picture comes without it on a desktop that can leave it out,
+as KDE can, and is drawn with it on any other. A client that only watches
+sees the pointer of the host in the picture, beside its own.
+
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`
 when it stays on the graphics card, `place=Memory` when it comes through
