@@ -182,7 +182,7 @@ Then:
       keyboard. Nothing stays down on the host when the window loses the
       focus, or the client leaves, is lost or falls silent. In full screen
       the keys of the client's system reach the host
-      ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#TBD)
+      ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#48)
   - [ ] Tried by hand from the laptop: clicks, drags, a notch of the wheel
         and its direction, a touchpad, back and forward, typing with
         accents, Alt+Tab, Alt+F4 and the Windows key in full screen, and a
@@ -195,7 +195,7 @@ Then:
       with the report of the stream drawn over the picture: a window without
       a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
       switch both, and the keys of the system are taken in full screen
-      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#TBD)
+      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#48)
   - [ ] Looked at on the laptop: size, full screen, chords, the report, and
         `screen` in a window against full screen, with and without
         `--no-vsync`. In a window it was 26.7 of 42.1 ms
