@@ -35,6 +35,9 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 # Only to load the libraries of a graphics card's driver when a program
 # runs, so that it builds and runs where they are missing (ADR 0031).
 libloading = "0.8"
+# libopus. Without its feature `bundled` it links the library of the system;
+# with it, it builds the one it carries (ADR 0050).
+opusic-c = { version = "1.6", default-features = false }
 # Modifiers of DMA-BUFs need the flag that leaves their choice open, of
 # PipeWire 0.3.33.
 pipewire = { version = "0.10", features = ["v0_3_33"] }

@@ -2,7 +2,8 @@
 
 - Status: accepted; refined by 0004 (video on streams, not datagrams), 0009
   (native backends), 0011 (screen capture on Linux), 0013 (hardware
-  encoding) and 0046 (input on Linux hosts through libei, not `uinput`)
+  encoding), 0046 (input on Linux hosts through libei, not `uinput`) and
+  0050 (sound played through SDL3, not a WASAPI backend)
 - Date: 2026-12-15
 
 ## Context
