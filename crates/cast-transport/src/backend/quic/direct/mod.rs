@@ -1,0 +1,382 @@
+//! A direct path between two machines that already have a slower one.
+//!
+//! A client reaches its host by the address its user gives, which may lead
+//! through a private network that takes the long way. Over that first
+//! connection, encrypted and with the host's identity proved, each side
+//! tells the other the address the internet sees it at. Both then open a
+//! [`path`] between those, and the client connects again over it. The
+//! first connection is there if none of it works. See ADR 0043.
+
+mod path;
+mod stun;
+
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::Arc;
+use std::time::Duration;
+
+use quinn::crypto::rustls::HandshakeData;
+use quinn::{RecvStream, SendStream, VarInt};
+use tokio::runtime::Runtime;
+use tokio::time::timeout;
+
+use self::path::{Heard, Path};
+use super::SERVER_NAME;
+use super::link::Endpoint;
+use super::tls::DIRECT_ALPN;
+
+/// Servers that say which address a request came from. Any of the many
+/// public ones would do: they learn that somebody asked, and nothing else.
+const SERVERS: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
+
+/// Port of the host's end, always the same. A network that decides by what
+/// it has learned of an address and port takes the first session to them
+/// one way, and those after it another (ADR 0043).
+const HOST_PORT: u16 = 47_810;
+
+/// How many times a client tries, each from another port.
+const ATTEMPTS: usize = 4;
+
+/// How long a client waits for its checks to be answered, each time. Longer
+/// than any round trip worth having.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long either side waits for what the other says, which may first have
+/// to ask a server and send it by the slow way.
+const WORD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the second handshake may take.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How a direct path to the peer is looked for.
+#[derive(Debug, Clone)]
+pub struct Direct {
+    servers: Vec<String>,
+    /// Port of the host's end, or 0 for any.
+    pub(super) host_port: u16,
+    /// Whether an address that only means something inside a network is
+    /// taken. A peer that names one could point this machine at its
+    /// neighbours.
+    anywhere: bool,
+}
+
+impl Default for Direct {
+    fn default() -> Self {
+        Self {
+            servers: SERVERS.map(str::to_owned).to_vec(),
+            host_port: HOST_PORT,
+            anywhere: false,
+        }
+    }
+}
+
+impl Direct {
+    /// Looks for a path inside one machine, whose address `servers` say.
+    #[cfg(test)]
+    pub(super) fn within_this_machine(servers: Vec<String>) -> Self {
+        Self {
+            servers,
+            host_port: 0,
+            anywhere: true,
+        }
+    }
+
+    fn takes(&self, address: SocketAddrV4) -> bool {
+        address.port() != 0 && (self.anywhere || is_public(*address.ip()))
+    }
+}
+
+/// A connection over a direct path, and the endpoint it runs on.
+pub(super) type Found = (Arc<Endpoint>, quinn::Connection);
+
+/// Whether both ends of `connection` look for a direct path: each says so
+/// in the handshake.
+pub(super) fn is_wanted_by_both(connection: &quinn::Connection) -> bool {
+    connection
+        .handshake_data()
+        .and_then(|data| data.downcast::<HandshakeData>().ok())
+        .is_some_and(|data| data.protocol.as_deref() == Some(DIRECT_ALPN))
+}
+
+/// The client's side: looks for a direct path to the host at the other end
+/// of `first`, and connects over it with `config`.
+///
+/// Returns `None` when there is none, or none that is faster than `first`,
+/// which is then as good as before. Blocks, and must not be called inside
+/// an async runtime.
+pub(super) fn to_the_host(
+    first: &quinn::Connection,
+    direct: &Direct,
+    config: quinn::ClientConfig,
+) -> Option<Found> {
+    let runtime = Endpoint::runtime().ok()?;
+    let mut talk = runtime.block_on(async {
+        let (send, receive) = timeout(WORD_TIMEOUT, first.open_bi()).await.ok()?.ok()?;
+        Some(Talk::over(send, receive))
+    })?;
+
+    let found = runtime.block_on(open_to_the_host(first, direct, &mut talk));
+    let Some((path, host)) = found else {
+        // The host waits to hear which connection the client goes on with.
+        runtime.block_on(talk.say(Word::Stay));
+        give_back(runtime);
+        return None;
+    };
+    let endpoint = Endpoint::on(path.into_socket().ok()?, runtime, None).ok()?;
+    let connection = endpoint.runtime.block_on(async {
+        let connecting = endpoint
+            .quic
+            .connect_with(config, host.into(), SERVER_NAME)
+            .ok()?;
+        let connected = timeout(HANDSHAKE_TIMEOUT, connecting).await;
+        let connection = connected.ok().and_then(Result::ok);
+        if connection.is_none() {
+            tracing::info!("the host did not answer on the direct path");
+            talk.say(Word::Stay).await;
+        }
+        connection
+    })?;
+    tracing::info!(%host, "the connection moved to the direct path");
+    Some((endpoint, connection))
+}
+
+async fn open_to_the_host(
+    first: &quinn::Connection,
+    direct: &Direct,
+    talk: &mut Talk,
+) -> Option<(Path, SocketAddrV4)> {
+    for attempt in 1..=ATTEMPTS {
+        let mut path = Path::from_port(0).ok()?;
+        let here = path.public_address(&direct.servers).await?;
+        talk.say(Word::At(here)).await?;
+        let Some(Word::At(host)) = timeout(WORD_TIMEOUT, talk.hear()).await.ok()? else {
+            return None;
+        };
+        if !direct.takes(host) {
+            return None;
+        }
+
+        let checked = timeout(ATTEMPT_TIMEOUT, async {
+            loop {
+                if let Heard::Answer(round_trip) = path.hear(host).await {
+                    return round_trip;
+                }
+            }
+        });
+        let Ok(round_trip) = checked.await else {
+            tracing::debug!(attempt, "nobody answered on the direct path");
+            continue;
+        };
+        let given = first.rtt();
+        tracing::info!(
+            attempt,
+            round_trip_ms = round_trip.as_millis(),
+            given_round_trip_ms = given.as_millis(),
+            "a direct path to the host is open"
+        );
+        return (round_trip < given).then_some((path, host));
+    }
+    tracing::info!("no direct path to the host was found");
+    None
+}
+
+/// The host's side: helps the client at the other end of `first` to open a
+/// direct path, and accepts its connection over it with `config`.
+///
+/// Returns `None` when the client stays with `first`. Blocks, and must not
+/// be called inside an async runtime.
+pub(super) fn to_the_client(
+    first: &quinn::Connection,
+    direct: &Direct,
+    config: quinn::ServerConfig,
+) -> Option<Found> {
+    let runtime = Endpoint::runtime().ok()?;
+    let mut talk = runtime.block_on(async {
+        first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
+        let (send, receive) = timeout(WORD_TIMEOUT, first.accept_bi()).await.ok()?.ok()?;
+        // The one stream this is for: there is no other of its kind.
+        first.set_max_concurrent_bi_streams(VarInt::from_u32(0));
+        Some(Talk::over(send, receive))
+    })?;
+
+    let Some((path, client)) = runtime.block_on(open_to_the_client(direct, &mut talk)) else {
+        give_back(runtime);
+        return None;
+    };
+    let endpoint = Endpoint::on(path.into_socket().ok()?, runtime, Some(config)).ok()?;
+    let connection = endpoint.runtime.block_on(async {
+        timeout(HANDSHAKE_TIMEOUT, accept_only(&endpoint, client.into()))
+            .await
+            .ok()?
+    });
+    if let Some(connection) = connection {
+        // This socket is for one client, and it is here.
+        endpoint.quic.set_server_config(None);
+        return Some((endpoint, connection));
+    }
+    // It says so when it could not connect either.
+    let _ = endpoint
+        .runtime
+        .block_on(timeout(WORD_TIMEOUT, talk.hear()));
+    None
+}
+
+/// Ends `runtime` without waiting for what it still does: the name of a
+/// server may take the system long to look up, or for ever.
+fn give_back(runtime: Runtime) {
+    runtime.shutdown_background();
+}
+
+/// Waits until the client begins to speak QUIC over a path to the last
+/// address it named.
+async fn open_to_the_client(direct: &Direct, talk: &mut Talk) -> Option<(Path, SocketAddrV4)> {
+    let mut path = Path::from_port(direct.host_port).ok()?;
+    let mut here = None;
+    let mut client = None;
+    for _ in 0..=ATTEMPTS {
+        let word = tokio::select! {
+            word = timeout(WORD_TIMEOUT, talk.hear()) => word.ok()??,
+            Some((client, Heard::Quic)) = until_quic(&mut path, client) => {
+                return Some((path, client));
+            }
+        };
+        let Word::At(named) = word else {
+            return None;
+        };
+        if !direct.takes(named) {
+            tracing::debug!(%named, "a client named an address that is not public");
+            return None;
+        }
+        if here.is_none() {
+            here = path.public_address(&direct.servers).await;
+        }
+        let Some(here) = here else {
+            talk.say(Word::Stay).await?;
+            return None;
+        };
+        talk.say(Word::At(here)).await?;
+        client = Some(named);
+    }
+    None
+}
+
+/// Checks the path to `client`, if it has named an address, until it speaks
+/// QUIC. The answers of the client do not matter to a host: it is the
+/// client that decides.
+async fn until_quic(
+    path: &mut Path,
+    client: Option<SocketAddrV4>,
+) -> Option<(SocketAddrV4, Heard)> {
+    let client = client?;
+    loop {
+        let heard = path.hear(client).await;
+        if heard == Heard::Quic {
+            return Some((client, heard));
+        }
+    }
+}
+
+/// Accepts a connection from `client` and from nobody else.
+async fn accept_only(endpoint: &Endpoint, client: SocketAddr) -> Option<quinn::Connection> {
+    while let Some(incoming) = endpoint.quic.accept().await {
+        if incoming.remote_address() == client {
+            return incoming.await.ok();
+        }
+        incoming.ignore();
+    }
+    None
+}
+
+/// What the two sides tell each other over the first connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Word {
+    /// There is no direct path: the first connection is the one.
+    Stay,
+    /// The internet sees this side at this address.
+    At(SocketAddrV4),
+}
+
+/// Bytes of a [`Word`]: which one, an IPv4 address and a port.
+const WORD_LEN: usize = 1 + 4 + 2;
+const STAY: u8 = 0x00;
+const AT: u8 = 0x01;
+
+impl Word {
+    fn write(self) -> [u8; WORD_LEN] {
+        let mut bytes = [0; WORD_LEN];
+        if let Self::At(address) = self {
+            bytes[0] = AT;
+            bytes[1..5].copy_from_slice(&address.ip().octets());
+            bytes[5..].copy_from_slice(&address.port().to_le_bytes());
+        } else {
+            bytes[0] = STAY;
+        }
+        bytes
+    }
+
+    fn read(bytes: [u8; WORD_LEN]) -> Option<Self> {
+        let [kind, a, b, c, d, p0, p1] = bytes;
+        match kind {
+            STAY => Some(Self::Stay),
+            AT => Some(Self::At(SocketAddrV4::new(
+                Ipv4Addr::new(a, b, c, d),
+                u16::from_le_bytes([p0, p1]),
+            ))),
+            _ => None,
+        }
+    }
+}
+
+/// The stream the two sides talk on.
+#[derive(Debug)]
+struct Talk {
+    send: SendStream,
+    receive: RecvStream,
+    /// What has arrived of the next word.
+    heard: [u8; WORD_LEN],
+    len: usize,
+}
+
+impl Talk {
+    fn over(send: SendStream, receive: RecvStream) -> Self {
+        Self {
+            send,
+            receive,
+            heard: [0; WORD_LEN],
+            len: 0,
+        }
+    }
+
+    async fn say(&mut self, word: Word) -> Option<()> {
+        self.send.write_all(&word.write()).await.ok()
+    }
+
+    /// The next word, or `None` if the peer has no more to say or says
+    /// what is none. May be dropped and called again: what had arrived is
+    /// kept.
+    async fn hear(&mut self) -> Option<Word> {
+        while self.len < WORD_LEN {
+            let read = self.receive.read(&mut self.heard[self.len..]).await;
+            self.len += read.ok()??;
+        }
+        self.len = 0;
+        Word::read(self.heard)
+    }
+}
+
+/// Whether `address` is one of the internet, and not of a private network,
+/// of this machine, or of none or many.
+fn is_public(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
+    // What a carrier uses inside its network, and Tailscale inside its own.
+    let shared = first == 100 && (64..128).contains(&second);
+    !(first == 0
+        || first >= 224
+        || shared
+        || address.is_private()
+        || address.is_loopback()
+        || address.is_link_local()
+        || address.is_documentation())
+}
+
+#[cfg(test)]
+mod tests;

@@ -50,17 +50,33 @@ impl Endpoint {
         address: SocketAddr,
         server: Option<ServerConfig>,
     ) -> Result<Arc<Self>, TransportError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = Self::runtime()?;
+        let socket = Socket::bind(address, Sizes::WANTED).map_err(setup_error)?;
+        Self::on(socket, runtime, server)
+    }
+
+    /// A runtime for one endpoint.
+    pub(super) fn runtime() -> Result<Runtime, TransportError> {
+        tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("cast-quic")
             .enable_all()
             .build()
-            .map_err(setup_error)?;
+            .map_err(setup_error)
+    }
+
+    /// Like [`open`](Self::open), on a `socket` that is there already and
+    /// driven by `runtime`.
+    pub(super) fn on(
+        socket: Socket,
+        runtime: Runtime,
+        server: Option<ServerConfig>,
+    ) -> Result<Arc<Self>, TransportError> {
         let Socket {
             udp,
             buffers,
             drops,
-        } = Socket::bind(address, Sizes::WANTED).map_err(setup_error)?;
+        } = socket;
         // QUIC registers the socket with the runtime that is entered here.
         let quic = {
             let _context = runtime.enter();

@@ -18,17 +18,19 @@ use cast_codec::backend::Hardware;
 use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{GpuDevice, Size};
+use cast_input::Injector;
 use cast_session::{HostPipeline, SessionError, StopSignal};
-use cast_transport::backend::quic::{Identity, QuicListener};
+use cast_transport::backend::quic::{Accepted, Direct, Fingerprint, Identity, QuicListener};
 use clap::Parser;
-
-/// Directory, inside the application's data directory, that holds the
-/// identity this host proves to its clients.
-const IDENTITY_DIRECTORY: &str = "identity";
 
 /// File, inside the application's data directory, in which the screen is
 /// remembered that the user of this machine agreed to share.
 const SCREEN_MEMORY: &str = "shared-screen";
+
+/// The same, for the user's leave to use the pointer and the keyboard. The
+/// name is from when it was the pointer alone; an answer from then is not
+/// taken for one about both.
+const CONTROL_MEMORY: &str = "shared-pointer";
 
 /// Streams this machine's display to NiquinCast clients.
 #[derive(Debug, Parser)]
@@ -38,6 +40,20 @@ struct Cli {
     /// this machine only; use `0.0.0.0:47800` to accept them from the network.
     #[arg(long, default_value = "127.0.0.1:47800")]
     listen: SocketAddr,
+
+    /// Help the clients that ask for it to find a shorter way to this
+    /// machine than the address they were given, between the public
+    /// addresses of both and through their routers. A public STUN server
+    /// is asked for the one of this machine.
+    #[arg(long)]
+    direct: bool,
+
+    /// Let the client with this fingerprint control this machine: its user
+    /// moves the pointer, clicks, scrolls and types. A client prints its
+    /// fingerprint when it starts. Can be given more than once; any other
+    /// client only watches.
+    #[arg(long, value_name = "FINGERPRINT", conflicts_with = "test_pattern")]
+    allow_control: Vec<Fingerprint>,
 
     /// Stream a moving test pattern instead of the screen.
     #[arg(long)]
@@ -128,6 +144,58 @@ impl Source {
     }
 }
 
+/// Which clients control this machine.
+#[derive(Debug)]
+struct Controllers {
+    allowed: Vec<Fingerprint>,
+    /// Where it is remembered that the user of this machine agreed to it.
+    memory: PathBuf,
+}
+
+impl Controllers {
+    fn chosen_by(cli: &Cli) -> anyhow::Result<Self> {
+        Ok(Self {
+            allowed: cli.allow_control.clone(),
+            memory: paths::data_dir()?.join(CONTROL_MEMORY),
+        })
+    }
+
+    /// Asks the user of this machine for its pointer and keyboard, if any
+    /// client is to control it, so that they are asked while they are there to answer.
+    fn ask(&self) -> anyhow::Result<()> {
+        if self.allowed.is_empty() {
+            return Ok(());
+        }
+        cast_input::backend::injector(&self.memory)
+            .map(drop)
+            .context(
+                "this machine cannot be controlled; without `--allow-control` clients only watch",
+            )
+    }
+
+    /// What `client` controls this machine through, if it may. A desktop
+    /// that no longer agrees leaves it to watch.
+    fn injector_for(&self, client: Fingerprint) -> Option<Box<dyn Injector>> {
+        if !self.allowed.contains(&client) {
+            return None;
+        }
+        match cast_input::backend::injector(&self.memory) {
+            Ok(injector) => {
+                tracing::info!("the client controls this machine");
+                Some(injector)
+            }
+            Err(error) => {
+                let error = app::chain(&error);
+                tracing::warn!(
+                    error,
+                    "the client only watches: this machine cannot be controlled"
+                );
+                None
+            }
+        }
+    }
+}
+
 /// The encoders this host has for its streams.
 struct Encoders {
     hardware: Hardware,
@@ -202,12 +270,18 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     // the user of this machine is asked for the screen, while they are
     // there to answer.
     drop(source.open(device.as_ref())?);
+    let controllers = Controllers::chosen_by(cli)?;
+    controllers.ask()?;
 
-    let identity_directory = paths::data_dir()?.join(IDENTITY_DIRECTORY);
-    let identity = Identity::load_or_generate(&identity_directory)
+    let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this host")?;
-    let mut listener = QuicListener::bind(cli.listen, &identity, HostPipeline::RECEIVE_LIMITS)
-        .with_context(|| format!("could not listen on {}", cli.listen))?;
+    let limits = HostPipeline::RECEIVE_LIMITS;
+    let mut listener = if cli.direct {
+        QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, Direct::default())
+    } else {
+        QuicListener::bind(cli.listen, &identity, limits)
+    }
+    .with_context(|| format!("could not listen on {}", cli.listen))?;
 
     let stop = StopSignal::new();
     app::on_interrupt({
@@ -217,7 +291,7 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     if matches!(source, Source::Screen(_)) && !cli.listen.ip().is_loopback() {
         tracing::warn!(
             address = %listener.local_address(),
-            "clients are not asked who they are: anyone who reaches this address can watch the screen"
+            "any client is served, whoever it is: anyone who reaches this address can watch the screen"
         );
     }
     tracing::info!(
@@ -227,13 +301,18 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
     );
 
     while !stop.is_requested() {
-        let Some(connection) = listener.accept(StopSignal::CHECK_INTERVAL) else {
+        let Some(Accepted { connection, client }) = listener.accept(StopSignal::CHECK_INTERVAL)
+        else {
             continue;
         };
+        tracing::info!(fingerprint = %client, "serving a client");
 
         // A stream that fails must not take the host down with it.
         let outcome = source.open(device.as_ref()).and_then(|capturer| {
-            let pipeline = HostPipeline::new(capturer, encoders.for_a_stream(), connection);
+            let mut pipeline = HostPipeline::new(capturer, encoders.for_a_stream(), connection);
+            if let Some(injector) = controllers.injector_for(client) {
+                pipeline = pipeline.controlled_through(injector);
+            }
             Ok(pipeline.run(&stop)?)
         });
         if let Err(error) = outcome {
@@ -265,6 +344,34 @@ mod tests {
     #[test]
     fn the_command_line_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn only_the_clients_named_control_this_machine() {
+        let fingerprint = |digit: &str| digit.repeat(64).parse::<Fingerprint>().unwrap();
+        let named = ["a".repeat(64), "b".repeat(64)];
+        let arguments = [
+            "cast-host",
+            "--allow-control",
+            &named[0],
+            "--allow-control",
+            &named[1],
+        ];
+
+        let cli = Cli::try_parse_from(arguments).unwrap();
+        let controllers = Controllers::chosen_by(&cli).unwrap();
+
+        assert_eq!(controllers.allowed, [fingerprint("a"), fingerprint("b")]);
+        // Turned down before the desktop is asked for anything.
+        assert!(controllers.injector_for(fingerprint("c")).is_none());
+    }
+
+    #[test]
+    fn a_host_without_a_client_that_controls_it_asks_for_no_pointer() {
+        let cli = Cli::try_parse_from(["cast-host"]).unwrap();
+
+        // Asked, this machine would show its user a question.
+        Controllers::chosen_by(&cli).unwrap().ask().unwrap();
     }
 
     #[test]

@@ -6,6 +6,10 @@ use directories::ProjectDirs;
 
 const APPLICATION_NAME: &str = "NiquinCast";
 
+/// Directory, inside the one for files the application keeps, that holds
+/// the identity of this machine.
+const IDENTITY_DIRECTORY: &str = "identity";
+
 /// The user's home directory is unknown, so the application has no place for
 /// its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -25,7 +29,8 @@ pub(crate) fn state_dir() -> Result<PathBuf, NoHomeDirectory> {
         .to_owned())
 }
 
-/// Directory for files the application needs to keep, such as its identity.
+/// Directory for files the application needs to keep, such as what its user
+/// agreed to.
 ///
 /// The directory belongs to this machine and is not synchronized to others.
 ///
@@ -34,6 +39,16 @@ pub(crate) fn state_dir() -> Result<PathBuf, NoHomeDirectory> {
 /// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
 pub fn data_dir() -> Result<PathBuf, NoHomeDirectory> {
     Ok(project_dirs()?.data_local_dir().to_owned())
+}
+
+/// Directory for the identity this machine proves to its peers, which is the
+/// same whether it is a host or a client.
+///
+/// # Errors
+///
+/// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
+pub fn identity_dir() -> Result<PathBuf, NoHomeDirectory> {
+    Ok(data_dir()?.join(IDENTITY_DIRECTORY))
 }
 
 fn project_dirs() -> Result<ProjectDirs, NoHomeDirectory> {

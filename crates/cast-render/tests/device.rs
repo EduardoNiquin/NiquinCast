@@ -6,7 +6,7 @@
 
 #![cfg(feature = "sdl3")]
 
-use cast_render::backend::sdl3::{Pacing, Sdl3Renderer};
+use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 
 #[test]
 fn a_device_may_be_let_go_of_after_the_window_it_came_from() {
@@ -16,7 +16,12 @@ fn a_device_may_be_let_go_of_after_the_window_it_came_from() {
     sdl3::hint::set("SDL_VIDEO_DRIVER", "windows,dummy");
     sdl3::hint::set("SDL_RENDER_DRIVER", "direct3d11,software");
     sdl3::hint::set("SDL_RENDER_DIRECT3D11_WARP", "1");
-    let window = Sdl3Renderer::open("test", Pacing::Immediate).unwrap();
+    let opening = Opening {
+        pacing: Pacing::Immediate,
+        full_screen: false,
+        report: false,
+    };
+    let window = Sdl3Renderer::open("test", opening).unwrap();
     let device = window.gpu_device();
     let another = device.clone();
 

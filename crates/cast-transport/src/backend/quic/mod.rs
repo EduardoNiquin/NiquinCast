@@ -2,7 +2,9 @@
 //!
 //! The host listens with a [`QuicListener`] and proves an [`Identity`]; a
 //! client calls [`connect`] with the [`Fingerprint`] of the host it expects
-//! and refuses any other.
+//! and refuses any other. A client proves an identity of its own, and its
+//! host is told which ([`Accepted`]): what each client may do is for the
+//! program to decide (ADR 0044).
 //!
 //! # How messages travel
 //!
@@ -24,6 +26,13 @@
 //! and incoming messages cross a bounded queue. The halves of a
 //! connection must not be used or dropped from inside another async runtime.
 //!
+//! # Direct paths
+//!
+//! The address a client is given may lead to its host by a long way. Where
+//! both sides were told to, they look for a shorter one between their
+//! public addresses, through the routers of both, as [`Direct`] says and
+//! ADR 0043 explains.
+//!
 //! # A peer that stalls
 //!
 //! A peer that is silent is lost after the idle timeout. One that keeps its
@@ -36,6 +45,7 @@ mod assembly;
 mod code;
 mod config;
 mod congestion;
+mod direct;
 mod fragment;
 mod identity;
 mod link;
@@ -54,10 +64,12 @@ mod waiting_room;
 mod tests;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::thread;
 
+pub use self::direct::Direct;
 pub use self::identity::{Fingerprint, Identity, IdentityError, InvalidFingerprint};
 use self::link::Endpoint;
-pub use self::listener::QuicListener;
+pub use self::listener::{Accepted, QuicListener};
 use crate::{Connection, ReceiveLimits, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
@@ -70,7 +82,7 @@ const SERVER_NAME: &str = "niquincast";
 /// The addresses are tried in turn and the first that answers is used: a
 /// name often resolves to several, and a host may listen on only one of
 /// them. The connection is refused unless the host proves the identity
-/// whose fingerprint is `host`.
+/// whose fingerprint is `host`. To the host this side proves `identity`.
 ///
 /// # Errors
 ///
@@ -80,11 +92,35 @@ const SERVER_NAME: &str = "niquincast";
 pub fn connect(
     addresses: impl IntoIterator<Item = SocketAddr>,
     host: Fingerprint,
+    identity: &Identity,
     limits: ReceiveLimits,
 ) -> Result<Connection, TransportError> {
     first_reachable(addresses, |address| {
         tracing::info!(%address, "connecting to the host");
-        connect_to(address, host, limits)
+        connect_to(address, host, identity, limits, None)
+    })
+}
+
+/// Like [`connect`], and then looks for a `direct` path to the host, which
+/// is used if the host helps to find it and it is the faster of the two.
+///
+/// Looking takes a moment: where there is no such path, some seconds. The
+/// host helps if it was told to, with
+/// [`QuicListener::bind_with_direct_paths`].
+///
+/// # Errors
+///
+/// Those of [`connect`]. That no direct path is found is none.
+pub fn connect_directly(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    host: Fingerprint,
+    identity: &Identity,
+    limits: ReceiveLimits,
+    direct: &Direct,
+) -> Result<Connection, TransportError> {
+    first_reachable(addresses, |address| {
+        tracing::info!(%address, "connecting to the host");
+        connect_to(address, host, identity, limits, Some(direct))
     })
 }
 
@@ -113,9 +149,11 @@ fn first_reachable<T>(
 fn connect_to(
     address: SocketAddr,
     host: Fingerprint,
+    identity: &Identity,
     limits: ReceiveLimits,
+    direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
-    let (config, refused) = tls::client(host, limits)?;
+    let (config, refused) = tls::client(host, identity, limits, direct.is_some())?;
     let local_address: SocketAddr = match address {
         SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
         SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
@@ -135,6 +173,26 @@ fn connect_to(
             .map_err(|error| connect_error(&error))?;
         connecting.await.map_err(|error| connect_error(&error))
     })?;
+
+    if let Some(direct) = direct {
+        if !direct::is_wanted_by_both(&connection) {
+            tracing::info!("the host does not look for direct paths");
+        } else if let Some((faster, over_it)) = direct::to_the_host(
+            &connection,
+            direct,
+            tls::client(host, identity, limits, false)?.0,
+        ) {
+            connection.close(link::CLOSE_DONE, b"there is a faster way");
+            // It waits for its last packets, which nobody else has to.
+            thread::spawn(move || drop(endpoint));
+            return Ok(link::establish(
+                &faster,
+                over_it,
+                limits,
+                config::STALL_TIMEOUT,
+            ));
+        }
+    }
     Ok(link::establish(
         &endpoint,
         connection,

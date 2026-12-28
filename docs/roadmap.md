@@ -23,16 +23,16 @@ whoever finishes a step ticks it here, in the same pull request.
 |---|---|---|---|
 | M0 Foundations | Workspace, CI, hardware-free backends, protocol skeleton | Synthetic host to null client over loopback, green on Linux and Windows | done |
 | M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | exit check left |
-| M2 Interaction | Input, gamepads, audio | Playable on a LAN | |
-| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | **in progress** |
+| M2 Interaction | Input, gamepads, audio | Playable on a LAN | **in progress** |
+| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | steps left |
 | M4 Symmetry | Windows host, Linux client | All four host and client combinations work | |
 | M5 Internet | Signaling, pairing, NAT traversal, relay | Connects outside the LAN without opening ports | |
 | M6 Product | Graphical interface, installers, updates, unattended access | Installable by a third party | |
 
-M3 is the current milestone by the user's decision of 2026-12-21. The exit
-check of M1 waits for both machines to be on one network, and M2 comes after
-M3. Steps of M3 that do not touch the same code are worked on side by side,
-each on its own branch and pull request.
+M2 is the current milestone by the user's decision of 2026-12-24: the host
+is to be controlled from the client, the pointer first. What is unticked in
+M3, the current one from 2026-12-21 until then, waits. The exit check of M1
+waits for both machines to be on one network.
 
 ## M0 Foundations
 
@@ -143,17 +143,86 @@ Next, in order:
 
 ## M2 Interaction
 
-- [ ] Messages from client to host, on a reliable stream with priority over
-      video and a receive queue of its own
-- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`. A host
-      takes no input from a client it has not authenticated
-      ([ADR 0012](adr/0012-first-audit.md)): pairing, or a first form of it,
-      comes before this step. Moving it up from M5 is the user's decision
-- [ ] A window that opens at the size of the stream, and a full-screen mode,
+The pointer of the host, moved from the client, in order:
+
+- [x] **1. A client proves who it is**, as a host does, and the host is told
+      which one it serves (QUIC mapping 4) (#42). A first form of the pairing of
+      M5, moved up by the user on 2026-12-24: a host takes no input from a
+      client it has not authenticated
+      ([ADR 0012](adr/0012-first-audit.md),
+      [ADR 0044](adr/0044-a-client-proves-who-it-is.md))
+- [x] **2. The host hears its client on a thread of its own.** It took one
+      message for each frame, and waited up to 50 ms for a frame while the
+      screen stood still: a pointer that moves 125 times a second would
+      have fallen ever further behind. 40 messages to the host of a still
+      screen are served in 0.1 s instead of 2
+      ([ADR 0045](adr/0045-a-host-that-listens-all-the-time.md)) (#43)
+- [x] **3. `cast-input`:** moves the pointer of this machine. On Linux
+      through the desktop's portal for remote control and libei, instead of
+      the `uinput` of [ADR 0001](adr/0001-technology-stack.md), by the
+      user's decision of 2026-12-24: it knows where each display is. On the
+      user's KDE it went to the exact place on both displays
+      ([ADR 0046](adr/0046-moving-the-pointer-on-linux.md)) (#44)
+- [x] **4. The pointer, end to end.** The window says where in the picture
+      the pointer is, the client sends the newest place, and the host moves
+      its own there, for the clients whose fingerprint it was started with
+      (`--allow-control`). On one machine KDE had its pointer there 0.6 ms
+      after the window said so, 1.1 ms at the most
+      ([ADR 0047](adr/0047-the-pointer-end-to-end.md)) (#45)
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, over the
+        direct path: the pointer follows the hand, and the delay is hardly
+        felt. A desktop of 2560x1440 in a window with `--no-vsync`, over 63
+        seconds with 5 frames or more: 42 ms from capture to the screen in
+        the median second, 27 of them in `screen`, and none lost
+
+Then:
+
+- [x] Buttons and the wheel, and the keyboard, by the same way. What the user
+      does travels in one stream, in order; keys by their place on the
+      keyboard. Nothing stays down on the host when the window loses the
+      focus, or the client leaves, is lost or falls silent. In full screen
+      the keys of the client's system reach the host
+      ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#48)
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, and all of
+        it works: clicks, a double click, dragging a window, the wheel, and
+        typing with accents, `ñ` and AltGr
+  - [ ] Tried by hand too: a touchpad, back and forward, a key held while
+        the connection is cut, and whether Alt+Tab, Alt+F4 and the Windows
+        key act on the host in full screen
+  - [ ] Keys that are not on the HID page of keyboards, as play and pause
+- [ ] The host's pointer drawn by the client, so that it follows the hand
+      at once instead of coming with the picture
+- [ ] A pointer that a program holds, as games do: motion instead of places
+- [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
-      a title bar has nowhere to show it
+      a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
+      switch both, and the keys of the system are taken in full screen
+      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#47)
+  - [x] Full screen looked at on the laptop by the user, on 2026-12-28: it
+        covers the display. A test pattern of 1080p60 over the direct path,
+        25 s a run, from capture to the screen in the median second, none
+        lost: 19 ms in full screen with `--no-vsync`, of which `screen` is
+        0.4, where a window took 40 and 25.5; with the display waited for,
+        39 ms where a window took 53
+  - [ ] If a window beside others is still to lose that wait: a swap chain
+        of our own in place of SDL's, with a waitable object, and measured
+        against it
 - [ ] Gamepads
-- [ ] Audio: Opus, captured with PipeWire, played with WASAPI
+- [x] **Audio, first half: `cast-audio`.** What a Linux host plays, captured
+      with PipeWire, in Opus both ways, evened out by a buffer that holds as
+      little as the network allows, and played through SDL3, which is WASAPI
+      on Windows. On an even network the buffer adds 7.5 ms, and 27 where
+      packets vary by 20; 2% of losses add nothing
+      ([ADR 0050](adr/0050-a-crate-for-sound.md)) (#49)
+  - [ ] Heard by hand on a sound card, on Linux and on Windows, with what
+        SDL says its period is and the delay that is felt
+- [ ] **Audio, second half: sound in the stream.** A message for it, sent
+      beside the video and played by the client, in time with the picture;
+      a host without sound to capture and a client without an output go on
+      without it
+  - [ ] Opus told how many packets are lost, once the connection says so:
+        it recovers sooner, and is 2 dB worse meanwhile
+  - [ ] What Windows plays, captured, by the loopback of WASAPI
 - [ ] More than one client, or a clear refusal: a `Listener` contract, with
       the serve loop moved from the app into `cast-session`. With it, the
       host greets before it opens the capture, and a greeting that is
@@ -541,12 +610,18 @@ Next, in order:
       presentation in the median second instead of 183 to 205, and 53
       with `--no-vsync` instead of 169 to 177, in one run of each, with
       no frame lost
-  - [ ] The checks go out of the socket QUIC uses, before its handshake, and
+  - [x] The checks go out of the socket QUIC uses, before its handshake, and
         again when nobody answers: on both ports tried, the first session
         that began with them did not arrive, and all those after it did
-  - [ ] Until there is a signaling service, host and client can hand each
-        other their addresses over a connection they already have, such as
-        the one through Tailscale
+        ([ADR 0043](adr/0043-a-direct-path.md), #40)
+  - [x] Until there is a signaling service, host and client hand each other
+        their addresses over a connection they already have, such as the one
+        through Tailscale: `--direct` on both (#40)
+  - [ ] A stream whose direct path stops working goes back to the first
+        connection instead of ending
+  - [ ] Without being asked, once the user has lived with `--direct` for a
+        while: it asks a public STUN server, and costs some seconds where
+        no path opens
 - [ ] A relay both sides connect out to when traversal fails: symmetric
       NAT, or a carrier's
 

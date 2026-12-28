@@ -31,6 +31,8 @@ pub(super) struct Refreshes {
 #[derive(Debug, Default)]
 pub(super) struct Drawing {
     took: VecDeque<Duration>,
+    /// Whether the window was painted again since the last frame.
+    is_behind_another: bool,
 }
 
 impl Refreshes {
@@ -58,11 +60,23 @@ impl Refreshes {
 impl Drawing {
     /// Takes note that drawing a frame and handing it to the system took
     /// `took`.
+    ///
+    /// Not of a frame that came after the window was painted again: it may
+    /// have waited for the display to take that picture, and the frames
+    /// after it would be handed over early for it.
     pub(super) fn drew(&mut self, took: Duration) {
+        if std::mem::take(&mut self.is_behind_another) {
+            return;
+        }
         if self.took.len() == DRAWINGS_KEPT {
             self.took.pop_front();
         }
         self.took.push_back(took);
+    }
+
+    /// Takes note that the window was painted again, with no new frame.
+    pub(super) fn painted_again(&mut self) {
+        self.is_behind_another = true;
     }
 
     /// The latest moment, from `now` on, at which a frame can be handed
@@ -158,6 +172,21 @@ mod tests {
         }
 
         assert_eq!(drawing.handover(start, refreshes), Some(start + 7 * MS));
+    }
+
+    #[test]
+    fn a_frame_that_waited_behind_a_window_painted_again_does_not_count() {
+        let start = Instant::now();
+        let refreshes = Refreshes::new(start, 10 * MS).unwrap();
+        let mut drawing = Drawing::default();
+        drawing.drew(MS);
+        drawing.painted_again();
+        drawing.drew(8 * MS);
+        assert_eq!(drawing.handover(start, refreshes), Some(start + 7 * MS));
+
+        // The frame after it does.
+        drawing.drew(2 * MS);
+        assert_eq!(drawing.handover(start, refreshes), Some(start + 6 * MS));
     }
 
     #[test]

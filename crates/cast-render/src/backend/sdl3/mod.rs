@@ -1,7 +1,9 @@
 //! A window that shows the stream, drawn with SDL3.
 //!
 //! The picture keeps its shape: it is scaled to the largest size that fits
-//! in the window and centered, with black around it.
+//! in the window and centered, with black around it. The window takes the
+//! size of the first one, can cover the whole display, and draws the report
+//! of the stream over the picture when it is asked to.
 //!
 //! The program chooses whether a frame waits for the display to refresh
 //! before it is shown, whole, or is shown at once, where the screen may tear
@@ -13,13 +15,19 @@
 //! Where the system says when the frames of a window reach the screen, the
 //! window says so too ([`Renderer::on_screen`]).
 
+mod command;
 #[cfg(target_os = "windows")]
 mod d3d11;
+mod fit;
+mod full_screen;
+mod input;
 #[cfg(not(target_os = "windows"))]
 mod no_gpu;
 #[cfg(not(target_os = "windows"))]
 mod no_swap_chain;
 mod pacing;
+mod pointer;
+mod report;
 mod screen;
 #[cfg(target_os = "windows")]
 mod swap_chain;
@@ -28,36 +36,46 @@ use std::error::Error;
 use std::fmt;
 use std::time::Instant;
 
-use cast_frame::{Frame, FrameBuffer, GpuDevice, Size};
+use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
+use sdl3::mouse::MouseUtil;
 use sdl3::pixels::Color;
 use sdl3::render::{Texture, TextureAccess, WindowCanvas};
 use sdl3::sys::render::{
     SDL_LOGICAL_PRESENTATION_LETTERBOX, SDL_RENDERER_VSYNC_DISABLED, SDL_SetRenderVSync,
 };
 
+use self::command::Command;
 #[cfg(target_os = "windows")]
 use self::d3d11 as gpu;
+use self::fit::Fit;
+use self::full_screen::SystemKeys;
+use self::input::Doings;
 #[cfg(not(target_os = "windows"))]
 use self::no_gpu as gpu;
 #[cfg(not(target_os = "windows"))]
 use self::no_swap_chain as swap_chain;
 use self::pacing::Drawing;
+use self::pointer::Pointer;
+use self::report::Report;
 use self::screen::Screen;
 use crate::{OnScreen, RenderError, Renderer, SurfaceState};
 
-/// Size of the window when it opens, in the units of the desktop.
+/// Size of the window until the first frame arrives, in the units of the
+/// desktop.
 const INITIAL_SIZE: Size = Size::new(1280, 720);
 
 /// What surrounds a picture that does not fill the window.
 const SURROUND: Color = Color::RGB(0, 0, 0);
 
 /// Shows frames in a window of the desktop, and their caption in its title
-/// bar.
+/// bar and, when asked to, over the picture.
 ///
 /// The window is black until the first frame arrives, and closes when the
-/// renderer is dropped.
+/// renderer is dropped. With Ctrl, Alt and Shift held, F has it cover the
+/// display or no longer, S shows the caption over the picture or hides it,
+/// and Q closes it.
 pub struct Sdl3Renderer {
     /// What the title bar says before any caption.
     title: String,
@@ -75,6 +93,28 @@ pub struct Sdl3Renderer {
     pacing: Pacing,
     /// How long presenting a frame took of late.
     drawing: Drawing,
+    /// What the user did to the picture.
+    doings: Doings,
+    /// Whether the pointer is shown.
+    pointer: Pointer,
+    mouse: MouseUtil,
+    /// Whether the window has taken the size of the stream.
+    fit: Fit,
+    /// The keys of the system, which the window may take for the host.
+    system_keys: SystemKeys,
+    /// The caption, as it is drawn over the picture.
+    report: Report,
+}
+
+/// How a window opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opening {
+    /// When it shows the frames it is given.
+    pub pacing: Pacing,
+    /// Whether it covers the whole display.
+    pub full_screen: bool,
+    /// Whether it shows the caption over the picture.
+    pub report: bool,
 }
 
 /// When a frame that is presented reaches the screen.
@@ -115,8 +155,7 @@ enum Layout {
 }
 
 impl Sdl3Renderer {
-    /// Opens a window with `title` in its title bar, which shows frames as
-    /// `pacing` says.
+    /// Opens a window with `title` in its title bar, as `opening` says.
     ///
     /// Must be called on the first thread of the program, which is where
     /// systems expect their windows to live.
@@ -125,11 +164,11 @@ impl Sdl3Renderer {
     ///
     /// Returns a [`RenderError`] when there is no display to open a window
     /// on, or SDL cannot draw on it.
-    pub fn open(title: &str, pacing: Pacing) -> Result<Self, RenderError> {
-        Self::open_with_size(title, INITIAL_SIZE, pacing)
+    pub fn open(title: &str, opening: Opening) -> Result<Self, RenderError> {
+        Self::open_with_size(title, INITIAL_SIZE, opening)
     }
 
-    fn open_with_size(title: &str, size: Size, pacing: Pacing) -> Result<Self, RenderError> {
+    fn open_with_size(title: &str, size: Size, opening: Opening) -> Result<Self, RenderError> {
         // What an interrupt does is for the program to decide. SDL would
         // turn it into a request to close the window instead.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
@@ -139,20 +178,22 @@ impl Sdl3Renderer {
 
         let sdl = sdl3::init().map_err(backend)?;
         let video = sdl.video().map_err(backend)?;
-        let window = video
-            .window(title, size.width, size.height)
+        let mut window = video.window(title, size.width, size.height);
+        window
             .resizable()
             // One pixel of the picture per pixel of the screen, also where
             // the desktop is scaled.
-            .high_pixel_density()
-            .build()
-            .map_err(backend)?;
+            .high_pixel_density();
+        if opening.full_screen {
+            window.fullscreen();
+        }
+        let window = window.build().map_err(backend)?;
         let canvas = sdl3::render::create_renderer(window, None).map_err(backend)?;
-        pace(&canvas, pacing)?;
+        pace(&canvas, opening.pacing)?;
         let events = sdl.event_pump().map_err(backend)?;
         tracing::info!(
             driver = video.current_video_driver(),
-            ?pacing,
+            ?opening,
             "window opened"
         );
 
@@ -164,8 +205,14 @@ impl Sdl3Renderer {
             closed: false,
             presented: 0,
             screen: Screen::default(),
-            pacing,
+            pacing: opening.pacing,
             drawing: Drawing::default(),
+            doings: Doings::default(),
+            pointer: Pointer::default(),
+            mouse: sdl.mouse(),
+            fit: Fit::default(),
+            system_keys: SystemKeys::default(),
+            report: Report::new(opening.report),
         };
         renderer.draw()?;
         Ok(renderer)
@@ -207,7 +254,18 @@ impl Sdl3Renderer {
         })
     }
 
-    /// Paints the window: the picture, if there is one, surrounded by black.
+    /// Paints the window again as it is, with no new frame.
+    ///
+    /// The system numbers the picture as it does a frame, but nobody follows
+    /// it to the screen: the frames counted are those of the stream.
+    fn repaint(&mut self) -> Result<(), RenderError> {
+        self.draw()?;
+        self.drawing.painted_again();
+        Ok(())
+    }
+
+    /// Paints the window: the picture, if there is one, surrounded by black,
+    /// and the report over it, if it is to be shown.
     fn draw(&mut self) -> Result<(), RenderError> {
         self.canvas.set_draw_color(SURROUND);
         self.canvas.clear();
@@ -216,7 +274,9 @@ impl Sdl3Renderer {
                 .copy(&picture.texture, None, None)
                 .map_err(backend)?;
         }
+        self.report.draw(&mut self.canvas)?;
         if self.canvas.present() {
+            self.report.is_drawn();
             Ok(())
         } else {
             Err(backend(sdl3::get_error()))
@@ -275,6 +335,7 @@ impl Renderer for Sdl3Renderer {
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
         let mut stale = false;
+        self.doings.forget();
         for event in self.events.poll_iter() {
             match event {
                 Event::Quit { .. }
@@ -288,11 +349,38 @@ impl Renderer for Sdl3Renderer {
                     win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
                     ..
                 } => stale = true,
-                _ => {}
+                event => {
+                    // Once a press, however long the key is held.
+                    if let Event::KeyDown {
+                        scancode: Some(key),
+                        keymod,
+                        repeat: false,
+                        ..
+                    } = event
+                    {
+                        match Command::of(key, keymod) {
+                            Some(Command::FullScreen) => {
+                                full_screen::switch(self.canvas.window_mut());
+                            }
+                            Some(Command::Report) => self.report.switch(Instant::now()),
+                            Some(Command::Close) => self.closed = true,
+                            None => {}
+                        }
+                    }
+                    let size = self.picture.as_ref().map(|picture| picture.size);
+                    if let Some(is_over) = self.doings.learn(&event, &self.canvas, size) {
+                        self.pointer.moved(is_over);
+                        self.mouse.show_cursor(self.pointer.is_shown());
+                    }
+                }
             }
         }
-        if stale {
-            self.draw()?;
+        if let Some(picture) = &self.picture {
+            self.fit.follow(self.canvas.window_mut(), picture.size);
+        }
+        self.system_keys.follow(self.canvas.window_mut());
+        if stale || self.report.is_overdue(Instant::now()) {
+            self.repaint()?;
         }
 
         Ok(if self.closed {
@@ -304,7 +392,20 @@ impl Renderer for Sdl3Renderer {
 
     fn caption(&mut self, caption: &str) -> Result<(), RenderError> {
         let title = format!("{} \u{b7} {caption}", self.title);
-        self.canvas.window().set_title(&title).map_err(backend)
+        self.canvas.window().set_title(&title).map_err(backend)?;
+        self.report.say(caption, Instant::now());
+        Ok(())
+    }
+
+    fn input(&mut self) -> Option<Input> {
+        self.doings.next()
+    }
+
+    fn controls_host(&mut self, controls: bool) {
+        // The pointer of the host is part of the picture.
+        self.pointer.hide(controls);
+        self.mouse.show_cursor(self.pointer.is_shown());
+        self.system_keys.reach_the_host(controls);
     }
 
     fn on_screen(&mut self) -> OnScreen {
@@ -426,29 +527,37 @@ mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use cast_frame::PixelFormat;
+    use cast_frame::{PixelFormat, Place};
+    use sdl3::keyboard::{Keycode, Mod, Scancode};
 
     use super::*;
 
     /// One blue, green, red pixel.
-    type Bgr = [u8; 3];
+    pub(super) type Bgr = [u8; 3];
 
     const BLACK: Bgr = [0, 0, 0];
     const BLUE: Bgr = [255, 0, 0];
     const GREEN: Bgr = [0, 255, 0];
-    const RED: Bgr = [0, 0, 255];
-    const WHITE: Bgr = [255, 255, 255];
+    pub(super) const RED: Bgr = [0, 0, 255];
+    pub(super) const WHITE: Bgr = [255, 255, 255];
 
     /// How long a refresh of a display lasts when the display does not say,
     /// as the one of the driver that keeps windows in memory does not: SDL
     /// takes it to refresh 60 times a second.
     const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
+    /// A window that shows each frame at once, and nothing but frames.
+    pub(super) const PLAIN: Opening = Opening {
+        pacing: Pacing::Immediate,
+        full_screen: false,
+        report: false,
+    };
+
     /// SDL belongs to one thread at a time, and each test runs on its own.
     pub(super) static SDL: Mutex<()> = Mutex::new(());
 
     /// A renderer whose window exists in memory only.
-    struct InMemory {
+    pub(super) struct InMemory {
         renderer: Sdl3Renderer,
         /// Keeps the other tests away from SDL. Declared after the renderer
         /// so that SDL has shut down by the time the next test may start.
@@ -456,19 +565,32 @@ mod tests {
     }
 
     impl InMemory {
-        /// A window that shows each frame at once.
-        fn with_window(size: Size) -> Self {
+        /// A window of `size`, which it keeps, that shows each frame at
+        /// once.
+        pub(super) fn with_window(size: Size) -> Self {
             Self::with_pacing(size, Pacing::Immediate)
         }
 
         fn with_pacing(size: Size, pacing: Pacing) -> Self {
+            let mut window = Self::opened(size, Opening { pacing, ..PLAIN });
+            window.fit = Fit::done();
+            window
+        }
+
+        /// A window as a program opens it, on a display of 1024 by 768.
+        pub(super) fn opened(size: Size, opening: Opening) -> Self {
             let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
             sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
             sdl3::hint::set("SDL_RENDER_DRIVER", "software");
             Self {
-                renderer: Sdl3Renderer::open_with_size("test", size, pacing).unwrap(),
+                renderer: Sdl3Renderer::open_with_size("test", size, opening).unwrap(),
                 _alone: alone,
             }
+        }
+
+        /// The number by which events name its window.
+        pub(super) fn window_id(&self) -> u32 {
+            self.renderer.canvas.window().id()
         }
     }
 
@@ -489,7 +611,7 @@ mod tests {
     /// A frame of `size` with one color in each quarter: top left, top
     /// right, bottom left, bottom right. Its rows are `padding` bytes apart
     /// beyond what their pixels need.
-    fn quarters(size: Size, colors: [Bgr; 4], padding: usize) -> Frame {
+    pub(super) fn quarters(size: Size, colors: [Bgr; 4], padding: usize) -> Frame {
         quarters_as(PixelFormat::Bgra8, size, colors, padding)
     }
 
@@ -549,7 +671,7 @@ mod tests {
     }
 
     /// What a window shows.
-    struct Shown {
+    pub(super) struct Shown {
         width: usize,
         pitch: usize,
         pixels: Vec<u8>,
@@ -557,7 +679,7 @@ mod tests {
 
     impl Shown {
         /// The color at `x`, `y`, counted from the top left of the window.
-        fn at(&self, x: usize, y: usize) -> Bgr {
+        pub(super) fn at(&self, x: usize, y: usize) -> Bgr {
             assert!(x < self.width, "{x} is outside the window");
             let start = y * self.pitch + x * 4;
             [
@@ -573,7 +695,7 @@ mod tests {
         ///
         /// A renderer that draws in software draws on the surface of its
         /// window, so the surface is what a screen would show.
-        fn shown(&self) -> Shown {
+        pub(super) fn shown(&self) -> Shown {
             let surface = self.canvas.window().surface(&self.events).unwrap();
             let surface = surface
                 .convert_format(sdl3::pixels::PixelFormat::BGRX32)
@@ -874,6 +996,111 @@ mod tests {
         refreshing(&mut renderer, start);
 
         assert_eq!(renderer.next_handover(start + REFRESH), None);
+    }
+
+    /// Moves the pointer to `x`, `y` in the window of `renderer`, and lets
+    /// the window notice.
+    pub(super) fn point_at(renderer: &mut InMemory, x: f32, y: f32) {
+        let events = sdl3::init().unwrap().event().unwrap();
+        let moved = Event::MouseMotion {
+            timestamp: 0,
+            window_id: renderer.canvas.window().id(),
+            which: 0,
+            mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+            x,
+            y,
+            xrel: 0.0,
+            yrel: 0.0,
+        };
+        events.push_event(moved).unwrap();
+        renderer.attend().unwrap();
+    }
+
+    /// Presses `key` with Ctrl, Alt and Shift held, and lets the window of
+    /// `renderer` notice. `repeat` is what the system says of a key that
+    /// was down already.
+    pub(super) fn press(renderer: &mut InMemory, key: Scancode, repeat: bool) {
+        let events = sdl3::init().unwrap().event().unwrap();
+        let pressed = Event::KeyDown {
+            timestamp: 0,
+            window_id: renderer.canvas.window().id(),
+            // Another letter than the key has on an American keyboard.
+            keycode: Some(Keycode::X),
+            scancode: Some(key),
+            keymod: Mod::LCTRLMOD | Mod::LALTMOD | Mod::LSHIFTMOD,
+            repeat,
+            which: 0,
+            raw: 0,
+        };
+        events.push_event(pressed).unwrap();
+        renderer.attend().unwrap();
+    }
+
+    #[test]
+    fn a_window_painted_again_has_shown_no_other_frame() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        let frame = quarters(Size::new(16, 9), [BLUE; 4], 0);
+        renderer.present(&frame).unwrap();
+
+        for _ in 0..3 {
+            renderer.repaint().unwrap();
+        }
+        renderer.present(&frame).unwrap();
+
+        // The session counts them too, and goes by this when it is told
+        // which of them reached the screen.
+        assert_eq!(renderer.presented, 2);
+    }
+
+    #[test]
+    fn a_window_is_closed_by_its_chord() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        assert_eq!(renderer.attend().unwrap(), SurfaceState::Open);
+
+        press(&mut renderer, Scancode::Q, false);
+
+        assert_eq!(renderer.attend().unwrap(), SurfaceState::Closed);
+    }
+
+    #[test]
+    fn the_pointer_is_where_the_picture_shows_what_is_under_it() {
+        // The picture fills the middle of a window twice as tall, at four
+        // times its size.
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+        let size = Size::new(16, 8);
+        let at = |x, y| Place::at(x, y, size).map(Input::Pointer);
+        point_at(&mut renderer, 32.0, 32.0);
+        assert_eq!(renderer.input(), None, "there is no picture yet");
+        renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
+
+        point_at(&mut renderer, 8.0, 20.0);
+        assert_eq!(renderer.input(), at(2.0, 1.0));
+        assert_eq!(renderer.input(), None, "it has not moved since");
+
+        point_at(&mut renderer, 63.0, 47.0);
+        assert_eq!(renderer.input(), at(15.75, 7.75));
+
+        point_at(&mut renderer, 32.0, 8.0);
+        assert_eq!(renderer.input(), None, "it is above the picture");
+    }
+
+    #[test]
+    fn a_pointer_that_is_hidden_is_so_over_the_picture_alone() {
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+        let size = Size::new(16, 8);
+        renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
+        point_at(&mut renderer, 32.0, 32.0);
+        assert!(renderer.mouse.is_cursor_showing());
+
+        renderer.controls_host(true);
+        assert!(!renderer.mouse.is_cursor_showing());
+        point_at(&mut renderer, 32.0, 8.0);
+        assert!(renderer.mouse.is_cursor_showing());
+        point_at(&mut renderer, 32.0, 32.0);
+        assert!(!renderer.mouse.is_cursor_showing());
+
+        renderer.controls_host(false);
+        assert!(renderer.mouse.is_cursor_showing());
     }
 
     #[test]
