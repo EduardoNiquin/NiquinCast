@@ -137,6 +137,7 @@ impl Source {
             ),
             Self::TestPattern(config) => {
                 let capturer = SyntheticCapturer::new(*config)
+                    .map(SyntheticCapturer::with_pointer)
                     .context("the test pattern cannot be generated")?;
                 Ok(Box::new(capturer))
             }
