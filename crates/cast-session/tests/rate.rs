@@ -24,7 +24,7 @@ use cast_impair::{Conditions, Relay};
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_session::{ClientPipeline, HostPipeline, HostSummary, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, Identity, QuicListener};
-use cast_transport::{Connection, Delivery, Received};
+use cast_transport::{Connection, Delivery, Listener, Received};
 
 use crate::common::{Background, PATIENCE, Pauses, in_background};
 

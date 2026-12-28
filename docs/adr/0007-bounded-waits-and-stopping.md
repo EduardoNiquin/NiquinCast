@@ -1,8 +1,8 @@
 # 0007. Bounded waits and stopping a pipeline
 
 - Status: accepted; refined by 0008 (the waits left unbounded here, and a
-  deadline that has passed), 0010 (stopping a client) and 0011 (capturing
-  with a time limit)
+  deadline that has passed), 0010 (stopping a client), 0011 (capturing
+  with a time limit) and 0051 (a stop while the screen is opened)
 - Date: 2026-12-15
 - Refines: 0002 (synchronous layer traits), 0004 (transport contract)
 

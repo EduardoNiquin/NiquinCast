@@ -7,6 +7,7 @@
 //! Times travel in microseconds. Those of a host are readings of its stream
 //! clock, which counts from a moment the host fixes for the stream.
 
+mod refusal;
 mod wire;
 
 use std::num::NonZeroU16;
@@ -14,11 +15,13 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Input, Switch};
 
+pub use self::refusal::Refusal;
+
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +84,9 @@ pub enum Message {
     },
     /// Sent by a client that may control its host: what its user did.
     Input(Input),
+    /// Sent by a host that streams nothing, or nothing more, to a client it
+    /// has greeted: why not. It is the last message of the host.
+    Refused(Refusal),
 }
 
 impl Message {
@@ -101,6 +107,7 @@ impl Message {
             Self::Input(Input::Down(Switch::Button(_)) | Input::Up(Switch::Button(_))) => "button",
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
             Self::Input(Input::LetGo) => "let go",
+            Self::Refused(_) => "refusal",
         }
     }
 
@@ -172,4 +179,7 @@ pub enum ProtoError {
     /// The button is not part of this protocol version.
     #[error("unknown button {0:#04x}")]
     UnknownButton(u8),
+    /// The reason of a refusal is not part of this protocol version.
+    #[error("unknown reason for a refusal {0:#04x}")]
+    UnknownRefusal(u8),
 }

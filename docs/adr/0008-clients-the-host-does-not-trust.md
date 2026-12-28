@@ -7,8 +7,9 @@
   client may say how many frames it decodes, which only ever makes its
   host send less), 0043 (what a client can make a host send while they
   look for a direct path, and where to), 0044 (every client proves who
-  it is), 0045 (a thread listens to the client all the time) and 0048
-  (what a client holds down is let go of when it is gone)
+  it is), 0045 (a thread listens to the client all the time), 0048 (what a
+  client holds down is let go of when it is gone) and 0051 (a busy host
+  says so, and what is logged of a client)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)
