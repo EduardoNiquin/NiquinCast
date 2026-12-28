@@ -108,9 +108,11 @@ mod tests {
     use std::sync::{MutexGuard, PoisonError};
 
     use cast_frame::{Frame, PixelFormat, Size};
+    use windows::Win32::Graphics::Dxgi::{DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, IDXGIDevice1};
+    use windows::core::BOOL;
 
-    use super::super::tests::SDL;
-    use super::super::{Pacing, Sdl3Renderer};
+    use super::super::tests::{PLAIN, SDL};
+    use super::super::{Sdl3Renderer, full_screen};
     use super::*;
     use crate::Renderer;
 
@@ -132,28 +134,27 @@ mod tests {
             sdl3::hint::set("SDL_RENDER_DRIVER", "direct3d11");
             sdl3::hint::set("SDL_RENDER_DIRECT3D11_WARP", "1");
             Self {
-                renderer: Sdl3Renderer::open_with_size(
-                    "test",
-                    Size::new(64, 64),
-                    Pacing::Immediate,
-                )
-                .unwrap(),
+                renderer: Sdl3Renderer::open_with_size("test", Size::new(64, 64), PLAIN).unwrap(),
                 _alone: alone,
             }
         }
     }
 
-    #[test]
-    fn the_swap_chain_numbers_each_frame_it_is_asked_to_present() {
-        let mut window = Window::open();
-        let frame = Frame::from_cpu(
+    fn frame() -> Frame {
+        Frame::from_cpu(
             Size::new(16, 16),
             PixelFormat::Bgra8,
             64,
             vec![0; 64 * 16],
             Duration::ZERO,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn the_swap_chain_numbers_each_frame_it_is_asked_to_present() {
+        let mut window = Window::open();
+        let frame = frame();
 
         let mut numbers = Vec::new();
         for _ in 0..3 {
@@ -165,6 +166,46 @@ mod tests {
             numbers.windows(2).all(|pair| pair[0] < pair[1]),
             "{numbers:?}"
         );
+    }
+
+    /// What Windows asks of a window before it hands its pictures to the
+    /// display itself, past the desktop's composition, as far as the
+    /// program can see to it.
+    #[test]
+    #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
+    fn a_window_in_full_screen_flips_pictures_as_large_as_its_display() {
+        let mut window = Window::open();
+        let frame = frame();
+        window.renderer.present(&frame).unwrap();
+        let before = last_present(&window.renderer.canvas).unwrap();
+
+        full_screen::switch(window.renderer.canvas.window_mut());
+        window.renderer.attend().unwrap();
+        window.renderer.present(&frame).unwrap();
+
+        let canvas = &window.renderer.canvas;
+        let display = canvas.window().get_display().unwrap().get_bounds().unwrap();
+        let raw = raw_swap_chain(canvas);
+        // SAFETY: as in `last_present`.
+        let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }.unwrap();
+        // SAFETY: a call on a swap chain that is alive.
+        let made = unsafe { swap_chain.GetDesc1() }.unwrap();
+        assert_eq!(
+            (made.Width, made.Height),
+            (display.width(), display.height())
+        );
+        assert_eq!(made.SwapEffect, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
+        // The display keeps its mode, and is not the program's alone.
+        let mut exclusive = BOOL::default();
+        // SAFETY: as above; the answer is written where it is asked for.
+        unsafe { swap_chain.GetFullscreenState(Some(&raw mut exclusive), None) }.unwrap();
+        assert!(!exclusive.as_bool());
+        // The frames go on being numbered, and one at most waits.
+        assert!(last_present(canvas).unwrap() > before);
+        // SAFETY: as above.
+        let device: IDXGIDevice1 = unsafe { swap_chain.GetDevice() }.unwrap();
+        // SAFETY: a call on a device that is alive.
+        assert_eq!(unsafe { device.GetMaximumFrameLatency() }.unwrap(), 1);
     }
 
     #[test]

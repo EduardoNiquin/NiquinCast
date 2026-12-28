@@ -1,6 +1,6 @@
 //! What the user does to the picture in the window.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use cast_frame::{Button, Input, Key, Place, Size, Switch, Wheel};
 use sdl3::event::{Event, WindowEvent};
@@ -8,12 +8,17 @@ use sdl3::keyboard::Scancode;
 use sdl3::mouse::MouseButton;
 use sdl3::render::WindowCanvas;
 
+use super::command;
+
 /// What the user did to the picture, until somebody asks for it.
 #[derive(Debug, Default)]
 pub(super) struct Doings {
     done: VecDeque<Input>,
     /// The buttons that were pressed over the picture and are still down.
     held: BTreeSet<Button>,
+    /// The keys whose press the client kept for itself, and which are still
+    /// down.
+    kept: HashSet<Scancode>,
     /// How far the wheel was turned beyond what was told, in parts of a
     /// notch: a touchpad may turn it by less than one at a time.
     right: Untold,
@@ -42,14 +47,26 @@ impl Doings {
     ) -> Option<bool> {
         match *event {
             Event::KeyDown {
-                scancode: Some(scancode),
+                scancode: Some(key),
+                keymod,
                 repeat: false,
                 ..
-            } => self.key(scancode, Input::Down),
+            } => {
+                if command::is_kept(key, keymod) {
+                    self.kept.insert(key);
+                } else {
+                    self.done.extend(switch(key).map(Input::Down));
+                }
+            }
+            // By then the keys it was pressed with may be up.
             Event::KeyUp {
-                scancode: Some(scancode),
+                scancode: Some(key),
                 ..
-            } => self.key(scancode, Input::Up),
+            } => {
+                if !self.kept.remove(&key) {
+                    self.done.extend(switch(key).map(Input::Up));
+                }
+            }
             // SDL lets go of the keys by itself then, and not of the
             // buttons.
             Event::Window {
@@ -67,20 +84,6 @@ impl Doings {
             _ => {}
         }
         None
-    }
-
-    /// Takes note of a key that went down or came up, as `turned` says.
-    ///
-    /// Every key passes through here on its way to the host: one that the
-    /// window keeps for itself is kept here. Only its press has to be. The
-    /// release of a key that is not down does nothing to a host.
-    fn key(&mut self, scancode: Scancode, turned: fn(Switch) -> Input) {
-        // SDL's numbers are those of the USB HID usages of a keyboard. It
-        // has some of its own beyond them, for keys that are on another
-        // page there, such as those of a media player.
-        if let Ok(usage) = u8::try_from(scancode.to_i32()) {
-            self.done.push_back(turned(Switch::Key(Key(usage))));
-        }
     }
 
     /// Learns from an `event` of the mouse, whose places are in pixels of a
@@ -166,6 +169,16 @@ impl Untold {
         self.0 = parts - told;
         told as i16
     }
+}
+
+/// What SDL calls `key`, unless it is one that hosts do not know.
+///
+/// SDL's numbers are those of the USB HID usages of a keyboard. It has some
+/// of its own beyond them, for keys that are on another page there, such as
+/// those of a media player.
+fn switch(key: Scancode) -> Option<Switch> {
+    let usage = u8::try_from(key.to_i32()).ok()?;
+    Some(Switch::Key(Key(usage)))
 }
 
 /// The button that SDL calls `button`, unless it is one more than hosts
@@ -502,6 +515,73 @@ mod tests {
         );
 
         assert_eq!(told, []);
+    }
+
+    /// Like [`key_down`], with Ctrl, Alt and Shift held.
+    fn chord_down(window_id: u32, key: Scancode) -> Event {
+        Event::KeyDown {
+            timestamp: 0,
+            window_id,
+            keycode: Some(Keycode::Q),
+            scancode: Some(key),
+            keymod: Mod::LCTRLMOD | Mod::LALTMOD | Mod::LSHIFTMOD,
+            repeat: false,
+            which: 0,
+            raw: 0,
+        }
+    }
+
+    #[test]
+    fn a_key_pressed_in_a_chord_is_not_told_nor_is_its_release() {
+        let mut renderer = window_with_a_picture();
+
+        let told = learned(
+            &mut renderer,
+            &[
+                |id| key_down(id, Scancode::X, false),
+                // The last of the three goes to the host as the others do.
+                |id| chord_down(id, Scancode::LShift),
+                // One that asks for something, and one that does not.
+                |id| chord_down(id, Scancode::S),
+                |id| chord_down(id, Scancode::A),
+                |id| key_up(id, Scancode::LShift),
+                // Pressed before the chord, it still comes up.
+                |id| key_up(id, Scancode::X),
+                |id| key_up(id, Scancode::S),
+                |id| key_up(id, Scancode::A),
+                // The next time it is a key like any other.
+                |id| key_down(id, Scancode::A, false),
+                |id| key_up(id, Scancode::A),
+            ],
+        );
+
+        let [x, shift, a] = [0x1B, 0xE1, 0x04].map(|usage| Switch::Key(Key(usage)));
+        let expected = [
+            Input::Down(x),
+            Input::Down(shift),
+            Input::Up(shift),
+            Input::Up(x),
+            Input::Down(a),
+            Input::Up(a),
+        ];
+        assert_eq!(told, expected);
+    }
+
+    #[test]
+    fn the_keys_of_the_system_are_told_as_any_other() {
+        let mut renderer = window_with_a_picture();
+
+        let told = learned(
+            &mut renderer,
+            &[
+                |id| key_down(id, Scancode::LGui, false),
+                |id| key_down(id, Scancode::LAlt, false),
+                |id| key_down(id, Scancode::Tab, false),
+            ],
+        );
+
+        let expected = [0xE3, 0xE2, 0x2B].map(|usage| Input::Down(Switch::Key(Key(usage))));
+        assert_eq!(told, expected);
     }
 
     #[test]

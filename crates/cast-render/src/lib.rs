@@ -60,10 +60,13 @@ pub trait Renderer {
         None
     }
 
-    /// Hides the pointer of this machine while it is over the picture, or
-    /// no longer does: the picture may have a pointer of its own that
-    /// follows it.
-    fn hide_pointer(&mut self, _hidden: bool) {}
+    /// Takes note of whether what the user does here controls the host,
+    /// which it does not until this says so.
+    ///
+    /// While it does, a surface hides the pointer of this machine over the
+    /// picture, which has one of its own that follows it, and may take for
+    /// the host the keys that the system of this machine keeps for itself.
+    fn controls_host(&mut self, _controls: bool) {}
 
     /// When the frames presented so far reached the screen, as far as the
     /// system says. It learns of them some time after `present` has

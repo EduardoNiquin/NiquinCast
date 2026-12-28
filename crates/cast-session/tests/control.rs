@@ -376,8 +376,10 @@ fn a_desktop_that_takes_its_pointer_back_ends_the_control_and_not_the_stream() {
 /// A window in which its user does what the test says.
 struct PlayedWindow {
     done: mpsc::Receiver<Input>,
-    /// Whether the window was told to hide the pointer, each time.
-    hidden: Arc<Mutex<Vec<bool>>>,
+    /// Set once the test does no more: the user closes the window.
+    closed: bool,
+    /// Whether the window was told that it controls the host, each time.
+    controls: Arc<Mutex<Vec<bool>>>,
 }
 
 impl Renderer for PlayedWindow {
@@ -386,43 +388,55 @@ impl Renderer for PlayedWindow {
     }
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
-        Ok(SurfaceState::Open)
+        Ok(if self.closed {
+            SurfaceState::Closed
+        } else {
+            SurfaceState::Open
+        })
     }
 
     fn input(&mut self) -> Option<Input> {
-        self.done.try_recv().ok()
+        let done = self.done.try_recv();
+        self.closed = done == Err(mpsc::TryRecvError::Disconnected);
+        done.ok()
     }
 
-    fn hide_pointer(&mut self, hidden: bool) {
-        self.hidden.lock().unwrap().push(hidden);
+    fn controls_host(&mut self, controls: bool) {
+        self.controls.lock().unwrap().push(controls);
     }
 }
 
 /// A client whose user does what the test says.
 struct Controlling {
+    /// Dropped, it closes the window.
     does: mpsc::Sender<Input>,
-    hidden: Arc<Mutex<Vec<bool>>>,
+    controls: Arc<Mutex<Vec<bool>>>,
     run: Background<Result<cast_session::ClientSummary, SessionError>>,
 }
 
 impl Controlling {
     fn over(connection: Connection) -> Self {
         let (does, done) = mpsc::channel();
-        let hidden = Arc::default();
+        let controls = Arc::default();
         let window = PlayedWindow {
             done,
-            hidden: Arc::clone(&hidden),
+            closed: false,
+            controls: Arc::clone(&controls),
         };
         let run = in_background(move || {
             ClientPipeline::new(connection, vec![Box::new(RawDecoder)], Box::new(window))
                 .run(&StopSignal::new())
         });
-        Self { does, hidden, run }
+        Self {
+            does,
+            controls,
+            run,
+        }
     }
 
-    /// Waits until the window was told `hidden` last.
-    fn was_told_to_hide_the_pointer(&self, hidden: bool) -> bool {
-        eventually(|| self.hidden.lock().unwrap().last() == Some(&hidden))
+    /// Waits until the window was told `controls` last.
+    fn was_told_that_it_controls(&self, controls: bool) -> bool {
+        eventually(|| self.controls.lock().unwrap().last() == Some(&controls))
     }
 }
 
@@ -439,11 +453,11 @@ fn a_client_says_where_its_user_points_only_while_its_host_lets_it() {
     client.does.send(Input::Pointer(place(1))).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     say(&mut host, &Message::Control { allowed: true });
-    let hid = client.was_told_to_hide_the_pointer(true);
+    let hid = client.was_told_that_it_controls(true);
     client.does.send(Input::Pointer(place(2))).unwrap();
     let pointed = next_message(&mut host);
     say(&mut host, &Message::Control { allowed: false });
-    let showed = client.was_told_to_hide_the_pointer(false);
+    let showed = client.was_told_that_it_controls(false);
     client.does.send(Input::Pointer(place(3))).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     host.sender.close().unwrap();
@@ -475,7 +489,7 @@ fn the_pointer_of_the_host_follows_that_of_the_client_to_the_pixel() {
         })
     };
     let client = Controlling::over(client);
-    let controls = client.was_told_to_hide_the_pointer(true);
+    let controls = client.was_told_that_it_controls(true);
 
     // A window of half the size of the display it shows.
     let window = Size::new(1_280, 720);
@@ -512,7 +526,7 @@ fn what_the_user_does_at_the_client_is_done_on_the_host_in_order() {
         })
     };
     let client = Controlling::over(client);
-    let controls = client.was_told_to_hide_the_pointer(true);
+    let controls = client.was_told_that_it_controls(true);
     let letter = Switch::Key(Key(0x04));
     let wheel = Wheel {
         right: 0,
@@ -554,4 +568,35 @@ fn what_the_user_does_at_the_client_is_done_on_the_host_in_order() {
         Action::Release(SHIFT),
     ];
     assert_eq!(done, expected);
+}
+
+#[test]
+fn a_chord_that_closes_the_window_leaves_none_of_its_keys_down_on_the_host() {
+    let desktop = SyntheticInjector::default();
+    let (host, client) = loopback::pair(ROOMY);
+    let host = {
+        let desktop = desktop.clone();
+        in_background(move || {
+            let screen = StillScreen::showing(Some(SCREEN));
+            HostPipeline::new(Box::new(screen), vec![Box::new(RawEncoder)], host)
+                .controlled_through(Box::new(desktop))
+                .run(&StopSignal::new())
+        })
+    };
+    let client = Controlling::over(client);
+    let controls = client.was_told_that_it_controls(true);
+    // Control, alt and shift; the key that closes stays with the client.
+    let chord = [0xE0, 0xE1, 0xE2].map(|usage| Switch::Key(Key(usage)));
+
+    for key in chord {
+        client.does.send(Input::Down(key)).unwrap();
+    }
+    let pressed = eventually(|| desktop.actions().len() == 3);
+    drop(client.does);
+    client.run.finished().unwrap();
+    host.finished().unwrap();
+
+    assert!(controls && pressed);
+    let expected = [chord.map(Action::Press), chord.map(Action::Release)];
+    assert_eq!(desktop.actions(), expected.as_flattened());
 }

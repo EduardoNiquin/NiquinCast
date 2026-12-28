@@ -229,8 +229,7 @@ fn present(
         }
         if steers != steering.is_allowed() {
             steers = !steers;
-            // The host's own pointer is part of the picture.
-            renderer.hide_pointer(steers);
+            renderer.controls_host(steers);
         }
         while let Some(input) = renderer.input() {
             steering.did(input);
