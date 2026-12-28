@@ -269,8 +269,8 @@ fn a_desktop_that_takes_its_pointer_back_ends_the_control_and_not_the_stream() {
 /// a place each time the window is asked.
 struct PointedAt {
     places: mpsc::Receiver<Place>,
-    /// Whether the window was told to hide the pointer, each time.
-    hidden: Arc<Mutex<Vec<bool>>>,
+    /// Whether the window was told that it controls the host, each time.
+    controls: Arc<Mutex<Vec<bool>>>,
 }
 
 impl Renderer for PointedAt {
@@ -286,8 +286,8 @@ impl Renderer for PointedAt {
         self.places.try_recv().ok()
     }
 
-    fn hide_pointer(&mut self, hidden: bool) {
-        self.hidden.lock().unwrap().push(hidden);
+    fn controls_host(&mut self, controls: bool) {
+        self.controls.lock().unwrap().push(controls);
     }
 }
 
@@ -295,17 +295,17 @@ impl Renderer for PointedAt {
 /// side of its connection.
 struct Pointing {
     points: mpsc::Sender<Place>,
-    hidden: Arc<Mutex<Vec<bool>>>,
+    controls: Arc<Mutex<Vec<bool>>>,
     run: Background<Result<cast_session::ClientSummary, SessionError>>,
 }
 
 impl Pointing {
     fn over(connection: Connection) -> Self {
         let (points, places) = mpsc::channel();
-        let hidden = Arc::default();
+        let controls = Arc::default();
         let window = PointedAt {
             places,
-            hidden: Arc::clone(&hidden),
+            controls: Arc::clone(&controls),
         };
         let run = in_background(move || {
             ClientPipeline::new(connection, vec![Box::new(RawDecoder)], Box::new(window))
@@ -313,14 +313,14 @@ impl Pointing {
         });
         Self {
             points,
-            hidden,
+            controls,
             run,
         }
     }
 
-    /// Waits until the window was told `hidden` last.
-    fn was_told_to_hide_the_pointer(&self, hidden: bool) -> bool {
-        eventually(|| self.hidden.lock().unwrap().last() == Some(&hidden))
+    /// Waits until the window was told `controls` last.
+    fn was_told_that_it_controls(&self, controls: bool) -> bool {
+        eventually(|| self.controls.lock().unwrap().last() == Some(&controls))
     }
 }
 
@@ -337,11 +337,11 @@ fn a_client_says_where_its_user_points_only_while_its_host_lets_it() {
     client.points.send(place(1)).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     say(&mut host, &Message::Control { allowed: true });
-    let hid = client.was_told_to_hide_the_pointer(true);
+    let hid = client.was_told_that_it_controls(true);
     client.points.send(place(2)).unwrap();
     let pointed = next_message(&mut host);
     say(&mut host, &Message::Control { allowed: false });
-    let showed = client.was_told_to_hide_the_pointer(false);
+    let showed = client.was_told_that_it_controls(false);
     client.points.send(place(3)).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     host.sender.close().unwrap();
@@ -373,7 +373,7 @@ fn the_pointer_of_the_host_follows_that_of_the_client_to_the_pixel() {
         })
     };
     let client = Pointing::over(client);
-    let controls = client.was_told_to_hide_the_pointer(true);
+    let controls = client.was_told_that_it_controls(true);
 
     // A window of half the size of the display it shows.
     let window = Size::new(1_280, 720);

@@ -193,8 +193,8 @@ mod tests {
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
-    use super::super::tests::SDL;
-    use super::super::{Pacing, Sdl3Renderer};
+    use super::super::tests::{PLAIN, SDL};
+    use super::super::{Opening, Pacing, Sdl3Renderer};
     use super::*;
     use crate::Renderer;
 
@@ -232,7 +232,10 @@ mod tests {
                 renderer: Sdl3Renderer::open_with_size(
                     "test",
                     Size::new(SIDE, SIDE),
-                    Pacing::Display,
+                    Opening {
+                        pacing: Pacing::Display,
+                        ..PLAIN
+                    },
                 )
                 .unwrap(),
                 _alone: alone,
