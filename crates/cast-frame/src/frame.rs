@@ -250,8 +250,8 @@ pub enum FrameBuffer {
     /// decodes to.
     Yuv420(Yuv420Buffer),
     /// A picture held on the graphics card: what a video codec decodes to
-    /// there, for a renderer that draws with the same card, or, on Linux, a
-    /// screen copied there, for an encoder that encodes on it.
+    /// there, for a renderer that draws with the same card, or a screen
+    /// copied or converted there, for an encoder that encodes on it.
     Gpu(GpuPicture),
 }
 

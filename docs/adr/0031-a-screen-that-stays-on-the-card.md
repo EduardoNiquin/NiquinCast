@@ -2,7 +2,8 @@
 
 - Status: accepted; refined by 0036 (the context of CUDA made by the
   encoder's own backend, not by FFmpeg), 0056 (what a host does without
-  being asked) and 0060 (a picture on the card, for a renderer)
+  being asked), 0057 (the same on Windows), 0058 (an encoder that takes
+  pictures of Direct3D 11) and 0060 (a picture on the card, for a renderer)
 - Date: 2026-12-21
 - Refines: 0009 (a native library loaded when a program runs, not
   linked), 0011 (frames in memory), 0013 (the copies on the way to the
