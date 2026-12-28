@@ -14,7 +14,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-cast-codec = { workspace = true, features = ["ffmpeg"] }
+cast-codec = { workspace = true, features = ["ffmpeg", "nvdec"] }
 cast-core.workspace = true
 cast-frame.workspace = true
 cast-render = { workspace = true, features = ["sdl3"] }
