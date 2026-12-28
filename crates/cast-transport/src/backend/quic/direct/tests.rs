@@ -8,7 +8,7 @@ use super::stun::{Message, is_stun};
 use super::*;
 use crate::backend::quic::{Identity, QuicListener, connect, connect_directly, tls};
 use crate::testing::PATIENCE;
-use crate::{Connection, Delivery, ReceiveLimits, Received};
+use crate::{Connection, Delivery, Listener, ReceiveLimits, Received};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 

@@ -109,7 +109,9 @@ const fn delivery_of(message: &Message) -> Delivery {
         | Message::Control { .. }
         // A button that is let go of has to come up, and the last place is
         // where the pointer stays: all of it must arrive, in order.
-        | Message::Input(_) => Delivery::Reliable,
+        | Message::Input(_)
+        // The last word of a host: the client waits for nothing after it.
+        | Message::Refused(_) => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }
