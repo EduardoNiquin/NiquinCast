@@ -47,9 +47,14 @@ struct OnCard {
 
 impl OnCard {
     fn open() -> Self {
+        Self::drawing_with(OPENGL)
+    }
+
+    /// The same, with another of SDL's renderers.
+    fn drawing_with(renderer: &str) -> Self {
         let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
         sdl3::hint::set("SDL_VIDEO_DRIVER", "offscreen");
-        sdl3::hint::set("SDL_RENDER_DRIVER", OPENGL);
+        sdl3::hint::set("SDL_RENDER_DRIVER", renderer);
         Self {
             renderer: Sdl3Renderer::open_with_size("test", SIZE, PLAIN).unwrap(),
             _alone: alone,
@@ -224,6 +229,15 @@ fn a_screen_on_the_card_which_is_for_an_encoder_is_refused() {
     let refused = window.present(&frame);
 
     assert!(matches!(refused, Err(RenderError::Backend(_))));
+}
+
+/// Its textures are none that CUDA would be told of.
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_window_that_draws_with_another_interface_to_the_card_shares_none() {
+    let window = OnCard::drawing_with("opengles2");
+
+    assert!(window.renderer.gpu_device().is_none());
 }
 
 #[test]
