@@ -1,7 +1,8 @@
 # 0033. Recovery from a lost frame
 
 - Status: accepted; refined by 0036 (recovery without a keyframe, through
-  NVENC's own interface)
+  NVENC's own interface) and 0038 (the longer wait by the round trip
+  frames see, which this record left for video on datagrams)
 - Date: 2026-12-21
 - Refines: 0013 (what NVENC can do through FFmpeg), 0014 (when a client
   asks for a keyframe) and 0026 (how long a frame waits for the one

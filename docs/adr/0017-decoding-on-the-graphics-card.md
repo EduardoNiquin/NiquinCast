@@ -1,8 +1,9 @@
 # 0017. Decoding on the graphics card of Windows
 
 - Status: accepted; refined by 0020 (a frame where it arrived), 0031 (a
-  picture on the card, on Linux, for an encoder) and 0034 (the thread that
-  presents waits for a refresh without the device)
+  picture on the card, on Linux, for an encoder), 0034 (the thread that
+  presents waits for a refresh without the device) and 0057 (pictures that
+  a capturer makes)
 - Date: 2026-12-21
 - Refines: 0010 (client threads), 0014 (decoding on the client)
 

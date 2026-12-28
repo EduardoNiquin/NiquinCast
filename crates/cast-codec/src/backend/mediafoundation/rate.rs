@@ -1,0 +1,67 @@
+//! What an encoder is told of the rate it keeps to.
+
+use std::num::NonZeroU32;
+
+use crate::Target;
+
+/// The frames' worth of bits an encoder may spend ahead of its rate. Four
+/// is what NVENC needs to keep to it (ADR 0039); no other card was
+/// measured.
+const BUFFERED_FRAMES: u64 = 4;
+
+/// A rate, as an encoder is told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Rate {
+    /// Bits a second.
+    pub(super) bitrate: u32,
+    /// Bytes it may spend ahead of them.
+    pub(super) buffer: u32,
+}
+
+impl Rate {
+    /// What makes an encoder that was opened for `opened_for` frames a
+    /// second keep to `target`.
+    ///
+    /// It spends by the frame, a second's worth divided by the frames it
+    /// was opened for. A target of another frame rate is kept to by the
+    /// bitrate that makes a frame cost what `target` lets it, because the
+    /// frame rate changes only with a stream that starts anew.
+    pub(super) fn of(target: Target, opened_for: NonZeroU32) -> Self {
+        let within = |value: u64| u32::try_from(value).unwrap_or(u32::MAX).max(1);
+        let opened_for = u64::from(opened_for.get());
+        let bitrate = within(
+            u64::from(target.bitrate.get()) * opened_for / u64::from(target.frame_rate.get()),
+        );
+        Self {
+            bitrate,
+            buffer: within(u64::from(bitrate) * BUFFERED_FRAMES / opened_for / 8),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_costs_what_the_target_lets_it_whatever_the_encoder_was_opened_for() {
+        let opened = NonZeroU32::new(60).unwrap();
+        let at = |bitrate, frame_rate| {
+            let target = Target {
+                bitrate: NonZeroU32::new(bitrate).unwrap(),
+                frame_rate: NonZeroU32::new(frame_rate).unwrap(),
+            };
+            let Rate { bitrate, buffer } = Rate::of(target, opened);
+            (bitrate, buffer)
+        };
+
+        // Four frames of 200,000 bits are 100,000 bytes.
+        assert_eq!(at(12_000_000, 60), (12_000_000, 100_000));
+        // Half the frames, each twice as large; and more, each smaller.
+        assert_eq!(at(12_000_000, 30), (24_000_000, 200_000));
+        assert_eq!(at(12_000_000, 240), (3_000_000, 25_000));
+        // Never nothing, never more than can be said.
+        assert_eq!(at(1, 240), (1, 1));
+        assert_eq!(at(u32::MAX, 1).0, u32::MAX);
+    }
+}

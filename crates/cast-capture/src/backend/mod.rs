@@ -1,7 +1,9 @@
 //! Capture implementations.
 
-// Reached through `screen` alone: an app that named it would build on one
-// system only.
+// Reached through `screen` alone: an app that named one of them would build
+// on one system only.
+#[cfg(all(feature = "dxgi", any(target_os = "windows", test)))]
+mod dxgi;
 #[cfg(all(feature = "pipewire", target_os = "linux"))]
 mod pipewire;
 pub mod synthetic;
@@ -44,7 +46,16 @@ pub fn screen(
     {
         Ok(Box::new(pipewire::PipewireCapturer::open(memory, device)?))
     }
-    #[cfg(not(all(feature = "pipewire", target_os = "linux")))]
+    #[cfg(all(feature = "dxgi", target_os = "windows"))]
+    {
+        // Windows asks nobody, so there is no answer to remember.
+        let _ = memory;
+        Ok(Box::new(dxgi::DxgiCapturer::open(device)?))
+    }
+    #[cfg(not(any(
+        all(feature = "pipewire", target_os = "linux"),
+        all(feature = "dxgi", target_os = "windows")
+    )))]
     {
         let _ = (memory, device);
         Err(CaptureError::Unavailable)

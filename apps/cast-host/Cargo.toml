@@ -14,8 +14,8 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-cast-capture = { workspace = true, features = ["pipewire"] }
-cast-codec = { workspace = true, features = ["nvenc"] }
+cast-capture = { workspace = true, features = ["dxgi", "pipewire"] }
+cast-codec = { workspace = true, features = ["mediafoundation", "nvenc"] }
 cast-core.workspace = true
 cast-frame.workspace = true
 cast-input = { workspace = true, features = ["libei"] }

@@ -521,12 +521,37 @@ Then:
         client): opened and closed side by side, they crash a thread of
         driver 620.85.02 now and then, in C as in Rust
         ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
-- [ ] The time a frame waits for the one before it until a keyframe is
-      asked for, by the round trip frames see then and not the shortest:
-      on a path that queued, 39 of 45 keyframes asked for at 1080p were
-      for frames that came 18 to 21 ms later. Together with video on
-      QUIC datagrams, where a frame lost for good would then cost as much
-      longer ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
+- [x] The time a frame waits for the one before it until a keyframe is
+      asked for, by the round trip frames see then and not the shortest.
+      Most asks for frames still on their way were for frames that a
+      second repair of the transport brought, two round trips and a
+      quarter and 45 ms after they were known short, and the rest for
+      repairs a queue delayed. A frame now waits until a second repair
+      would have come, by the shortest round trip and the least queue the
+      frames that wait found: two of those round trips and a quarter and
+      65 ms, at most a second. Over 27 runs of 30 s, at round trips of 30,
+      100 and 260 ms, losses in bursts and links of 20 and 2.5 Mbit/s,
+      the client asked for no frame that came, where 10 of its 18 asks
+      were for such frames; the host sent 4 keyframes and 6 frames made
+      from an older picture fewer, and frames shown, `queue` and latency
+      are as before outside the seconds of a frame lost for good. Such a
+      frame stands the picture still longer: 57 ms at 30 ms, 110 at 100,
+      230 at 260, measured 265 to 275 ms at the start of a stream over
+      2.5 Mbit/s and 260 ms, where the stall of the connection gives one
+      up in every run and 10 to 13 frames more are lost; at 45 to 75 ms
+      it costs a keyframe where it cost a frame made from an older
+      picture. Measured again on the transport of
+      [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md), which
+      gives no frame up in these runs: 12 runs with this wait asked for no
+      frame and lost none, where 12 with the wait of before asked for 10
+      and lost 22
+      ([ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md)) (#34)
+  - [x] Frames given up mid-run by the transport after five requests: the
+        host's answers never left, each dropped as a datagram grown too
+        large for the path while its log counted it sent. One in a run or
+        two over 20 Mbit/s at 100 and 260 ms in bursts of five; each cost
+        a keyframe and the whole wait. Datagrams of the size every path
+        carries are never refused (ADR 0037, ADR 0038) (#35)
 - [x] Zero-copy capture: the screen goes from the desktop to NVENC without
       leaving the card. KWin lends it as a DMA-BUF in NVIDIA's tiles,
       which CUDA cannot read: the capturer reads it through EGL, draws it
@@ -612,10 +637,46 @@ Then:
 
 ## M4 Symmetry
 
-- [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
+- [ ] Windows host: capture of the screen, NVENC over D3D11, `SendInput`,
       WASAPI capture. NVENC's own interface already loads its library
       there; what it lacks is a device of Direct3D 11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+  - [x] The screen of Windows: the primary display, through DXGI's
+        duplication and not Windows Graphics Capture, which draws a border
+        that only a packaged program may ask to leave out. On the
+        encoder's card the video processor turns each picture into NV12;
+        otherwise it comes through memory. A display that is locked,
+        unplugged or changes its mode is asked for again until it is back
+        ([ADR 0057](adr/0057-the-screen-of-windows.md))
+  - [ ] Checked on the laptop, by the procedure of
+        [ADR 0057](adr/0057-the-screen-of-windows.md): the picture, the
+        pointer that is not in it, the lock screen, a change of
+        resolution, a display that is turned; and `place=Card` with its
+        colours once an encoder takes pictures there
+  - [ ] Whether an encoder that works on threads of its own is held up by
+        the capture, which keeps the device while it waits for a picture.
+        If it is, the wait has to be cut in short ones with pauses between
+  - [ ] The display chosen by the user, and not the primary one alone
+  - [ ] The region that control goes by follows a display that changes its
+        size or place while it is streamed: it is read once, when the
+        stream starts. With `SendInput`
+  - [ ] The display kept from going to sleep while it is streamed, and
+        woken when a client connects
+  - [ ] The lock screen and the questions for an administrator, which only
+        a program that runs as the system may duplicate: with unattended
+        access (M6)
+  - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
+        Foundation, from memory or from textures of Direct3D 11
+        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
+  - [ ] That encoder tried on the laptop with the Iris Xe: its ignored tests,
+        a stream of the test pattern, and what the log says it refuses
+  - [ ] What the laptop's decoder and Fedora's make of its long-term
+        references; on by themselves if the client says that it takes them
+  - [ ] HEVC through Media Foundation: its parameter sets put right and its
+        quantizer read, as for H.264
+  - [ ] Pictures in textures larger than they are, if the capturer makes such
+  - [ ] One reader of H.264's parameter sets for NVENC's backend and Media
+        Foundation's: the second reads and writes more, and could serve both
 - [ ] Linux client: hardware decoding and presentation
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest

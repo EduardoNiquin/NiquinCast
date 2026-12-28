@@ -1,0 +1,55 @@
+//! The screen of a Windows desktop, through the duplication of its display
+//! that DXGI offers.
+//!
+//! It shows the primary display. No user is asked, and nothing on the
+//! screen says that it is captured. The pointer is left out where the
+//! graphics card draws it over the desktop, as it does unless a program
+//! gives it a shape or an effect that the card does not draw (ADR 0057).
+//!
+//! Windows hands out a picture when the screen changes, not at a fixed
+//! rate: a screen that stands still gives nothing, and capturing it times
+//! out. So does a display whose picture Windows keeps to itself, as while
+//! the desktop is locked: it is asked for again until it is back.
+//!
+//! # Threads
+//!
+//! There are none: a picture is asked for, and copied, on the thread that
+//! asks for a frame. Direct3D keeps the device to the call that waits for
+//! a picture: while it waits, no other thread gets anything done on the
+//! device that an encoder shares.
+//!
+//! # Units
+//!
+//! The part of the desktop shown is in pixels of the display, whatever its
+//! scale, counted from the top left corner of the primary display. They
+//! are what `SendInput` counts in when its places are shares of the whole
+//! desktop, as long as the size of the desktop is asked for in pixels too:
+//! a program that has not told Windows that it knows of scaled displays is
+//! told a smaller one.
+
+// What needs nothing of Windows is built for the tests of any system. The
+// rest is Windows' alone.
+mod dating;
+mod follow;
+mod pace;
+mod turn;
+
+#[cfg(target_os = "windows")]
+mod capturer;
+#[cfg(target_os = "windows")]
+mod card;
+#[cfg(target_os = "windows")]
+mod desktop;
+#[cfg(target_os = "windows")]
+mod duplication;
+#[cfg(target_os = "windows")]
+mod failed;
+#[cfg(target_os = "windows")]
+mod memory;
+#[cfg(target_os = "windows")]
+mod picture;
+#[cfg(all(test, target_os = "windows"))]
+mod testing;
+
+#[cfg(target_os = "windows")]
+pub(super) use self::capturer::DxgiCapturer;

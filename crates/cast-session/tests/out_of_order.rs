@@ -24,8 +24,8 @@ use crate::common::{Arrived, NotingClient, PATIENCE, before_now, eventually, vid
 const KEY: bool = true;
 const DELTA: bool = false;
 
-/// Longer ago than a frame waits for those before it.
-const LONG_AGO: Duration = Duration::from_secs(1);
+/// Longer ago than a frame waits for those before it, a second at most.
+const LONG_AGO: Duration = Duration::from_secs(2);
 
 /// More frames than a client lets wait for one before them.
 const TOO_MANY: u64 = 129;

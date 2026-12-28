@@ -1,8 +1,9 @@
 # 0031. A screen that stays on the graphics card
 
 - Status: accepted; refined by 0036 (the context of CUDA made by the
-  encoder's own backend, not by FFmpeg) and 0056 (what a host does without
-  being asked)
+  encoder's own backend, not by FFmpeg), 0056 (what a host does without
+  being asked), 0057 (the same on Windows) and 0058 (an encoder that takes
+  pictures of Direct3D 11)
 - Date: 2026-12-21
 - Refines: 0009 (a native library loaded when a program runs, not
   linked), 0011 (frames in memory), 0013 (the copies on the way to the
