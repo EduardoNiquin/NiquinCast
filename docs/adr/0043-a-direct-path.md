@@ -57,8 +57,11 @@ told to: `--direct` on the host and on the client.
   first packet that is no check tells the host that the path works.
 - **The client decides.** It tries four times, a second each, from a new
   port each time, to the same port of the host. It moves only if a check
-  took less there and back than the first connection does. Otherwise the
-  first connection goes on, as good as before.
+  took less there and back than the first connection does, and goes on
+  checking for the whole second before it takes a path for the slower one:
+  the first answer alone decided until 2026-12-28, and one that was late
+  left a connection on its slow way for good. Otherwise the first
+  connection goes on, as good as before.
 - **They say so in the handshake.** An end that was told to look for a
   path offers the ALPN name `niquincast/3+direct` before the plain one, so
   one that was not, or that is older, connects as ever.
