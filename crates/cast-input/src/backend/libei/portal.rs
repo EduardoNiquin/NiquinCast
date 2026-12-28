@@ -21,8 +21,8 @@ const WANTED: DeviceType = DeviceType::POINTER.union(DeviceType::KEYBOARD);
 /// How long the portal gets to end a session when it is given up.
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The leave to use the pointer and the keyboard, for as long as this lives or until the
-/// user of the desktop takes it back.
+/// The leave to use the pointer and the keyboard, for as long as this lives
+/// or until the user of the desktop takes it back.
 #[derive(Debug)]
 pub(super) struct Allowed {
     /// Runs the conversation with the portal.

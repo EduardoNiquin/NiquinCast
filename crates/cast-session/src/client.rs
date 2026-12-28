@@ -204,8 +204,9 @@ struct Ready {
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
 /// Between frames it attends to the renderer, leaves in `steering` what the
-/// user does, and once a second reports what `meter` measured. A frame is measured once the renderer says when
-/// it reached the screen, or that it does not know.
+/// user does, and once a second reports what `meter` measured. A frame is
+/// measured once the renderer says when it reached the screen, or that it
+/// does not know.
 fn present(
     renderer: &mut dyn Renderer,
     frames: &Latest<Ready>,
