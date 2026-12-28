@@ -108,6 +108,11 @@ impl Assembly {
         }
     }
 
+    /// The limits the messages are put together within.
+    pub(super) fn limits(&self) -> ReceiveLimits {
+        self.limits
+    }
+
     /// Takes a datagram that arrived at `now`, and returns the message it
     /// completes, if it does.
     ///

@@ -14,13 +14,13 @@ use super::fragment::HEADER_LEN;
 use super::link::{CLOSE_ABORTED, Link, RELIABLE_STREAM, Violation};
 use super::loss::{Counts, LossEstimate};
 use super::outgoing::Outgoing;
+use super::prompt::QuicPromptSender;
 use super::queueing::{PathState, Queueing};
 use super::repair::Kept;
-use crate::{Delivery, MessageSender, TransportError};
+use crate::{Delivery, MessageSender, PromptSender, TransportError};
 
 const NOT_TAKING: Violation = "the peer stopped taking data";
 const NOT_ACKNOWLEDGING: Violation = "the peer stopped acknowledging data";
-const NO_DATAGRAMS: Violation = "the peer takes no datagrams";
 
 /// How often the state of the path is written to the log, while somebody
 /// asks whether the connection is congested.
@@ -102,11 +102,7 @@ impl QuicSender {
         let link = &self.link;
         let Some(largest) = link.connection.max_datagram_size() else {
             // The connection has ended, or the peer broke the mapping.
-            return Err(match link.failure() {
-                Some(failure) => failure,
-                None if link.connection.close_reason().is_some() => TransportError::Closed,
-                None => link.give_up(NO_DATAGRAMS),
-            });
+            return Err(link.takes_no_datagrams());
         };
         let path = link.connection.stats().path;
         let counts = Counts {
@@ -213,6 +209,13 @@ impl MessageSender for QuicSender {
     /// carry, less what the parity and the headers of datagrams take of it.
     fn capacity(&self) -> Option<u64> {
         messages_carried(self.link.connection.congestion_state(), &self.carried)
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        Box::new(QuicPromptSender::new(
+            Arc::clone(&self.link),
+            self.outgoing.clone(),
+        ))
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

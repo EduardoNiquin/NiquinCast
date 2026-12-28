@@ -26,6 +26,11 @@ pub(super) const RECEIVE_QUEUE_CAPACITY: usize = 8;
 /// has more than one waiting.
 pub(super) const SEND_QUEUE_CAPACITY: usize = 8;
 
+/// Prompt messages that may wait to leave. Beyond them one that is sent is
+/// lost: the connection carries nothing just then, and what waits is late
+/// already.
+pub(super) const PROMPT_QUEUE_CAPACITY: usize = 8;
+
 /// The time a peer may wait before it acknowledges what it received:
 /// QUIC's default.
 pub(super) const MAX_ACK_DELAY: Duration = Duration::from_millis(25);

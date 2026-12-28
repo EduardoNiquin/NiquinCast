@@ -23,7 +23,7 @@ use cast_session::{
 };
 use cast_transport::backend::loopback;
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError,
+    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
 };
 
 pub(crate) const SIZE: Size = Size::new(16, 9);
@@ -557,6 +557,10 @@ impl MessageSender for WatchedSender {
 
     fn capacity(&self) -> Option<u64> {
         self.inner.capacity()
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        self.inner.prompt()
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

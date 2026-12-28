@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use super::assembly::{Assembly, MALFORMED, MOST_REQUESTS, OVERSIZED, Timing};
 use super::code;
 use super::config::MAX_ACK_DELAY;
-use super::fragment::{REQUEST, Request};
+use super::fragment::{PROMPT, REQUEST, Request};
 use super::link::{Fate, Link, RELIABLE_STREAM, Violation};
 use super::outgoing::Outgoing;
 use super::repair::Kept;
@@ -198,8 +198,8 @@ pub(super) struct Repairs {
 }
 
 /// Takes a datagram: puts a fragment towards its message, and hands the
-/// message on through `events` if it is complete; or answers a request for
-/// fragments.
+/// message on through `events` if it is complete; hands on a prompt message,
+/// which is complete; or answers a request for fragments.
 async fn take(
     connection: &quinn::Connection,
     assembly: &mut Assembly,
@@ -208,10 +208,12 @@ async fn take(
     events: &mpsc::Sender<Event>,
     fate: &Fate,
 ) {
+    let limits = assembly.limits();
     let timing = timing(connection.rtt());
     let now = Instant::now();
     let taken = match datagram.first() {
         Some(&REQUEST) => answer(repairs, datagram, now, timing).map(|()| None),
+        Some(&PROMPT) => prompt(&datagram[1..], limits).map(Some),
         _ => assembly.take(datagram, now, timing),
     };
     match taken {
@@ -227,6 +229,16 @@ async fn take(
             fate.disconnect(connection, violation);
         }
     }
+}
+
+/// The prompt message in `bytes`, if this side accepts one of its size.
+fn prompt(bytes: &[u8], limits: ReceiveLimits) -> Result<Vec<u8>, Violation> {
+    if limits.unreliable == 0 || bytes.len() > limits.unreliable {
+        return Err(OVERSIZED);
+    }
+    let mut message = Vec::with_capacity(bytes.len().saturating_add(limits.tailroom));
+    message.extend_from_slice(bytes);
+    Ok(message)
 }
 
 /// Sends again what the request in `datagram` asks for, if it is kept.

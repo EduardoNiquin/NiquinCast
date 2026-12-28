@@ -98,7 +98,7 @@ mod tests {
     use std::time::Duration;
 
     use cast_frame::{Button, Place, Switch};
-    use cast_transport::{Delivery, MessageSender, TransportError};
+    use cast_transport::{Delivery, MessageSender, PromptSender, TransportError};
 
     use super::*;
 
@@ -126,6 +126,10 @@ mod tests {
 
         fn capacity(&self) -> Option<u64> {
             None
+        }
+
+        fn prompt(&self) -> Box<dyn PromptSender> {
+            unimplemented!("there is no sound here")
         }
 
         fn close(&mut self) -> Result<(), TransportError> {

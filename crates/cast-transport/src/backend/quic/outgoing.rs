@@ -7,6 +7,8 @@
 //! make room for a new one: part of a message would be lost to make room
 //! for the next. So it is given no more than its buffer holds, and the rest
 //! of a message waits here, whole, with the messages after it.
+//!
+//! Prompt messages wait in a queue of their own, and go ahead of the rest.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,8 +19,9 @@ use bytes::Bytes;
 use quinn::SendDatagramError;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 
-use super::config::SEND_QUEUE_CAPACITY;
+use super::config::{PROMPT_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY};
 use super::repair::Kept;
 
 /// Answers to requests for fragments that may wait to leave. Beyond them a
@@ -26,12 +29,21 @@ use super::repair::Kept;
 const REPAIRS_WAITING: usize = 64;
 
 /// The sending end of the queue of a connection, shared by its sending
-/// half and the task that answers requests for fragments.
+/// half, those that send prompt messages and the task that answers requests
+/// for fragments.
 #[derive(Debug, Clone)]
 pub(super) struct Outgoing {
     messages: mpsc::Sender<Message>,
     repairs: mpsc::Sender<Vec<Bytes>>,
+    prompts: mpsc::Sender<Bytes>,
     counters: Arc<Counters>,
+}
+
+/// The receiving ends of the same queues.
+struct Queues {
+    messages: mpsc::Receiver<Message>,
+    repairs: mpsc::Receiver<Vec<Bytes>>,
+    prompts: mpsc::Receiver<Bytes>,
 }
 
 /// The number of a message, and its datagrams.
@@ -66,23 +78,24 @@ impl Outgoing {
         kept: Arc<Mutex<Kept>>,
         runtime: &Runtime,
     ) -> Self {
-        let (messages, queue) = mpsc::channel(SEND_QUEUE_CAPACITY);
+        let (messages, messages_queue) = mpsc::channel(SEND_QUEUE_CAPACITY);
         let (repairs, repairs_queue) = mpsc::channel(REPAIRS_WAITING);
+        let (prompts, prompts_queue) = mpsc::channel(PROMPT_QUEUE_CAPACITY);
         let counters = Arc::new(Counters {
             waiting: AtomicU64::new(0),
             repaired: AtomicU64::new(0),
             given: Mutex::default(),
         });
-        runtime.spawn(feed(
-            connection,
-            queue,
-            repairs_queue,
-            kept,
-            Arc::clone(&counters),
-        ));
+        let queues = Queues {
+            messages: messages_queue,
+            repairs: repairs_queue,
+            prompts: prompts_queue,
+        };
+        runtime.spawn(feed(connection, queues, kept, Arc::clone(&counters)));
         Self {
             messages,
             repairs,
+            prompts,
             counters,
         }
     }
@@ -98,6 +111,20 @@ impl Outgoing {
             self.counters.repaired.fetch_add(bytes, Ordering::Relaxed);
         }
         queued
+    }
+
+    /// Queues the datagram of a prompt message ahead of all else. Drops it
+    /// if [`PROMPT_QUEUE_CAPACITY`] wait already. Nothing counts it: neither
+    /// as waiting nor as in flight.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Ended`] when the connection has ended.
+    pub(super) fn prompt(&self, datagram: Bytes) -> Result<(), Ended> {
+        match self.prompts.try_send(datagram) {
+            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
+            Err(TrySendError::Closed(_)) => Err(Ended),
+        }
     }
 
     /// Bytes of datagrams sent again since the last call.
@@ -138,38 +165,48 @@ impl Outgoing {
     }
 }
 
-/// Gives QUIC the datagrams of each message in `queue`, in order, each one
+/// Gives QUIC the datagrams of each message in `queues`, in order, each one
 /// once QUIC has room for it, until the connection ends.
 async fn feed(
     connection: quinn::Connection,
-    mut queue: mpsc::Receiver<Message>,
-    mut repairs: mpsc::Receiver<Vec<Bytes>>,
+    mut queues: Queues,
     kept: Arc<Mutex<Kept>>,
     counters: Arc<Counters>,
 ) {
     loop {
         let (number, datagrams) = tokio::select! {
             biased;
-            Some(datagrams) = repairs.recv() => (None, datagrams),
-            message = queue.recv() => match message {
+            Some(prompt) = queues.prompts.recv() => {
+                if !hand_over(&connection, prompt).await {
+                    return stop(&mut queues, &counters);
+                }
+                continue;
+            }
+            Some(datagrams) = queues.repairs.recv() => (None, datagrams),
+            message = queues.messages.recv() => match message {
                 Some((number, datagrams)) => (Some(number), datagrams),
                 None => return,
             },
         };
         let bytes: u64 = datagrams.iter().map(len).sum();
         for datagram in datagrams {
+            while let Ok(prompt) = queues.prompts.try_recv() {
+                if !hand_over(&connection, prompt).await {
+                    return stop(&mut queues, &counters);
+                }
+            }
             // What is sent again goes ahead of the rest of a message.
             while number.is_some()
-                && let Ok(again) = repairs.try_recv()
+                && let Ok(again) = queues.repairs.try_recv()
             {
                 let again_bytes = again.iter().map(len).sum();
                 if !give(&connection, again, &counters).await {
-                    return stop(&mut queue, &counters);
+                    return stop(&mut queues, &counters);
                 }
                 counters.left(again_bytes);
             }
             if !give(&connection, vec![datagram], &counters).await {
-                return stop(&mut queue, &counters);
+                return stop(&mut queues, &counters);
             }
             if let Some(number) = number {
                 let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
@@ -180,35 +217,46 @@ async fn feed(
     }
 }
 
-/// Gives QUIC `datagrams`, each once it has room for it. Returns false
-/// once the connection has ended.
+/// Gives QUIC `datagrams`, which were counted as waiting, each once it has
+/// room for it. Returns false once the connection has ended.
 async fn give(connection: &quinn::Connection, datagrams: Vec<Bytes>, counters: &Counters) -> bool {
     for datagram in datagrams {
         let bytes = len(&datagram);
-        let given = connection.send_datagram_wait(datagram).await;
+        let given = hand_over(connection, datagram).await;
         counters.waiting.fetch_sub(bytes, Ordering::Relaxed);
-        match given {
-            Ok(()) => {}
-            // Every message is cut for the least that QUIC requires of a
-            // path, and QUIC looks for no larger packets (ADR 0037): this
-            // is not expected. The datagram is lost, as one the path
-            // dropped would be, and so is every answer that repeats it.
-            Err(SendDatagramError::TooLarge) => {
-                tracing::warn!(
-                    bytes,
-                    "a datagram was larger than the path carries, and was lost"
-                );
-            }
-            // The connection has ended: nothing more leaves.
-            Err(_) => return false,
+        if !given {
+            return false;
         }
     }
     true
 }
 
+/// Gives QUIC `datagram` once it has room for it. Returns false once the
+/// connection has ended.
+async fn hand_over(connection: &quinn::Connection, datagram: Bytes) -> bool {
+    let bytes = len(&datagram);
+    match connection.send_datagram_wait(datagram).await {
+        Ok(()) => true,
+        // Every message is cut for the least that QUIC requires of a path,
+        // and QUIC looks for no larger packets (ADR 0037): this is not
+        // expected. The datagram is lost, as one the path dropped would be,
+        // and so is every answer that repeats it.
+        Err(SendDatagramError::TooLarge) => {
+            tracing::warn!(
+                bytes,
+                "a datagram was larger than the path carries, and was lost"
+            );
+            true
+        }
+        // The connection has ended: nothing more leaves.
+        Err(_) => false,
+    }
+}
+
 /// Stops taking messages, once the connection has ended.
-fn stop(queue: &mut mpsc::Receiver<Message>, counters: &Counters) {
-    queue.close();
+fn stop(queues: &mut Queues, counters: &Counters) {
+    queues.messages.close();
+    queues.prompts.close();
     counters.waiting.store(0, Ordering::Relaxed);
 }
 

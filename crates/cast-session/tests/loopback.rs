@@ -30,7 +30,7 @@ use cast_session::{
 };
 use cast_transport::backend::loopback;
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError,
+    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
 };
 
 use crate::common::{
@@ -284,6 +284,10 @@ impl MessageSender for ScriptedLink {
 
     fn capacity(&self) -> Option<u64> {
         None
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        unimplemented!("there is no sound here")
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
