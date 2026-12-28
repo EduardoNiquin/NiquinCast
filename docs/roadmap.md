@@ -399,7 +399,10 @@ Then:
         connection ended (#TBD)
   - [x] A client gave a direct path up for good if the first answer over it
         was late. It checks for the whole second now
-        ([ADR 0043](adr/0043-a-direct-path.md)) (#TBD)
+        ([ADR 0043](adr/0043-a-direct-path.md)) (#TBD). It is what is
+        thought to have failed `both_ends_move_to_the_direct_path_they_find`
+        on CI's Windows runner on 2026-12-28; the test now shows what the
+        client found
   - [ ] A connection says it is free while the end of a burst still waits on
         its path: a message counts as in flight for a round trip from when
         it was handed to QUIC, which holds up to 64 KiB of them for longer
@@ -419,9 +422,14 @@ Then:
         lost none of 1,920 sent about when the relay's gives up. The test
         now says what the relay did. In two runs of six on 2026-12-28 the
         numbers of the test of a queue that drained were those of one lost
-        acknowledgement. That is far too often for that receive, so if one
-        was lost, something else on that runner loses a datagram that comes
-        alone (ADR 0052)
+        datagram too (ADR 0052). The 1,920 all went to the host, and what
+        failed here went to the client. The relay no longer gives up a
+        receive, after which Windows does not say what state a socket is
+        in, and no longer connects its socket to the host. Whether that was
+        it is not known: `a_datagram_that_comes_alone_is_carried` sends
+        1,280 each way about when it gave up, and says at which hop one is
+        lost. Tick this once CI has run it on Windows and it passed for a
+        few weeks
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a

@@ -34,14 +34,15 @@ fn stun_server(lies: Vec<SocketAddrV4>) -> String {
     thread::spawn(move || {
         let mut lies = lies.into_iter();
         let mut buffer = [0; 512];
-        while let Ok((len, from)) = socket.recv_from(&mut buffer) {
-            let SocketAddr::V4(truth) = from else {
+        loop {
+            // On Windows an error says that an answer found nobody.
+            let Ok((len, SocketAddr::V4(truth))) = socket.recv_from(&mut buffer) else {
                 continue;
             };
             if let Some(Message::Request(transaction)) = Message::read(&buffer[..len]) {
                 let said = lies.next().unwrap_or(truth);
                 let answer = Message::Answer(transaction, said).write();
-                let _ = socket.send_to(&answer, from);
+                let _ = socket.send_to(&answer, truth);
             }
         }
     });
@@ -122,6 +123,14 @@ impl Pair {
 
 #[test]
 fn both_ends_move_to_the_direct_path_they_find() {
+    // The client decides on this thread: a failure shows what it found.
+    let log = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_test_writer()
+        .finish();
+    let _logged = tracing::subscriber::set_default(log);
+
     let mut pair = Pair::connected(Some(honest()), Some(&honest()));
 
     assert!(!pair.talks_by_the_slow_way());

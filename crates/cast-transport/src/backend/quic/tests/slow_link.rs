@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub(super) use cast_impair::{Conditions, Loss};
+pub(super) use cast_impair::{Conditions, Loss, Totals};
 use cast_impair::{Relay, Way};
 
 /// What may wait for the link each way while it is busy: about what a
@@ -140,7 +140,12 @@ impl SlowLink {
     /// so far. While any wait for the link, or are on their way through
     /// it, this goes on growing.
     pub(super) fn carried_to_clients(&self) -> u64 {
-        self.relay.totals().to_client.forwarded_bytes
+        self.totals().to_client.forwarded_bytes
+    }
+
+    /// What the relay has done so far.
+    pub(super) fn totals(&self) -> Totals {
+        self.relay.totals()
     }
 }
 

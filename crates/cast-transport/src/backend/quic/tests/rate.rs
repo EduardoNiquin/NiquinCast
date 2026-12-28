@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
+use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink, Totals};
 use super::{LOCALHOST, ROOMY, accept, connect, next};
 use crate::backend::quic::congestion::QUEUE_LIMIT;
 use crate::backend::quic::{Identity, QuicListener};
@@ -288,9 +288,12 @@ struct AfterTheQueue {
     sent_in_all: f64,
     /// The share of its frames that were sent in the last second.
     sent: f64,
-    /// Bytes a second the connection found the path to carry, at the end.
+    /// Bits a second the connection found the path to carry, at the end.
     capacity: Option<u64>,
     longest_pause: Duration,
+    /// What the link did from the start, which says whether a datagram got
+    /// lost in it.
+    relayed: Totals,
 }
 
 impl AfterTheQueue {
@@ -344,6 +347,7 @@ impl AfterTheQueue {
         host.sender.close().unwrap();
         reader.join().unwrap();
         assert!(link.has_lost_to_host(), "nothing came back to be lost");
+        let relayed = link.totals();
 
         let sent_since = |since: Duration| {
             let offered = || offered.iter().filter(|(at, _)| *at >= since);
@@ -354,6 +358,7 @@ impl AfterTheQueue {
             sent: sent_since(Duration::from_secs(1)),
             capacity,
             longest_pause: pauses.longest(),
+            relayed,
         }
     }
 }
@@ -371,7 +376,8 @@ fn measure_after_the_queue(answer_is_lost: bool, share: impl Fn(&AfterTheQueue) 
         let (capacity, pause) = (run.capacity, run.longest_pause);
         failures.push(format!(
             "{failure}, the path was found to carry {capacity:?} bits a second of messages, and \
-             the machine held the run up for {pause:?}"
+             the machine held the run up for {pause:?}; the relay did {:?}",
+            run.relayed
         ));
         if pause <= QUEUE_LIMIT {
             break;
