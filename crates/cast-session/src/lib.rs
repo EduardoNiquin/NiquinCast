@@ -4,6 +4,9 @@
 //! their capturer, codec, connection and renderer already built, so they work
 //! the same with hardware backends and with the synthetic ones.
 //!
+//! [`serve`] makes a host of them: it streams to the clients that come, one
+//! at a time, and has a factory open the stages of each stream.
+//!
 //! A pipeline blocks the thread that runs it. It ends when its stream does,
 //! or when the [`StopSignal`] it runs with is raised from another thread.
 //! How its stages are spread over threads is its own matter, with one
@@ -12,11 +15,13 @@
 
 mod client;
 mod clock;
+mod farewell;
 mod handshake;
 mod host;
 mod latest;
 mod measure;
 mod messaging;
+mod server;
 mod stop;
 #[cfg(test)]
 mod testing;
@@ -26,12 +31,13 @@ use std::time::Duration;
 use cast_capture::CaptureError;
 use cast_codec::CodecError;
 use cast_frame::Codec;
-use cast_proto::ProtoError;
+use cast_proto::{ProtoError, Refusal};
 use cast_render::RenderError;
 use cast_transport::TransportError;
 
 pub use self::client::{ClientPipeline, ClientSummary};
-pub use self::host::{HostPipeline, HostSummary};
+pub use self::host::{HostPipeline, HostStages, HostSummary};
+pub use self::server::{OpenError, StageFactory, serve};
 pub use self::stop::StopSignal;
 
 /// Reasons why a pipeline stops with a failure.
@@ -63,7 +69,11 @@ pub enum SessionError {
     #[error("the peer sent more than {0} messages before greeting")]
     TooMuchBeforeHandshake(u32),
     /// The peer speaks a different protocol version.
-    #[error("the peer speaks protocol version {theirs} but this build speaks {ours}")]
+    #[error(
+        "the other machine speaks version {theirs} of the protocol and this one version {ours}: \
+         update the program on {} machine",
+        if theirs < ours { "the other" } else { "this" }
+    )]
     IncompatibleVersion {
         /// The version this build speaks.
         ours: u16,
@@ -71,7 +81,10 @@ pub enum SessionError {
         theirs: u16,
     },
     /// Host and client have no codec in common.
-    #[error("the host sends {host:?} and the client shows {client:?}: they share no codec")]
+    #[error(
+        "the host sends {host:?} and the client shows {client:?}, so there is no codec to stream \
+         in: install one of the host's on the client's system"
+    )]
     NoCommonCodec {
         /// The codecs the host can send, most wanted first.
         host: Vec<Codec>,
@@ -87,6 +100,9 @@ pub enum SessionError {
         /// The codec of the frame.
         sent: Codec,
     },
+    /// The host streams nothing to this client, or nothing more.
+    #[error("the host refused this client: {}", in_words(*.0))]
+    Refused(Refusal),
     /// The peer sent a valid message at a point where it is not allowed.
     #[error("the peer sent an unexpected `{0}` message")]
     UnexpectedMessage(&'static str),
@@ -114,5 +130,49 @@ impl SessionError {
                 | Self::AnotherCodec { .. }
                 | Self::UnexpectedMessage(_)
         )
+    }
+}
+
+/// What `refusal` means to the user of the client, and what they can do.
+const fn in_words(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::Busy => {
+            "it is streaming to another client, and serves one at a time; try again once that one \
+             has left"
+        }
+        Refusal::NoScreen => {
+            "it has no screen to show; look at the host, whose desktop may be asking to share its \
+             screen or whose user may have said no, and at its log"
+        }
+        Refusal::Replaced => {
+            "this machine connected to it again, and the newer connection took over; close the \
+             other client to go on with this one"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_meets_another_version_is_told_which_of_the_two_programs_to_update() {
+        let met = |ours, theirs| SessionError::IncompatibleVersion { ours, theirs }.to_string();
+
+        assert!(met(12, 10).ends_with("update the program on the other machine"));
+        assert!(met(12, 13).ends_with("update the program on this machine"));
+    }
+
+    #[test]
+    fn a_client_that_is_refused_is_told_what_its_user_can_do() {
+        for (refusal, advice) in [
+            (Refusal::Busy, "try again once that one has left"),
+            (Refusal::NoScreen, "look at the host"),
+            (Refusal::Replaced, "close the other client"),
+        ] {
+            let told = SessionError::Refused(refusal).to_string();
+
+            assert!(told.contains(advice), "the user is told: {told}");
+        }
     }
 }

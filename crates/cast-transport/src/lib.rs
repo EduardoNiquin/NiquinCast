@@ -5,11 +5,14 @@
 //! sender does choose, message by message, is a [`Delivery`] class.
 
 pub mod backend;
+mod fingerprint;
 #[cfg(test)]
 mod testing;
 
 use std::fmt;
 use std::time::{Duration, Instant};
+
+pub use self::fingerprint::{Fingerprint, InvalidFingerprint};
 
 /// How hard the transport tries to deliver a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +153,27 @@ impl fmt::Debug for Connection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Connection").finish_non_exhaustive()
     }
+}
+
+/// Where a host waits for its clients.
+///
+/// A backend admits clients in the background and holds no more of them
+/// than it has places for, so a host that asks seldom keeps them waiting and
+/// one that never asks costs nothing.
+pub trait Listener: Send {
+    /// Waits up to `timeout` for a client and returns it, or `None` when no
+    /// client arrived in that time.
+    fn accept(&mut self, timeout: Duration) -> Option<Accepted>;
+}
+
+/// A client that was accepted.
+#[derive(Debug)]
+pub struct Accepted {
+    /// The connection to it.
+    pub connection: Connection,
+    /// The identity it proved. Any client proves one: that it is one whose
+    /// user the host trusts is for the program to see.
+    pub client: Fingerprint,
 }
 
 /// Reasons why a transport can fail.

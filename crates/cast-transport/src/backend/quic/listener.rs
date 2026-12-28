@@ -7,26 +7,16 @@ use std::time::Duration;
 
 use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
 use super::direct::{self, Direct};
-use super::identity::{Fingerprint, Identity};
+use super::identity::Identity;
 use super::link::{self, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Place, WaitingRoom};
-use crate::{Connection, ReceiveLimits, TransportError};
-
-/// A client that was accepted.
-#[derive(Debug)]
-pub struct Accepted {
-    /// The connection to it.
-    pub connection: Connection,
-    /// The identity it proved. Any client proves one: that it is one whose
-    /// user the host trusts is for the program to see.
-    pub client: Fingerprint,
-}
+use crate::{Accepted, Listener, ReceiveLimits, TransportError};
 
 /// Accepts connections from clients.
 ///
 /// Clients are admitted in the background as they arrive and wait to be taken
-/// with [`accept`](Self::accept). A few may wait at once; beyond that, new
+/// with [`accept`](Listener::accept). A few may wait at once; beyond that, new
 /// clients are refused before anything is spent on them.
 ///
 /// Dropping the listener turns away the clients that wait and refuses those
@@ -118,10 +108,10 @@ impl QuicListener {
     pub fn local_address(&self) -> SocketAddr {
         self.local_address
     }
+}
 
-    /// Waits up to `timeout` for a client and returns it, or `None` when no
-    /// client arrived in that time.
-    pub fn accept(&mut self, timeout: Duration) -> Option<Accepted> {
+impl Listener for QuicListener {
+    fn accept(&mut self, timeout: Duration) -> Option<Accepted> {
         let Self {
             endpoint,
             room,
@@ -187,7 +177,7 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
         tokio::spawn(async move {
             match incoming.await {
                 Ok(client) => {
-                    tracing::info!(%remote, "a client connected");
+                    tracing::debug!(%remote, "a client connected");
                     match offer {
                         Some(offer) if direct::is_wanted_by_both(&client) => {
                             // It blocks, and the client holds its place

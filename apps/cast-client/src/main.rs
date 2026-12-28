@@ -21,7 +21,8 @@ use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, StopSignal};
-use cast_transport::backend::quic::{self, Direct, Fingerprint, Identity};
+use cast_transport::Fingerprint;
+use cast_transport::backend::quic::{self, Direct, Identity};
 use clap::{Args, Parser};
 
 /// What the title bar of the window says.
