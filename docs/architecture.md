@@ -39,14 +39,14 @@ Crates are created when their first real code is written.
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
 | `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, pointer |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, pointer, refusal |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
+| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine | exists: synthetic, libei through the desktop's portal (Linux) |
 | `cast-audio` | Audio capture, coding and playback | planned |
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
-| `cast-session` | Assembles host and client pipelines | exists |
+| `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
 
@@ -106,7 +106,14 @@ sends where the user points, from a slot of the same kind. See
 [ADR 0010](adr/0010-client-threads.md) and
 [ADR 0047](adr/0047-the-pointer-end-to-end.md).
 
-A host streams on the thread that calls `run`. A second one listens to the
+A host waits for clients on the thread that calls `serve`, and attends to
+each one on a thread of its own, from its greeting to its goodbye. One of
+them at a time is streamed to; the others are told why not. The host greets
+a client before it opens the screen for it, on one more thread, because a
+desktop may ask its user and nothing interrupts that. See
+[ADR 0051](adr/0051-a-host-that-says-why-not.md).
+
+A host streams on the thread of its client. A second one listens to the
 client all the time, so that what it says is taken as it arrives, however
 long the other waits for a frame or takes to encode one. It leaves what it
 heard in a queue of 64, which the thread that streams empties between two
@@ -174,10 +181,13 @@ when they are interrupted, and the pipeline then closes its connection in an
 orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
 
 Every client proves an identity, as its host does, and the listener tells
-the program which. What a client may do is for the program to decide, by
-that: it hands the pipeline of a client that may control the machine what
-moves the pointer, and the pipeline of any other turns such input away. The
-part of the desktop that is shown comes from the capture source. See
+the program which, by a fingerprint. The session tells clients apart by it:
+one that connects again while it is streamed to, as after a crash, takes
+over from its own older connection, and from nobody else's. What a client
+may do is for the program to decide, by that: it hands the pipeline of a
+client that may control the machine what moves the pointer, and the pipeline
+of any other turns such input away. The part of the desktop that is shown
+comes from the capture source. See
 [ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
 [ADR 0047](adr/0047-the-pointer-end-to-end.md).
 
@@ -247,7 +257,8 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Security:** host and client prove their identities to each other, and
   the host serves a client whichever it proves, so it listens on the
   loopback address by default. Whoever reaches it can watch the screen and
-  hold its only place for as long as they like.
+  hold its only place for as long as they like. Eight that say nothing keep
+  the next one from being greeted, five seconds at a time.
   The private key of a machine is readable by its owner alone on Linux; on
   Windows it has the protection of the directory it is kept in. See
   [ADR 0005](adr/0005-host-identity.md),
@@ -258,9 +269,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   the picture it is part of. See
   [ADR 0046](adr/0046-moving-the-pointer-on-linux.md) and
   [ADR 0047](adr/0047-the-pointer-end-to-end.md).
-- **Host:** serves one client at a time. One that connects meanwhile is
-  kept waiting, and gives up after five seconds without a greeting: it is
-  only served if the stream before it ends in that time.
+- **Host:** streams to one client at a time, because two sessions of NVENC in
+  one process crash its driver now and then. Another client is told that the
+  host is busy and has to try again by itself, also for the five seconds it
+  takes to notice that the one before vanished. Two windows of one machine
+  take the stream from each other. The window of a client that is refused
+  opens for a moment, and why is in its log alone. Peers whose QUIC mappings
+  differ are told so by TLS, not in words for their users. See
+  [ADR 0051](adr/0051-a-host-that-says-why-not.md).
 - **Flow:** the host asks its encoder for what the connection carries, in
   steps, which were made seldom while every change cost a keyframe; NVENC
   no longer needs one, and the steps and waits were not measured anew. On a
@@ -392,12 +408,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   synchronization is not asked for it: what the card reads is what its
   implicit synchronization gives, which nobody has looked at on the real
   screen yet. If the remembered answer is lost, the desktop asks its user
-  again when a client connects, and that client gives up after five
-  seconds. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
+  again when a client connects, and that client waits for the answer, with
+  an empty window. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
-  when there are none. A capturer that waits for the user's answer about
-  the screen does not look at the stop signal.
+  when there are none. A stop while the desktop asks its user for the screen
+  leaves the thread that waits for the answer behind, to end with the
+  process.
 
 ## Layer crate shape
 

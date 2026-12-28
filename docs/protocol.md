@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **10**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **12**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -11,10 +11,10 @@ whole, so messages carry no length field. All integers are little-endian.
 Every time in a message is a `u64` of microseconds.
 
 A host has a **stream clock**, which counts from a moment the host fixes
-before it sends its first frame and runs on evenly from there. What a host
-says about time is a reading of that clock. The readings mean nothing on
-another machine by themselves: a client relates them to its own clock with
-[Ping and Pong](#ping-and-pong).
+before it greets its client or opens its screen, and runs on evenly from
+there. What a host says about time is a reading of that clock. The readings
+mean nothing on another machine by themselves: a client relates them to its
+own clock with [Ping and Pong](#ping-and-pong).
 
 ## Delivery
 
@@ -36,6 +36,7 @@ provides:
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
 | Pointer | Reliable | The last place is where the pointer stays |
+| Refused | Reliable | It is the last the client hears |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -63,6 +64,7 @@ it receives a larger one:
 | `0x07` | Missing |
 | `0x08` | Control |
 | `0x09` | Pointer |
+| `0x10` | Refused |
 
 Any other tag is an error.
 
@@ -80,12 +82,27 @@ The first message each side sends.
 A host lists the codecs it can send, the one it wants most first. A client
 lists the codecs it can show.
 
-A side ends the connection if the magic or the version differs from its own.
+There is no stream between sides whose magic or version differ.
 Versions must match exactly. What follows the version belongs to that
 version: a side that reads another version reads no further, so that the
 difference in versions is what it reports. Between sides of the same version,
 a codec identifier that is not in the table and extra bytes are errors. A
 codec listed twice counts once.
+
+### What never changes
+
+Peers of different versions have to find out that they are, whichever two
+versions they are. So this holds in every version:
+
+- The first message each side sends is Hello, on the reliable stream, and
+  neither waits for the other's to send its own.
+- Hello begins with these seven bytes: the tag `0x01`, `NQCT`, and the
+  version, a `u16`, little-endian.
+- A host that finds that the versions differ keeps the connection until its
+  client has read its Hello: see [Refusing a client](#refusing-a-client).
+
+Everything after those seven bytes, and every other message, may change with
+the version.
 
 ## Video
 
@@ -157,8 +174,12 @@ call for is an error.
    such message, ends the connection.
 3. The two greetings settle the codec of the stream: the first of the host's
    codecs that the client lists too. Each side works it out for itself. If
-   there is none, both end the connection.
-4. The host sends Video messages in that codec until the stream ends, then
+   there is none, there is no stream.
+4. The host opens its screen, which takes as long as its user takes to allow
+   it. The client waits, without a limit: a host that has greeted it and has
+   not [refused](#refusing-a-client) it will send it a stream. Until then the
+   host serves nothing the client says, and it answers a ping once it does.
+5. The host sends Video messages in that codec until the stream ends, then
    closes the connection in an orderly way. A client that leaves earlier
    closes the connection in an orderly way too, which ends the stream. A
    client ends the connection when it receives a frame of another codec.
@@ -168,7 +189,34 @@ requests for a keyframe, Missing, pings and decode rates, Pointer once its
 host has [let it](#control-and-pointer), and nothing else: a host ends the
 connection when it receives anything else from it. A client ends it when its
 host asks for a keyframe, sends Missing, a ping, a decode rate or a Pointer,
-or sends a pong that answers no ping the client is waiting on.
+or sends a pong that answers no ping the client is waiting on. A client never
+sends Refused.
+
+## Refusing a client
+
+A host streams to one client at a time, and tells the others why not.
+
+**Refused**, sent by a host after its Hello, as its last message:
+
+| Field | Type | Meaning |
+|---|---|---|
+| reason | `u8` | Why the client is streamed nothing, or nothing more |
+
+| Reason | Identifier | When |
+|---|---|---|
+| Busy | `0x00` | Another client is streamed to. Sent right after Hello, without waiting for the client's |
+| No screen | `0x01` | The screen could not be opened, or could no longer be captured or encoded |
+| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one. It may come in the middle of a stream |
+
+Any other reason, and extra bytes, are errors.
+
+That the versions differ, or that there is no codec in common, has no reason
+here: the Hello of the host says it, and a client reads no further.
+
+In all these cases it is the client that ends the connection, once it has
+read why. The host keeps it open until then, for at most 5 seconds, and
+listens to nothing the client says. It drops a client that breaks the rules
+of this document at once.
 
 ## Sending video
 
