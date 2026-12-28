@@ -185,7 +185,7 @@ Then:
       with the report of the stream drawn over the picture: a window without
       a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
       switch both, and the keys of the system are taken in full screen
-      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#TBD)
+      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#47)
   - [ ] Looked at on the laptop: size, full screen, chords, the report, and
         `screen` in a window against full screen, with and without
         `--no-vsync`. In a window it was 26.7 of 42.1 ms
