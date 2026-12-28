@@ -1,10 +1,13 @@
 //! What a host tells its client of its pointer, where that is no part of
 //! the picture.
 
+use std::time::Instant;
+
 use cast_frame::{Place, PointerNews, PointerShape};
 use cast_proto::HostPointer;
 
 use super::asked::Asked;
+use super::hold::Hold;
 
 /// The pointer of a host, as its client was told of it.
 #[derive(Debug, Default)]
@@ -17,6 +20,8 @@ pub(super) struct ToldPointer {
     /// Whether the client was told a place, and not yet that the pointer
     /// follows it again.
     is_elsewhere: bool,
+    /// Whether a program holds it.
+    hold: Hold,
 }
 
 impl ToldPointer {
@@ -29,15 +34,27 @@ impl ToldPointer {
         }
     }
 
-    /// What the client is to be told of `news`: nothing of a pointer that
-    /// goes on being where the client itself has moved it.
-    pub(super) fn tell(&mut self, news: PointerNews) -> Option<HostPointer> {
+    /// What the client is to be told of `news`, which came at `now`: nothing
+    /// of a pointer that goes on being where the client itself has moved it.
+    pub(super) fn tell(&mut self, news: PointerNews, now: Instant) -> Option<HostPointer> {
         match news {
-            PointerNews::Unseen => Some(HostPointer::Unseen),
+            PointerNews::Unseen => {
+                self.hold.unseen(now);
+                Some(if self.hold == Hold::Held {
+                    HostPointer::Held
+                } else {
+                    HostPointer::Unseen
+                })
+            }
             PointerNews::Looks(shape) => Some(self.shapes.told(shape)),
             PointerNews::At(place) => {
                 self.place = Some(place);
                 let asked = self.asked.as_ref();
+                if let Some(asked) = asked.filter(|_| self.hold.ends()) {
+                    // The hand went on meanwhile, and the pointer did not:
+                    // wherever it is, the client has to hear of it.
+                    asked.forget();
+                }
                 let was_elsewhere = self.is_elsewhere;
                 self.is_elsewhere = asked.is_none_or(|asked| asked.is_not_for(place));
                 if self.is_elsewhere {
@@ -46,15 +63,24 @@ impl ToldPointer {
                     was_elsewhere.then_some(HostPointer::Following)
                 }
             }
-            // No source of pictures knows whom its pointer follows.
-            PointerNews::Following => None,
+            // No source of pictures knows whom its pointer follows, or who
+            // holds it.
+            PointerNews::Following | PointerNews::Held => None,
         }
+    }
+
+    /// What the client is to be told if it turns out at `now` that a program
+    /// holds the pointer.
+    pub(super) fn held(&mut self, now: Instant) -> Option<HostPointer> {
+        let asked = self.asked.as_ref()?;
+        self.hold.begins(asked, now).then_some(HostPointer::Held)
     }
 
     /// Takes note that the client moves the pointer no more, and returns
     /// what it is to be told: from now on, it only sees where it is.
     pub(super) fn only_watched(&mut self) -> Option<HostPointer> {
         self.asked = None;
+        self.hold.ends();
         self.place.map(HostPointer::At)
     }
 }
@@ -87,7 +113,7 @@ impl Shapes {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::time::Duration;
 
     use cast_frame::Size;
 
@@ -102,7 +128,7 @@ mod tests {
 
     /// The number a client is told of a shape, and whether it is sent.
     fn told(pointer: &mut ToldPointer, shade: u8) -> (u8, bool) {
-        match pointer.tell(PointerNews::Looks(shape(shade))) {
+        match pointer.tell(PointerNews::Looks(shape(shade)), Instant::now()) {
             Some(HostPointer::Looks { number }) => (number, false),
             Some(HostPointer::LooksNew { number, shape: new }) => {
                 assert_eq!(new, shape(shade));
@@ -119,7 +145,8 @@ mod tests {
         assert_eq!(told(&mut pointer, 10), (0, true));
         assert_eq!(told(&mut pointer, 20), (1, true));
         assert_eq!(told(&mut pointer, 10), (0, false));
-        assert_eq!(pointer.tell(PointerNews::Unseen), Some(HostPointer::Unseen));
+        let unseen = pointer.tell(PointerNews::Unseen, Instant::now());
+        assert_eq!(unseen, Some(HostPointer::Unseen));
         assert_eq!(told(&mut pointer, 20), (1, false));
     }
 
@@ -144,7 +171,7 @@ mod tests {
         let mut pointer = ToldPointer::to(None);
         let place = Place::at(5.0, 5.0, SCREEN).unwrap();
 
-        let told = pointer.tell(PointerNews::At(place));
+        let told = pointer.tell(PointerNews::At(place), Instant::now());
 
         assert_eq!(told, Some(HostPointer::At(place)));
     }
@@ -155,23 +182,72 @@ mod tests {
         let mut pointer = ToldPointer::to(Some(asked.clone()));
         let own = Place::at(5.0, 5.0, SCREEN).unwrap();
         let elsewhere = Place::at(50.0, 5.0, SCREEN).unwrap();
-        asked.add(own, Instant::now());
+        let now = Instant::now();
+        let mut seen_at = |place| pointer.tell(PointerNews::At(place), now);
+        asked.add(own, now);
 
-        assert_eq!(pointer.tell(PointerNews::At(own)), None);
-        let moved = pointer.tell(PointerNews::At(elsewhere));
-        assert_eq!(moved, Some(HostPointer::At(elsewhere)));
+        assert_eq!(seen_at(own), None);
+        assert_eq!(seen_at(elsewhere), Some(HostPointer::At(elsewhere)));
         // It is told once that the pointer is its own again.
         let next = Place::at(7.0, 5.0, SCREEN).unwrap();
         for place in [own, next] {
-            asked.add(place, Instant::now());
+            asked.add(place, now);
         }
-        let following = pointer.tell(PointerNews::At(own));
-        assert_eq!(following, Some(HostPointer::Following));
-        assert_eq!(pointer.tell(PointerNews::At(next)), None);
-        assert_eq!(pointer.tell(PointerNews::At(own)), None);
+        assert_eq!(seen_at(own), Some(HostPointer::Following));
+        assert_eq!(seen_at(next), None);
+        assert_eq!(seen_at(own), None);
 
         assert_eq!(pointer.only_watched(), Some(HostPointer::At(own)));
-        let back = pointer.tell(PointerNews::At(own));
+        let back = pointer.tell(PointerNews::At(own), now);
         assert_eq!(back, Some(HostPointer::At(own)));
+    }
+
+    /// A pointer that a program holds since `now`, at a place its client has
+    /// asked for meanwhile, and what the client asks for.
+    fn held_at(place: Place, now: Instant) -> (ToldPointer, Asked) {
+        let asked = Asked::on(SCREEN);
+        let mut pointer = ToldPointer::to(Some(asked.clone()));
+        pointer.tell(PointerNews::Unseen, now);
+        asked.add(place, now);
+        assert_eq!(pointer.held(now), None);
+        assert_eq!(pointer.held(now + LONG), Some(HostPointer::Held));
+        (pointer, asked)
+    }
+
+    /// Longer than a pointer that is not held stays hidden from its client.
+    const LONG: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_pointer_that_was_held_is_told_where_it_is_also_where_the_client_asked_for_it() {
+        let place = Place::at(5.0, 5.0, SCREEN).unwrap();
+        let now = Instant::now();
+        let (mut pointer, asked) = held_at(place, now);
+
+        // Shown and hidden again before it was anywhere: nothing has ended.
+        told(&mut pointer, 10);
+        let unseen = pointer.tell(PointerNews::Unseen, now);
+        assert_eq!(unseen, Some(HostPointer::Held));
+
+        told(&mut pointer, 10);
+        let mut seen_at = |place| pointer.tell(PointerNews::At(place), now);
+        assert_eq!(seen_at(place), Some(HostPointer::At(place)));
+        // From there on it is as any other.
+        asked.add(place, now);
+        assert_eq!(seen_at(place), Some(HostPointer::Following));
+        assert_eq!(pointer.held(now + 2 * LONG), None);
+    }
+
+    #[test]
+    fn a_pointer_is_held_only_for_a_client_that_moves_it() {
+        let place = Place::at(5.0, 5.0, SCREEN).unwrap();
+        let now = Instant::now();
+        let mut watched = ToldPointer::to(None);
+        watched.tell(PointerNews::Unseen, now);
+        assert_eq!(watched.held(now + LONG), None);
+
+        let (mut pointer, _) = held_at(place, now);
+        pointer.only_watched();
+        let unseen = pointer.tell(PointerNews::Unseen, now);
+        assert_eq!(unseen, Some(HostPointer::Unseen));
     }
 }

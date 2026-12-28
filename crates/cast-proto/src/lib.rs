@@ -23,7 +23,7 @@ pub use self::refusal::Refusal;
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 16;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +108,7 @@ impl Message {
             Self::Pong { .. } => "pong",
             Self::Control { .. } => "control",
             Self::Input(Input::Pointer(_)) => "pointer",
+            Self::Input(Input::Motion(_)) => "motion",
             Self::Input(Input::Wheel(_)) => "wheel",
             Self::Input(Input::Down(Switch::Button(_)) | Input::Up(Switch::Button(_))) => "button",
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
@@ -118,6 +119,7 @@ impl Message {
             Self::HostPointer(HostPointer::LooksNew { .. }) => "pointer shape",
             Self::HostPointer(HostPointer::At(_)) => "pointer place",
             Self::HostPointer(HostPointer::Following) => "pointer following",
+            Self::HostPointer(HostPointer::Held) => "pointer held",
         }
     }
 

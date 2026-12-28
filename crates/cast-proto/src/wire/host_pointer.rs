@@ -11,9 +11,10 @@ const TAG_LOOKS: u8 = 0x21;
 const TAG_LOOKS_NEW: u8 = 0x22;
 const TAG_AT: u8 = 0x23;
 const TAG_FOLLOWING: u8 = 0x24;
+const TAG_HELD: u8 = 0x25;
 
 /// The tags of these messages.
-pub(super) const TAGS: std::ops::RangeInclusive<u8> = TAG_UNSEEN..=TAG_FOLLOWING;
+pub(super) const TAGS: std::ops::RangeInclusive<u8> = TAG_UNSEEN..=TAG_HELD;
 
 pub(super) fn encode(pointer: &HostPointer) -> Vec<u8> {
     match pointer {
@@ -28,6 +29,7 @@ pub(super) fn encode(pointer: &HostPointer) -> Vec<u8> {
             [&[TAG_AT][..], &x.to_le_bytes(), &y.to_le_bytes()].concat()
         }
         HostPointer::Following => vec![TAG_FOLLOWING],
+        HostPointer::Held => vec![TAG_HELD],
     }
 }
 
@@ -59,6 +61,7 @@ pub(super) fn decode(tag: u8, reader: &mut Reader<'_>) -> Result<HostPointer, Pr
             Ok(HostPointer::At(Place { x, y }))
         }
         TAG_FOLLOWING => Ok(HostPointer::Following),
+        TAG_HELD => Ok(HostPointer::Held),
         tag => Err(ProtoError::UnknownMessage(tag)),
     }
 }
@@ -96,6 +99,7 @@ mod tests {
             (HostPointer::Looks { number: 63 }, &[0x21, 63]),
             (HostPointer::At(place), &[0x23, 0x02, 0x01, 0x0B, 0x0A]),
             (HostPointer::Following, &[0x24]),
+            (HostPointer::Held, &[0x25]),
         ] {
             travels_as(pointer, expected);
 
@@ -155,7 +159,7 @@ mod tests {
                 ProtoError::Misshapen,
             ),
             (vec![0x22, 0, 1, 1, 1, 0, 1, 2, 3, 4], ProtoError::Misshapen),
-            (vec![0x25], ProtoError::UnknownMessage(0x25)),
+            (vec![0x26], ProtoError::UnknownMessage(0x26)),
         ] {
             assert_eq!(Message::decode(bytes), Err(error));
         }

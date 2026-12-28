@@ -15,6 +15,7 @@ mod asked;
 mod clock;
 mod control;
 mod hearing;
+mod hold;
 mod pace;
 mod pointer;
 mod rate;
@@ -28,7 +29,7 @@ use std::time::{Duration, Instant};
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_frame::{Codec, Frame, PointerNews};
+use cast_frame::{Codec, Frame};
 use cast_input::Injector;
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
@@ -409,6 +410,9 @@ impl Serving<'_> {
             if let Some(rate) = &mut rate {
                 self.follow_the_connection(rate, encoder, &mut window, pace.most());
             }
+            if let Some(ending) = self.tell_of_pointer(&captured, taken)? {
+                return Ok(ending);
+            }
             match captured {
                 Captured::Frame(frame) => {
                     // A frame that was still held is left out for good: the
@@ -423,12 +427,7 @@ impl Serving<'_> {
                     still.changed();
                 }
                 // No frame, and the picture stands as still as it did.
-                Captured::Pointer(news) => {
-                    if let Some(ending) = self.tell_of_pointer(news)? {
-                        return Ok(ending);
-                    }
-                }
-                Captured::TimedOut => {}
+                Captured::Pointer(_) | Captured::TimedOut => {}
                 Captured::Ended => break Ending::Finished,
             }
             held = held.or_else(|| again(&mut still, &requests, &clock));
@@ -580,13 +579,19 @@ impl Serving<'_> {
     }
 
     /// Tells the client what became of the pointer, unless it was the client
-    /// that has moved it. Returns how the stream ended, if the client has
-    /// left.
-    fn tell_of_pointer(&mut self, news: PointerNews) -> Result<Option<Ending>, SessionError> {
-        match self.pointer.tell(news) {
-            Some(told) => self.tell(&Message::HostPointer(told)),
-            None => Ok(None),
-        }
+    /// that has moved it: what was `captured` at `now` says so, or, once
+    /// there is no more news of it, that it is still not to be seen. Returns
+    /// how the stream ended, if the client has left.
+    fn tell_of_pointer(
+        &mut self,
+        captured: &Captured,
+        now: Instant,
+    ) -> Result<Option<Ending>, SessionError> {
+        let told = match captured {
+            Captured::Pointer(news) => self.pointer.tell(news.clone(), now),
+            Captured::Frame(_) | Captured::TimedOut | Captured::Ended => self.pointer.held(now),
+        };
+        told.map_or(Ok(None), |told| self.tell(&Message::HostPointer(told)))
     }
 
     /// Sends `message`. Returns how the stream ended, if the client has left.

@@ -93,6 +93,13 @@ pub trait Renderer {
     /// shown there, as part of the picture, until the user moves it or it is
     /// said to follow them. So it always is for one that only watches.
     ///
+    /// One that is said to be held is not to be seen, and stays where it is
+    /// whatever the hand does. Until it is said to be at a place, a surface
+    /// that has the focus holds the mouse of this machine too, where it can,
+    /// and tells with [`input`](Self::input) how far it is moved
+    /// ([`Input::Motion`]) instead of where it points. Then the pointer of
+    /// this machine comes out at that place.
+    ///
     /// Until this is called the pointer of the host is part of the picture,
     /// and that of this machine is hidden over it while it controls the
     /// host: two would be seen.

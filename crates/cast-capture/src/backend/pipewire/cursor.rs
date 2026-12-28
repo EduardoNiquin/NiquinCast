@@ -293,6 +293,7 @@ mod tests {
         news.iter()
             .map(|news| match news {
                 PointerNews::Unseen => "unseen",
+                PointerNews::Held => "held",
                 PointerNews::Looks(_) => "looks",
                 PointerNews::At(_) => "at",
                 PointerNews::Following => "following",

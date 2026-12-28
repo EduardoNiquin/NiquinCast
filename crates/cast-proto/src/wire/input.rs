@@ -1,6 +1,6 @@
 //! Binary encoding of what a user does: an [`Input`], tag included.
 
-use cast_frame::{Button, Input, Key, Place, Switch, Wheel};
+use cast_frame::{Button, Input, Key, Motion, Place, Switch, Wheel};
 
 use super::Reader;
 use crate::ProtoError;
@@ -10,6 +10,7 @@ const TAG_WHEEL: u8 = 0x0A;
 const TAG_BUTTON: u8 = 0x0B;
 const TAG_KEY: u8 = 0x0C;
 const TAG_LET_GO: u8 = 0x0D;
+const TAG_MOTION: u8 = 0x0E;
 
 const BUTTON_LEFT: u8 = 0x00;
 const BUTTON_RIGHT: u8 = 0x01;
@@ -21,6 +22,9 @@ pub(super) fn encode(input: Input) -> Vec<u8> {
     match input {
         Input::Pointer(Place { x, y }) => {
             [&[TAG_POINTER][..], &x.to_le_bytes(), &y.to_le_bytes()].concat()
+        }
+        Input::Motion(Motion { right, down }) => {
+            [&[TAG_MOTION][..], &right.to_le_bytes(), &down.to_le_bytes()].concat()
         }
         Input::Wheel(Wheel { right, down }) => {
             [&[TAG_WHEEL][..], &right.to_le_bytes(), &down.to_le_bytes()].concat()
@@ -46,6 +50,11 @@ pub(super) fn decode(tag: u8, reader: &mut Reader<'_>) -> Result<Input, ProtoErr
             let x = u16::from_le_bytes(reader.array()?);
             let y = u16::from_le_bytes(reader.array()?);
             return Ok(Input::Pointer(Place { x, y }));
+        }
+        TAG_MOTION => {
+            let right = i32::from_le_bytes(reader.array()?);
+            let down = i32::from_le_bytes(reader.array()?);
+            return Ok(Input::Motion(Motion { right, down }));
         }
         TAG_WHEEL => {
             let right = i16::from_le_bytes(reader.array()?);
@@ -121,6 +130,19 @@ mod tests {
     }
 
     #[test]
+    fn a_motion_has_the_documented_layout_in_both_directions() {
+        let motion = Motion {
+            right: 0x0102_0304,
+            down: -2,
+        };
+
+        travels_as(
+            Input::Motion(motion),
+            &[0x0E, 0x04, 0x03, 0x02, 0x01, 0xFE, 0xFF, 0xFF, 0xFF],
+        );
+    }
+
+    #[test]
     fn a_wheel_has_the_documented_layout_in_both_directions() {
         let turned = |right, down| Input::Wheel(Wheel { right, down });
 
@@ -163,7 +185,7 @@ mod tests {
             (vec![0x0B, 5, 1], ProtoError::UnknownButton(5)),
             (vec![0x0B, 0, 2], ProtoError::NeitherYesNorNo(2)),
             (vec![0x0C, 4, 0xFF], ProtoError::NeitherYesNorNo(0xFF)),
-            (vec![0x0E], ProtoError::UnknownMessage(0x0E)),
+            (vec![0x0F], ProtoError::UnknownMessage(0x0F)),
         ] {
             assert_eq!(Message::decode(bytes), Err(error));
         }

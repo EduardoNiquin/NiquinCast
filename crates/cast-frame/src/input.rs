@@ -11,6 +11,9 @@ use crate::Place;
 pub enum Input {
     /// They moved the pointer to this place in the picture.
     Pointer(Place),
+    /// They moved the mouse, while a program holds the pointer where it is:
+    /// what counts then is how far.
+    Motion(Motion),
     /// They turned the wheel, or moved their fingers over a touchpad.
     Wheel(Wheel),
     /// They pressed a button or a key, and hold it down from now on.
