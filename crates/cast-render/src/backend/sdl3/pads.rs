@@ -81,20 +81,16 @@ impl Pads {
     /// gamepads have slots, which `doings` tells of.
     pub(super) fn follow(&mut self, controls: bool, doings: &mut Doings) {
         self.controls = controls;
-        if controls {
-            self.take_in(doings);
-        } else {
+        if !controls {
             self.stop_rumbling();
             self.taken = Default::default();
         }
+        self.take_in(doings);
     }
 
     /// Learns from `event` what the user did with their gamepads, and tells
     /// `doings`.
     pub(super) fn learn(&mut self, event: &Event, doings: &mut Doings) {
-        if !self.controls {
-            return;
-        }
         match *event {
             Event::GamepadAdded { .. } => self.take_in(doings),
             Event::GamepadRemoved { which, .. } => {
@@ -153,9 +149,10 @@ impl Pads {
         }
     }
 
-    /// Gives each gamepad that has none a slot, as long as there are any.
+    /// Gives each gamepad that has none a slot, as long as there are any and
+    /// the window controls its host.
     fn take_in(&mut self, doings: &mut Doings) {
-        let Some(system) = &self.system else {
+        let Some(system) = self.system.as_ref().filter(|_| self.controls) else {
             return;
         };
         let found = system.gamepads().unwrap_or_else(|error| {

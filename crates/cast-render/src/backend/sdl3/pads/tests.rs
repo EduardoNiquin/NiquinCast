@@ -247,6 +247,21 @@ fn a_pad_rests_while_the_window_has_no_focus_and_is_told_as_it_is_after() {
 }
 
 #[test]
+fn a_window_knows_of_its_focus_while_it_controls_nothing() {
+    let mut window = controlling();
+    let pad = MadeUp::plugged_in();
+    told_of_focus(&mut window, WindowEvent::FocusLost);
+    window.controls_host(false);
+    told_of_focus(&mut window, WindowEvent::FocusGained);
+
+    window.controls_host(true);
+    told(&mut window);
+    pad.press(Button::South, true);
+
+    assert_eq!(told(&mut window), [pressed(&[PadButton::South])]);
+}
+
+#[test]
 fn a_pad_rumbles_in_the_hands_of_a_user_who_looks_at_the_window() {
     let mut window = controlling();
     let pad = MadeUp::plugged_in();
