@@ -188,6 +188,33 @@ fn sound_is_held_for_as_long_as_packets_vary_and_no_longer() {
 }
 
 #[test]
+fn sound_is_held_longer_for_as_long_as_somebody_asks() {
+    let mut trial = Trial::of((0..9_000).map(|number| (ms(0), packet(number))));
+    let mut asked = |least, seconds: u64| {
+        trial.buffer.hold_at_least(least);
+        let end = trial.now + ms(seconds * 1_000);
+        trial.play_until(end);
+        trial.delay_since(end - ms(1_000))
+    };
+
+    // The frame itself is on top of all.
+    let (longest, shortest) = asked(ms(60), 30);
+    assert!(longest < 71.0 && shortest > 70.0, "{shortest} to {longest}");
+    // More than is granted: 100 ms beyond the 12 that the network calls for.
+    let (longest, shortest) = asked(ms(500), 30);
+    assert!(
+        longest < 123.0 && shortest > 122.0,
+        "{shortest} to {longest}"
+    );
+    let (longest, _) = asked(Duration::ZERO, 29);
+    assert!(longest < LEAST, "{longest}");
+
+    // Nobody heard it being brought there.
+    let report = trial.report();
+    assert_eq!((report.guessed, report.skipped, report.late), (0, 0, 0));
+}
+
+#[test]
 fn a_packet_that_is_lost_is_guessed_and_delays_nothing() {
     let sent = (0..1_500).filter(|number| number % 50 != 7);
     let mut trial = Trial::of(sent.map(|number| (ms(0), packet(number))));

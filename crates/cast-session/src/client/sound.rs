@@ -15,6 +15,10 @@ use cast_proto::SoundPacket;
 use super::report::Meter;
 use crate::clock::ClockSync;
 
+/// How far sound may be ahead of its picture before anybody notices, by
+/// ITU-R BT.1359. Behind it, that is 125 ms.
+const AHEAD_UNNOTICED: Duration = Duration::from_millis(45);
+
 /// What a client plays the sound of its host through.
 pub struct ClientSound {
     /// The decoder of what the host sends.
@@ -83,6 +87,15 @@ impl Hearing {
             .taken
             .and_then(|(captured, played)| clocks.age_at(captured, played));
         meter.heard(age, report.guessed - guessed);
+
+        // A picture held up by its network or its decoder comes later than
+        // its sound would. What the sound took before it was held does not
+        // change with how long it is.
+        let least = age.zip(meter.latency_of_late()).map(|(age, picture)| {
+            let before = age.saturating_sub(report.held);
+            picture.saturating_sub(AHEAD_UNNOTICED + before)
+        });
+        self.buffer().hold_at_least(least.unwrap_or_default());
     }
 
     fn buffer(&self) -> MutexGuard<'_, JitterBuffer> {
@@ -98,6 +111,7 @@ mod tests {
     use cast_frame::EncodedSound;
     use cast_proto::Message;
 
+    use super::super::journey::Stages;
     use super::super::report::SoundReport;
     use super::*;
 
@@ -130,6 +144,8 @@ mod tests {
         hearing: Hearing,
         /// How many pieces of sound the host has made.
         made: u32,
+        /// How a picture came that is shown beside every piece, if any is.
+        pictures: Option<Stages>,
     }
 
     impl Trial {
@@ -152,6 +168,7 @@ mod tests {
                 buffer,
                 hearing,
                 made: 0,
+                pictures: None,
             }
         }
 
@@ -193,6 +210,9 @@ mod tests {
                     let Self { clocks, meter, .. } = self;
                     self.hearing.take(packet, arrives, clocks, meter);
                 }
+                if self.pictures.is_some() {
+                    self.meter.presented(self.pictures);
+                }
                 // Four milliseconds after the packet, every time.
                 self.play(arrives + 4 * MS);
                 report = self.meter.report_if_due(0, arrives).or(report);
@@ -214,6 +234,31 @@ mod tests {
             report.latency
         );
         assert!(report.guessed.abs() < f64::EPSILON);
+    }
+
+    /// How old sound becomes beside pictures that are shown `latency` after
+    /// they were captured.
+    fn age_beside_a_picture_of(latency: Duration) -> Duration {
+        let mut trial = Trial::new();
+        trial.pictures = Some(Stages {
+            host: latency,
+            path: Duration::ZERO,
+            queue: Duration::ZERO,
+            decode: Duration::ZERO,
+            present: Duration::ZERO,
+            screen: None,
+        });
+        trial.heard(40, true, |_| false).latency
+    }
+
+    #[test]
+    fn sound_stays_close_enough_to_a_picture_that_is_late() {
+        let late = age_beside_a_picture_of(150 * MS);
+        assert!(late.abs_diff(105 * MS) < MS, "it was {late:?} old");
+
+        // One that is less far behind than anybody notices delays nothing.
+        let in_time = age_beside_a_picture_of(60 * MS);
+        assert!(in_time.abs_diff(22 * MS) < MS, "it was {in_time:?} old");
     }
 
     #[test]

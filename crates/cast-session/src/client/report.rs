@@ -29,6 +29,8 @@ struct Measured {
     round_trip: Option<Duration>,
     /// From capture to presentation, over the whole stream.
     latency: Span,
+    /// The same over the last window that was closed.
+    latency_of_late: Option<Duration>,
 }
 
 /// What one window counts.
@@ -95,6 +97,7 @@ impl Meter {
                 replaced_before: 0,
                 round_trip: None,
                 latency: Span::default(),
+                latency_of_late: None,
             }),
         }
     }
@@ -187,6 +190,7 @@ impl Meter {
                 guessed: measure::per_second(window.guessed, elapsed),
             }),
         };
+        measured.latency_of_late = measured.window.latency.mean();
         measured.window = Window::starting_at(now);
         measured.replaced_before = replaced;
         Some(report)
@@ -196,6 +200,11 @@ impl Meter {
     /// it is known of any frame.
     pub(crate) fn latency(&self) -> Option<Duration> {
         self.measured().latency.mean()
+    }
+
+    /// The same over the window before this one, if any frame was shown.
+    pub(crate) fn latency_of_late(&self) -> Option<Duration> {
+        self.measured().latency_of_late
     }
 
     fn measured(&self) -> MutexGuard<'_, Measured> {
