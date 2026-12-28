@@ -558,10 +558,12 @@ impl Heard {
             }
         };
         meter.arrived(self.len);
+        let way = arrival_of(&packet, self.arrived_at, clocks).way;
         Ok(Some(Delivered {
             packet,
             received: self.arrived_at,
             bytes: self.len,
+            queue: way.map(|way| way.queue),
         }))
     }
 }
@@ -622,4 +624,64 @@ fn decode(decoder: &mut dyn Decoder, packet: VideoPacket) -> Result<Option<Frame
             Undecodable::UntilAKeyframe(failure.into())
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use cast_frame::EncodedFrame;
+
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A frame that the host handed to the transport when its clock read
+    /// `sent`.
+    fn video(sent: Duration) -> Message {
+        Message::Video(VideoPacket {
+            sequence: 1,
+            independent_from: 1,
+            sent,
+            frame: EncodedFrame {
+                codec: Codec::H264,
+                keyframe: false,
+                pts: sent,
+                data: vec![0; 10].into(),
+            },
+        })
+    }
+
+    #[test]
+    fn a_frame_says_what_queue_it_found_on_its_way_once_the_clocks_are_related() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        let mut clocks = ClockSync::starting_at(start);
+        let steering = Steering::default();
+        let heard = |arrived_at| Heard {
+            len: 10,
+            arrived_at,
+        };
+
+        // Before an answer to a ping, nothing is known of the way.
+        let frame = heard(start)
+            .take(video(MS), &mut clocks, &steering, &meter)
+            .unwrap();
+        assert_eq!(frame.unwrap().queue, None);
+
+        // The host's clock reads what the client's does, and a round trip
+        // takes 20 ms at the fastest.
+        let Message::Ping { asked } = clocks.ask(start) else {
+            panic!("a client asks with a ping");
+        };
+        let pong = Message::Pong {
+            asked,
+            heard: 10 * MS,
+            answered: 10 * MS,
+        };
+        let answer = heard(start + 20 * MS).take(pong, &mut clocks, &steering, &meter);
+        assert!(answer.unwrap().is_none());
+
+        // Sent at 100 ms, arrived 40 ms later: 10 ms of way and 30 of queue.
+        let frame = heard(start + 140 * MS).take(video(100 * MS), &mut clocks, &steering, &meter);
+        assert_eq!(frame.unwrap().unwrap().queue, Some(30 * MS));
+    }
 }

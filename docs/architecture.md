@@ -129,9 +129,10 @@ silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
 
 The thread of a client that receives takes every frame that has arrived before it decodes the next.
 A frame that arrives before one it depends on waits for it instead of
-costing a keyframe; a keyframe waits for nothing. After a round trip and a
-half the client asks its host for a frame independent of the one awaited
-all the same, and the frame waits on for whichever comes first. When the
+costing a keyframe; a keyframe waits for nothing. Once the transport
+would have repaired the frame awaited twice, by the round trip frames see
+then, the client asks its host for a frame independent of it all the
+same, and the frame waits on for whichever comes first. When the
 frame it is about to decode has waited more than 100 ms for the decoder,
 and a newer one waits behind it, it catches up: it goes on from the newest
 keyframe that waits, or leaves every frame out and asks its host for a
@@ -142,8 +143,9 @@ decoder all along, and asks for more again once it has room for them. See
 [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md),
 [ADR 0026](adr/0026-frames-wait-their-turn.md),
 [ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
-[ADR 0035](adr/0035-a-client-says-what-it-decodes.md) and
-[ADR 0036](adr/0036-nvenc-by-its-own-interface.md).
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md),
+[ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
+[ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md).
 
 The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
@@ -332,7 +334,7 @@ These gaps are deliberate and are closed by the step that first needs them.
   come before the frame asked for in its place costs a frame that NVENC
   makes from an older one, as long as it still refers to one before it:
   the last 16 frames it made, which the waits of a stream of 60 frames a
-  second outlast on a round trip longer than about 80 ms. Beyond, and for
+  second outlast on a round trip longer than about 45 ms. Beyond, and for
   a frame that fails to decode, it costs a keyframe, with its burst on the
   link; see
   [ADR 0006](adr/0006-real-time-flow.md),
@@ -340,8 +342,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0026](adr/0026-frames-wait-their-turn.md),
   [ADR 0027](adr/0027-rate-control.md),
   [ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
-  [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
-  [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md).
+  [ADR 0036](adr/0036-nvenc-by-its-own-interface.md),
+  [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md) and
+  [ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md).
 - **Losses:** parity is sized for losses that fall apart, at the share the
   connection saw over the last second or two, and leaves one frame in a
   hundred short of what it lost. Such a frame, and one hit by a burst
