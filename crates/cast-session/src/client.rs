@@ -6,8 +6,8 @@
 //! it. Only the newest frame waits there: one that was not shown before the
 //! next arrived is no longer worth showing.
 //!
-//! A third thread tells the host where the user points, once the host lets
-//! this client control it.
+//! A third thread tells the host what the user does, once the host lets this
+//! client control it.
 //!
 //! The first two measure what they see of the stream. Once a second the one
 //! that presents says how the stream went: in the metrics, in a line of the
@@ -22,6 +22,7 @@ mod reorder;
 mod report;
 mod speed;
 mod steering;
+mod unsaid;
 mod voice;
 
 use std::thread;
@@ -46,9 +47,9 @@ use crate::{SessionError, StopSignal, measure, messaging};
 /// enough for a window to answer its user without a delay that is felt.
 const ATTEND_INTERVAL: Duration = Duration::from_millis(10);
 
-/// The same for a client that controls its host: a pointer that moves is
-/// only seen when the renderer is attended to, and what it waits until then
-/// is felt.
+/// The same for a client that controls its host: what the user does is only
+/// seen when the renderer is attended to, and what it waits until then is
+/// felt.
 const STEER_INTERVAL: Duration = Duration::from_millis(2);
 
 /// Presents the stream of one host.
@@ -128,7 +129,7 @@ impl ClientPipeline {
         // Raised by the thread that presents when the other one has to end:
         // on a request from outside, a closed window or a failure.
         let leave = StopSignal::new();
-        let steering = Steering::new();
+        let steering = Steering::default();
 
         let (presented, received) = thread::scope(|threads| {
             let receiving = thread::Builder::new()
@@ -202,9 +203,8 @@ struct Ready {
 /// one another in the slot instead of waiting behind one another in the
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
-/// Between frames it attends to the renderer, leaves in `steering` where
-/// the user points, if the host lets them, and once a second reports what
-/// `meter` measured. A frame is measured once the renderer says when
+/// Between frames it attends to the renderer, leaves in `steering` what the
+/// user does, and once a second reports what `meter` measured. A frame is measured once the renderer says when
 /// it reached the screen, or that it does not know.
 fn present(
     renderer: &mut dyn Renderer,
@@ -232,8 +232,8 @@ fn present(
             // The host's own pointer is part of the picture.
             renderer.hide_pointer(steers);
         }
-        if let Some(place) = renderer.pointer().filter(|_| steers) {
-            steering.point_at(place);
+        while let Some(input) = renderer.input() {
+            steering.did(input);
         }
         let interval = if steers {
             STEER_INTERVAL
@@ -360,7 +360,15 @@ mod tests {
     fn run(renderer: &mut Refreshing, frames: &Latest<Ready>) -> u64 {
         let meter = Meter::starting_at(Instant::now());
         let (stop, leave) = (StopSignal::new(), StopSignal::new());
-        present(renderer, frames, &meter, &Steering::new(), &stop, &leave).unwrap()
+        present(
+            renderer,
+            frames,
+            &meter,
+            &Steering::default(),
+            &stop,
+            &leave,
+        )
+        .unwrap()
     }
 
     #[test]

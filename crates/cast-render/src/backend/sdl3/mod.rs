@@ -15,6 +15,7 @@
 
 #[cfg(target_os = "windows")]
 mod d3d11;
+mod input;
 #[cfg(not(target_os = "windows"))]
 mod no_gpu;
 #[cfg(not(target_os = "windows"))]
@@ -29,7 +30,7 @@ use std::error::Error;
 use std::fmt;
 use std::time::Instant;
 
-use cast_frame::{Frame, FrameBuffer, GpuDevice, Place, Size};
+use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::mouse::MouseUtil;
@@ -41,6 +42,7 @@ use sdl3::sys::render::{
 
 #[cfg(target_os = "windows")]
 use self::d3d11 as gpu;
+use self::input::Doings;
 #[cfg(not(target_os = "windows"))]
 use self::no_gpu as gpu;
 #[cfg(not(target_os = "windows"))]
@@ -78,7 +80,9 @@ pub struct Sdl3Renderer {
     pacing: Pacing,
     /// How long presenting a frame took of late.
     drawing: Drawing,
-    /// Where the pointer is.
+    /// What the user did to the picture.
+    doings: Doings,
+    /// Whether the pointer is shown.
     pointer: Pointer,
     mouse: MouseUtil,
 }
@@ -172,6 +176,7 @@ impl Sdl3Renderer {
             screen: Screen::default(),
             pacing,
             drawing: Drawing::default(),
+            doings: Doings::default(),
             pointer: Pointer::default(),
             mouse: sdl.mouse(),
         };
@@ -283,6 +288,7 @@ impl Renderer for Sdl3Renderer {
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
         let mut stale = false;
+        self.doings.forget();
         for event in self.events.poll_iter() {
             match event {
                 Event::Quit { .. }
@@ -296,20 +302,13 @@ impl Renderer for Sdl3Renderer {
                     win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
                     ..
                 } => stale = true,
-                // In the pixels of the picture, which SDL knows how it has
-                // scaled and moved. Before the first one there is nothing
-                // to point at.
-                Event::MouseMotion { .. } => {
-                    if let Some(picture) = &self.picture
-                        && let Some(Event::MouseMotion { x, y, .. }) =
-                            event.get_converted_coords(&self.canvas)
-                    {
-                        let place = Place::at(x.into(), y.into(), picture.size);
-                        self.pointer.moved_to(place);
+                event => {
+                    let size = self.picture.as_ref().map(|picture| picture.size);
+                    if let Some(is_over) = self.doings.learn(&event, &self.canvas, size) {
+                        self.pointer.moved(is_over);
                         self.mouse.show_cursor(self.pointer.is_shown());
                     }
                 }
-                _ => {}
             }
         }
         if stale {
@@ -328,8 +327,8 @@ impl Renderer for Sdl3Renderer {
         self.canvas.window().set_title(&title).map_err(backend)
     }
 
-    fn pointer(&mut self) -> Option<Place> {
-        self.pointer.take()
+    fn input(&mut self) -> Option<Input> {
+        self.doings.next()
     }
 
     fn hide_pointer(&mut self, hidden: bool) {
@@ -456,12 +455,12 @@ mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use cast_frame::PixelFormat;
+    use cast_frame::{PixelFormat, Place};
 
     use super::*;
 
     /// One blue, green, red pixel.
-    type Bgr = [u8; 3];
+    pub(super) type Bgr = [u8; 3];
 
     const BLACK: Bgr = [0, 0, 0];
     const BLUE: Bgr = [255, 0, 0];
@@ -478,7 +477,7 @@ mod tests {
     pub(super) static SDL: Mutex<()> = Mutex::new(());
 
     /// A renderer whose window exists in memory only.
-    struct InMemory {
+    pub(super) struct InMemory {
         renderer: Sdl3Renderer,
         /// Keeps the other tests away from SDL. Declared after the renderer
         /// so that SDL has shut down by the time the next test may start.
@@ -487,7 +486,7 @@ mod tests {
 
     impl InMemory {
         /// A window that shows each frame at once.
-        fn with_window(size: Size) -> Self {
+        pub(super) fn with_window(size: Size) -> Self {
             Self::with_pacing(size, Pacing::Immediate)
         }
 
@@ -499,6 +498,11 @@ mod tests {
                 renderer: Sdl3Renderer::open_with_size("test", size, pacing).unwrap(),
                 _alone: alone,
             }
+        }
+
+        /// The number by which events name its window.
+        pub(super) fn window_id(&self) -> u32 {
+            self.renderer.canvas.window().id()
         }
     }
 
@@ -519,7 +523,7 @@ mod tests {
     /// A frame of `size` with one color in each quarter: top left, top
     /// right, bottom left, bottom right. Its rows are `padding` bytes apart
     /// beyond what their pixels need.
-    fn quarters(size: Size, colors: [Bgr; 4], padding: usize) -> Frame {
+    pub(super) fn quarters(size: Size, colors: [Bgr; 4], padding: usize) -> Frame {
         quarters_as(PixelFormat::Bgra8, size, colors, padding)
     }
 
@@ -930,21 +934,20 @@ mod tests {
         // times its size.
         let mut renderer = InMemory::with_window(Size::new(64, 64));
         let size = Size::new(16, 8);
+        let at = |x, y| Place::at(x, y, size).map(Input::Pointer);
         point_at(&mut renderer, 32.0, 32.0);
-        assert_eq!(renderer.pointer(), None, "there is no picture yet");
+        assert_eq!(renderer.input(), None, "there is no picture yet");
         renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
 
         point_at(&mut renderer, 8.0, 20.0);
-        assert_eq!(renderer.pointer(), Place::at(2.0, 1.0, size));
-        assert_eq!(renderer.pointer(), None, "it has not moved since");
+        assert_eq!(renderer.input(), at(2.0, 1.0));
+        assert_eq!(renderer.input(), None, "it has not moved since");
 
-        // Of two moves the newest counts.
-        point_at(&mut renderer, 0.0, 16.0);
         point_at(&mut renderer, 63.0, 47.0);
-        assert_eq!(renderer.pointer(), Place::at(15.75, 7.75, size));
+        assert_eq!(renderer.input(), at(15.75, 7.75));
 
         point_at(&mut renderer, 32.0, 8.0);
-        assert_eq!(renderer.pointer(), None, "it is above the picture");
+        assert_eq!(renderer.input(), None, "it is above the picture");
     }
 
     #[test]
