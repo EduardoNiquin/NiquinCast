@@ -12,13 +12,13 @@ mod wire;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Input, Switch};
+use cast_frame::{Codec, EncodedFrame, Input, PadSlot, Rumble, Switch};
 
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 14;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,10 @@ pub enum Message {
     },
     /// Sent by a client that may control its host: what its user did.
     Input(Input),
+    /// Sent by a host to a client that controls it: how strongly a game has
+    /// one of the client's gamepads rumble from now on. A host says it again
+    /// every second for as long as it does.
+    Rumble(PadSlot, Rumble),
 }
 
 impl Message {
@@ -100,7 +104,9 @@ impl Message {
             Self::Input(Input::Wheel(_)) => "wheel",
             Self::Input(Input::Down(Switch::Button(_)) | Input::Up(Switch::Button(_))) => "button",
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
+            Self::Input(Input::Pad(..)) => "gamepad",
             Self::Input(Input::LetGo) => "let go",
+            Self::Rumble(..) => "rumble",
         }
     }
 
@@ -172,4 +178,10 @@ pub enum ProtoError {
     /// The button is not part of this protocol version.
     #[error("unknown button {0:#04x}")]
     UnknownButton(u8),
+    /// A client has fewer gamepads than that.
+    #[error("there is no gamepad number {0}")]
+    UnknownPad(u8),
+    /// One of the buttons said to be down is on no gamepad.
+    #[error("unknown buttons of a gamepad among {0:#06x}")]
+    UnknownPadButtons(u16),
 }

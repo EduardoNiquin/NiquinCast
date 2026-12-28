@@ -87,7 +87,8 @@ pub(crate) fn perform(
             | Message::Pong { .. }
             | Message::DecodeRate { .. }
             | Message::Control { .. }
-            | Message::Input(_)) => {
+            | Message::Input(_)
+            | Message::Rumble(..)) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }
         }
