@@ -244,7 +244,7 @@ fn the_stream_takes_the_room_back_when_the_link_widens() {
     std::thread::sleep(narrow_until);
     stream.relay.set_rate(WIDE.bytes_per_second);
 
-    let (summary, arrived) = stream.after(Duration::from_millis(13_000));
+    let (summary, arrived) = stream.after(Duration::from_secs(13));
 
     let (_, narrow) = between(&arrived, Duration::from_millis(2_000), narrow_until);
     let (frames, wide) = between(&arrived, Duration::from_millis(12_500), Duration::MAX);
