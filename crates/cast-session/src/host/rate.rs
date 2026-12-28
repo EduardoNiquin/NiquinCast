@@ -14,8 +14,8 @@
 //! Every change costs a keyframe where the encoder cannot change its rate
 //! otherwise, as NVENC through FFmpeg could not; through its own interface
 //! it can (ADR 0036). The bitrate moves in steps, comes down at once when
-//! the connection carries less, and goes up only once the connection has
-//! had room for more for a while (ADR 0027).
+//! the connection carries less, and goes up a step at a time once the
+//! connection has had room for more for a while (ADR 0027, 0039).
 //!
 //! A client that decodes fewer frames a second than the source gives is
 //! sent no more than it said, and the encoder is told so at once: each frame
@@ -55,12 +55,6 @@ const STEPS: [(u64, u64); 4] = [
 /// How long the connection has to have room for a higher bitrate before
 /// the stream is asked for it.
 const ROOM_FOR: Duration = Duration::from_secs(1);
-
-/// The most a step up raises the bitrate, as a fraction: by half, two
-/// steps. The room the connection shows is not all tried: it grows while
-/// the stream uses half of it, and a step up is how the stream finds out
-/// whether the link carries it.
-const MOST_UP: (u64, u64) = (3, 2);
 
 /// How long a bitrate that the connection could not carry is not asked
 /// for again. Below it the stream goes up as it would. Each time it, or
@@ -302,8 +296,13 @@ impl RateControl {
             ),
             _ => allowed,
         };
-        let most_up = within(step_below(scale(u64::from(current.get()), MOST_UP)));
-        let raised = allowed.min(up_to).min(most_up);
+        // One step up at a time. The room the connection shows is not all
+        // tried: it grows while the stream uses half of it, so it says
+        // more than the link carries, and a step up is how the stream finds
+        // out whether the link carries it. A step that is too much fills
+        // the link's queue by as little as a step can (ADR 0039).
+        let next = within(step_above(u64::from(current.get())));
+        let raised = allowed.min(up_to).min(next);
         if raised > current {
             self.room_since = None;
         }
@@ -392,6 +391,18 @@ fn step_below(bits: u64) -> u64 {
         .filter(|&step| step <= bits)
         .max()
         .unwrap_or(power)
+}
+
+/// The step of [`STEPS`] just above `bits`.
+fn step_above(bits: u64) -> u64 {
+    let octave = bits.checked_ilog2().unwrap_or(0);
+    let power = 1_u64 << octave;
+    STEPS
+        .iter()
+        .map(|&fraction| scale(power, fraction))
+        .chain(std::iter::once(power.saturating_mul(2)))
+        .find(|&step| step > bits)
+        .unwrap_or(u64::MAX)
 }
 
 /// `value` multiplied by the fraction `by`.
