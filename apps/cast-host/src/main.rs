@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::Context;
 use cast_capture::Capturer;
@@ -17,11 +18,11 @@ use cast_codec::Target;
 use cast_codec::backend::Hardware;
 use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
-use cast_frame::{GpuDevice, Size};
+use cast_frame::{Codec, GpuDevice, Size};
 use cast_input::Injector;
-use cast_session::{HostPipeline, SessionError, StopSignal};
+use cast_session::{HostPipeline, HostStages, OpenError, StageFactory, StopSignal};
+use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{Direct, Identity, QuicListener};
-use cast_transport::{Accepted, Fingerprint, Listener};
 use clap::Parser;
 
 /// File, inside the application's data directory, in which the screen is
@@ -217,6 +218,13 @@ impl Encoders {
         self.hardware.gpu_device()
     }
 
+    /// The codecs of the encoders for a stream, in their order.
+    fn codecs(&self) -> Vec<Codec> {
+        let mut codecs = self.hardware.codecs().to_vec();
+        codecs.push(Codec::Raw);
+        codecs
+    }
+
     /// The encoders for one stream, most wanted first. The last one needs
     /// no hardware, and no codec on the client either.
     fn for_a_stream(&self) -> Vec<Box<dyn Encoder>> {
@@ -226,33 +234,36 @@ impl Encoders {
     }
 }
 
-/// How a stream that failed is reported.
-struct Ended {
-    described: String,
-    /// Whether it was the client that made it fail, by what it did or did
-    /// not say.
-    by_the_client: bool,
+/// What this host makes its streams of, anew for each client.
+struct Stages {
+    source: Source,
+    /// Where the source puts its pictures, if not in memory.
+    device: Option<GpuDevice>,
+    encoders: Encoders,
+    controllers: Controllers,
 }
 
-impl Ended {
-    fn with(error: &anyhow::Error) -> Self {
-        let by_the_client = error
-            .downcast_ref::<SessionError>()
-            .is_some_and(SessionError::is_the_peers_doing);
-        Self {
-            described: app::chain(error.as_ref()),
-            by_the_client,
-        }
+impl StageFactory for Stages {
+    fn codecs(&self) -> Vec<Codec> {
+        self.encoders.codecs()
+    }
+
+    fn open(&self, client: Fingerprint) -> Result<HostStages, OpenError> {
+        Ok(HostStages {
+            capturer: self.source.open(self.device.as_ref())?,
+            encoders: self.encoders.for_a_stream(),
+            injector: self.controllers.injector_for(client),
+        })
     }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    app::run(env!("CARGO_PKG_NAME"), || serve(&cli))
+    app::run(env!("CARGO_PKG_NAME"), || stream(&cli))
 }
 
-/// Serves clients one after another until the process is asked to stop.
-fn serve(cli: &Cli) -> anyhow::Result<()> {
+/// Serves clients until the process is asked to stop.
+fn stream(cli: &Cli) -> anyhow::Result<()> {
     let source = Source::chosen_by(cli)?;
     let encoders = Encoders::found_for(Target {
         bitrate: cli.bitrate,
@@ -296,38 +307,13 @@ fn serve(cli: &Cli) -> anyhow::Result<()> {
         "waiting for a client"
     );
 
-    while !stop.is_requested() {
-        let Some(Accepted { connection, client }) = listener.accept(StopSignal::CHECK_INTERVAL)
-        else {
-            continue;
-        };
-        tracing::info!(fingerprint = %client, "serving a client");
-
-        // A stream that fails must not take the host down with it.
-        let outcome = source.open(device.as_ref()).and_then(|capturer| {
-            let mut pipeline = HostPipeline::new(capturer, encoders.for_a_stream(), connection);
-            if let Some(injector) = controllers.injector_for(client) {
-                pipeline = pipeline.controlled_through(injector);
-            }
-            Ok(pipeline.run(&stop)?)
-        });
-        if let Err(error) = outcome {
-            let error = Ended::with(&error);
-            // Anybody who reaches the host can make a stream end this way,
-            // as often as they like. The log is not theirs to fill.
-            if error.by_the_client {
-                tracing::debug!(
-                    error = error.described,
-                    "a client did not follow the protocol"
-                );
-            } else {
-                tracing::warn!(error = error.described, "the stream ended with an error");
-            }
-        }
-        if !stop.is_requested() {
-            tracing::info!("waiting for a client");
-        }
-    }
+    let factory: Arc<dyn StageFactory> = Arc::new(Stages {
+        source,
+        device,
+        encoders,
+        controllers,
+    });
+    cast_session::serve(&mut listener, &factory, &stop);
     Ok(())
 }
 
@@ -360,6 +346,19 @@ mod tests {
         assert_eq!(controllers.allowed, [fingerprint("a"), fingerprint("b")]);
         // Turned down before the desktop is asked for anything.
         assert!(controllers.injector_for(fingerprint("c")).is_none());
+    }
+
+    #[test]
+    fn the_codecs_a_client_is_told_are_those_of_the_encoders_it_then_gets() {
+        // On a machine with a card and on one without.
+        let encoders = Encoders::found_for(Target {
+            bitrate: NonZeroU32::new(2_000_000).unwrap(),
+            frame_rate: NonZeroU32::new(60).unwrap(),
+        });
+
+        let opened: Vec<_> = encoders.for_a_stream().iter().map(|e| e.codec()).collect();
+
+        assert_eq!(encoders.codecs(), opened);
     }
 
     #[test]
