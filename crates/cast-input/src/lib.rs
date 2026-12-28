@@ -3,7 +3,7 @@
 
 pub mod backend;
 
-use cast_frame::{Switch, Wheel};
+use cast_frame::{Motion, Switch, Wheel};
 
 /// A place on the desktop, in the units in which the desktop arranges its
 /// displays: a display of twice the scale has half as many of them as
@@ -21,6 +21,10 @@ pub struct Point {
 pub enum Action {
     /// Moves the pointer there.
     MoveTo(Point),
+    /// Moves the pointer by so many units of the desktop, or tells a program
+    /// that holds it how far the hand has gone. The desktop makes nothing
+    /// more of it when the hand is fast.
+    MoveBy(Motion),
     /// Turns the wheel, over what the pointer points at.
     Scroll(Wheel),
     /// Presses a button or a key, which stays down until it is let go of.

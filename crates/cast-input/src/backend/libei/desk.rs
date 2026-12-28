@@ -1,8 +1,8 @@
 //! The connection on which a desktop takes input.
 //!
 //! The desktop offers a seat, and on it the devices this program asks for:
-//! a pointer that is told where to go, with its buttons and its wheel, and
-//! a keyboard. It may take a device back and offer another, as KDE does
+//! a pointer that is told where to go, with its buttons and its wheel, one
+//! that is told how far, and a keyboard. It may take a device back and offer another, as KDE does
 //! when its displays change, or accept no input from it for a while, so
 //! somebody has to listen to it all the time.
 
@@ -30,7 +30,8 @@ const NAME: &str = "NiquinCast";
 
 /// What this program needs of the devices of a desktop, on one or on
 /// several of them.
-const WANTED: [DeviceCapability; 4] = [
+const WANTED: [DeviceCapability; 5] = [
+    DeviceCapability::Pointer,
     DeviceCapability::PointerAbsolute,
     DeviceCapability::Button,
     DeviceCapability::Scroll,
