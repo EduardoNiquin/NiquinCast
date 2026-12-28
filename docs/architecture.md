@@ -15,9 +15,9 @@ captures the screen on Linux, or generates a test pattern anywhere, and
 encodes the stream on an NVIDIA card, in HEVC or H.264. Where the desktop
 lends its screen on that card, the picture stays there from the desktop to
 the encoder. The client decodes it
-and shows it in a window: on a Windows machine on the graphics card the
-window draws with, where the card takes the stream, and in software
-otherwise. Where either side lacks a codec the
+and shows it in a window: on the graphics card the window draws with, where
+that is a card of a Windows machine or an NVIDIA card of a Linux one and
+takes the stream, and in software otherwise. Where either side lacks a codec the
 other has, the stream is sent uncompressed. A client that the host was told
 to let control it moves the pointer of a Linux desktop, clicks, scrolls and
 types from its window. Real backends replace the rest one layer at a time.
@@ -38,10 +38,10 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
+| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder or a renderer on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, refusal |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
-| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
+| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); NVDEC the same way, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists, joined to nothing yet: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
@@ -174,6 +174,16 @@ two take turns. Where the first one waits for a refresh, it waits without
 the device. See
 [ADR 0017](adr/0017-decoding-on-the-graphics-card.md) and
 [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
+
+On Linux they share it the same way where it is NVIDIA's and SDL draws with
+OpenGL, as it does unless told otherwise. The window makes a context of CUDA
+on the card it draws with, NVDEC decodes in it on the second thread, and the
+first copies each picture into the textures of the window. What both ask of
+the context the card does in the order it was asked. A picture that cannot be
+copied so goes through memory, and the stream goes on. Where the window
+shares no card, NVDEC decodes in a context of its own and its pictures come
+in memory; without NVIDIA's driver FFmpeg decodes on the processor. See
+[ADR 0060](adr/0060-a-linux-client-on-the-card.md).
 
 On Linux the host's capturer and its encoder share a card the same way,
 unless the host is started with `--through-memory`: the app hands the
@@ -406,10 +416,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   packets it arrived in, and a picture decoded on the processor once more,
   out of FFmpeg's memory
   ([ADR 0020](adr/0020-a-frame-where-it-arrived.md)). Decoding is on the
-  graphics card on Windows only, where the card takes the stream;
-  elsewhere it is in software, on one thread: 6 ms a frame at 1080p. What
-  a client decodes depends on the FFmpeg of its system. Fedora's has no
-  HEVC, and its H.264 is a frame late. The floor on quality was set by the
+  graphics card on Windows, and on Linux on NVIDIA cards, where the card
+  takes the stream; elsewhere it is in software, on one thread: 6 ms a
+  frame at 1080p. What a client without such a card decodes depends on the
+  FFmpeg of its system. Fedora's has no HEVC, its H.264 is a frame late, and
+  the H.264 that NVENC makes of a 1440p picture ends the stream there. A
+  Linux client whose card gives up on a stream does not go on on the
+  processor, as one on Windows does. The floor on quality was set by the
   brightness of a desktop made for the purpose, not by eye on a real
   screen. See
   [ADR 0013](adr/0013-hardware-encoding.md),
@@ -417,8 +430,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md).
 - **Frame:** a picture on the graphics card is, on Windows, a texture of
   Direct3D 11 that a decoder made, and on Linux memory of CUDA that a
-  capturer filled: NVIDIA's alone, so that no other vendor's encoder could
-  take it as it is. Nothing captures to the card or encodes from it on
+  capturer or a decoder filled: NVIDIA's alone, so that no other vendor's
+  encoder, decoder or window could take it as it is. Nothing captures to the card or encodes from it on
   Windows yet. See
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
 - **Window:** in a window beside others, on Windows, a frame waits one to
@@ -475,6 +488,7 @@ crates/cast-render/src/
     sdl3/           #[cfg(feature = "sdl3")]
       mod.rs        The window.
       d3d11.rs      #[cfg(target_os = "windows")]: pictures on the card.
+      cuda/         #[cfg(target_os = "linux")]: the same, NVIDIA's.
       no_gpu.rs     Elsewhere: no picture on the card to show.
       ...           A file for each thing the window does.
 ```
@@ -489,7 +503,8 @@ crates/cast-render/src/
 - `cast-frame`, a foundation crate, has a `backend/` too: what a picture on
   the graphics card is on each system, which the stages that make and take
   such pictures there share: the decoder and the renderer on Windows
-  (`d3d11.rs`), the capturer and the encoder on Linux (`cuda.rs`).
+  (`d3d11.rs`), the capturer and the encoder, and the decoder and the
+  renderer, on Linux (`cuda.rs`).
 - A layer whose backends differ by platform offers one function that opens
   the one this system has, as `cast_capture::backend::screen` does, so that
   an app chooses a backend without naming a platform.

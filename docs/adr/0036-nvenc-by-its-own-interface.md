@@ -1,7 +1,8 @@
 # 0036. NVENC through its own interface
 
 - Status: accepted; refined by 0037 (the start of a stream over a link
-  narrower than `--bitrate`) and 0039 (a buffer of four frames)
+  narrower than `--bitrate`), 0039 (a buffer of four frames) and 0060 (the
+  CUDA driver, shared with a decoder)
 - Date: 2026-12-21
 - Refines: 0009 (bindings of a driver's library, written by hand and held
   to its header), 0013 (the encoder is no longer FFmpeg's), 0014 (what a

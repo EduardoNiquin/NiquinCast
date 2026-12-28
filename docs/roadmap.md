@@ -616,7 +616,20 @@ Then:
       WASAPI capture. NVENC's own interface already loads its library
       there; what it lacks is a device of Direct3D 11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
-- [ ] Linux client: hardware decoding and presentation
+- [x] **Linux client: hardware decoding and presentation.** On an NVIDIA card
+      with its own driver, HEVC and H.264 are decoded through NVDEC's own
+      interface and shown by SDL's OpenGL without leaving the card, a picture
+      out for every frame in. A Fedora client takes HEVC with it
+      ([ADR 0060](adr/0060-a-linux-client-on-the-card.md))
+  - [ ] Looked at on a real screen. It was measured in a window nobody sees;
+        the record says what to look for
+  - [ ] Intel and AMD cards, with Mesa: they decode in software. Vulkan
+        Video reaches both, and needs the headers of the stream taken apart
+        and its reference pictures kept by this program; Fedora leaves
+        H.264 and HEVC out of what its Mesa decodes on AMD's. No software
+        driver decodes there, so it needs such a machine
+  - [ ] A stream that the card gives up on goes on on the processor, as on
+        Windows, where the processor decodes its codec
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
@@ -712,7 +725,7 @@ it is in the way, or between steps.
       [ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
 - [ ] A gate that builds each layer without its features
 - [ ] `cargo xtask hardware`, for the tests that need the card or a node of
-      PipeWire: twenty are ignored and no gate runs them
+      PipeWire: over thirty are ignored and no gate runs them
 - [ ] vcpkg pinned to a commit in the action that builds FFmpeg for
       Windows, and both caches keyed by it
 - [ ] A run started by hand that only packages, and does not cancel the run
@@ -734,8 +747,15 @@ it is in the way, or between steps.
 - [ ] The floor on quality looked at on a real desktop, in colour: it was
       set by the brightness of one made for the purpose
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
-- [ ] A client on Linux that decodes HEVC, and H.264 without being a frame
-      late: Fedora's FFmpeg does neither
+- [ ] A client on Linux without an NVIDIA card that decodes HEVC, and H.264
+      without being a frame late: Fedora's FFmpeg does neither. It also ends
+      the stream at the first keyframe of what NVENC makes in H.264 of a
+      1440p picture, seen on 2026-12-28; the level that the 16 pictures kept
+      call for, 6.0, is the first thing to look at
+      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+- [ ] The CUDA driver is loaded and bound by hand in three crates, each with
+      the functions it calls: `cast-capture`, `cast-codec` and `cast-render`.
+      One home for it would be a foundation crate
 - [ ] One suite of contract tests shared by every transport backend; today
       loopback and QUIC are tested separately and differ in small ways
 - [ ] Test files split by what they cover, with one home for the helpers
