@@ -249,3 +249,8 @@ Two things that look like problems and are not:
 - [Protocol](docs/protocol.md): the messages and how they travel over QUIC.
 - [Conventions](docs/conventions.md): code, testing, logging and Git standards.
 - [Decision records](docs/adr/): why things are the way they are.
+
+## License
+
+[MIT](LICENSE). The libraries it is built with have licences of their own;
+[deny.toml](deny.toml) lists those that are allowed.
