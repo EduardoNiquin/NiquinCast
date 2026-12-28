@@ -19,6 +19,11 @@ const LEFT_BEHIND: usize = 3;
 const ENOUGH: usize = 100;
 const UNTIL_KNOWN: i64 = 20_000;
 
+/// Once this many have come, the first [`ENOUGH`] are forgotten: a stream
+/// begins with a decoder that opens and a connection that finds out what it
+/// carries, and its first second is late as none after it.
+const BEGUN: usize = 2 * ENOUGH;
+
 /// Held beyond what the packets call for: a packet that came just in time
 /// has to be taken off the network too.
 const MARGIN: i64 = 2_000;
@@ -49,6 +54,8 @@ pub(super) struct Arrivals {
     latest: Option<Instant>,
     /// Arrival less capture of the newest packets, each on its own clock.
     transits: VecDeque<i64>,
+    /// Whether the first of them are the first of all.
+    beginning: bool,
     /// The least of them.
     quickest: i64,
     /// What sound is held for.
@@ -61,6 +68,7 @@ impl Arrivals {
             began: None,
             latest: None,
             transits: VecDeque::with_capacity(REMEMBERED),
+            beginning: true,
             quickest: 0,
             hold: UNTIL_KNOWN,
         }
@@ -77,6 +85,10 @@ impl Arrivals {
         }
         self.latest = Some(arrived);
 
+        if self.beginning && self.transits.len() == BEGUN {
+            self.transits.drain(..ENOUGH);
+            self.beginning = false;
+        }
         if self.transits.len() == REMEMBERED {
             self.transits.pop_front();
         }
@@ -161,6 +173,23 @@ mod tests {
         let last = FRAME * 199;
         assert_eq!(arrivals.held(last, start + last + ms(70)), 0);
         assert_eq!(arrivals.held(last, start + last + ms(75)), 5_000);
+    }
+
+    #[test]
+    fn what_came_late_in_the_first_second_is_soon_forgotten() {
+        let mut arrivals = Arrivals::new();
+        let start = Instant::now();
+        let late_at_first = |number| ms(if number < 20 { 60 } else { 5 });
+
+        record(&mut arrivals, start, 0..200, late_at_first);
+        assert_eq!(arrivals.hold(), 55_000 + MARGIN);
+        record(&mut arrivals, start, 200..201, late_at_first);
+        assert_eq!(arrivals.hold(), MARGIN);
+
+        // What comes late from then on is remembered as long as ever.
+        let late_again = |number| ms(if number < 220 { 60 } else { 5 });
+        record(&mut arrivals, start, 201..1_100, late_again);
+        assert_eq!(arrivals.hold(), 55_000 + MARGIN);
     }
 
     #[test]
