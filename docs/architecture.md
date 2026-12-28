@@ -19,8 +19,8 @@ and shows it in a window: on a Windows machine on the graphics card the
 window draws with, where the card takes the stream, and in software
 otherwise. Where either side lacks a codec the
 other has, the stream is sent uncompressed. A client that the host was told
-to let control it moves the pointer of a Linux desktop from its window. Real backends replace the rest
-one layer at a time.
+to let control it moves the pointer of a Linux desktop, clicks, scrolls and
+types from its window. Real backends replace the rest one layer at a time.
 
 ## Workspace layout
 
@@ -38,14 +38,14 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, pointer |
+| `cast-frame` | Raw and encoded frame types exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
-| `cast-input` | Input: moves the pointer of this machine | exists: synthetic, libei through the desktop's portal (Linux) |
+| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
 | `cast-audio` | Audio capture, coding and playback | planned |
-| `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
+| `cast-render` | Presentation of decoded frames, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
@@ -102,16 +102,20 @@ client presents on the thread that calls `run`, which an app with a window
 makes its first, and attends to the renderer between frames. A second thread
 receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. A third one
-sends where the user points, from a slot of the same kind. See
-[ADR 0010](adr/0010-client-threads.md) and
-[ADR 0047](adr/0047-the-pointer-end-to-end.md).
+sends what the user does, in order, from a queue of 1,024 in which only
+places of the pointer that follow one another are merged. See
+[ADR 0010](adr/0010-client-threads.md),
+[ADR 0047](adr/0047-the-pointer-end-to-end.md) and
+[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 
 A host streams on the thread that calls `run`. A second one listens to the
 client all the time, so that what it says is taken as it arrives, however
 long the other waits for a frame or takes to encode one. It leaves what it
 heard in a queue of 64, which the thread that streams empties between two
-frames. The pointer it moves itself, at once. See
-[ADR 0045](adr/0045-a-host-that-listens-all-the-time.md).
+frames. What the user of the client does it does itself, at once, and it
+lets go of what they hold down when the client leaves, is lost or falls
+silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
+[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 
 The thread of a client that receives takes every frame that has arrived before it decodes the next.
 A frame that arrives before one it depends on waits for it instead of
@@ -182,7 +186,7 @@ orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
 Every client proves an identity, as its host does, and the listener tells
 the program which. What a client may do is for the program to decide, by
 that: it hands the pipeline of a client that may control the machine what
-moves the pointer, and the pipeline of any other turns such input away. The
+acts on its desktop, and the pipeline of any other turns such input away. The
 part of the desktop that is shown comes from the capture source. See
 [ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
 [ADR 0047](adr/0047-the-pointer-end-to-end.md).
@@ -259,11 +263,16 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0005](adr/0005-host-identity.md),
   [ADR 0012](adr/0012-first-audit.md) and
   [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
-- **Control:** the pointer alone, over the display that is shown, of a Linux
-  desktop whose portal hands out a socket for libei. It is seen as late as
-  the picture it is part of. See
-  [ADR 0046](adr/0046-moving-the-pointer-on-linux.md) and
-  [ADR 0047](adr/0047-the-pointer-end-to-end.md).
+- **Control:** of a Linux desktop alone, whose portal hands out a socket for
+  libei, and with the pointer over the display that is shown. The pointer is
+  seen as late as the picture it is part of. The keys the client's system
+  keeps for itself reach the host in full screen alone, Ctrl+Alt+Delete
+  never does, and neither do keys that are not on the HID page of keyboards,
+  as play and pause. A key held through a gap in the connection of 1.5
+  seconds comes up. See
+  [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
+  [ADR 0047](adr/0047-the-pointer-end-to-end.md) and
+  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 - **Host:** serves one client at a time. One that connects meanwhile is
   kept waiting, and gives up after five seconds without a greeting: it is
   only served if the stream before it ends in that time.
@@ -339,8 +348,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
-  keyframe, which frames it lacks, how many frames a second it decodes,
-  and ask what the clock of its host reads.
+  keyframe, which frames it lacks, how many frames a second it decodes and,
+  if it may, what its user does, and ask what the clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host until a refresh of the client's display begins to
   show it, where the system says when that was: on Windows, by the
@@ -383,9 +392,7 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Window:** in a window beside others, on Windows, a frame waits one to
   two refreshes in the desktop's composition; whether full screen skips it
   has not been looked at yet. On Wayland a window as large as its display
-  may open behind the bars of the desktop. In full screen, over a host it
-  controls, the client takes the keys of the system and does not send them
-  yet. See [ADR 0049](adr/0049-the-window-over-the-whole-display.md). Where
+  may open behind the bars of the desktop. See [ADR 0049](adr/0049-the-window-over-the-whole-display.md). Where
   the system does not say when the display refreshes, as on Linux, a frame
   that waits for the display is shown at the first refresh after the one
   that shows the frame before: a stream as fast as its display may keep

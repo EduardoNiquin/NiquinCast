@@ -177,7 +177,17 @@ The pointer of the host, moved from the client, in order:
 
 Then:
 
-- [ ] Buttons and the wheel, and the keyboard, by the same way
+- [x] Buttons and the wheel, and the keyboard, by the same way. What the user
+      does travels in one stream, in order; keys by their place on the
+      keyboard. Nothing stays down on the host when the window loses the
+      focus, or the client leaves, is lost or falls silent. In full screen
+      the keys of the client's system reach the host
+      ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#TBD)
+  - [ ] Tried by hand from the laptop: clicks, drags, a notch of the wheel
+        and its direction, a touchpad, back and forward, typing with
+        accents, Alt+Tab, Alt+F4 and the Windows key in full screen, and a
+        key held while the connection is cut
+  - [ ] Keys that are not on the HID page of keyboards, as play and pause
 - [ ] The host's pointer drawn by the client, so that it follows the hand
       at once instead of coming with the picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
