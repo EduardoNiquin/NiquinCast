@@ -2,8 +2,8 @@
 
 - Status: accepted; refined by 0007 (bounded waits and the stop signal),
   0009 (backends chosen by feature), 0010 (the renderer stays on one
-  thread), 0045 (a host listens on a thread of its own) and 0051 (each
-  client of a host has a thread)
+  thread), 0045 (a host listens on a thread of its own), 0051 (each
+  client of a host has a thread) and 0055 (so has its sound)
 - Date: 2026-12-15
 
 ## Context

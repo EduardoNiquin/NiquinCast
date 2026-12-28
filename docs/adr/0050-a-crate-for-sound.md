@@ -1,6 +1,7 @@
 # 0050. A crate for sound
 
-- Status: accepted
+- Status: accepted; refined by 0055 (what a lost packet costs, and how
+  sound and picture go together)
 - Date: 2026-12-28
 - Refines: 0001 (audio: PipeWire and Opus as chosen there, and SDL3 instead
   of a WASAPI backend of our own) and 0009 (where libopus comes from)

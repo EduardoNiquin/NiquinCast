@@ -10,7 +10,8 @@ the encoder without leaving the card. The client decodes it and shows it in
 a window. On Windows
 the client decodes on the graphics card where the card takes the stream,
 and in software elsewhere. Without an NVIDIA card on the host, or a codec
-both sides have, the stream is sent uncompressed.
+both sides have, the stream is sent uncompressed. What a Linux host plays is
+heard at the client, in time with the picture.
 
 ## Requirements
 
@@ -88,6 +89,14 @@ first time, the desktop asks its user for the pointer and the keyboard too,
 and remembers the answer. One that was asked for the pointer alone, by an
 earlier version, asks again.
 
+The client hears what the host plays, whichever output that goes to. The host
+goes on playing it too: mute its output to hear it at the client alone, which
+changes nothing of what the client hears. Without sound it cannot capture, as
+on Windows, or without an output at the client, the stream goes on and the
+program says so. `--no-sound` turns it off, on either side. Give it when both
+run on one machine: the client would play into what the host captures, again
+and again.
+
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`
 when it stays on the graphics card, `place=Memory` when it comes through
@@ -108,7 +117,7 @@ and lost, and how long a frame takes, stage by stage. The client also says
 it in the title of its window:
 
 ```text
-NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8)
+NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8) · sound 41 ms
 ```
 
 The window takes the size of the stream when the first frame arrives, or the
@@ -140,7 +149,10 @@ refreshes, as on Windows, the window is handed the newest frame just
 before each refresh, and `show` holds the wait for that moment. `screen` is the time from there until the
 refresh of the display that began to show it, on Windows, which says when
 that was; elsewhere the system does not say, and the caption has no
-`screen`. The host's own line splits
+`screen`. `sound` is how old the sound is when the system is handed it, which
+takes some more time to play it; the client's line in the log says it beside
+the other (`sound_ms`, `latency_ms`), with how many pieces of 10 ms a second
+were guessed because they had not come (`sound_guessed`). The host's own line splits
 its part into capture, encoding and sending, says how many keyframes it
 sent a second, how many frames that let a client that lacked some go on
 without one (`recoveries`), and how large its largest frame was
@@ -188,7 +200,7 @@ Stop either program with Ctrl-C, or the client by closing its window. It
 closes the connection, so the other one sees the stream end at once; a
 second Ctrl-C ends the program without waiting for that. On a machine
 without a display, `--no-window` makes the client count the frames instead
-of showing them.
+of showing them, and play nothing.
 
 To connect from another machine, start the host with
 `--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give

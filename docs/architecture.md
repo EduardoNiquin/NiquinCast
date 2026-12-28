@@ -39,12 +39,12 @@ Crates are created when their first real code is written.
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, refusal |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, refusal |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
+| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
-| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists, joined to nothing yet: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
+| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
@@ -191,8 +191,12 @@ back on one of the capturer, which cuts what is played into frames of 10 ms
 that wait for the caller, 200 ms of them at most. On the client the player
 takes samples on the thread that feeds the sound card, straight from the
 buffer that the packets are put into: it decodes there, and waits for
-nothing but the moment another thread takes to put a packet in. See
-[ADR 0050](adr/0050-a-crate-for-sound.md).
+nothing but the moment another thread takes to put a packet in. A third
+thread of the host waits for sound, encodes it and sends it, by a way of its
+own that no frame stands in. The thread of the client that receives puts it
+in the buffer. Sound that fails ends alone, and is said once: the pictures
+go on. See [ADR 0050](adr/0050-a-crate-for-sound.md) and
+[ADR 0055](adr/0055-sound-in-the-stream.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -230,6 +234,14 @@ size QUIC requires every path to carry, 1,200 bytes, so that what is sent
 again always fits. See
 [ADR 0030](adr/0030-video-on-datagrams.md) and
 [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md).
+
+Sound travels in prompt messages, a datagram each, which leave ahead of what
+waits and are never sent again. Each brings the piece before it once more, so
+that one that is lost costs no sound: the buffer of the client learns to wait
+the 10 ms that the next one takes. What sound takes of a connection is no
+reason to hold frames back. Pictures and sound are stamped by one clock and
+each is presented as soon as it can be; neither waits for the other. See
+[ADR 0055](adr/0055-sound-in-the-stream.md).
 
 The address a client is given may lead to its host by a long way. When both
 were told to, they tell each other over that first connection where the
@@ -440,14 +452,20 @@ These gaps are deliberate and are closed by the step that first needs them.
   again when a client connects, and that client waits for the answer, and
   says so in its window. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
-- **Sound:** `cast-audio` captures, codes and plays it, and no stream
-  carries it yet. It is captured on Linux only. A host that listens keeps
+- **Sound:** it is captured on Linux only. A host whose client is there keeps
   its output awake, at periods of 5.3 ms. Nothing was tried on a sound card
-  or on Windows: what playing adds there is known from the source of SDL3.
+  or on Windows: what playing adds there is known from the source of SDL3,
+  and is not in what the client reports. Losses in bursts are heard: a packet
+  brings only the piece before it. Sound takes 300 kbit/s whatever the link
+  carries, and is sent to a client that does not play it. Host and client on
+  one machine hear each other, over and over. Nothing holds the sound back
+  when the picture is late, and sound that failed comes back with the next
+  client.
   Sound is held for a period of the player beyond what the network calls
   for, 10 ms on most Windows machines, and three packets in ten seconds may
   come too late for it. Opus is not told how many packets are lost. See
-  [ADR 0050](adr/0050-a-crate-for-sound.md).
+  [ADR 0050](adr/0050-a-crate-for-sound.md) and
+  [ADR 0055](adr/0055-sound-in-the-stream.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A stop while the desktop asks its user for the screen
   leaves the thread that waits for the answer behind, to end with the
