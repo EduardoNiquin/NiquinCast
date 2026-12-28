@@ -196,9 +196,10 @@ the client the host's network address. The host logs the fingerprint of each
 client it serves, but serves any that reaches it, so do this only on a network
 you trust. `--help` lists the other options.
 
-A host streams to one client at a time. Another one ends at once and says why:
-the host is busy, it has no screen to show, or the two programs are of
-different versions, and which one to update. A client that crashed can be
+A host streams to one client at a time. Another one says why there is no
+stream, in its window until you close it and in its log: the host is busy, it
+has no screen to show, or the two programs are of different versions, and
+which one to update. With `--no-window` it ends at once. A client that crashed can be
 started again at once: it takes its place back from its own old connection.
 
 If that address leads the long way round, as one of a VPN may, start both

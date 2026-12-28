@@ -6,7 +6,8 @@
   contract), 0005 (where the fingerprint lives), 0007 (what a stop may leave
   behind), 0008 (a busy host, and what is logged of a client), 0011 (a
   client while the user is asked for the screen), 0012 (a greeting that is
-  refused) and 0044 (the session hears of identities)
+  refused), 0044 (the session hears of identities) and 0049 (what a window
+  draws over the picture)
 
 ## Context
 
@@ -61,6 +62,23 @@ dropped before the place is free again.
   the protocol is dropped, as before.
 - The words the user reads are the client's, with what to do about it.
 
+**Where its user reads it**
+
+- **In the window, which stays until it is closed.** A client started
+  without a terminal had a window that flashed and was gone. The pipeline
+  ends the connection first, so the host does not wait for a reader, gives
+  the pointer and the keys back, and shows why in the middle of the window
+  (`Renderer::notice`), with the chord that closes it: nothing else says so
+  in one that covers the display. This is for what the user can act upon: a
+  refusal, another version, no codec in common.
+- Not opening the window before the host has accepted the client was not
+  chosen. The greeting names the codecs of the client, those depend on the
+  graphics card the window draws with, and so the window comes first.
+- A renderer nobody looks at says so, and the client ends at once.
+- **A client whose picture does not come within a second of the greeting**
+  says that somebody may have to allow it on the host. The first picture
+  takes the notice away.
+
 **The host greets, and then opens its screen**
 
 - Nothing is opened for a stranger that does not greet as it has to.
@@ -68,7 +86,7 @@ dropped before the place is free again.
   after it no client counts the time, so the user of the host can take
   theirs to answer the desktop. A message for it was not chosen: a client
   that was greeted and not refused knows that the picture is coming, and
-  says so in its log.
+  says so in its log, and in its window if it takes long.
 - The clock a client is told of counts from its arrival, not from the
   screen's epoch: it asks what the clock reads right after the greeting,
   and a clock that did not run yet would put the first half second of the

@@ -223,9 +223,12 @@ Then:
   - [ ] Tried by hand with the remembered answers of the desktop removed: a
         client waits while the user of the host is asked, and is told if
         they say no
-  - [ ] What a client is refused for, and that it waits for the host's user,
-        in its window instead of its log alone. It opens the window before
-        it is greeted
+  - [x] What a client is refused for, and that it waits for the host's user,
+        in its window instead of its log alone
+  - [ ] Both looked at in a window on a real screen, on Linux and Windows,
+        also in full screen
+  - [ ] Words in the window for a client that loses its connection, which
+        still closes without any
   - [ ] Words for the user when the QUIC mappings differ, where TLS says "no
         application protocol"
   - [ ] A client that leaves while the desktop asks for the screen keeps the

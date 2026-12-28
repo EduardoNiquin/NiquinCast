@@ -108,6 +108,9 @@ places of the pointer that follow one another are merged. See
 [ADR 0047](adr/0047-the-pointer-end-to-end.md) and
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 
+A client that the host refuses ends its connection and then says why in its
+window, on the thread that calls `run`, until the user closes it.
+
 A host waits for clients on the thread that calls `serve`, and attends to
 each one on a thread of its own, from its greeting to its goodbye. One of
 them at a time is streamed to; the others are told why not. The host greets
@@ -288,9 +291,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   one process crash its driver now and then. Another client is told that the
   host is busy and has to try again by itself, also for the five seconds it
   takes to notice that the one before vanished. Two windows of one machine
-  take the stream from each other. The window of a client that is refused
-  opens for a moment, and why is in its log alone. Peers whose QUIC mappings
-  differ are told so by TLS, not in words for their users. See
+  take the stream from each other. Peers whose QUIC mappings differ are told
+  so by TLS, not in words for their users, and the window of a client that
+  loses its connection closes without a word. See
   [ADR 0051](adr/0051-a-host-that-says-why-not.md).
 - **Flow:** the host asks its encoder for what the connection carries, in
   steps, which were made seldom while every change cost a keyframe; NVENC
@@ -426,8 +429,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   synchronization is not asked for it: what the card reads is what its
   implicit synchronization gives, which nobody has looked at on the real
   screen yet. If the remembered answer is lost, the desktop asks its user
-  again when a client connects, and that client waits for the answer, with
-  an empty window. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
+  again when a client connects, and that client waits for the answer, and
+  says so in its window. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A stop while the desktop asks its user for the screen
