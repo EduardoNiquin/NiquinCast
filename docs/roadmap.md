@@ -386,6 +386,28 @@ Then:
         CI's Windows runner in three runs; held up for 150 ms, the test
         failed 5 times of 5, and in none of 54 with one to eight pauses now
         ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38)
+  - [x] After a queue had drained, a stream stood still for as long as the
+        queue had taken, and a round trip more, if the path lost the one
+        acknowledgement of its next frame; and the time a path stood idle
+        before a burst counted as time it was busy. It made
+        `a_connection_whose_queue_drained_carries_every_frame_again_within_a_second`
+        fail on CI's Windows runner in two runs of 2026-12-28
+        ([ADR 0052](adr/0052-a-queue-that-has-drained.md)) (#TBD)
+  - [x] A client that had something to say, as its first ping, to a host
+        that had just closed the connection ended with an error and dropped
+        the frames that had arrived. The receiving half now says how the
+        connection ended (#TBD)
+  - [x] A client gave a direct path up for good if the first answer over it
+        was late. It checks for the whole second now
+        ([ADR 0043](adr/0043-a-direct-path.md)) (#TBD)
+  - [ ] A connection says it is free while the end of a burst still waits on
+        its path: a message counts as in flight for a round trip from when
+        it was handed to QUIC, which holds up to 64 KiB of them for longer
+        than that after its window came down. Seen for 370 to 450 ms, with
+        45 to 56 kB on their way (ADR 0052)
+  - [ ] `tls::tests::a_client_that_proves_an_identity_is_let_in` said once
+        "a client was neither let in nor told", in 40 runs of the crate on
+        two processors each. Not looked at
   - [ ] `a_datagram_delayed_less_overtakes_one_before_it_when_the_link_reorders`
         of `cast-impair` failed on CI's Windows runner twice on 2026-12-22:
         the second datagram to the client did not come in 20 s. Not seen on
@@ -395,7 +417,11 @@ Then:
         entered the relay; one lost in it later would have made it 21.7. A
         receive that gives up as a datagram comes was suspected of it, and
         lost none of 1,920 sent about when the relay's gives up. The test
-        now says what the relay did
+        now says what the relay did. In two runs of six on 2026-12-28 the
+        numbers of the test of a queue that drained were those of one lost
+        acknowledgement. That is far too often for that receive, so if one
+        was lost, something else on that runner loses a datagram that comes
+        alone (ADR 0052)
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a

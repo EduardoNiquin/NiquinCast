@@ -27,8 +27,10 @@ path loses two packets in a thousand.
 Losing that one datagram on purpose, on Linux, gave 60% to 67% of the
 frames sent and 523,324 to 529,674 bits a second in each of the 35 runs, of
 42, whose start had doubled its rate once: the two failures of CI, to the
-percent. What lost it on CI was not seen. The relay of the tests is
-suspected.
+percent. That one was lost on CI is inferred from this: nothing there says
+so, nor what lost it. The relay of the tests gives up its receive every
+50 ms, which was suspected of losing datagrams on Windows before, and lost
+none of 1,920 sent about then.
 
 **Time in which the path stood idle was counted as time it was busy.** The
 same test failed on Linux too, with nothing to do beside twelve runs of it:
