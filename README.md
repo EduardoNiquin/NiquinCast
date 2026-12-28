@@ -198,8 +198,14 @@ of showing them.
 To connect from another machine, start the host with
 `--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give
 the client the host's network address. The host logs the fingerprint of each
-client, but serves any that reaches it, so do this only on a network you
-trust. `--help` lists the other options.
+client it serves, but serves any that reaches it, so do this only on a network
+you trust. `--help` lists the other options.
+
+A host streams to one client at a time. Another one says why there is no
+stream, in its window until you close it and in its log: the host is busy, it
+has no screen to show, or the two programs are of different versions, and
+which one to update. With `--no-window` it ends at once. A client that crashed can be
+started again at once: it takes its place back from its own old connection.
 
 If that address leads the long way round, as one of a VPN may, start both
 programs with `--direct`. They then look for a path between the public

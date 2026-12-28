@@ -36,22 +36,34 @@ pub(crate) enum Outcome {
 
 /// Introduces this side and its `codecs` to the peer and waits for the peer
 /// to do the same, within `limits`.
-///
-/// Both sides greet without waiting for the other, so neither blocks.
 pub(crate) fn perform(
     connection: &mut Connection,
     codecs: &[Codec],
     limits: Limits,
     stop: &StopSignal,
 ) -> Result<Outcome, SessionError> {
-    messaging::send(
-        connection.sender.as_mut(),
-        &Message::Hello {
-            version: PROTOCOL_VERSION,
-            codecs: codecs.to_vec(),
-        },
-    )?;
+    greet(connection, codecs)?;
+    hear_the_greeting(connection, limits, stop)
+}
 
+/// Introduces this side and its `codecs` to the peer.
+///
+/// Both sides greet without waiting for the other, so neither blocks.
+pub(crate) fn greet(connection: &mut Connection, codecs: &[Codec]) -> Result<(), SessionError> {
+    let greeting = Message::Hello {
+        version: PROTOCOL_VERSION,
+        codecs: codecs.to_vec(),
+    };
+    messaging::send(connection.sender.as_mut(), &greeting)?;
+    Ok(())
+}
+
+/// Waits for the peer to introduce itself, within `limits`.
+pub(crate) fn hear_the_greeting(
+    connection: &mut Connection,
+    limits: Limits,
+    stop: &StopSignal,
+) -> Result<Outcome, SessionError> {
     let deadline = Instant::now() + limits.patience;
     let mut early_messages = 0;
     loop {
@@ -88,11 +100,26 @@ pub(crate) fn perform(
             | Message::DecodeRate { .. }
             | Message::Control { .. }
             | Message::Input(_)
-            | Message::HostPointer(_)) => {
+            | Message::HostPointer(_)
+            | Message::Refused(_)) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }
         }
     }
+}
+
+/// The codec of the stream between a host that sends `host`, most wanted
+/// first, and a client that shows `client`: the first that both have. Each
+/// side works it out for itself.
+pub(crate) fn agree(host: &[Codec], client: &[Codec]) -> Result<Codec, SessionError> {
+    let shown = |codec: &&Codec| client.contains(codec);
+    host.iter()
+        .find(shown)
+        .copied()
+        .ok_or_else(|| SessionError::NoCommonCodec {
+            host: host.to_vec(),
+            client: client.to_vec(),
+        })
 }
 
 #[cfg(test)]

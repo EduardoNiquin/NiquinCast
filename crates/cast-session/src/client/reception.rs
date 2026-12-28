@@ -12,6 +12,7 @@ use super::Ready;
 use super::backlog::{Backlog, Waiting};
 use super::continuity::{Continuity, Standing, Wanted};
 use super::journey::{Arrival, InDecoder, Journey, Way};
+use super::notices::Greeted;
 use super::pointer::{HeardPointer, NeverSent};
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
@@ -68,7 +69,8 @@ impl Reception {
     /// until the host closes the connection or `stop` is requested. What
     /// it sees of the stream it counts in `meter`. Meanwhile the host is
     /// told what `steering` holds, and what it says of its pointer is left in
-    /// `pointer`. Returns what became of the frames that
+    /// `pointer`. When the host greeted this client is noted in `greeted`.
+    /// Returns what became of the frames that
     /// never reached `frames`.
     pub(super) fn run(
         mut self,
@@ -76,17 +78,18 @@ impl Reception {
         meter: &Meter,
         steering: &Steering,
         pointer: &HeardPointer,
+        greeted: &Greeted,
         stop: &StopSignal,
     ) -> Result<Tally, SessionError> {
-        let shown: Vec<Codec> = self
-            .decoders
-            .iter()
-            .map(|decoder| decoder.codec())
-            .collect();
+        let shown = self.codecs();
         let limits = handshake::PROTOCOL_LIMITS;
-        let greeted = handshake::perform(&mut self.connection, &shown, limits, stop)?;
-        let mut decoder = match greeted {
-            Outcome::Greeted(offered) => Some(self.decoder_for(&offered)?),
+        let outcome = handshake::perform(&mut self.connection, &shown, limits, stop)?;
+        let mut decoder = match outcome {
+            Outcome::Greeted(offered) => {
+                let decoder = self.decoder_for(&offered)?;
+                greeted.at(Instant::now());
+                Some(decoder)
+            }
             Outcome::Stopped => None,
         };
         let Connection {
@@ -96,7 +99,12 @@ impl Reception {
         let voice = Voice::new(sender);
         let (ending, tally) = match &mut decoder {
             Some(decoder) => {
-                tracing::info!(codec = ?decoder.codec(), "client stream started");
+                // The host opens its screen only now that it knows its client,
+                // and may have to ask its user first.
+                tracing::info!(
+                    codec = ?decoder.codec(),
+                    "the host greeted this client; the picture comes once the host has its screen"
+                );
                 let mut receiving = Receiving {
                     receiver: receiver.as_mut(),
                     voice: &voice,
@@ -121,19 +129,24 @@ impl Reception {
         Ok(tally)
     }
 
+    /// The codecs this client shows.
+    fn codecs(&self) -> Vec<Codec> {
+        self.decoders
+            .iter()
+            .map(|decoder| decoder.codec())
+            .collect()
+    }
+
     /// Takes the decoder of the stream from a host that sends `offered`,
     /// most wanted first: the one for the first of those codecs that this
     /// client has a decoder of.
     fn decoder_for(&mut self, offered: &[Codec]) -> Result<Box<dyn Decoder>, SessionError> {
-        let codecs = || self.decoders.iter().map(|decoder| decoder.codec());
-        let place_of = |wanted: &Codec| codecs().position(|codec| codec == *wanted);
-        let Some(place) = offered.iter().find_map(place_of) else {
-            return Err(SessionError::NoCommonCodec {
-                host: offered.to_vec(),
-                client: codecs().collect(),
-            });
-        };
-        let decoder = self.decoders.swap_remove(place);
+        let shown = self.codecs();
+        let codec = handshake::agree(offered, &shown)?;
+        let place = shown.iter().position(|shown| *shown == codec);
+        let decoder = self
+            .decoders
+            .swap_remove(place.expect("a codec both have is one of this client's"));
         // The others would hold what they need to decode for nothing.
         self.decoders.clear();
         Ok(decoder)
@@ -474,7 +487,8 @@ struct Heard {
 impl Heard {
     /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
     /// this client controls its host in `steering`, what became of the
-    /// pointer of the host in `pointer`, and a frame is returned. What arrives is counted in `meter`.
+    /// pointer of the host in `pointer`, and a frame is returned. A refusal
+    /// ends the session. What arrives is counted in `meter`.
     fn take(
         self,
         message: Message,
@@ -511,6 +525,7 @@ impl Heard {
                     .map(|()| None)
                     .map_err(|NeverSent| SessionError::UnexpectedMessage(kind));
             }
+            Message::Refused(refusal) => return Err(SessionError::Refused(refusal)),
             Message::Hello { .. }
             | Message::KeyframeRequest
             | Message::Missing { .. }

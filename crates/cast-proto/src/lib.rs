@@ -8,6 +8,7 @@
 //! clock, which counts from a moment the host fixes for the stream.
 
 mod host_pointer;
+mod refusal;
 mod wire;
 
 use std::num::NonZeroU16;
@@ -16,6 +17,7 @@ use std::time::Duration;
 use cast_frame::{Codec, EncodedFrame, Input, Switch};
 
 pub use self::host_pointer::HostPointer;
+pub use self::refusal::Refusal;
 
 /// Version of the protocol this build speaks.
 ///
@@ -84,6 +86,9 @@ pub enum Message {
     },
     /// Sent by a client that may control its host: what its user did.
     Input(Input),
+    /// Sent by a host that streams nothing, or nothing more, to a client it
+    /// has greeted: why not. It is the last message of the host.
+    Refused(Refusal),
     /// Sent by a host whose pointer is no part of its picture: what became
     /// of it.
     HostPointer(HostPointer),
@@ -107,6 +112,7 @@ impl Message {
             Self::Input(Input::Down(Switch::Button(_)) | Input::Up(Switch::Button(_))) => "button",
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
             Self::Input(Input::LetGo) => "let go",
+            Self::Refused(_) => "refusal",
             Self::HostPointer(HostPointer::Unseen) => "pointer unseen",
             Self::HostPointer(HostPointer::Looks { .. }) => "pointer look",
             Self::HostPointer(HostPointer::LooksNew { .. }) => "pointer shape",
@@ -183,6 +189,9 @@ pub enum ProtoError {
     /// The button is not part of this protocol version.
     #[error("unknown button {0:#04x}")]
     UnknownButton(u8),
+    /// The reason of a refusal is not part of this protocol version.
+    #[error("unknown reason for a refusal {0:#04x}")]
+    UnknownRefusal(u8),
     /// The number of a shape is beyond [`HostPointer::SHAPES`].
     #[error("no shape of a pointer has the number {0}")]
     NoSuchShape(u8),

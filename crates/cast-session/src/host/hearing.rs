@@ -89,7 +89,8 @@ impl Heard {
             | Message::Video(_)
             | Message::Pong { .. }
             | Message::Control { .. }
-            | Message::HostPointer(_) => return Err(unexpected()),
+            | Message::HostPointer(_)
+            | Message::Refused(_) => return Err(unexpected()),
         }))
     }
 

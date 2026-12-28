@@ -236,11 +236,30 @@ Then:
   - [ ] Opus told how many packets are lost, once the connection says so:
         it recovers sooner, and is 2 dB worse meanwhile
   - [ ] What Windows plays, captured, by the loopback of WASAPI
-- [ ] More than one client, or a clear refusal: a `Listener` contract, with
+- [x] More than one client, or a clear refusal: a `Listener` contract, with
       the serve loop moved from the app into `cast-session`. With it, the
       host greets before it opens the capture, and a greeting that is
       refused reaches the peer before the connection is dropped, so that a
-      client of another version is told so
+      client of another version is told so. One client is streamed to at a
+      time; the others hear at once that the host is busy, and one that
+      crashed takes its place back
+      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
+  - [ ] Tried by hand with two machines: the second is told that the host is
+        busy, and a client that is killed and started again is streamed to
+        at once
+  - [ ] Tried by hand with the remembered answers of the desktop removed: a
+        client waits while the user of the host is asked, and is told if
+        they say no
+  - [x] What a client is refused for, and that it waits for the host's user,
+        in its window instead of its log alone
+  - [ ] Both looked at in a window on a real screen, on Linux and Windows,
+        also in full screen
+  - [ ] Words in the window for a client that loses its connection, which
+        still closes without any
+  - [ ] Words for the user when the QUIC mappings differ, where TLS says "no
+        application protocol"
+  - [ ] A client that leaves while the desktop asks for the screen keeps the
+        place until the user of the host has answered
 
 ## M3 Quality
 
@@ -578,7 +597,7 @@ Then:
 ## M5 Internet
 
 - [ ] Pairing: the host authenticates its clients. Identity moves out of the
-      QUIC backend
+      QUIC backend; its fingerprint already has
 - [ ] A floor on the pace of a peer. One that takes or acknowledges a little
       now and then is never given up on
       ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md))
@@ -725,8 +744,14 @@ it is in the way, or between steps.
 - [ ] Stop the share from the desktop's own controls and see the stream
       end in order: the code is there, nobody has tried it
       ([ADR 0011](adr/0011-screen-capture-on-linux.md))
-- [ ] Opening the screen waits for the user's answer without looking at the
+- [x] Opening the screen waits for the user's answer without looking at the
       stop signal
+      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
+- [ ] A test of `cast-session` fails now and then with every processor taken
+      twice over, 7 times in 120 runs:
+      `a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end`
+      in `tests/quic.rs`, whose host ends with "closed". It did before ADR
+      0051 too. Nobody has looked for the cause
 - [ ] An unused-dependency gate, and `tracing-subscriber` without its
       default features
 - [ ] CI actions pinned by commit instead of by tag

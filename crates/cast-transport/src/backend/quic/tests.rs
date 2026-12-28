@@ -23,9 +23,9 @@ use super::config::{
 use super::fragment::{FRAGMENT, HEADER_LEN, MOST_ASKED, REQUEST};
 use super::link::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
 use super::repair::{KEPT_BYTES, MOST_KEPT};
-use super::{Fingerprint, Identity, QuicListener};
+use super::{Identity, QuicListener};
 use crate::testing::{PATIENCE, bounded};
-use crate::{Connection, Delivery, ReceiveLimits, Received, TransportError};
+use crate::{Connection, Delivery, Fingerprint, Listener, ReceiveLimits, Received, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
