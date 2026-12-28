@@ -588,7 +588,7 @@ Then:
         encoder's card the video processor turns each picture into NV12;
         otherwise it comes through memory. A display that is locked,
         unplugged or changes its mode is asked for again until it is back
-        ([ADR 0057](adr/0057-the-screen-of-windows.md)) (#TBD)
+        ([ADR 0057](adr/0057-the-screen-of-windows.md))
   - [ ] The tests of the capture run by CI on Windows: they were only
         compiled for it so far
   - [ ] Checked on the laptop, by the procedure of
