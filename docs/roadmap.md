@@ -684,6 +684,10 @@ Then:
   - [ ] Whether an encoder that works on threads of its own is held up by
         the capture, which keeps the device while it waits for a picture.
         If it is, the wait has to be cut in short ones with pauses between
+  - [ ] What the pointer of Windows looks like and where it is, for the
+        client to draw, and to find out when a game holds it
+        ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
+        [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
   - [ ] The display chosen by the user, and not the primary one alone
   - [ ] The region that control goes by follows a display that changes its
         size or place while it is streamed: it is read once, when the
