@@ -230,7 +230,7 @@ Then:
       client of another version is told so. One client is streamed to at a
       time; the others hear at once that the host is busy, and one that
       crashed takes its place back
-      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#TBD)
+      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
   - [ ] Tried by hand with two machines: the second is told that the host is
         busy, and a client that is killed and started again is streamed to
         at once
@@ -733,7 +733,7 @@ it is in the way, or between steps.
       ([ADR 0011](adr/0011-screen-capture-on-linux.md))
 - [x] Opening the screen waits for the user's answer without looking at the
       stop signal
-      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#TBD)
+      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
 - [ ] A test of `cast-session` fails now and then with every processor taken
       twice over, 7 times in 120 runs:
       `a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end`
