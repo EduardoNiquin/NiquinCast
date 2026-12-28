@@ -62,10 +62,10 @@ pub(super) const MAX_CONCURRENT_STREAMS: u32 = 1;
 const FRAMING: u64 = 1 + 4;
 
 /// Bytes of datagrams that QUIC holds for sending, beyond which the rest of
-/// a message waits whole in its queue: a little more than a burst of the
-/// pacer at a rate of a few megabits a second, so that QUIC always has
-/// what it may send next.
-const DATAGRAM_SEND_BUFFER: usize = 64 * 1024;
+/// a message waits whole in its queue. They leave in the order they came, so
+/// a prompt message waits behind them: 50 ms at 2.5 Mbit/s. With half as
+/// much, a connection without a limit carries less.
+const DATAGRAM_SEND_BUFFER: usize = 16 * 1024;
 
 /// Bytes of datagrams that QUIC holds after they arrived until they are
 /// taken, beyond which it drops the oldest: what the socket holds. The
