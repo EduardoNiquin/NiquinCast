@@ -491,16 +491,16 @@ Then:
       loaded when a capture starts. On buffers made as KWin makes them,
       capture and HEVC encoding take 2.8 ms a frame at 1440p where they
       took 5.4 to 7.2, and the desktop no longer reads the screen back.
-      A host does it when started with `--on-card`
       ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md)) (#29)
-  - [ ] Checked on the real screen, and then made what a host does without
-        being asked: the picture by eye, moving windows and
-        video, for parts drawn late (the desktop offers no explicit
-        synchronization); the log says `place=Card`; and `capture` and
-        `encode` of the host's line of the second, with the host of
-        before and of after, and the desktop's own time with
-        `pidstat -p $(pidof kwin_wayland) 1`. The step could not: the
-        portal asked its user again when it was opened for it
+  - [x] Checked on the real screen by the user, on 2026-12-28, watching from
+        the laptop in full screen with a video and windows that move: no
+        part of the picture came late. A desktop of 2560x1440, in the median
+        busy second: 5.1 ms from capture to sending where it was 6.2, and
+        2.7 of them encoding where it was 4.3. It is what a host does now
+        without being asked, and `--through-memory` turns it off
+        ([ADR 0056](adr/0056-on-the-card-without-being-asked.md)) (#TBD)
+  - [ ] The desktop's own processor time with and without it, with the same
+        picture on the screen
 - [x] Presentation paced to the display. The window waits for the display
       to refresh, so that a picture is not torn, and `--no-vsync` shows
       each frame at once; what the wait costs is in `show`
