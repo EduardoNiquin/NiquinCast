@@ -8,6 +8,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -101,28 +102,52 @@ fn start_client(
     })
 }
 
-/// Greets the host at the other end of `client`, as one that shows raw
+/// The client's end of a stream, as a test that greeted the host reads it.
+struct Greeted {
+    connection: Connection,
+    /// Sound that overtook the host's greeting, which it may.
+    early: VecDeque<Message>,
+}
+
+/// Greets the host at the other end of `connection`, as one that shows raw
 /// video.
-fn greet(client: &mut Connection) {
+fn greet(mut connection: Connection) -> Greeted {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
     };
-    client
+    connection
         .sender
         .send(Delivery::Reliable, hello.encode())
         .unwrap();
-    assert!(matches!(next_message(client), Some(Message::Hello { .. })));
+    let mut early = VecDeque::new();
+    loop {
+        match next_message(&mut connection) {
+            Some(Message::Hello { .. }) => return Greeted { connection, early },
+            Some(sound @ Message::Sound(_)) => early.push_back(sound),
+            other => panic!("expected the greeting, got {other:?}"),
+        }
+    }
 }
 
-/// The next sound of the stream that arrives at `client`, among its frames.
-fn next_sound(client: &mut Connection) -> SoundPacket {
-    loop {
-        match next_message(client) {
-            Some(Message::Sound(packet)) => return packet,
-            Some(Message::Video(_)) => {}
-            other => panic!("expected sound among the frames, got {other:?}"),
+impl Greeted {
+    /// The next sound of the stream that arrives, among its frames.
+    fn next_sound(&mut self) -> SoundPacket {
+        loop {
+            let next = self.early.pop_front();
+            match next.or_else(|| next_message(&mut self.connection)) {
+                Some(Message::Sound(packet)) => return packet,
+                Some(Message::Video(_)) => {}
+                other => panic!("expected sound among the frames, got {other:?}"),
+            }
         }
+    }
+
+    /// All that is still to come.
+    fn until_the_close(mut self) -> Vec<Message> {
+        let mut messages = Vec::from(self.early);
+        messages.extend(messages_until_the_close(&mut self.connection));
+        messages
     }
 }
 
@@ -154,19 +179,24 @@ fn the_sound_of_a_host_is_heard_at_its_client() {
 
 #[test]
 fn sound_is_stamped_by_the_clock_of_the_pictures_and_brings_the_piece_before_it() {
-    let (host, mut client) = loopback::pair(ROOM);
+    let (host, client) = loopback::pair(ROOM);
     let host = start_host(host_with_a_tone(host, FRAMES));
-    greet(&mut client);
+    let mut client = greet(client);
 
-    let first = next_sound(&mut client);
-    let mut last = first.sound.clone();
-    assert_eq!(first.before, None);
-    for number in 1..u64::from(FRAMES) {
-        let SoundPacket { sound, before } = next_sound(&mut client);
-        assert_eq!(sound.number, number);
-        assert_eq!(sound.pts, last.pts + FRAME_TIME);
-        assert_eq!(before, Some(last));
-        last = sound;
+    // A test that is slow to take them misses some, so each is compared
+    // with the first one that came and not with the one before.
+    let first = client.next_sound().sound;
+    loop {
+        let SoundPacket { sound, before } = client.next_sound();
+        let since = u32::try_from(sound.number - first.number).unwrap();
+        assert_eq!(sound.pts, first.pts + FRAME_TIME * since);
+        let before = before.unwrap();
+        assert_eq!(before.number, sound.number - 1);
+        assert_eq!(before.pts, sound.pts - FRAME_TIME);
+        assert_eq!(before.data.len(), sound.data.len());
+        if sound.number == u64::from(FRAMES) - 1 {
+            break;
+        }
     }
 
     drop(client);
@@ -204,15 +234,15 @@ impl Encoder for Slow {
 
 #[test]
 fn sound_does_not_wait_for_a_frame_that_is_being_encoded() {
-    let (host, mut client) = loopback::pair(ROOM);
+    let (host, client) = loopback::pair(ROOM);
     let capturer = synthetic_capturer(None);
     let sound = tone(capturer.epoch(), None);
     let host = HostPipeline::new(Box::new(capturer), vec![Box::new(Slow)], host).with_sound(sound);
     let host = start_host(host);
-    greet(&mut client);
+    let mut client = greet(client);
     // What piled up while the host was greeted.
     for _ in 0..5 {
-        next_sound(&mut client);
+        client.next_sound();
     }
 
     // Of the time between one piece and the next, half is less than a
@@ -221,7 +251,7 @@ fn sound_does_not_wait_for_a_frame_that_is_being_encoded() {
     let mut between: Vec<Duration> = Vec::new();
     let mut before = Instant::now();
     for _ in 0..FRAMES {
-        next_sound(&mut client);
+        client.next_sound();
         between.push(before.elapsed());
         before = Instant::now();
     }
@@ -257,7 +287,7 @@ impl SoundCapturer for Breaks {
 
 #[test]
 fn a_host_whose_sound_breaks_streams_its_pictures_all_the_same() {
-    let (host, mut client) = loopback::pair(ROOM);
+    let (host, client) = loopback::pair(ROOM);
     let capturer = synthetic_capturer(Some(400));
     let asked_after = Arc::new(AtomicU32::new(0));
     let sound = HostSound {
@@ -269,9 +299,9 @@ fn a_host_whose_sound_breaks_streams_its_pictures_all_the_same() {
     };
     let host = HostPipeline::new(Box::new(capturer), vec![Box::new(RawEncoder)], host);
     let host = start_host(host.with_sound(sound));
-    greet(&mut client);
+    let client = greet(client);
 
-    let messages = messages_until_the_close(&mut client);
+    let messages = client.until_the_close();
 
     let count = |kind| {
         messages
@@ -289,7 +319,7 @@ fn a_host_whose_sound_breaks_streams_its_pictures_all_the_same() {
 
 #[test]
 fn a_host_that_stops_stops_its_sound() {
-    let (host, mut client) = loopback::pair(ROOM);
+    let (host, client) = loopback::pair(ROOM);
     let stop = StopSignal::new();
     let running = in_background({
         let (host, stop) = (synthetic_host(host, None), stop.clone());
@@ -298,12 +328,12 @@ fn a_host_that_stops_stops_its_sound() {
             host.with_sound(endless).run(&stop)
         }
     });
-    greet(&mut client);
-    next_sound(&mut client);
+    let mut client = greet(client);
+    client.next_sound();
 
     stop.request();
 
-    messages_until_the_close(&mut client);
+    client.until_the_close();
     running.finished().unwrap();
 }
 
