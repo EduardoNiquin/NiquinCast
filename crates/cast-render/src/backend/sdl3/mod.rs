@@ -25,6 +25,7 @@ mod input;
 mod no_gpu;
 #[cfg(not(target_os = "windows"))]
 mod no_swap_chain;
+mod notice;
 mod pacing;
 mod pads;
 mod pointer;
@@ -32,6 +33,7 @@ mod report;
 mod screen;
 #[cfg(target_os = "windows")]
 mod swap_chain;
+mod text;
 
 use std::error::Error;
 use std::fmt;
@@ -57,6 +59,7 @@ use self::input::Doings;
 use self::no_gpu as gpu;
 #[cfg(not(target_os = "windows"))]
 use self::no_swap_chain as swap_chain;
+use self::notice::Notice;
 use self::pacing::Drawing;
 use self::pads::Pads;
 use self::pointer::Pointer;
@@ -108,6 +111,8 @@ pub struct Sdl3Renderer {
     system_keys: SystemKeys,
     /// The caption, as it is drawn over the picture.
     report: Report,
+    /// What the user has to know, until there is a picture again.
+    notice: Option<Notice>,
 }
 
 /// How a window opens.
@@ -222,6 +227,7 @@ impl Sdl3Renderer {
             fit: Fit::default(),
             system_keys: SystemKeys::default(),
             report: Report::new(opening.report),
+            notice: None,
         };
         renderer.draw()?;
         Ok(renderer)
@@ -274,7 +280,8 @@ impl Sdl3Renderer {
     }
 
     /// Paints the window: the picture, if there is one, surrounded by black,
-    /// and the report over it, if it is to be shown.
+    /// and over it the notice, if there is one, or else the report, if it is
+    /// to be shown.
     fn draw(&mut self) -> Result<(), RenderError> {
         self.canvas.set_draw_color(SURROUND);
         self.canvas.clear();
@@ -283,7 +290,10 @@ impl Sdl3Renderer {
                 .copy(&picture.texture, None, None)
                 .map_err(backend)?;
         }
-        self.report.draw(&mut self.canvas)?;
+        match &self.notice {
+            Some(notice) => notice.draw(&mut self.canvas)?,
+            None => self.report.draw(&mut self.canvas)?,
+        }
         if self.canvas.present() {
             self.report.is_drawn();
             Ok(())
@@ -334,6 +344,7 @@ impl Renderer for Sdl3Renderer {
             FrameBuffer::Gpu(on_card) => gpu::copy(on_card, frame.size(), &picture.texture)?,
         }
 
+        self.notice = None;
         self.draw()?;
         self.drawing.drew(started.elapsed());
         self.presented += 1;
@@ -405,6 +416,12 @@ impl Renderer for Sdl3Renderer {
         self.canvas.window().set_title(&title).map_err(backend)?;
         self.report.say(caption, Instant::now());
         Ok(())
+    }
+
+    fn notice(&mut self, notice: &str) -> Result<bool, RenderError> {
+        self.notice = Some(Notice::saying(notice));
+        self.repaint()?;
+        Ok(true)
     }
 
     fn input(&mut self) -> Option<Input> {

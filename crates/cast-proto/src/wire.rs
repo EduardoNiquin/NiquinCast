@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Payload};
 
-use crate::{Message, PROTOCOL_VERSION, ProtoError, VideoPacket};
+use crate::{Message, PROTOCOL_VERSION, ProtoError, Refusal, VideoPacket};
 
 const TAG_HELLO: u8 = 0x01;
 const TAG_VIDEO: u8 = 0x02;
@@ -18,10 +18,13 @@ const TAG_PONG: u8 = 0x05;
 const TAG_DECODE_RATE: u8 = 0x06;
 const TAG_MISSING: u8 = 0x07;
 const TAG_CONTROL: u8 = 0x08;
-// The tags after these are those of what a user does, and of their gamepads:
-// see `input` and `pad`.
+const TAG_REFUSED: u8 = 0x10;
+// The other tags are those of what a user does, and of their gamepads: see
+// `input` and `pad`.
 
 /// Opens every greeting, so a stray connection is rejected immediately.
+/// This, the tag before it and the version after it are read by every
+/// version of the protocol there will be, and never change.
 const MAGIC: [u8; 4] = *b"NQCT";
 
 const FLAG_KEYFRAME: u8 = 0b0000_0001;
@@ -29,6 +32,10 @@ const FLAG_KEYFRAME: u8 = 0b0000_0001;
 const CODEC_RAW: u8 = 0x00;
 const CODEC_H264: u8 = 0x01;
 const CODEC_HEVC: u8 = 0x02;
+
+const REFUSED_BUSY: u8 = 0x00;
+const REFUSED_NO_SCREEN: u8 = 0x01;
+const REFUSED_REPLACED: u8 = 0x02;
 
 /// Bytes before the payload: tag, sequence, the frame it is independent
 /// from, the two times, flags and codec.
@@ -94,6 +101,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
         Message::Control { allowed } => vec![TAG_CONTROL, u8::from(*allowed)],
         Message::Input(input) => input::encode(*input),
         Message::Rumble(slot, rumble) => pad::encode_rumble(*slot, *rumble),
+        Message::Refused(refusal) => vec![TAG_REFUSED, refusal_id(*refusal)],
     }
 }
 
@@ -185,6 +193,10 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
             let (slot, rumble) = pad::decode_rumble(&mut reader)?;
             reader.finished(Message::Rumble(slot, rumble))
         }
+        TAG_REFUSED => {
+            let refusal = refusal_from_id(reader.u8()?)?;
+            reader.finished(Message::Refused(refusal))
+        }
         tag => {
             let input = input::decode(tag, &mut reader)?;
             reader.finished(Message::Input(input))
@@ -206,6 +218,23 @@ const fn codec_from_id(id: u8) -> Result<Codec, ProtoError> {
         CODEC_H264 => Ok(Codec::H264),
         CODEC_HEVC => Ok(Codec::Hevc),
         _ => Err(ProtoError::UnknownCodec(id)),
+    }
+}
+
+const fn refusal_id(refusal: Refusal) -> u8 {
+    match refusal {
+        Refusal::Busy => REFUSED_BUSY,
+        Refusal::NoScreen => REFUSED_NO_SCREEN,
+        Refusal::Replaced => REFUSED_REPLACED,
+    }
+}
+
+const fn refusal_from_id(id: u8) -> Result<Refusal, ProtoError> {
+    match id {
+        REFUSED_BUSY => Ok(Refusal::Busy),
+        REFUSED_NO_SCREEN => Ok(Refusal::NoScreen),
+        REFUSED_REPLACED => Ok(Refusal::Replaced),
+        _ => Err(ProtoError::UnknownRefusal(id)),
     }
 }
 
@@ -384,6 +413,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_is_its_tag_and_its_reason() {
+        for (refusal, reason) in [
+            (Refusal::Busy, 0x00),
+            (Refusal::NoScreen, 0x01),
+            (Refusal::Replaced, 0x02),
+        ] {
+            let message = Message::Refused(refusal);
+
+            assert_eq!(encode(&message), [0x10, reason]);
+            assert_eq!(decode(vec![0x10, reason]), Ok(message));
+        }
+        assert_eq!(decode(vec![0x10, 3]), Err(ProtoError::UnknownRefusal(3)));
+        assert_eq!(decode(vec![0x10]), Err(ProtoError::Truncated));
+        assert_eq!(decode(vec![0x10, 0, 0]), Err(ProtoError::TrailingBytes));
+    }
+
+    #[test]
     fn a_ping_and_a_pong_are_exactly_their_fields() {
         let time = Duration::ZERO;
         let pong = Message::Pong {
@@ -490,6 +536,17 @@ mod tests {
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];
         assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn a_greeting_begins_as_every_version_reads_it() {
+        // Builds of other versions tell by these bytes that the versions
+        // differ, those already out there among them: a change here leaves
+        // their users without a reason.
+        let bytes = encode(&hello(&[Codec::Raw]));
+
+        assert_eq!(bytes[..5], [0x01, b'N', b'Q', b'C', b'T']);
+        assert_eq!(bytes[5..7], PROTOCOL_VERSION.to_le_bytes());
     }
 
     #[test]

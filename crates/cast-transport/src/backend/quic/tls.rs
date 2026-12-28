@@ -15,9 +15,9 @@ use rustls::{
 };
 
 use super::config::transport;
-use super::identity::{Fingerprint, Identity};
+use super::identity::{Identity, fingerprint_of};
 use super::link::setup_error;
-use crate::{ReceiveLimits, TransportError};
+use crate::{Fingerprint, ReceiveLimits, TransportError};
 
 /// Application protocol both ends must name during the TLS handshake. The
 /// number is the version of the way messages are carried over QUIC, as
@@ -134,7 +134,7 @@ fn over_quic(
 pub(super) fn proved_by(connection: &quinn::Connection) -> Option<Fingerprint> {
     let proved = connection.peer_identity()?;
     let certificates = proved.downcast::<Vec<CertificateDer<'static>>>().ok()?;
-    certificates.first().map(|proved| Fingerprint::of(proved))
+    certificates.first().map(|proved| fingerprint_of(proved))
 }
 
 /// What an end shows and signs with to prove `identity`.
@@ -176,7 +176,7 @@ impl ServerCertVerifier for PinnedHost {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let proved = Fingerprint::of(end_entity);
+        let proved = fingerprint_of(end_entity);
         if proved == self.expected {
             Ok(ServerCertVerified::assertion())
         } else {
@@ -266,6 +266,7 @@ mod tests {
     use rustls::sign::{CertifiedKey, SingleCertAndKey};
 
     use super::*;
+    use crate::Listener;
     use crate::backend::quic::link::Endpoint;
     use crate::backend::quic::{QuicListener, SERVER_NAME};
 

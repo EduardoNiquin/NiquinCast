@@ -89,7 +89,8 @@ impl Heard {
             | Message::Video(_)
             | Message::Pong { .. }
             | Message::Control { .. }
-            | Message::Rumble(..) => return Err(unexpected()),
+            | Message::Rumble(..)
+            | Message::Refused(_) => return Err(unexpected()),
         }))
     }
 

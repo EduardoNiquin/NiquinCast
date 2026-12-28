@@ -6,12 +6,15 @@
 //! reordered. A direction is congested while its queue is full, and has
 //! no limit on the bytes it carries.
 
+mod listener;
+
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
+pub use self::listener::{LoopbackAddress, LoopbackListener, listen};
 use crate::{Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError};
 
 /// Creates the two ends of a connection.

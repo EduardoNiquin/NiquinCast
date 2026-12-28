@@ -111,7 +111,9 @@ const fn delivery_of(message: &Message) -> Delivery {
         // where the pointer stays: all of it must arrive, in order.
         | Message::Input(_)
         // A gamepad told to stop has to.
-        | Message::Rumble(..) => Delivery::Reliable,
+        | Message::Rumble(..)
+        // The last word of a host: the client waits for nothing after it.
+        | Message::Refused(_) => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }

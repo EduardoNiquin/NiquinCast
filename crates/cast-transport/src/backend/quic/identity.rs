@@ -8,9 +8,10 @@ use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 use ring::digest::{SHA256, SHA256_OUTPUT_LEN, digest};
+
+use crate::Fingerprint;
 
 const CERTIFICATE_FILE: &str = "certificate.der";
 const PRIVATE_KEY_FILE: &str = "private-key.der";
@@ -20,57 +21,6 @@ const UNFINISHED_EXTENSION: &str = "unfinished";
 /// Name written into the certificate. Peers ignore it: only the fingerprint
 /// identifies a machine.
 const SUBJECT_NAME: &str = "niquincast";
-
-/// SHA-256 digest of a certificate, by which a peer is recognized.
-///
-/// It is written as 64 hexadecimal digits.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Fingerprint([u8; SHA256_OUTPUT_LEN]);
-
-impl Fingerprint {
-    /// Computes the fingerprint of a DER-encoded certificate.
-    pub(super) fn of(certificate: &[u8]) -> Self {
-        let mut bytes = [0; SHA256_OUTPUT_LEN];
-        bytes.copy_from_slice(digest(&SHA256, certificate).as_ref());
-        Self(bytes)
-    }
-}
-
-impl fmt::Display for Fingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
-    }
-}
-
-impl fmt::Debug for Fingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Fingerprint({self})")
-    }
-}
-
-impl FromStr for Fingerprint {
-    type Err = InvalidFingerprint;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let digits = text.as_bytes();
-        // Checked digit by digit: the number parser below would also take a sign.
-        if digits.len() != SHA256_OUTPUT_LEN * 2 || !digits.iter().all(u8::is_ascii_hexdigit) {
-            return Err(InvalidFingerprint);
-        }
-
-        let mut bytes = [0; SHA256_OUTPUT_LEN];
-        for (byte, pair) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
-            let pair = std::str::from_utf8(pair).map_err(|_| InvalidFingerprint)?;
-            *byte = u8::from_str_radix(pair, 16).map_err(|_| InvalidFingerprint)?;
-        }
-        Ok(Self(bytes))
-    }
-}
-
-/// The text is not a fingerprint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a fingerprint is 64 hexadecimal digits")]
-pub struct InvalidFingerprint;
 
 /// A certificate and the private key that proves ownership of it.
 pub struct Identity {
@@ -129,7 +79,7 @@ impl Identity {
     /// The fingerprint by which peers recognize this identity.
     #[must_use]
     pub fn fingerprint(&self) -> Fingerprint {
-        Fingerprint::of(&self.certificate)
+        fingerprint_of(&self.certificate)
     }
 }
 
@@ -160,6 +110,13 @@ pub enum IdentityError {
     /// Only one of the two identity files exists.
     #[error("the identity stored in `{}` is incomplete", .0.display())]
     Incomplete(PathBuf),
+}
+
+/// The fingerprint of a DER-encoded certificate: its SHA-256 digest.
+pub(super) fn fingerprint_of(certificate: &[u8]) -> Fingerprint {
+    let mut bytes = [0; SHA256_OUTPUT_LEN];
+    bytes.copy_from_slice(digest(&SHA256, certificate).as_ref());
+    Fingerprint::from(bytes)
 }
 
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> IdentityError {
@@ -207,43 +164,6 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<(), IdentityError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fingerprint_round_trips_through_text() {
-        let fingerprint = Identity::generate().unwrap().fingerprint();
-
-        let text = fingerprint.to_string();
-
-        assert_eq!(text.len(), 64);
-        assert_eq!(text.parse(), Ok(fingerprint));
-        assert_eq!(text.to_uppercase().parse(), Ok(fingerprint));
-    }
-
-    #[test]
-    fn text_that_is_not_a_fingerprint_is_rejected() {
-        let valid = "ab".repeat(32);
-
-        for text in [
-            "",
-            "abcd",
-            &valid[1..],
-            &format!("{valid}ab"),
-            &valid.replace('a', "g"),
-            // A sign and a digit, which a number parser takes for a byte.
-            &"+a".repeat(32),
-        ] {
-            assert_eq!(
-                text.parse::<Fingerprint>(),
-                Err(InvalidFingerprint),
-                "accepted {text:?}"
-            );
-        }
-        // Two bytes of UTF-8 that must not be mistaken for two hex digits.
-        assert_eq!(
-            format!("é{}", &valid[2..]).parse::<Fingerprint>(),
-            Err(InvalidFingerprint)
-        );
-    }
 
     #[test]
     fn every_generated_identity_is_different() {

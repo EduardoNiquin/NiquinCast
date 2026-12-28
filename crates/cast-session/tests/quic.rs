@@ -18,7 +18,7 @@ use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, Identity, QuicListener};
-use cast_transport::{Connection, Delivery, TransportError};
+use cast_transport::{Connection, Delivery, Listener, TransportError};
 
 use crate::common::{
     Background, PATIENCE, RecordingRenderer, assert_intact, eventually, frame_indices,
