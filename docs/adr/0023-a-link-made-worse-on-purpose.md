@@ -78,6 +78,13 @@ logs it at `debug` and goes on receiving, which is what a host that
 restarts or a client that leaves needs. A datagram the system refuses to
 send is lost, as a network would lose it.
 
+**A receive waits for as long as nothing comes** (since 2026-12-28). Until
+then it gave up every 50 ms to see whether to stop, and the documentation
+of Windows calls the state of a socket after that "indeterminate". A relay
+that stops sends each of its sockets an empty datagram instead. For that
+the socket towards the host is not connected to it: the relay itself takes
+nothing there from anyone but the host.
+
 ## Consequences
 
 - The tests of the transport behave the same on Linux and Windows where
@@ -91,6 +98,5 @@ send is lost, as a network would lose it.
   a run can be repeated, but a real link is not that regular. Losses on the
   way to the host, and a delay that varies, are left for the step that
   needs them.
-- The error of a send is covered by no test on Linux: the system reports
-  the answer of a port that nobody listens on at the receive that waits on
-  the same socket, before the next send can see it.
+- No test on Linux covers the error of a send or of a receive: there, a
+  socket that is not connected is not told that a datagram found nobody.

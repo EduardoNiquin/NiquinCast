@@ -1,7 +1,8 @@
 # 0037. A connection that keeps to its path
 
 - Status: accepted; refined by 0041 (what the rate falls to when the start
-  ends, and the test of a queue that drained)
+  ends, and the test of a queue that drained) and 0052 (what the newest
+  round trip says once a queue has drained, and when a path was busy)
 - Date: 2026-12-22
 - Refines: 0019 (how far the rate comes down on a queue, the start
   included), 0024 (acknowledgements that a pause held up), 0027 (what a
