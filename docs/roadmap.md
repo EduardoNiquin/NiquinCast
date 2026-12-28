@@ -320,14 +320,14 @@ Then:
         The second of room before a step and the four fifths of what the
         connection carries stay: half a second, two seconds, seven tenths
         and nine tenths were no better
-        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#PR)
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#52)
   - [x] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5 went on sending
         5 Mbit/s of the 1080p test pattern for three to five seconds. Its
         rate control had room for one frame's bits, too little for it to
         keep to any rate; with room for four it keeps to a new rate from
         the first second on. Keyframes of a desktop at 8 Mbit/s are about
         twice as large for it, 35 to 43 kB
-        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#PR)
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#52)
   - [ ] The second second of a stream over a link of 2.5 Mbit/s and 260 ms:
         in about two starts of three the connection finds its limit after
         a second instead of half of one, and the stream shows 9 to 31
