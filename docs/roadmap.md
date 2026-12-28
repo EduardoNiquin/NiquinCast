@@ -207,7 +207,18 @@ Then:
   - [ ] If a window beside others is still to lose that wait: a swap chain
         of our own in place of SDL's, with a waitable object, and measured
         against it
-- [ ] Gamepads
+- [x] Gamepads: up to four of the client's, plugged into a Linux host as ones
+      of the Xbox 360 through `uinput`, and rumble back. They travel in the
+      stream of the keys, of which only the newest place of a stick counts,
+      and rest and go by the same rules. @@MEASURED-SHORT@@
+      ([ADR 0054](adr/0054-gamepads.md)) (#TBD)
+  - [ ] Tried by hand from the laptop with a real one: in a game, plugged in
+        and out while the stream runs, two at once, rumble, and the window
+        without the focus
+  - [ ] What the gamepad of an Xbox 360 has no place for, once somebody
+        misses it: paddles, a touchpad, motion, motors in the triggers
+  - [ ] A gamepad the host made is not taken for one of the client's when
+        both run on one machine
 - [ ] Audio: Opus, captured with PipeWire, played with WASAPI
 - [ ] More than one client, or a clear refusal: a `Listener` contract, with
       the serve loop moved from the app into `cast-session`. With it, the
@@ -535,8 +546,9 @@ Then:
 ## M4 Symmetry
 
 - [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
-      WASAPI capture. NVENC's own interface already loads its library
-      there; what it lacks is a device of Direct3D 11 to open a session on
+      WASAPI capture. Gamepads take a driver there. NVENC's own interface
+      already loads its library there; what it lacks is a device of Direct3D
+      11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
 - [ ] Linux client: hardware decoding and presentation
 - [ ] The Linux client says when a frame reached the screen and when the
@@ -589,7 +601,9 @@ Then:
 ## M6 Product
 
 - [ ] Graphical interface
-- [ ] Installers: RPM with systemd unit and udev rules; MSI
+- [ ] Installers: RPM with systemd unit and udev rules; MSI. The rule that
+      lets a host make gamepads is there already, in `packaging/linux/`
+      ([ADR 0054](adr/0054-gamepads.md))
 - [ ] Updates
 - [ ] Unattended access
 
