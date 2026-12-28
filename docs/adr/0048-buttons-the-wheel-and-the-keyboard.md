@@ -1,6 +1,7 @@
 # 0048. Buttons, the wheel and the keyboard
 
-- Status: accepted
+- Status: accepted; refined by 0059 (what the mouse does while a program
+  holds the pointer)
 - Date: 2026-12-28
 - Refines: 0008 (what a client can leave behind on a host), 0010 (what the
   third thread of a client sends), 0045 (what else the listening thread

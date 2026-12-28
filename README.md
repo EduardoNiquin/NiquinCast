@@ -93,6 +93,12 @@ host does: the picture comes without it on a desktop that can leave it out,
 as KDE can, and is drawn with it on any other. A client that only watches
 sees the pointer of the host in the picture, beside its own.
 
+A game that takes the mouse to turn its view gets it: the window holds the
+mouse for as long as the game does, and gives the pointer back where the game
+shows it again. To leave a game that goes on, use Alt+Tab in a window; in
+full screen, press Ctrl+Alt+Shift+F first. This too needs a desktop that can
+leave the pointer out of the picture.
+
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`
 when it stays on the graphics card, `place=Memory` when it comes through

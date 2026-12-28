@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **13**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **16**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -35,8 +35,8 @@ provides:
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
-| Pointer, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
-| Pointer unseen, look, shape, place, following | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
+| Pointer, Motion, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
+| Pointer unseen, look, shape, place, following, held | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
 
 The class of a message also limits its size. A side ends the connection when
@@ -70,12 +70,14 @@ it receives a larger one:
 | `0x0B` | Button |
 | `0x0C` | Key |
 | `0x0D` | Let go |
+| `0x0E` | Motion |
 | `0x10` | Refused |
 | `0x20` | Pointer unseen |
 | `0x21` | Pointer look |
 | `0x22` | Pointer shape |
 | `0x23` | Pointer place |
 | `0x24` | Pointer following |
+| `0x25` | Pointer held |
 
 Any other tag is an error.
 
@@ -368,6 +370,14 @@ of its own, sent by the client:
 | x | `u16` | Where in the picture the user points, in 1/65,536 of its width from the left edge |
 | y | `u16` | The same, of its height from the top edge |
 
+**Motion**, the user moved the mouse while a program of the host holds the
+pointer:
+
+| Field | Type | Meaning |
+|---|---|---|
+| right | `i32` | How far to the right, in 1/256 of what the mouse counts, before the client's system accelerates it; to the left if negative |
+| down | `i32` | How far down; up if negative |
+
 **Wheel**, the user turned the wheel, or scrolled with a touchpad:
 
 | Field | Type | Meaning |
@@ -403,8 +413,14 @@ or a Wheel, which happen where the pointer is. While a button is held that
 went down in the picture, a place outside it is told as the nearest one
 inside; otherwise what happens outside is not sent.
 
+Once it is told that the pointer is held, a client sends Motion instead of
+Pointer, and none before a Button or a Wheel, until it is told a place (see
+[The pointer of the host](#the-pointer-of-the-host)). A host takes either at
+any time: what was on its way when that changed is done too. It moves its
+pointer by a unit of the desktop for each count, and accelerates nothing.
+
 Of places that wait to be sent with nothing between them, a client sends only
-the newest. Everything else it sends. When it cannot, because more than 1,024
+the newest, and of motions so the sum. Everything else it sends. When it cannot, because more than 1,024
 messages wait, it drops all of them and sends Let go in their place.
 
 A client sends a key that is held once, and not again when its system repeats
@@ -424,6 +440,9 @@ been sent none takes the pointer to be there.
 
 **Pointer unseen**, there is none to be seen over the picture, because a
 program has hidden it or because it is somewhere else, has no body.
+
+**Pointer held**, a program holds it where it is, hidden, and the client's
+moves do not bring it back, has no body.
 
 **Pointer look**, there is one to be seen, and it looks like a shape the
 client has:
@@ -445,7 +464,7 @@ which the number stands from now on:
 | pixels | 4 × `width` × `height` bytes | Red, green, blue and alpha of each, in rows from the top; the colours are not multiplied by alpha |
 
 **Pointer place**, it is at this place, and it was not the client that has
-moved it there:
+moved it there, or it was held until now:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -466,9 +485,17 @@ says a place only when something else has moved the pointer there, and goes on
 until the client has moved it: then it sends Pointer following, once. When
 the control ends, it says the place.
 
+A host says that the pointer is held only to a client that controls it: when
+it is not to be seen, the client has sent a place since, and it is still not
+to be seen 100 ms after the first of them. It stays held until the host says
+a place, which it does as soon as the pointer is seen, wherever that is. A
+look alone does not end it.
+
 A client that controls its host shows a pointer of its own with these looks,
 where its user has it, and draws the one of the host only from a place it is
 told until its user moves theirs or it is told that the pointer follows.
+When a pointer that was held is at a place again, the client moves its own
+there.
 
 ## Ping and Pong
 

@@ -2,8 +2,9 @@
 
 - Status: accepted; refined by 0049 (a renderer is told that it controls the
   host, and takes the keys of the system in full screen), 0048 (a queue
-  instead of the slot, for what may not be left out) and 0053 (the pointer
-  of the client has the looks of the host's, and follows the hand)
+  instead of the slot, for what may not be left out), 0053 (the pointer
+  of the client has the looks of the host's, and follows the hand) and 0059
+  (motion instead of places while a program holds the pointer)
 - Date: 2026-12-24
 - Refines: 0010 (a third thread in a client), 0044 (what a proven identity
   is for) and 0045 (what the listening thread does itself)
