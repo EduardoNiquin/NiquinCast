@@ -53,7 +53,7 @@ Crates are created when their first real code is written.
 | App | Responsibility | Status |
 |---|---|---|
 | `cast-host` | Streams this machine's display | streams the screen on Linux, a test pattern anywhere |
-| `cast-client` | Displays a host's stream | shows it in a window |
+| `cast-client` | Displays a host's stream | shows it in a window or in full screen |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
 | `cast-signal` | Signaling and pairing service | planned |
 
@@ -146,6 +146,12 @@ says when that was. See
 [ADR 0022](adr/0022-presentation-paced-to-the-display.md),
 [ADR 0032](adr/0032-the-display-in-the-measured-latency.md) and
 [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
+
+The report drawn over the picture is drawn with each frame. The window is
+painted again without one when the system lost what it showed, and when the
+report has changed and no frame came for 100 ms; such a picture is not
+counted as a frame. See
+[ADR 0049](adr/0049-the-window-over-the-whole-display.md).
 
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
@@ -382,8 +388,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   take it as it is. Nothing captures to the card or encodes from it on
   Windows yet. See
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
-- **Window:** opens at a fixed size and has no full-screen mode. Where the
-  system does not say when the display refreshes, as on Linux, a frame
+- **Window:** in a window beside others, on Windows, a frame waits one to
+  two refreshes in the desktop's composition; whether full screen skips it
+  has not been looked at yet. On Wayland a window as large as its display
+  may open behind the bars of the desktop. In full screen, over a host it
+  controls, the client takes the keys of the system and does not send them
+  yet. See [ADR 0049](adr/0049-the-window-over-the-whole-display.md). Where
+  the system does not say when the display refreshes, as on Linux, a frame
   that waits for the display is shown at the first refresh after the one
   that shows the frame before: a stream as fast as its display may keep
   each frame a refresh behind another. Where it says, a frame is handed
@@ -431,6 +442,7 @@ crates/cast-render/src/
       mod.rs        The window.
       d3d11.rs      #[cfg(target_os = "windows")]: pictures on the card.
       no_gpu.rs     Elsewhere: no picture on the card to show.
+      ...           A file for each thing the window does.
 ```
 
 - Each layer has one hardware-free backend, so the whole pipeline is testable

@@ -169,7 +169,11 @@ The pointer of the host, moved from the client, in order:
       (`--allow-control`). On one machine KDE had its pointer there 0.6 ms
       after the window said so, 1.1 ms at the most
       ([ADR 0047](adr/0047-the-pointer-end-to-end.md)) (#45)
-  - [ ] Tried by hand from the laptop, with the delay that is felt
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, over the
+        direct path: the pointer follows the hand, and the delay is hardly
+        felt. A desktop of 2560x1440 in a window with `--no-vsync`, over 63
+        seconds with 5 frames or more: 42 ms from capture to the screen in
+        the median second, 27 of them in `screen`, and none lost
 
 Then:
 
@@ -177,9 +181,17 @@ Then:
 - [ ] The host's pointer drawn by the client, so that it follows the hand
       at once instead of coming with the picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
-- [ ] A window that opens at the size of the stream, and a full-screen mode,
+- [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
-      a title bar has nowhere to show it
+      a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
+      switch both, and the keys of the system are taken in full screen
+      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#47)
+  - [ ] Looked at on the laptop: size, full screen, chords, the report, and
+        `screen` in a window against full screen, with and without
+        `--no-vsync`. In a window it was 26.7 of 42.1 ms
+  - [ ] If a window beside others is still to lose that wait: a swap chain
+        of our own in place of SDL's, with a waitable object, and measured
+        against it
 - [ ] Gamepads
 - [x] **Audio, first half: `cast-audio`.** What a Linux host plays, captured
       with PipeWire, in Opus both ways, evened out by a buffer that holds as

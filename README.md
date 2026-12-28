@@ -108,7 +108,21 @@ it in the title of its window:
 NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8)
 ```
 
-`host` is the time from the capture of a frame until its host sent it, with
+The window takes the size of the stream when the first frame arrives, or the
+largest of its shape that the display has room for. With Ctrl, Alt and Shift
+held, three keys are the client's own and never the host's:
+
+| Keys | |
+|---|---|
+| Ctrl+Alt+Shift+F | Full screen, or back to the window. `--full-screen` starts in it |
+| Ctrl+Alt+Shift+S | Shows that line over the picture, or hides it. `--report` starts with it |
+| Ctrl+Alt+Shift+Q | Closes the client |
+
+In full screen, a client that controls its host also takes the keys that its
+system keeps for itself, such as Alt+Tab and the Windows key: the way out is
+Ctrl+Alt+Shift+F.
+
+In that line, `host` is the time from the capture of a frame until its host sent it, with
 its capture and encoding. The time on the way is in two parts: `path`, what
 the way takes at its fastest, half the shortest round trip to the host; and
 `queue`, what the frame took beyond that, waiting behind other data, or
