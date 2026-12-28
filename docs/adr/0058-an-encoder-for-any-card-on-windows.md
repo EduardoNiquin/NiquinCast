@@ -97,7 +97,9 @@ only.
 
 **A picture in memory is turned into NV12 on the processor**, straight into
 the buffer the encoder reads. The video processor of the card would need the
-picture copied there first. A picture on the card is given as it is. It has
+picture copied there first. On one thread of a Ryzen 7 5700X the conversion
+takes 2.1 ms at 1080p and 3.8 ms at 1440p; the video processor was not
+measured. A picture on the card is given as it is. It has
 to be NV12, on the device the encoder was opened on, and in a texture of
 exactly its size: an encoder is told the size once and is not told of a
 texture that is larger.
