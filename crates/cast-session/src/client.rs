@@ -17,6 +17,7 @@ mod awaiting;
 mod backlog;
 mod continuity;
 mod journey;
+mod notices;
 mod reception;
 mod reorder;
 mod report;
@@ -36,6 +37,7 @@ use cast_transport::{Connection, ReceiveLimits};
 
 use self::awaiting::Awaiting;
 use self::journey::Journey;
+use self::notices::{Greeted, Waiting};
 use self::reception::Reception;
 use self::report::Meter;
 use self::steering::Steering;
@@ -112,6 +114,11 @@ impl ClientPipeline {
     /// waiting for a lost one. The renderer is dropped before that, so a
     /// window that was closed is gone at once.
     ///
+    /// A client that the host refuses, or that shares no version or codec
+    /// with it, says why on the renderer. If its user can see that, the
+    /// pipeline goes on, without a connection, until they close it or `stop`
+    /// is requested.
+    ///
     /// # Errors
     ///
     /// Returns a [`SessionError`] when the handshake is rejected, as soon as
@@ -121,7 +128,7 @@ impl ClientPipeline {
         let Self {
             connection,
             decoders,
-            mut renderer,
+            renderer,
         } = self;
         let reception = Reception::new(connection, decoders);
         let frames = Latest::new();
@@ -130,33 +137,49 @@ impl ClientPipeline {
         // on a request from outside, a closed window or a failure.
         let leave = StopSignal::new();
         let steering = Steering::default();
+        let greeted = Greeted::default();
 
-        let (presented, received) = thread::scope(|threads| {
+        let (presented, renderer, received) = thread::scope(|threads| {
             let receiving = thread::Builder::new()
                 .name("cast-receive".to_owned())
                 .spawn_scoped(threads, || {
                     let _finished = Finished(&frames);
-                    reception.run(&frames, &meter, &steering, &leave)
+                    reception.run(&frames, &meter, &steering, &greeted, &leave)
                 })
                 .map_err(SessionError::Thread)?;
 
             // However this thread stops presenting, the other one must not
             // be left running: the scope waits for it.
-            let presented = {
+            let (presented, renderer) = {
                 let _left = RequestOnDrop(&leave);
-                let renderer = renderer.as_mut();
-                present(renderer, &frames, &meter, &steering, stop, &leave)
+                let mut renderer = renderer;
+                let stream = Shown {
+                    frames: &frames,
+                    meter: &meter,
+                    steering: &steering,
+                    greeted: &greeted,
+                };
+                let presented = present(renderer.as_mut(), stream, stop, &leave);
+                // Kept only if it was the stream that ended.
+                let is_over = presented.is_err() || leave.is_requested();
+                (presented, (!is_over).then_some(renderer))
             };
-            drop(renderer);
             let received = match receiving.join() {
                 Ok(received) => received,
                 Err(panic) => std::panic::resume_unwind(panic),
             };
-            Ok::<_, SessionError>((presented, received))
+            Ok::<_, SessionError>((presented, renderer, received))
         })?;
         // A renderer that failed is why the stream ended, whatever the
         // other thread then had to say.
         let frames_presented = presented?;
+        if let (Some(mut renderer), Err(error)) = (renderer, &received)
+            && let Err(failed) = notices::show_until_closed(renderer.as_mut(), error, stop)
+        {
+            // Why there is no stream matters more, and is in the log.
+            let failed = cast_core::app::chain(&failed);
+            tracing::warn!(error = failed, "the window could not say why");
+        }
         let tally = received?;
 
         let summary = ClientSummary {
@@ -194,7 +217,17 @@ struct Ready {
     journey: Option<Journey>,
 }
 
-/// Presents every frame taken from `frames` and returns how many there
+/// What the thread that presents shares with those that receive the stream
+/// and answer the host.
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    frames: &'a Latest<Ready>,
+    meter: &'a Meter,
+    steering: &'a Steering,
+    greeted: &'a Greeted,
+}
+
+/// Presents every frame taken from the slot of `stream` and returns how many there
 /// were. It ends when no more frames will come, when the user closes what
 /// the renderer shows them on, or when `stop` is requested.
 ///
@@ -203,22 +236,28 @@ struct Ready {
 /// one another in the slot instead of waiting behind one another in the
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
-/// Between frames it attends to the renderer, leaves in `steering` what the
-/// user does, and once a second reports what `meter` measured. A frame is
+/// Between frames it attends to the renderer, passes on what the user does,
+/// and once a second reports what was measured. While the first frame is a
+/// long time coming, it says so on the renderer. A frame is
 /// measured once the renderer says when it reached the screen, or that it
 /// does not know.
 fn present(
     renderer: &mut dyn Renderer,
-    frames: &Latest<Ready>,
-    meter: &Meter,
-    steering: &Steering,
+    stream: Shown<'_>,
     stop: &StopSignal,
     leave: &StopSignal,
 ) -> Result<u64, SessionError> {
+    let Shown {
+        frames,
+        meter,
+        steering,
+        greeted,
+    } = stream;
     let measured = |stages| meter.presented(stages);
     let mut presented = 0;
     let mut awaiting = Awaiting::default();
     let mut steers = false;
+    let mut waiting = Waiting::default();
     loop {
         awaiting.learn(renderer.on_screen(), measured);
         let closed = renderer.attend()? == SurfaceState::Closed;
@@ -231,6 +270,9 @@ fn present(
         if steers != steering.is_allowed() {
             steers = !steers;
             renderer.controls_host(steers);
+        }
+        if presented == 0 {
+            waiting.tell_if_long(renderer, greeted, Instant::now())?;
         }
         while let Some(input) = renderer.input() {
             steering.did(input);
@@ -360,15 +402,13 @@ mod tests {
     fn run(renderer: &mut Refreshing, frames: &Latest<Ready>) -> u64 {
         let meter = Meter::starting_at(Instant::now());
         let (stop, leave) = (StopSignal::new(), StopSignal::new());
-        present(
-            renderer,
+        let stream = Shown {
             frames,
-            &meter,
-            &Steering::default(),
-            &stop,
-            &leave,
-        )
-        .unwrap()
+            meter: &meter,
+            steering: &Steering::default(),
+            greeted: &Greeted::default(),
+        };
+        present(renderer, stream, &stop, &leave).unwrap()
     }
 
     #[test]

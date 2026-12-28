@@ -12,6 +12,7 @@ use super::Ready;
 use super::backlog::{Backlog, Waiting};
 use super::continuity::{Continuity, Standing, Wanted};
 use super::journey::{Arrival, InDecoder, Journey, Way};
+use super::notices::Greeted;
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
 use super::speed::{Speed, Word};
@@ -66,20 +67,26 @@ impl Reception {
     /// Greets the host and leaves every frame of its stream in `frames`,
     /// until the host closes the connection or `stop` is requested. What
     /// it sees of the stream it counts in `meter`. Meanwhile the host is
-    /// told what `steering` holds. Returns what became of the frames that
+    /// told what `steering` holds. When the host greeted this client is noted
+    /// in `greeted`. Returns what became of the frames that
     /// never reached `frames`.
     pub(super) fn run(
         mut self,
         frames: &Latest<Ready>,
         meter: &Meter,
         steering: &Steering,
+        greeted: &Greeted,
         stop: &StopSignal,
     ) -> Result<Tally, SessionError> {
         let shown = self.codecs();
         let limits = handshake::PROTOCOL_LIMITS;
-        let greeted = handshake::perform(&mut self.connection, &shown, limits, stop)?;
-        let mut decoder = match greeted {
-            Outcome::Greeted(offered) => Some(self.decoder_for(&offered)?),
+        let outcome = handshake::perform(&mut self.connection, &shown, limits, stop)?;
+        let mut decoder = match outcome {
+            Outcome::Greeted(offered) => {
+                let decoder = self.decoder_for(&offered)?;
+                greeted.at(Instant::now());
+                Some(decoder)
+            }
             Outcome::Stopped => None,
         };
         let Connection {
