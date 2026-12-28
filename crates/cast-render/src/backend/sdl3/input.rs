@@ -38,7 +38,8 @@ impl Doings {
 
     /// Learns from `event` what the user did, to a picture of `size` that
     /// `canvas` shows: before the first one there is nothing to point at.
-    /// Says whether the pointer is over the picture now, if it moved.
+    /// Says whether the pointer is over the picture now, if it moved or
+    /// something was done with it there.
     pub(super) fn learn(
         &mut self,
         event: &Event,
@@ -103,6 +104,7 @@ impl Doings {
                 self.point(x, y, size);
                 self.held.insert(button);
                 self.done.push_back(Input::Down(Switch::Button(button)));
+                return Some(true);
             }
             Event::MouseButtonUp {
                 mouse_btn, x, y, ..
@@ -131,6 +133,7 @@ impl Doings {
                 if (right, down) != (0, 0) {
                     self.point(mouse_x, mouse_y, size);
                     self.done.push_back(Input::Wheel(Wheel { right, down }));
+                    return Some(true);
                 }
             }
             _ => {}

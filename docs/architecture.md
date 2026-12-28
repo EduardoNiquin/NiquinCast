@@ -39,14 +39,14 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, refusal |
-| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card |
+| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder on Windows, for an encoder on Linux |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, the pointer of the host, refusal |
+| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out (Linux) |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists, joined to nothing yet: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
-| `cast-render` | Presentation of decoded frames, and what the user does in the window | exists: null, SDL3 window |
+| `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
@@ -169,6 +169,18 @@ painted again without one when the system lost what it showed, and when the
 report has changed and no frame came for 100 ms; such a picture is not
 counted as a frame. See
 [ADR 0049](adr/0049-the-window-over-the-whole-display.md).
+
+The pointer of the host comes beside the picture where its desktop can leave
+it out. The capturer wakes the thread that streams with what became of it,
+and that thread tells the client at once, without a frame. The thread of the
+client that receives leaves it in a slot of the newest, from which the one
+that presents hands it to the renderer. While the client moves the pointer,
+the system of the client draws it, with the shape it has on the host, where
+the hand is. The host does not tell the client those places: it knows them
+from what its listening thread was asked for in the last second. A pointer
+that something else moves, or that a client only watches, is drawn over the
+picture, with the next frame or after 20 ms without one. See
+[ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
 
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
@@ -307,15 +319,21 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0012](adr/0012-first-audit.md) and
   [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
 - **Control:** of a Linux desktop alone, whose portal hands out a socket for
-  libei, and with the pointer over the display that is shown. The pointer is
-  seen as late as the picture it is part of. The keys the client's system
+  libei, and with the pointer over the display that is shown. The pointer
+  follows the hand at once, and what it does is seen as late as the picture;
+  on a desktop that only draws it into the picture, it is as late too. KDE
+  says that it looks different only when it moves or the picture changes,
+  and says the same of one that a program hides and one on another display.
+  A client on a Wayland desktop that is scaled by a fraction shows it a
+  little soft. The keys the client's system
   keeps for itself reach the host in full screen alone, Ctrl+Alt+Delete
   never does, and neither do keys that are not on the HID page of keyboards,
   as play and pause. A key held through a gap in the connection of 1.5
   seconds comes up. See
   [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
-  [ADR 0047](adr/0047-the-pointer-end-to-end.md) and
-  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+  [ADR 0047](adr/0047-the-pointer-end-to-end.md),
+  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md) and
+  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
 - **Host:** streams to one client at a time, because two sessions of NVENC in
   one process crash its driver now and then. Another client is told that the
   host is busy and has to try again by itself, also for the five seconds it

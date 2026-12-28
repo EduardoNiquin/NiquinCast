@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **12**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **13**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -36,6 +36,7 @@ provides:
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
 | Pointer, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
+| Pointer unseen, look, shape, place, following | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
 
 The class of a message also limits its size. A side ends the connection when
@@ -43,7 +44,8 @@ it receives a larger one:
 
 | Class | Largest message | Accepted by |
 |---|---|---|
-| Reliable | 64 KiB | Both sides |
+| Reliable | 64 KiB | The host |
+| Reliable | 96 KiB | The client, for the largest shape of a pointer |
 | Unreliable | 64 MiB | The client; a host accepts none |
 
 ## Message
@@ -69,6 +71,11 @@ it receives a larger one:
 | `0x0C` | Key |
 | `0x0D` | Let go |
 | `0x10` | Refused |
+| `0x20` | Pointer unseen |
+| `0x21` | Pointer look |
+| `0x22` | Pointer shape |
+| `0x23` | Pointer place |
+| `0x24` | Pointer following |
 
 Any other tag is an error.
 
@@ -412,6 +419,60 @@ A host holds down what the client said is down. It ignores a button or key
 that goes down twice, and one that comes up without being down. It lets go
 of all of it at Let go, when the control or the stream ends in any way, and
 when it has heard nothing at all from the client for 1.5 seconds.
+
+## The pointer of the host
+
+What a host whose pointer is no part of its picture says of it. A host whose
+pointer is drawn into the picture sends none of these, and a client that has
+been sent none takes the pointer to be there.
+
+**Pointer unseen**, there is none to be seen over the picture, because a
+program has hidden it or because it is somewhere else, has no body.
+
+**Pointer look**, there is one to be seen, and it looks like a shape the
+client has:
+
+| Field | Type | Meaning |
+|---|---|---|
+| number | `u8` | The number of the shape, below 64 |
+
+**Pointer shape**, there is one to be seen, and it looks like this shape, for
+which the number stands from now on:
+
+| Field | Type | Meaning |
+|---|---|---|
+| number | `u8` | The number of the shape, below 64 |
+| width | `u8` | Its width in pixels of the picture, from 1 to 128 |
+| height | `u8` | Its height, from 1 to 128 |
+| x | `u8` | The pixel it points with, from the left edge, below its width |
+| y | `u8` | The same, from the top edge, below its height |
+| pixels | 4 × `width` × `height` bytes | Red, green, blue and alpha of each, in rows from the top; the colours are not multiplied by alpha |
+
+**Pointer place**, it is at this place, and it was not the client that has
+moved it there:
+
+| Field | Type | Meaning |
+|---|---|---|
+| x | `u16` | Where in the picture it points, in 1/65,536 of its width from the left edge |
+| y | `u16` | The same, of its height from the top edge |
+
+**Pointer following**, it is where the client has moved it, after a place
+was told, has no body.
+
+Values outside of what is said here, and extra bytes, are errors. So is a
+number in Pointer look that no shape was sent for. A host ends the connection
+when a client sends any of these.
+
+A host that has a pointer to tell of says how it looks before it says where
+it is. It may leave out what a newer message of the same kind makes old. It
+says every place to a client that does not control it. To one that does, it
+says a place only when something else has moved the pointer there, and goes on
+until the client has moved it: then it sends Pointer following, once. When
+the control ends, it says the place.
+
+A client that controls its host shows a pointer of its own with these looks,
+where its user has it, and draws the one of the host only from a place it is
+told until its user moves theirs or it is told that the pointer follows.
 
 ## Ping and Pong
 

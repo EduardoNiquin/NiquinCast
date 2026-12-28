@@ -126,13 +126,12 @@ async fn negotiate(
     // The task says so, or is gone: either way there is nothing to wait for.
     let _ = watching_began.await;
 
+    let cursor_mode = cursor_mode(portal.available_cursor_modes().await);
     let remembered = answers::remembered_in(memory);
     let wanted = SelectSourcesOptions::default()
         .set_sources(SourceType::MONITOR)
         .set_multiple(false)
-        // The pointer is drawn into the picture, like everything else the
-        // user sees.
-        .set_cursor_mode(CursorMode::EMBEDDED)
+        .set_cursor_mode(cursor_mode)
         .set_restore_token(remembered.as_deref())
         .set_persist_mode(PersistMode::ExplicitlyRevoked);
     portal.select_sources(&*session, wanted).await?.response()?;
@@ -155,8 +154,22 @@ async fn negotiate(
     let source = Source {
         remote: Some(remote),
         node,
+        pointer_beside: cursor_mode == CursorMode::METADATA,
     };
     Ok((watching, source, region))
+}
+
+/// How the desktop is to show its pointer, of the ways it says it has:
+/// beside the picture, so that a client can draw it where the hand of its
+/// user is by then (ADR 0053). On a desktop that cannot do that, or does not
+/// say, it is drawn into the picture, like everything else the user sees.
+fn cursor_mode(available: Result<CursorMode, ashpd::Error>) -> CursorMode {
+    if available.is_ok_and(|modes| modes.contains(CursorMode::METADATA)) {
+        CursorMode::METADATA
+    } else {
+        tracing::info!("the desktop draws its pointer into the picture and nowhere else");
+        CursorMode::EMBEDDED
+    }
 }
 
 /// Holds `session` until the desktop ends it, which ends the stream of
@@ -229,6 +242,17 @@ mod tests {
         assert_eq!(region_of(Some((1_080, 0)), None), None);
         assert_eq!(region_of(Some((0, 0)), Some((-1, 5))), None);
         assert_eq!(region_of(Some((0, 0)), Some((0, 0))), None);
+    }
+
+    #[test]
+    fn the_pointer_comes_beside_the_picture_where_the_desktop_can_do_that() {
+        let all = CursorMode::HIDDEN | CursorMode::EMBEDDED | CursorMode::METADATA;
+
+        assert_eq!(cursor_mode(Ok(all)), CursorMode::METADATA);
+        let fewer = CursorMode::HIDDEN | CursorMode::EMBEDDED;
+        assert_eq!(cursor_mode(Ok(fewer)), CursorMode::EMBEDDED);
+        let old = Err(ashpd::Error::RequiresVersion(2, 1));
+        assert_eq!(cursor_mode(old), CursorMode::EMBEDDED);
     }
 
     #[test]

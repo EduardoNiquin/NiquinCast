@@ -1,10 +1,13 @@
 //! The control a client has over the machine of its host.
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use cast_capture::{Capturer, Region};
 use cast_frame::{Input, Place, Switch};
 use cast_input::{Action, Injector, InputError, Point};
+
+use super::asked::Asked;
 
 /// What a client controls: the pointer, over the part of the desktop that
 /// the client is shown, and the keyboard.
@@ -15,6 +18,8 @@ pub(super) struct Control {
     /// None once the desktop takes no more input.
     injector: Option<Box<dyn Injector>>,
     screen: Region,
+    /// Where it has asked for the pointer.
+    asked: Asked,
     /// What is down on the desktop because the client pressed it.
     held: BTreeSet<Switch>,
 }
@@ -32,8 +37,14 @@ impl Control {
         Some(Self {
             injector: Some(injector),
             screen,
+            asked: Asked::on(screen.size),
             held: BTreeSet::new(),
         })
+    }
+
+    /// Where the client asks for the pointer from now on.
+    pub(super) fn asked(&self) -> Asked {
+        self.asked.clone()
     }
 
     /// Does on this machine what the user of the client did.
@@ -53,6 +64,7 @@ impl Control {
         let done = match input {
             Input::Pointer(place) => {
                 let point = on_desktop(self.screen, place);
+                self.asked.add(place, Instant::now());
                 injector.inject(Action::MoveTo(point)).map(drop)
             }
             Input::Wheel(wheel) => injector.inject(Action::Scroll(wheel)).map(drop),
@@ -73,6 +85,7 @@ impl Control {
         if done.is_err() {
             // The desktop has let go of everything by itself.
             self.injector = None;
+            self.asked.forget();
             self.held.clear();
         }
         done

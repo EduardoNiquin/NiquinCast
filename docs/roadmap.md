@@ -192,8 +192,21 @@ Then:
   - [ ] Tried by hand too: a touchpad, back and forward, a key held while
         the connection is cut, and Alt+F4 in full screen
   - [ ] Keys that are not on the HID page of keyboards, as play and pause
-- [ ] The host's pointer drawn by the client, so that it follows the hand
-      at once instead of coming with the picture
+- [x] The host's pointer drawn by the client, so that it follows the hand
+      at once instead of coming with the picture. The desktop leaves it out
+      of the picture and says what it looks like; the client's own system
+      shows it where the hand is, and it is drawn over the picture where
+      something else moves it. One that moves over a still screen costs no
+      frame any more
+      ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md))
+  - [ ] Tried by hand on KDE and from the laptop: the shapes over a text, a
+        link and the edge of a window, their size in a window and in full
+        screen, a pointer that somebody moves at the host, and one that a
+        video player hides
+  - [ ] Seen that KDE does not ask again which screen to share, and that the
+        screen still stays on the card without the pointer in it
+  - [ ] If it is felt: a pointer that looks different without having moved,
+        which KDE tells only with the next move or picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
 - [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without

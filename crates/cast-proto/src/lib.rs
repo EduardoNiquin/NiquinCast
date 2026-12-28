@@ -7,6 +7,7 @@
 //! Times travel in microseconds. Those of a host are readings of its stream
 //! clock, which counts from a moment the host fixes for the stream.
 
+mod host_pointer;
 mod refusal;
 mod wire;
 
@@ -15,13 +16,14 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Input, Switch};
 
+pub use self::host_pointer::HostPointer;
 pub use self::refusal::Refusal;
 
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +89,9 @@ pub enum Message {
     /// Sent by a host that streams nothing, or nothing more, to a client it
     /// has greeted: why not. It is the last message of the host.
     Refused(Refusal),
+    /// Sent by a host whose pointer is no part of its picture: what became
+    /// of it.
+    HostPointer(HostPointer),
 }
 
 impl Message {
@@ -108,6 +113,11 @@ impl Message {
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
             Self::Input(Input::LetGo) => "let go",
             Self::Refused(_) => "refusal",
+            Self::HostPointer(HostPointer::Unseen) => "pointer unseen",
+            Self::HostPointer(HostPointer::Looks { .. }) => "pointer look",
+            Self::HostPointer(HostPointer::LooksNew { .. }) => "pointer shape",
+            Self::HostPointer(HostPointer::At(_)) => "pointer place",
+            Self::HostPointer(HostPointer::Following) => "pointer following",
         }
     }
 
@@ -182,4 +192,11 @@ pub enum ProtoError {
     /// The reason of a refusal is not part of this protocol version.
     #[error("unknown reason for a refusal {0:#04x}")]
     UnknownRefusal(u8),
+    /// The number of a shape is beyond [`HostPointer::SHAPES`].
+    #[error("no shape of a pointer has the number {0}")]
+    NoSuchShape(u8),
+    /// The size, the hotspot and the pixels of a shape do not belong
+    /// together, or it is larger than a shape can be.
+    #[error("the shape of a pointer is not one")]
+    Misshapen,
 }
