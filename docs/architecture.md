@@ -186,15 +186,15 @@ the device. See
 [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 
 On Linux the host's capturer and its encoder share a card the same way,
-where the host is started with `--on-card`:
-the app hands the capturer the context of CUDA its hardware encodes with,
-which the encoder's backend makes when the host starts, and the capturer
-copies each picture the desktop lends on the card into
-memory of that context, on the thread of PipeWire. A host that streams to
-a client with an encoder that takes nothing on the card tells its source
-to keep to memory before the first frame. See
-[ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
-[ADR 0036](adr/0036-nvenc-by-its-own-interface.md).
+unless the host is started with `--through-memory`: the app hands the
+capturer the context of CUDA its hardware encodes with, which the encoder's
+backend makes when the host starts, and the capturer copies each picture the
+desktop lends on the card into memory of that context, on the thread of
+PipeWire. A host that streams to a client with an encoder that takes nothing
+on the card tells its source to keep to memory before the first frame. See
+[ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md),
+[ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
+[ADR 0056](adr/0056-on-the-card-without-being-asked.md).
 
 Sound has threads of its own in its layer, on both sides. PipeWire calls
 back on one of the capturer, which cuts what is played into frames of 10 ms
@@ -251,8 +251,10 @@ The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
 fifths of it, up to what the user of the host allows, and told how many
 frames a second it is really given: on a slower link the frames get
-smaller instead of fewer. NVENC changes its rate in the stream that runs,
-without a keyframe. Before encoding a frame the host still asks the
+smaller instead of fewer. The bitrate comes down at once and goes up one
+step at a time. NVENC changes its rate in the stream that runs, without a
+keyframe, and has the bits of four frames to run ahead by, the room it
+needs to keep to a rate. Before encoding a frame the host still asks the
 transport whether the connection is congested. If it is, the frame is held
 back until there is room, and left out when a newer one comes first. A
 frame is held back the same way until the client is due one, when the
@@ -260,8 +262,9 @@ client has said how many frames a second it decodes; the encoder is then
 told that many, so that each frame gets more of the bitrate. See
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0016](adr/0016-second-audit.md),
-[ADR 0027](adr/0027-rate-control.md) and
-[ADR 0035](adr/0035-a-client-says-what-it-decodes.md).
+[ADR 0027](adr/0027-rate-control.md),
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md) and
+[ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md).
 
 Once the screen stops changing, the host sends its last picture again every
 50 ms: while the encoder can make it finer, and once more after that, for a
@@ -452,11 +455,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   desktop lends; elsewhere, or when the desktop lends none, once out of
   the memory PipeWire lends. A desktop that offers explicit
   synchronization is not asked for it: what the card reads is what its
-  implicit synchronization gives, which nobody has looked at on the real
-  screen yet. If the remembered answer is lost, the desktop asks its user
-  again when a client connects, and that client waits for the answer, and
-  says so in its window. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
-  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
+  implicit synchronization gives. On KDE with an NVIDIA card nothing is
+  drawn late; other desktops were not looked at. If the remembered answer is
+  lost, the desktop asks its user again when a client connects, and that
+  client waits for the answer, and says so in its window. See
+  [ADR 0011](adr/0011-screen-capture-on-linux.md),
+  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
+  [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
 - **Sound:** `cast-audio` captures, codes and plays it, and no stream
   carries it yet. It is captured on Linux only. A host that listens keeps
   its output awake, at periods of 5.3 ms. Nothing was tried on a sound card
