@@ -392,7 +392,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
   keyframe, which frames it lacks, how many frames a second it decodes and,
-  if it may, what its user does, with their gamepads too, and ask what the clock of its host reads.
+  if it may, what its user does, with their gamepads too, and ask what the
+  clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host until a refresh of the client's display begins to
   show it, where the system says when that was: on Windows, by the
