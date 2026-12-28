@@ -359,6 +359,7 @@ name = "cast-render"
 version = "0.1.0"
 dependencies = [
  "cast-frame",
+ "libloading",
  "sdl3",
  "thiserror",
  "tracing",

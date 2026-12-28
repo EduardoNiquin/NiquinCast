@@ -16,12 +16,14 @@
 //! window says so too ([`Renderer::on_screen`]).
 
 mod command;
+#[cfg(target_os = "linux")]
+mod cuda;
 #[cfg(target_os = "windows")]
 mod d3d11;
 mod fit;
 mod full_screen;
 mod input;
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod no_gpu;
 #[cfg(not(target_os = "windows"))]
 mod no_swap_chain;
@@ -49,12 +51,14 @@ use sdl3::sys::render::{
 };
 
 use self::command::Command;
+#[cfg(target_os = "linux")]
+use self::cuda as gpu;
 #[cfg(target_os = "windows")]
 use self::d3d11 as gpu;
 use self::fit::Fit;
 use self::full_screen::SystemKeys;
 use self::input::Doings;
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use self::no_gpu as gpu;
 #[cfg(not(target_os = "windows"))]
 use self::no_swap_chain as swap_chain;
@@ -143,6 +147,8 @@ pub enum Pacing {
 struct Picture {
     /// Made by the canvas of the renderer that holds this picture.
     texture: Texture,
+    /// How pictures on the graphics card get into the texture.
+    link: gpu::Link,
     size: Size,
     layout: Layout,
 }
@@ -255,6 +261,7 @@ impl Sdl3Renderer {
             .map_err(backend)?;
         Ok(Picture {
             texture,
+            link: gpu::Link::new(),
             size,
             layout,
         })
@@ -302,7 +309,7 @@ impl Renderer for Sdl3Renderer {
             // The stream changed size, or this is its first frame.
             stale => {
                 if let Some(stale) = stale {
-                    free(stale.texture, &self.canvas);
+                    free(stale.into_texture(), &self.canvas);
                 }
                 self.picture_for(frame)?
             }
@@ -332,7 +339,9 @@ impl Renderer for Sdl3Renderer {
                     )
                     .map_err(backend)?;
             }
-            FrameBuffer::Gpu(on_card) => gpu::copy(on_card, frame.size(), &picture.texture)?,
+            FrameBuffer::Gpu(on_card) => {
+                gpu::copy(on_card, frame.size(), &picture.texture, &mut picture.link)?;
+            }
         }
 
         self.notice = None;
@@ -453,6 +462,12 @@ impl Picture {
     /// Whether `frame` can be drawn into this picture as it is.
     fn holds(&self, frame: &Frame) -> bool {
         self.size == frame.size() && self.layout == Layout::of(frame.buffer())
+    }
+
+    /// The texture alone. What ties it to the graphics card goes here, which
+    /// has to be before the texture does.
+    fn into_texture(self) -> Texture {
+        self.texture
     }
 }
 
