@@ -17,6 +17,7 @@ use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_frame::{Codec, Frame, Input, PixelFormat, Place, PointerNews, PointerShape, Size};
 use cast_input::backend::synthetic::SyntheticInjector;
+use cast_input::{Action, Injector, InputError};
 use cast_proto::{HostPointer, Message, PROTOCOL_VERSION};
 use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_session::{
@@ -78,7 +79,7 @@ struct PlayedHost {
 impl PlayedHost {
     /// A host whose client may control it through `desktop`, if there is
     /// one. They have greeted each other.
-    fn controlled_through(desktop: Option<SyntheticInjector>) -> Self {
+    fn controlled_through(desktop: Option<Box<dyn Injector>>) -> Self {
         let (host, mut client) = loopback::pair(ROOMY);
         let (screen, played) = mpsc::channel();
         let run = in_background(move || {
@@ -86,7 +87,7 @@ impl PlayedHost {
             let screen = PlayedScreen { epoch, played };
             let mut host = HostPipeline::new(Box::new(screen), vec![Box::new(RawEncoder)], host);
             if let Some(desktop) = desktop {
-                host = host.controlled_through(Box::new(desktop));
+                host = host.controlled_through(desktop);
             }
             host.run(&StopSignal::new())
         });
@@ -237,7 +238,7 @@ fn a_shape_crosses_the_connection_once() {
 #[test]
 fn a_client_that_moves_the_pointer_is_told_only_where_something_else_does() {
     let desktop = SyntheticInjector::default();
-    let mut host = PlayedHost::controlled_through(Some(desktop.clone()));
+    let mut host = PlayedHost::controlled_through(Some(Box::new(desktop.clone())));
     let control = next_message(&mut host.client);
     assert_eq!(control, Some(Message::Control { allowed: true }));
     // Asks for a place, and waits until the desktop has moved there.
@@ -260,6 +261,48 @@ fn a_client_that_moves_the_pointer_is_told_only_where_something_else_does() {
 
     host.points(PointerNews::Unseen);
     assert_eq!(host.told(), HostPointer::Unseen);
+    host.ends();
+}
+
+/// A desktop that takes its pointer back once it was moved.
+struct MovedOnce {
+    is_moved: bool,
+}
+
+impl Injector for MovedOnce {
+    fn inject(&mut self, _action: Action) -> Result<bool, InputError> {
+        if std::mem::replace(&mut self.is_moved, true) {
+            return Err(InputError::Ended);
+        }
+        Ok(true)
+    }
+}
+
+#[test]
+fn a_client_that_moves_the_pointer_no_more_is_told_where_it_left_it() {
+    let desktop = MovedOnce { is_moved: false };
+    let mut host = PlayedHost::controlled_through(Some(Box::new(desktop)));
+    let control = next_message(&mut host.client);
+    assert_eq!(control, Some(Message::Control { allowed: true }));
+    let (own, next) = (at(100.0, 100.0), at(100.0, 200.0));
+
+    say(&mut host.client, &Message::Input(Input::Pointer(own)));
+    // Answered once the desktop has moved there.
+    let asked = Duration::ZERO;
+    say(&mut host.client, &Message::Ping { asked });
+    let answer = next_message(&mut host.client);
+    assert!(matches!(answer, Some(Message::Pong { .. })));
+    host.points(PointerNews::At(own));
+    // It is heard of after the place, which was told to nobody.
+    host.points(PointerNews::Unseen);
+    assert_eq!(host.told(), HostPointer::Unseen);
+    say(&mut host.client, &Message::Input(Input::Pointer(own)));
+
+    let ended = next_message(&mut host.client);
+    assert_eq!(ended, Some(Message::Control { allowed: false }));
+    assert_eq!(host.told(), HostPointer::At(own));
+    host.points(PointerNews::At(next));
+    assert_eq!(host.told(), HostPointer::At(next));
     host.ends();
 }
 

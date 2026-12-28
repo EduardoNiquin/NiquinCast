@@ -1197,7 +1197,10 @@ mod tests {
         // From 9 to 12 and from 6 to 8 of the picture.
         assert_eq!(where_blue_is(&renderer, 64), Some([18, 25, 28, 33]));
 
-        // Without a frame, it is drawn once it has waited for one.
+        // Without a frame, it is drawn once it has waited for one. What SDL
+        // says of the new window is out of the way by then: that has it
+        // painted again too.
+        renderer.attend().unwrap();
         renderer.host_pointer(at(20.0, 8.0));
         std::thread::sleep(Duration::from_millis(30));
         renderer.attend().unwrap();
