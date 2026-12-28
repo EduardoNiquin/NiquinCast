@@ -78,12 +78,12 @@ struct Cli {
     #[arg(long, requires = "test_pattern")]
     frames: Option<u64>,
 
-    /// Keep the pictures of the screen on the graphics card on their way
-    /// to the encoder, where the desktop lends them there, instead of
-    /// passing them through memory. Off until it has been looked at on a
-    /// real screen.
+    /// Pass the pictures of the screen through memory on their way to the
+    /// encoder, also where the desktop lends them on the graphics card and
+    /// they could stay there. Slower: for a card or a desktop that shows
+    /// them wrong.
     #[arg(long, conflicts_with = "test_pattern")]
-    on_card: bool,
+    through_memory: bool,
 
     /// The most megabits per second a stream may take when this machine's
     /// hardware encodes it. The host asks for less when the connection
@@ -275,9 +275,13 @@ fn stream(cli: &Cli) -> anyhow::Result<()> {
         bitrate: cli.bitrate,
         frame_rate: source.frame_rate(),
     });
-    // Pictures go straight to the card the encoders take them on, where
-    // there is one and the user asked for it (ADR 0031).
-    let device = cli.on_card.then(|| encoders.gpu_device()).flatten();
+    // Pictures stay on the card the encoders take them on, where there is
+    // one, unless the user wants them out of it (ADR 0056).
+    let device = if cli.through_memory {
+        None
+    } else {
+        encoders.gpu_device()
+    };
     // Opened once before listening: a host that cannot stream must say so
     // when it starts, not when its first client arrives. It is also when
     // the user of this machine is asked for the screen, while they are
@@ -376,11 +380,11 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_stays_on_the_card_only_when_asked_and_a_test_pattern_never_does() {
+    fn the_screen_goes_through_memory_only_when_asked_and_a_test_pattern_has_no_choice() {
         let parse = |arguments: &[&str]| Cli::try_parse_from([&["cast-host"], arguments].concat());
 
-        assert!(!parse(&[]).unwrap().on_card);
-        assert!(parse(&["--on-card"]).unwrap().on_card);
-        assert!(parse(&["--on-card", "--test-pattern"]).is_err());
+        assert!(!parse(&[]).unwrap().through_memory);
+        assert!(parse(&["--through-memory"]).unwrap().through_memory);
+        assert!(parse(&["--through-memory", "--test-pattern"]).is_err());
     }
 }

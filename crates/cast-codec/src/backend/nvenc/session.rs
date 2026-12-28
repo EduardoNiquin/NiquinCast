@@ -3,9 +3,9 @@
 //! stream to.
 //!
 //! The session is set up as FFmpeg 9.0.3 set up its NVENC encoders for this
-//! project (ADR 0013, 0016, 0021): the same stream comes out, but for the
-//! number of pictures it keeps to refer back to, which recovery from a lost
-//! frame needs (ADR 0036).
+//! project (ADR 0013, 0016, 0021), but for the number of pictures it keeps
+//! to refer back to, which recovery from a lost frame needs (ADR 0036), and
+//! the room its rate control has to keep to the rate (ADR 0039).
 
 #![allow(
     unsafe_code,
@@ -44,6 +44,18 @@ pub(super) const REFERENCES: u32 = 16;
 /// Pictures on the card a session keeps registered with NVENC at once:
 /// more than a capturer keeps in its pool.
 const MOST_REGISTERED: usize = 16;
+
+/// The frames' worth of bits a session may spend ahead of its rate.
+///
+/// The card keeps to its rate only with room for three or more. With the
+/// room of one frame, which FFmpeg was given (ADR 0013), it spends up to
+/// five times the rate on a picture that moves evenly, as the test pattern
+/// does, from the session's start or after a change of rate alike; with two
+/// and a half it still does at 1 to 1.5 Mbit/s. Four is one more than the
+/// least that kept to every rate tried. It costs larger keyframes where the
+/// rate is high, up to twice as large at 8 Mbit/s, which then take two
+/// frames' time to send (ADR 0039).
+const BUFFERED_FRAMES: u32 = 4;
 
 /// What a session is opened for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,11 +219,10 @@ impl Session {
         self.frame_rate
     }
 
-    /// Bits the session may spend ahead of `bitrate`: what one frame takes
-    /// at it. No frame, then, takes longer to send than the next one takes
-    /// to come.
+    /// Bits the session may spend ahead of `bitrate`: what
+    /// [`BUFFERED_FRAMES`] frames take at it.
     fn buffer_for(&self, bitrate: u32) -> u32 {
-        bitrate / self.frame_rate
+        (bitrate / self.frame_rate).saturating_mul(BUFFERED_FRAMES)
     }
 
     /// Sets the session up from the card's fastest preset for the
@@ -627,7 +638,7 @@ fn function<F>(function: Option<F>) -> Result<F, SessionError> {
 
 /// Changes the card's preset into what this project asks of a stream of
 /// `codec`, at `bitrate` with `buffer` bits to run ahead of it: what FFmpeg
-/// made of the same options.
+/// made of the same options, but for the pictures kept and the buffer.
 fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32)) {
     config.version = api::CONFIG_VER;
     // No keyframe unless one is asked for, and no picture that needs a

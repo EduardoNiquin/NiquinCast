@@ -5,8 +5,9 @@
   floor on quality and the preset, measured), 0027 (a bitrate that
   changes while a stream runs), 0031 (pictures already on the card) and
   0033 (what else NVENC can do through FFmpeg after a lost frame, and
-  intra-refresh, which stays off); in part superseded by 0036 (NVENC
-  through its own interface, in place of FFmpeg)
+  intra-refresh, which stays off) and 0039 (how far the encoder may run
+  ahead of its rate); in part superseded by 0036 (NVENC through its own
+  interface, in place of FFmpeg)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0003 (wire format), 0009 (native
   backends)

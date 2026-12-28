@@ -185,10 +185,10 @@ Then:
       ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#48)
   - [x] Tried by hand from the laptop by the user, on 2026-12-28, and all of
         it works: clicks, a double click, dragging a window, the wheel, and
-        typing with accents, `ñ` and AltGr
+        typing with accents, `ñ` and AltGr. In full screen Alt+Tab and the
+        Windows key act on the host
   - [ ] Tried by hand too: a touchpad, back and forward, a key held while
-        the connection is cut, and whether Alt+Tab, Alt+F4 and the Windows
-        key act on the host in full screen
+        the connection is cut, and Alt+F4 in full screen
   - [ ] Keys that are not on the HID page of keyboards, as play and pause
 - [x] The host's pointer drawn by the client, so that it follows the hand
       at once instead of coming with the picture. The desktop leaves it out
@@ -343,20 +343,29 @@ Then:
         cost a fifth more packets, and at 720p over 260 ms in bursts some
         7 to 20 ms more from capture to presentation
         ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)) (#35)
-  - [ ] Rate control measured anew for an encoder whose changes cost
-        nothing: its steps, the waits before going up, and the share of
-        what the connection carries. Measured with the step above, nothing
-        changed: over 2.5 Mbit/s and 260 ms the host changes its rate 19 to 30 times
-        in 32 s, and a step up by two steps into what the connection says
-        it carries, some 40% more than the link once the encoder's
-        overspending and the parity are on the wire, costs about a second
-        of fewer frames every ten seconds or so; steps of one, which now
-        cost nothing, would cost less (ADR 0037) (#35)
-  - [ ] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5, with
-        `--bitrate 8`, went on sending 5 Mbit/s of the 1080p test pattern
-        for three to five seconds, and the host held it at its floor
-        meanwhile; with `--bitrate 20` it kept to 1.3. Seen on both sides of
-        ADR 0037, over a link that widened from 2.5 to 20 Mbit/s
+  - [x] Rate control measured anew for an encoder whose changes cost
+        nothing. The bitrate goes up one step at a time instead of two:
+        over 2.5 Mbit/s and 260 ms that loses one packet in 50, a 1080p
+        test pattern shows 1789 to 1832 frames in 32 s where it showed
+        1626 to 1758, and after its first two seconds none with fewer than
+        50, where four or five were.
+        The second of room before a step and the four fifths of what the
+        connection carries stay: half a second, two seconds, seven tenths
+        and nine tenths were no better
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#52)
+  - [x] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5 went on sending
+        5 Mbit/s of the 1080p test pattern for three to five seconds. Its
+        rate control had room for one frame's bits, too little for it to
+        keep to any rate; with room for four it keeps to a new rate from
+        the first second on. Keyframes of a desktop at 8 Mbit/s are about
+        twice as large for it, 35 to 43 kB
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#52)
+  - [ ] The second second of a stream over a link of 2.5 Mbit/s and 260 ms:
+        in about two starts of three the connection finds its limit after
+        a second instead of half of one, and the stream shows 9 to 31
+        frames in that second, half a second late. So does the second in
+        which a link narrows from 20 to 2.5 Mbit/s: 10 to 23 frames,
+        up to 0.8 s late. Both are the congestion controller's (ADR 0039)
   - [ ] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
         burst of five exceeds the parity of more frames, and their repairs
         cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037)
@@ -504,16 +513,16 @@ Then:
       loaded when a capture starts. On buffers made as KWin makes them,
       capture and HEVC encoding take 2.8 ms a frame at 1440p where they
       took 5.4 to 7.2, and the desktop no longer reads the screen back.
-      A host does it when started with `--on-card`
       ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md)) (#29)
-  - [ ] Checked on the real screen, and then made what a host does without
-        being asked: the picture by eye, moving windows and
-        video, for parts drawn late (the desktop offers no explicit
-        synchronization); the log says `place=Card`; and `capture` and
-        `encode` of the host's line of the second, with the host of
-        before and of after, and the desktop's own time with
-        `pidstat -p $(pidof kwin_wayland) 1`. The step could not: the
-        portal asked its user again when it was opened for it
+  - [x] Checked on the real screen by the user, on 2026-12-28, watching from
+        the laptop in full screen with a video and windows that move: no
+        part of the picture came late. A desktop of 2560x1440, in the median
+        busy second: 5.1 ms from capture to sending where it was 6.2, and
+        2.7 of them encoding where it was 4.3. It is what a host does now
+        without being asked, and `--through-memory` turns it off
+        ([ADR 0056](adr/0056-on-the-card-without-being-asked.md)) (#51)
+  - [ ] The desktop's own processor time with and without it, with the same
+        picture on the screen
 - [x] Presentation paced to the display. The window waits for the display
       to refresh, so that a picture is not torn, and `--no-vsync` shows
       each frame at once; what the wait costs is in `show`

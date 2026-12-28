@@ -97,8 +97,8 @@ When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`
 when it stays on the graphics card, `place=Memory` when it comes through
 memory; a warning says why where the card could have been used and was not.
-The screen stays on the card only for a host started with `--on-card`: that
-way has not been looked at on a real screen yet.
+`--through-memory` takes it through memory in any case, for a card or a
+desktop that shows it wrong on the way over the card.
 The client says which codecs its system decodes, and with the first
 picture whether it decodes on the graphics card or on the processor. The stream uses the
 first of the host's that the client has. `--bitrate` sets the most megabits
