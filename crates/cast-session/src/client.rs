@@ -21,6 +21,7 @@ mod notices;
 mod reception;
 mod reorder;
 mod report;
+mod sound;
 mod speed;
 mod steering;
 mod unsaid;
@@ -40,6 +41,7 @@ use self::journey::Journey;
 use self::notices::{Greeted, Waiting};
 use self::reception::Reception;
 use self::report::Meter;
+pub use self::sound::ClientSound;
 use self::steering::Steering;
 use crate::latest::{Latest, Taken};
 use crate::stop::RequestOnDrop;
@@ -59,6 +61,7 @@ pub struct ClientPipeline {
     connection: Connection,
     decoders: Vec<Box<dyn Decoder>>,
     renderer: Box<dyn Renderer>,
+    sound: Option<ClientSound>,
 }
 
 /// What a finished [`ClientPipeline`] did.
@@ -99,7 +102,16 @@ impl ClientPipeline {
             connection,
             decoders,
             renderer,
+            sound: None,
         }
+    }
+
+    /// Plays the sound of the stream through `sound`. A client without it
+    /// shows the pictures alone.
+    #[must_use]
+    pub fn with_sound(mut self, sound: ClientSound) -> Self {
+        self.sound = Some(sound);
+        self
     }
 
     /// Presents frames until the host closes the connection, the user
@@ -107,7 +119,9 @@ impl ClientPipeline {
     ///
     /// The renderer is used on the calling thread and no other, so a
     /// pipeline that shows a window runs on the thread the window belongs
-    /// to.
+    /// to. So is the player of the sound. The sound is played as soon as the
+    /// network allows, whatever the frames do; if it cannot be played, the
+    /// stream is shown without it.
     ///
     /// When the stream ends on this side, the connection is closed in an
     /// orderly way, so the host learns that the client left instead of
@@ -129,8 +143,10 @@ impl ClientPipeline {
             connection,
             decoders,
             renderer,
+            sound,
         } = self;
-        let reception = Reception::new(connection, decoders);
+        let (playing, hearing) = sound.and_then(sound::start).unzip();
+        let reception = Reception::new(connection, decoders, hearing);
         let frames = Latest::new();
         let meter = Meter::starting_at(started);
         // Raised by the thread that presents when the other one has to end:
@@ -152,6 +168,8 @@ impl ClientPipeline {
             // be left running: the scope waits for it.
             let (presented, renderer) = {
                 let _left = RequestOnDrop(&leave);
+                // For as long as the stream is shown.
+                let _playing = playing;
                 let mut renderer = renderer;
                 let stream = Shown {
                     frames: &frames,

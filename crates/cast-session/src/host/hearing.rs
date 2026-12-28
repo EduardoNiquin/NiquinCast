@@ -87,6 +87,7 @@ impl Heard {
             Message::Input(input) => return Ok(Self::of(input, control.ok_or_else(unexpected)?)),
             Message::Hello { .. }
             | Message::Video(_)
+            | Message::Sound(_)
             | Message::Pong { .. }
             | Message::Control { .. }
             | Message::Refused(_) => return Err(unexpected()),

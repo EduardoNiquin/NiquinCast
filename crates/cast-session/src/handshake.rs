@@ -87,8 +87,10 @@ pub(crate) fn hear_the_greeting(
             // An unreliable message may overtake the greeting. It cannot be
             // used yet, so it counts as lost. A peer that sends many is not
             // one whose greeting is merely late.
-            Message::Video(_) if early_messages < limits.early_messages => early_messages += 1,
-            Message::Video(_) => {
+            Message::Video(_) | Message::Sound(_) if early_messages < limits.early_messages => {
+                early_messages += 1;
+            }
+            Message::Video(_) | Message::Sound(_) => {
                 return Err(SessionError::TooMuchBeforeHandshake(limits.early_messages));
             }
             // Sent in order with the greeting, so it cannot have overtaken

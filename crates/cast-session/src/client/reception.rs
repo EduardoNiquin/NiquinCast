@@ -15,6 +15,7 @@ use super::journey::{Arrival, InDecoder, Journey, Way};
 use super::notices::Greeted;
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
+use super::sound::Hearing;
 use super::speed::{Speed, Word};
 use super::steering::Steering;
 use super::voice::Voice;
@@ -34,6 +35,8 @@ const REQUEST_PATIENCE: Duration = Duration::from_millis(500);
 pub(super) struct Reception {
     connection: Connection,
     decoders: Vec<Box<dyn Decoder>>,
+    /// Where the sound of the stream is put, if it is played.
+    hearing: Option<Hearing>,
 }
 
 /// What became of the frames of a stream that never reached the renderer.
@@ -57,10 +60,15 @@ enum Ending {
 }
 
 impl Reception {
-    pub(super) fn new(connection: Connection, decoders: Vec<Box<dyn Decoder>>) -> Self {
+    pub(super) fn new(
+        connection: Connection,
+        decoders: Vec<Box<dyn Decoder>>,
+        hearing: Option<Hearing>,
+    ) -> Self {
         Self {
             connection,
             decoders,
+            hearing,
         }
     }
 
@@ -106,6 +114,7 @@ impl Reception {
                     receiver: receiver.as_mut(),
                     voice: &voice,
                     steering,
+                    hearing: self.hearing,
                 };
                 thread::scope(|threads| {
                     thread::Builder::new()
@@ -163,6 +172,7 @@ struct Receiving<'a> {
     receiver: &'a mut dyn MessageReceiver,
     voice: &'a Voice,
     steering: &'a Steering,
+    hearing: Option<Hearing>,
 }
 
 impl Receiving<'_> {
@@ -227,9 +237,7 @@ impl Receiving<'_> {
                 match messaging::recv(self.receiver, deadline, stop)? {
                     Incoming::Message(message, len, arrived_at) => {
                         let heard = Heard { len, arrived_at };
-                        if let Some(frame) =
-                            heard.take(message, &mut clocks, self.steering, meter)?
-                        {
+                        if let Some(frame) = heard.take(message, &mut clocks, self, meter)? {
                             let now = Instant::now();
                             note_a_mended_stream(&reorder, &frame, now, clocks.round_trip());
                             let in_order = reorder.arrive(frame, now);
@@ -481,18 +489,24 @@ struct Heard {
 
 impl Heard {
     /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
-    /// this client controls its host in `steering`, and a frame is
-    /// returned. A refusal ends the session. What arrives is counted in
+    /// this client controls its host where `receiving` steers, sound is put
+    /// where it hears, and a frame is returned. A refusal ends the session. What arrives is counted in
     /// `meter`.
     fn take(
         self,
         message: Message,
         clocks: &mut ClockSync,
-        steering: &Steering,
+        receiving: &mut Receiving<'_>,
         meter: &Meter,
     ) -> Result<Option<Delivered>, SessionError> {
         let packet = match message {
             Message::Video(packet) => packet,
+            Message::Sound(packet) => {
+                if let Some(hearing) = &mut receiving.hearing {
+                    hearing.take(packet, Instant::now(), clocks, meter);
+                }
+                return Ok(None);
+            }
             Message::Pong {
                 asked,
                 heard,
@@ -509,7 +523,7 @@ impl Heard {
             }
             Message::Control { allowed } => {
                 tracing::info!(allowed, "whether this client controls its host");
-                steering.allow(allowed);
+                receiving.steering.allow(allowed);
                 return Ok(None);
             }
             Message::Refused(refusal) => return Err(SessionError::Refused(refusal)),
