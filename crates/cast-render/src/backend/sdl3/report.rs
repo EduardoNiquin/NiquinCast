@@ -182,7 +182,7 @@ fn wrapped(text: &str, columns: usize) -> Vec<String> {
 mod tests {
     use std::thread;
 
-    use cast_frame::{Place, Size};
+    use cast_frame::{Input, Place, Size};
     use sdl3::keyboard::Scancode;
 
     use super::super::tests::{InMemory, WHITE, point_at, press, quarters};
@@ -332,7 +332,7 @@ mod tests {
         // The picture is shown at 20 times its size.
         point_at(&mut renderer, 30.0, 50.0);
 
-        let place = Place::at(1.5, 2.5, Size::new(16, 8));
-        assert_eq!(renderer.pointer(), place);
+        let place = Place::at(1.5, 2.5, Size::new(16, 8)).map(Input::Pointer);
+        assert_eq!(renderer.input(), place);
     }
 }

@@ -107,8 +107,9 @@ const fn delivery_of(message: &Message) -> Delivery {
         // arrive, and after what it said before.
         | Message::DecodeRate { .. }
         | Message::Control { .. }
-        // The last place is where the pointer stays, so it must arrive.
-        | Message::Pointer(_) => Delivery::Reliable,
+        // A button that is let go of has to come up, and the last place is
+        // where the pointer stays: all of it must arrive, in order.
+        | Message::Input(_) => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }

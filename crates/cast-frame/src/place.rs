@@ -27,6 +27,17 @@ impl Place {
         })
     }
 
+    /// The place in a picture of `size` that is nearest to `x` pixels from
+    /// the left edge and `y` from the top edge: the one there, or one at an
+    /// edge of the picture. None when the picture is empty.
+    #[must_use]
+    pub fn nearest(x: f64, y: f64, size: Size) -> Option<Self> {
+        let last = |side: u32| f64::from(side.saturating_sub(1));
+        let x = x.max(0.0).min(last(size.width));
+        let y = y.max(0.0).min(last(size.height));
+        Self::at(x, y, size)
+    }
+
     /// How many pixels this place is from the left and from the top edge of
     /// a picture of `size`.
     ///
@@ -104,5 +115,22 @@ mod tests {
             assert_eq!(Place::at(x, y, size), None, "{x}, {y}");
         }
         assert_eq!(Place::at(0.0, 0.0, Size::new(0, 0)), None);
+    }
+
+    #[test]
+    fn the_nearest_place_to_what_is_outside_a_picture_is_at_its_edge() {
+        let size = Size::new(1_920, 1_080);
+        let last = Place::at(1_919.0, 1_079.0, size);
+
+        for (x, y, expected) in [
+            (-5.0, 540.0, Place::at(0.0, 540.0, size)),
+            (960.0, -0.1, Place::at(960.0, 0.0, size)),
+            (5_000.0, 1_080.0, last),
+            (12.0, 34.0, Place::at(12.0, 34.0, size)),
+        ] {
+            assert!(expected.is_some());
+            assert_eq!(Place::nearest(x, y, size), expected, "{x}, {y}");
+        }
+        assert_eq!(Place::nearest(0.0, 0.0, Size::new(0, 0)), None);
     }
 }

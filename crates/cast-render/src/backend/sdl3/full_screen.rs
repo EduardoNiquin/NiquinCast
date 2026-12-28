@@ -3,6 +3,10 @@
 
 use sdl3::video::{Window, WindowFlags};
 
+/// Whether SDL closes a window on Windows when its user presses Alt+F4, which
+/// it does unless told otherwise.
+const CLOSES_ON_ALT_F4: &str = "SDL_WINDOWS_CLOSE_ON_ALT_F4";
+
 /// Has `window` cover its display, or no longer, as it was before.
 ///
 /// It is a window without a frame, as large as the display, and never
@@ -51,6 +55,9 @@ impl SystemKeys {
         // Noted also when it fails: asked again, the system would say the
         // same every time the window is attended to.
         self.are_taken = take;
+        // Alt+F4 comes to the window as a key anyway, and SDL closes the
+        // window for it besides: here it is meant for one on the host.
+        sdl3::hint::set(CLOSES_ON_ALT_F4, if take { "0" } else { "1" });
         if !window.set_keyboard_grab(take) {
             tracing::warn!(take, "the system keeps its own keys to itself");
         }
@@ -59,10 +66,11 @@ impl SystemKeys {
 
 #[cfg(test)]
 mod tests {
-    use cast_frame::{Place, Size};
+    use cast_frame::{Input, Place, Size};
     use sdl3::keyboard::Scancode;
 
     use super::super::tests::{InMemory, RED, point_at, press, quarters};
+    use super::CLOSES_ON_ALT_F4;
     use crate::Renderer;
 
     /// The display that the driver which keeps windows in memory has.
@@ -93,7 +101,10 @@ mod tests {
         let mut takes_them = |change: &dyn Fn(&mut InMemory)| {
             change(&mut renderer);
             renderer.attend().unwrap();
-            renderer.canvas.window().keyboard_grab()
+            let taken = renderer.canvas.window().keyboard_grab();
+            let closes = sdl3::hint::get(CLOSES_ON_ALT_F4).is_none_or(|hint| hint != "0");
+            assert_ne!(taken, closes, "Alt+F4 is one of them");
+            taken
         };
         let switch = |renderer: &mut InMemory| press(renderer, Scancode::F, false);
 
@@ -113,8 +124,9 @@ mod tests {
         press(&mut renderer, Scancode::F, false);
 
         point_at(&mut renderer, 96.0, 160.0);
-        assert_eq!(renderer.pointer(), Place::at(1.5, 0.5, size));
+        let place = Place::at(1.5, 0.5, size).map(Input::Pointer);
+        assert_eq!(renderer.input(), place);
         point_at(&mut renderer, 96.0, 100.0);
-        assert_eq!(renderer.pointer(), None, "it is above the picture");
+        assert_eq!(renderer.input(), None, "it is above the picture");
     }
 }

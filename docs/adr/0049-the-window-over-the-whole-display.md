@@ -1,6 +1,7 @@
 # 0049. The window over the whole display
 
-- Status: accepted
+- Status: accepted; refined by 0048 (the keys of the system reach the host,
+  and no key of a chord does)
 - Date: 2026-12-28
 - Refines: 0010 (the size of the window), 0022 (a picture shown that is no
   frame), 0032 (what full screen takes out of `screen`), 0034 (which

@@ -20,6 +20,7 @@ mod command;
 mod d3d11;
 mod fit;
 mod full_screen;
+mod input;
 #[cfg(not(target_os = "windows"))]
 mod no_gpu;
 #[cfg(not(target_os = "windows"))]
@@ -35,7 +36,7 @@ use std::error::Error;
 use std::fmt;
 use std::time::Instant;
 
-use cast_frame::{Frame, FrameBuffer, GpuDevice, Place, Size};
+use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::mouse::MouseUtil;
@@ -50,6 +51,7 @@ use self::command::Command;
 use self::d3d11 as gpu;
 use self::fit::Fit;
 use self::full_screen::SystemKeys;
+use self::input::Doings;
 #[cfg(not(target_os = "windows"))]
 use self::no_gpu as gpu;
 #[cfg(not(target_os = "windows"))]
@@ -91,7 +93,9 @@ pub struct Sdl3Renderer {
     pacing: Pacing,
     /// How long presenting a frame took of late.
     drawing: Drawing,
-    /// Where the pointer is.
+    /// What the user did to the picture.
+    doings: Doings,
+    /// Whether the pointer is shown.
     pointer: Pointer,
     mouse: MouseUtil,
     /// Whether the window has taken the size of the stream.
@@ -203,6 +207,7 @@ impl Sdl3Renderer {
             screen: Screen::default(),
             pacing: opening.pacing,
             drawing: Drawing::default(),
+            doings: Doings::default(),
             pointer: Pointer::default(),
             mouse: sdl.mouse(),
             fit: Fit::default(),
@@ -330,6 +335,7 @@ impl Renderer for Sdl3Renderer {
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
         let mut stale = false;
+        self.doings.forget();
         for event in self.events.poll_iter() {
             match event {
                 Event::Quit { .. }
@@ -343,32 +349,30 @@ impl Renderer for Sdl3Renderer {
                     win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
                     ..
                 } => stale = true,
-                // In the pixels of the picture, which SDL knows how it has
-                // scaled and moved. Before the first one there is nothing
-                // to point at.
-                Event::MouseMotion { .. } => {
-                    if let Some(picture) = &self.picture
-                        && let Some(Event::MouseMotion { x, y, .. }) =
-                            event.get_converted_coords(&self.canvas)
+                event => {
+                    // Once a press, however long the key is held.
+                    if let Event::KeyDown {
+                        scancode: Some(key),
+                        keymod,
+                        repeat: false,
+                        ..
+                    } = event
                     {
-                        let place = Place::at(x.into(), y.into(), picture.size);
-                        self.pointer.moved_to(place);
+                        match Command::of(key, keymod) {
+                            Some(Command::FullScreen) => {
+                                full_screen::switch(self.canvas.window_mut());
+                            }
+                            Some(Command::Report) => self.report.switch(Instant::now()),
+                            Some(Command::Close) => self.closed = true,
+                            None => {}
+                        }
+                    }
+                    let size = self.picture.as_ref().map(|picture| picture.size);
+                    if let Some(is_over) = self.doings.learn(&event, &self.canvas, size) {
+                        self.pointer.moved(is_over);
                         self.mouse.show_cursor(self.pointer.is_shown());
                     }
                 }
-                // Once a press, however long the key is held.
-                Event::KeyDown {
-                    scancode: Some(key),
-                    keymod,
-                    repeat: false,
-                    ..
-                } => match Command::of(key, keymod) {
-                    Some(Command::FullScreen) => full_screen::switch(self.canvas.window_mut()),
-                    Some(Command::Report) => self.report.switch(Instant::now()),
-                    Some(Command::Close) => self.closed = true,
-                    None => {}
-                },
-                _ => {}
             }
         }
         if let Some(picture) = &self.picture {
@@ -393,8 +397,8 @@ impl Renderer for Sdl3Renderer {
         Ok(())
     }
 
-    fn pointer(&mut self) -> Option<Place> {
-        self.pointer.take()
+    fn input(&mut self) -> Option<Input> {
+        self.doings.next()
     }
 
     fn controls_host(&mut self, controls: bool) {
@@ -523,7 +527,7 @@ mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use cast_frame::PixelFormat;
+    use cast_frame::{PixelFormat, Place};
     use sdl3::keyboard::{Keycode, Mod, Scancode};
 
     use super::*;
@@ -582,6 +586,11 @@ mod tests {
                 renderer: Sdl3Renderer::open_with_size("test", size, opening).unwrap(),
                 _alone: alone,
             }
+        }
+
+        /// The number by which events name its window.
+        pub(super) fn window_id(&self) -> u32 {
+            self.renderer.canvas.window().id()
         }
     }
 
@@ -1059,21 +1068,20 @@ mod tests {
         // times its size.
         let mut renderer = InMemory::with_window(Size::new(64, 64));
         let size = Size::new(16, 8);
+        let at = |x, y| Place::at(x, y, size).map(Input::Pointer);
         point_at(&mut renderer, 32.0, 32.0);
-        assert_eq!(renderer.pointer(), None, "there is no picture yet");
+        assert_eq!(renderer.input(), None, "there is no picture yet");
         renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
 
         point_at(&mut renderer, 8.0, 20.0);
-        assert_eq!(renderer.pointer(), Place::at(2.0, 1.0, size));
-        assert_eq!(renderer.pointer(), None, "it has not moved since");
+        assert_eq!(renderer.input(), at(2.0, 1.0));
+        assert_eq!(renderer.input(), None, "it has not moved since");
 
-        // Of two moves the newest counts.
-        point_at(&mut renderer, 0.0, 16.0);
         point_at(&mut renderer, 63.0, 47.0);
-        assert_eq!(renderer.pointer(), Place::at(15.75, 7.75, size));
+        assert_eq!(renderer.input(), at(15.75, 7.75));
 
         point_at(&mut renderer, 32.0, 8.0);
-        assert_eq!(renderer.pointer(), None, "it is above the picture");
+        assert_eq!(renderer.input(), None, "it is above the picture");
     }
 
     #[test]

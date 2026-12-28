@@ -1,7 +1,7 @@
 # 0045. A host that listens all the time
 
 - Status: accepted; refined by 0047 (the listening thread moves the
-  pointer)
+  pointer) and 0048 (and does all else the user of the client does)
 - Date: 2026-12-24
 - Refines: 0002 (how the stages of a host are spread over threads) and
   0008 (when a host takes what its client says)

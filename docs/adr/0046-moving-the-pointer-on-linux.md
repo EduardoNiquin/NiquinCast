@@ -1,6 +1,7 @@
 # 0046. Moving the pointer on Linux
 
-- Status: accepted
+- Status: accepted; refined by 0048 (buttons, the wheel and the keyboard,
+  on devices of their own)
 - Date: 2026-12-24
 - Refines: 0001 (input on Linux hosts: libei instead of `uinput`), 0009
   (a backend that links no library)

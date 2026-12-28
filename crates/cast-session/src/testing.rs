@@ -1,10 +1,13 @@
-//! Scripted peers for the unit tests of this crate, which may not name a
-//! transport backend.
+//! Scripted peers and a played desktop for the unit tests of this crate,
+//! which may not name a backend.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use cast_capture::{CaptureError, Captured, Capturer, Region};
+use cast_frame::Size;
+use cast_input::{Action, Injector, InputError};
 use cast_transport::{
     Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError,
 };
@@ -96,5 +99,47 @@ impl MessageSender for Sink {
 
     fn close(&mut self) -> Result<(), TransportError> {
         Ok(())
+    }
+}
+
+/// A desktop of one display, of 2,560 by 1,440, as its source of frames and
+/// as what takes its input. It shows nothing and has every button and key.
+/// A clone is the same desktop.
+#[derive(Clone, Default)]
+pub(crate) struct PlayedDesktop {
+    done: Arc<Mutex<Vec<Action>>>,
+}
+
+impl PlayedDesktop {
+    /// What was done on it, in order.
+    pub(crate) fn done(&self) -> Vec<Action> {
+        self.done.lock().unwrap().clone()
+    }
+}
+
+impl Capturer for PlayedDesktop {
+    fn epoch(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn region(&self) -> Option<Region> {
+        Some(Region {
+            x: 0,
+            y: 0,
+            size: Size::new(2_560, 1_440),
+        })
+    }
+
+    fn next_frame(&mut self, _timeout: Duration) -> Result<Captured, CaptureError> {
+        Ok(Captured::Ended)
+    }
+}
+
+impl Injector for PlayedDesktop {
+    fn inject(&mut self, action: Action) -> Result<bool, InputError> {
+        let mut done = self.done.lock().unwrap();
+        assert!(done.len() < MAX_RECEIVES, "the test never ends");
+        done.push(action);
+        Ok(true)
     }
 }
