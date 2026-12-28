@@ -11,6 +11,7 @@ use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
 use super::{LOCALHOST, ROOMY, SETTLE, accept, connect, next, pattern, receive_all};
 use crate::backend::quic::congestion::QUEUE_LIMIT;
 use crate::backend::quic::{Identity, QuicListener};
+use crate::testing::PATIENCE;
 use crate::{Connection, Delivery};
 
 /// A host and a client connected through a fast link that loses what it is
@@ -112,13 +113,20 @@ fn a_message_is_cut_into_datagrams_that_every_path_carries() {
 /// second.
 const EIGHT_DATAGRAMS: usize = 9_000;
 
-/// How long a stream sends before its datagrams are counted: past the 500
-/// packets after which a connection's own losses alone count, and a period
-/// of measuring them; or past a change of the losses of its link.
+/// How long a stream sends at the least before its datagrams are counted:
+/// two periods of measuring losses, after which those of before a change of
+/// its link are forgotten.
 const SETTLING: Duration = Duration::from_secs(2);
+
+/// How many datagrams it sends at the least before then: more than the
+/// packets after which a connection's own losses alone count.
+const SETTLED: usize = 600;
 
 /// How long the datagrams of a stream are counted.
 const COUNTING: Duration = Duration::from_secs(2);
+
+/// How many messages a stream sends each second.
+const A_SECOND: u32 = 60;
 
 /// The datagrams sent for each message of eight where its parity covers a
 /// run of five: five more, and up to as many as its data where the machine
@@ -150,25 +158,21 @@ fn one_in_fifty_in_runs_of(run: u64) -> Loss {
     }
 }
 
-/// Sends messages of eight datagrams, sixty a second, for `duration`, and
-/// returns how many datagrams of a kilobyte or more the host sent through
-/// `link` for each: the message's own, its parity, and what was asked for
-/// again.
-fn datagrams_per_message(host: &mut Connection, link: &SlowLink, duration: Duration) -> f64 {
-    let before = link.fragments_from_host();
+/// Sends messages of eight datagrams, [`A_SECOND`], for `duration`, and
+/// returns how many. They are fewer where the connection carries less.
+fn stream(host: &mut Connection, duration: Duration) -> u32 {
     let started = Instant::now();
     let mut due = started;
-    let mut messages = 0_u32;
+    let mut messages = 0;
     while started.elapsed() < duration {
         host.sender
             .send(Delivery::Unreliable, vec![7; EIGHT_DATAGRAMS])
             .unwrap();
         messages += 1;
-        due += Duration::from_micros(16_667);
+        due += Duration::from_secs(1) / A_SECOND;
         thread::sleep(due.saturating_duration_since(Instant::now()));
     }
-    let datagrams = link.fragments_from_host() - before;
-    f64::from(u32::try_from(datagrams).unwrap()) / f64::from(messages)
+    messages
 }
 
 /// Makes `run` until the datagrams it says the host sent for each message,
@@ -207,10 +211,29 @@ fn sends_for_each_message<const PARTS: usize>(
     panic!("{}", failures.join("; then "));
 }
 
-/// What a stream that has settled sends for each message.
+/// Streams until the connection has settled, and returns how many datagrams
+/// of a kilobyte or more the host then sends through `link` for each
+/// message: the message's own, its parity, and what was asked for again.
+///
+/// Time alone does not settle it. A start that jitters may end at a rate
+/// below the stream's (ADR 0041), and seconds later the connection has sent
+/// too little to go by its own losses, or meets too few of them.
 fn settled(host: &mut Connection, link: &SlowLink) -> f64 {
-    datagrams_per_message(host, link, SETTLING);
-    datagrams_per_message(host, link, COUNTING)
+    let started = Instant::now();
+    loop {
+        let messages = stream(host, SETTLING / 2);
+        let carries_all = messages >= A_SECOND * 9 / 10;
+        let sent_enough = link.fragments_from_host() >= SETTLED;
+        if started.elapsed() >= SETTLING && carries_all && sent_enough {
+            break;
+        }
+        assert!(started.elapsed() < PATIENCE, "the stream never got going");
+    }
+
+    let before = link.fragments_from_host();
+    let messages = stream(host, COUNTING);
+    let datagrams = link.fragments_from_host() - before;
+    f64::from(u32::try_from(datagrams).unwrap()) / f64::from(messages)
 }
 
 #[test]
