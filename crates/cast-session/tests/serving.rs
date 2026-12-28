@@ -12,8 +12,10 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use cast_capture::{CaptureError, Captured, Capturer};
-use cast_frame::Codec;
+use cast_capture::{CaptureError, Captured, Capturer, Region};
+use cast_frame::{Button, Codec, Input, Key, Size, Switch};
+use cast_input::Action;
+use cast_input::backend::synthetic::SyntheticInjector;
 use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
 use cast_render::backend::null::NullRenderer;
 use cast_session::SessionError;
@@ -457,6 +459,68 @@ fn a_client_that_comes_again_while_the_screen_is_opened_does_not_have_it_opened_
     assert_eq!(meanwhile, 1);
     assert_eq!(refusal(&mut older), Refusal::Replaced);
     assert_eq!(factory.most_alive(), 1);
+    drop((older, newer));
+    host.stopped();
+}
+
+/// A test pattern that passes for a display of the desktop.
+struct Display(Box<dyn Capturer>);
+
+impl Capturer for Display {
+    fn epoch(&self) -> Instant {
+        self.0.epoch()
+    }
+
+    fn region(&self) -> Option<Region> {
+        let size = Size::new(1_920, 1_080);
+        Some(Region { x: 0, y: 0, size })
+    }
+
+    fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        self.0.next_frame(timeout)
+    }
+}
+
+#[test]
+fn what_an_older_connection_holds_down_is_up_before_anything_is_opened_for_the_newer_one() {
+    let held = [
+        Switch::Key(Key(0xE1)),
+        Switch::Key(Key(0x04)),
+        Switch::Button(Button::Left),
+    ];
+    let desktop = SyntheticInjector::default();
+    // What had been done on the desktop each time a client's stages were
+    // to be opened.
+    let done_before: Arc<Mutex<Vec<Vec<Action>>>> = Arc::default();
+    let factory = Factory::controlling(desktop.clone(), {
+        let (desktop, done_before) = (desktop.clone(), Arc::clone(&done_before));
+        move || {
+            done_before.lock().unwrap().push(desktop.actions());
+            Ok(Box::new(Display(Box::new(synthetic_capturer(None)))))
+        }
+    });
+    let (host, address) = host_with(&factory);
+    let mut older = greeted(&address, 1);
+    let allowed = Some(Message::Control { allowed: true });
+    assert_eq!(next_message(&mut older), allowed);
+    for switch in held {
+        say(&mut older, &Message::Input(Input::Down(switch)));
+    }
+    assert!(eventually(|| desktop.actions().len() == held.len()));
+
+    // The older connection neither lets go nor ends.
+    let mut newer = greeted(&address, 1);
+    assert_eq!(next_message(&mut newer), allowed);
+
+    let done_before = done_before.lock().unwrap().clone();
+    assert_eq!(done_before.len(), 2);
+    let at_the_second = &done_before[1];
+    assert_eq!(at_the_second[..held.len()], held.map(Action::Press));
+    let up = &at_the_second[held.len()..];
+    assert!(
+        up.len() == held.len() && held.iter().all(|&key| up.contains(&Action::Release(key))),
+        "let go of by then: {up:?}"
+    );
     drop((older, newer));
     host.stopped();
 }

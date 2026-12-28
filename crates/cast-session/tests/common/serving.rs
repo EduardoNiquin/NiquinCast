@@ -4,9 +4,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cast_capture::{CaptureError, Captured, Capturer};
+use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_codec::backend::raw::RawEncoder;
 use cast_frame::Codec;
+use cast_input::Injector;
+use cast_input::backend::synthetic::SyntheticInjector;
 use cast_session::{HostStages, OpenError, StageFactory, StopSignal, serve};
 use cast_transport::{Fingerprint, Listener};
 
@@ -23,6 +25,8 @@ type Open = dyn Fn() -> Result<Box<dyn Capturer>, OpenError> + Send + Sync;
 /// Opens the sources its test wants, and keeps count of them.
 pub(crate) struct Factory {
     open: Box<Open>,
+    /// What every client controls, if any does.
+    desktop: Option<SyntheticInjector>,
     opened_for: Mutex<Vec<Fingerprint>>,
     alive: Arc<AtomicUsize>,
     most_alive: AtomicUsize,
@@ -32,12 +36,28 @@ impl Factory {
     pub(crate) fn opening(
         open: impl Fn() -> Result<Box<dyn Capturer>, OpenError> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::new(open, None))
+    }
+
+    /// Lets every client control `desktop`, if `open` shows part of one.
+    pub(crate) fn controlling(
+        desktop: SyntheticInjector,
+        open: impl Fn() -> Result<Box<dyn Capturer>, OpenError> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self::new(open, Some(desktop)))
+    }
+
+    fn new(
+        open: impl Fn() -> Result<Box<dyn Capturer>, OpenError> + Send + Sync + 'static,
+        desktop: Option<SyntheticInjector>,
+    ) -> Self {
+        Self {
             open: Box::new(open),
+            desktop,
             opened_for: Mutex::default(),
             alive: Arc::default(),
             most_alive: AtomicUsize::new(0),
-        })
+        }
     }
 
     /// Opens a test pattern without an end.
@@ -72,7 +92,10 @@ impl StageFactory for Factory {
                 alive: Arc::clone(&self.alive),
             }),
             encoders: vec![Box::new(RawEncoder)],
-            injector: None,
+            injector: self
+                .desktop
+                .clone()
+                .map(|desktop| Box::new(desktop) as Box<dyn Injector>),
         })
     }
 }
@@ -86,6 +109,10 @@ struct Counted {
 impl Capturer for Counted {
     fn epoch(&self) -> Instant {
         self.inner.epoch()
+    }
+
+    fn region(&self) -> Option<Region> {
+        self.inner.region()
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
