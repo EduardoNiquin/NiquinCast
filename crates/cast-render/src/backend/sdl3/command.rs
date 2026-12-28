@@ -1,7 +1,9 @@
 //! What the keys pressed in the window ask of the client itself.
 //!
 //! Such keys are chords: they count with Ctrl, Alt and Shift held, all
-//! three, which few programs use, and they never reach the host.
+//! three, which few programs use, and they never reach the host. Neither
+//! does any other key pressed with those three: one that was meant for the
+//! client, and missed, must not do something on the host instead.
 
 use sdl3::keyboard::{Mod, Scancode};
 
@@ -23,12 +25,7 @@ impl Command {
     /// letter on an American one, so that a chord is the same whatever the
     /// layout, also one without such letters.
     pub(super) fn of(key: Scancode, held: Mod) -> Option<Self> {
-        let modifiers = [
-            Mod::LCTRLMOD | Mod::RCTRLMOD,
-            Mod::LALTMOD | Mod::RALTMOD,
-            Mod::LSHIFTMOD | Mod::RSHIFTMOD,
-        ];
-        if !modifiers.iter().all(|&either| held.intersects(either)) {
+        if !is_kept(key, held) {
             return None;
         }
         match key {
@@ -38,6 +35,28 @@ impl Command {
             _ => None,
         }
     }
+}
+
+/// Whether `key`, pressed while `held` are down, stays with the client.
+///
+/// Ctrl, Alt and Shift themselves do not, though the last of them comes with
+/// all three down: the host is to know them for what the mouse does.
+pub(super) fn is_kept(key: Scancode, held: Mod) -> bool {
+    let modifiers = [
+        Mod::LCTRLMOD | Mod::RCTRLMOD,
+        Mod::LALTMOD | Mod::RALTMOD,
+        Mod::LSHIFTMOD | Mod::RSHIFTMOD,
+    ];
+    let is_one_of_them = matches!(
+        key,
+        Scancode::LCtrl
+            | Scancode::RCtrl
+            | Scancode::LAlt
+            | Scancode::RAlt
+            | Scancode::LShift
+            | Scancode::RShift
+    );
+    !is_one_of_them && modifiers.iter().all(|&either| held.intersects(either))
 }
 
 #[cfg(test)]

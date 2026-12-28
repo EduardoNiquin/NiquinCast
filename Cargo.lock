@@ -315,6 +315,7 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "cast-core",
+ "cast-frame",
  "reis",
  "rustix",
  "thiserror",

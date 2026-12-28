@@ -1,10 +1,12 @@
 //! The connection on which a desktop takes input.
 //!
 //! The desktop offers a seat, and on it the devices this program asks for:
-//! here one pointer that is told where to go. It may take that device back
-//! and offer another, as KDE does when its displays change, or accept no
-//! input for a while, so somebody has to listen to it all the time.
+//! a pointer that is told where to go, with its buttons and its wheel, and
+//! a keyboard. It may take a device back and offer another, as KDE does
+//! when its displays change, or accept no input from it for a while, so
+//! somebody has to listen to it all the time.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -12,20 +14,30 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use cast_frame::Switch;
 use reis::PendingRequestResult;
 use reis::ei;
-use reis::event::{Connection, Device, DeviceCapability, EiEvent, EiEventConverter};
+use reis::event::{Device, DeviceCapability, EiEvent, EiEventConverter};
 use reis::handshake::EiHandshaker;
 use rustix::event::{PollFd, PollFlags, poll};
-use rustix::io::{Errno, retry_on_intr};
-use rustix::time::{ClockId, clock_gettime};
+use rustix::io::retry_on_intr;
 
-use crate::{InputError, Point};
+use super::device::{InUse, sent};
+use crate::{Action, InputError};
 
 /// What this program calls itself to the desktop.
 const NAME: &str = "NiquinCast";
 
-/// How long a desktop that agreed gets to offer a pointer. It has nobody
+/// What this program needs of the devices of a desktop, on one or on
+/// several of them.
+const WANTED: [DeviceCapability; 4] = [
+    DeviceCapability::PointerAbsolute,
+    DeviceCapability::Button,
+    DeviceCapability::Scroll,
+    DeviceCapability::Keyboard,
+];
+
+/// How long a desktop that agreed gets to offer its devices. It has nobody
 /// left to ask, and KDE takes less than a millisecond.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -44,11 +56,11 @@ pub(super) struct Desk {
 
 impl Desk {
     /// Greets the desktop at the other end of `socket`, and returns once it
-    /// has offered a pointer.
+    /// has offered a pointer and a keyboard.
     ///
     /// # Errors
     ///
-    /// Returns [`InputError::Backend`] when it offers none.
+    /// Returns [`InputError::Backend`] when it does not offer both.
     pub(super) fn reached_through(socket: UnixStream) -> Result<Self, InputError> {
         let context = socket.try_clone().and_then(ei::Context::new);
         let context = context.map_err(|error| InputError::Backend(Box::new(error)))?;
@@ -67,27 +79,28 @@ impl Desk {
                 }
             })
             .map_err(|error| InputError::Backend(Box::new(error)))?;
-        // Made before it is known whether there is a pointer: if there is
-        // none, dropping it ends the thread.
+        // Made before it is known what is offered: if that is not enough,
+        // dropping it ends the thread.
         let desk = Self {
             offered,
             socket,
             listening: Some(listening),
         };
-        desk.offered.wait_for_a_pointer(PATIENCE)?;
+        desk.offered.wait_for_all(PATIENCE)?;
         Ok(desk)
     }
 
-    /// Moves the pointer to `place`, if the desktop offers one now.
+    /// Does `action`, if the desktop offers a device for it now, and says
+    /// whether it was done. The release of what was pressed is owed to the
+    /// desktop until there is a device for it again.
     ///
     /// # Errors
     ///
     /// Returns [`InputError::Ended`] once the connection is over.
-    pub(super) fn move_pointer(&self, place: Point) -> Result<(), InputError> {
-        match &*self.offered.now() {
-            Offer::Nothing => Ok(()),
-            Offer::Pointer(pointer) => pointer.go_to(place).map_err(|_| InputError::Ended),
+    pub(super) fn inject(&self, action: Action) -> Result<bool, InputError> {
+        match &mut *self.offered.now() {
             Offer::Over(_) => Err(InputError::Ended),
+            Offer::Devices(devices) => devices.inject(action).map_err(|_| InputError::Ended),
         }
     }
 }
@@ -105,14 +118,76 @@ impl Drop for Desk {
 }
 
 /// What the desktop offers at the moment.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 enum Offer {
-    /// No pointer: not yet, or not for now.
-    #[default]
-    Nothing,
-    Pointer(Pointer),
+    /// The devices it accepts input from.
+    Devices(Devices),
     /// The connection is over, for this reason until somebody took it.
     Over(Option<DeskError>),
+}
+
+impl Default for Offer {
+    fn default() -> Self {
+        Self::Devices(Devices::default())
+    }
+}
+
+/// The devices from which a desktop accepts input: none for a while, or
+/// some of those that are needed.
+#[derive(Debug, Default)]
+struct Devices {
+    in_use: Vec<InUse>,
+    /// What was to be let go of while there was no device for it. KDE goes
+    /// on holding it when it puts one device in the place of another. No
+    /// more than the buttons and keys there are.
+    owed: BTreeSet<Switch>,
+}
+
+impl Devices {
+    fn inject(&mut self, action: Action) -> io::Result<bool> {
+        // A desktop that does not read is told nothing new until it does:
+        // it would find all of it there, to be gone through. What was
+        // pressed is let go of all the same, which adds no more than was
+        // pressed before.
+        let adds = !matches!(action, Action::Release(_));
+        if adds && !self.all_sent()? {
+            return Ok(false);
+        }
+        let done = self.in_use.iter().any(|device| device.does(action));
+        match action {
+            Action::Release(switch) if !done => {
+                self.owed.insert(switch);
+            }
+            _ => {
+                self.all_sent()?;
+            }
+        }
+        Ok(done)
+    }
+
+    /// Adds `device`, and lets go through it of what is owed.
+    fn put(&mut self, device: InUse) {
+        self.owed
+            .retain(|&switch| !device.does(Action::Release(switch)));
+        self.in_use.push(device);
+    }
+
+    fn take_back(&mut self, device: &Device) {
+        self.in_use.retain(|in_use| !in_use.is(device));
+    }
+
+    /// Whether they do all that is wanted.
+    fn are_all(&self) -> bool {
+        WANTED
+            .iter()
+            .all(|&wanted| self.in_use.iter().any(|device| device.can(wanted)))
+    }
+
+    /// Sends what waits to be sent, and says whether all of it went. They
+    /// share a connection, so one of them speaks for all.
+    fn all_sent(&self) -> io::Result<bool> {
+        self.in_use.first().map_or(Ok(true), InUse::sent)
+    }
 }
 
 /// What the desktop offers, as the thread that listens to it keeps it.
@@ -124,20 +199,21 @@ struct Offered {
 
 impl Offered {
     fn now(&self) -> MutexGuard<'_, Offer> {
-        // An offer is replaced in one go: a panic leaves none by halves.
+        // Every change leaves an offer that can be used, so a panic
+        // leaves none by halves.
         self.offer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn put(&self, pointer: Pointer) {
-        *self.now() = Offer::Pointer(pointer);
+    fn put(&self, device: InUse) {
+        if let Offer::Devices(devices) = &mut *self.now() {
+            devices.put(device);
+        }
         self.changed.notify_all();
     }
 
-    /// Takes back the pointer that `device` is, if it is the one offered.
     fn take_back(&self, device: &Device) {
-        let mut offer = self.now();
-        if matches!(&*offer, Offer::Pointer(pointer) if pointer.device == *device) {
-            *offer = Offer::Nothing;
+        if let Offer::Devices(devices) = &mut *self.now() {
+            devices.take_back(device);
         }
     }
 
@@ -146,60 +222,37 @@ impl Offered {
         self.changed.notify_all();
     }
 
+    /// Waits until the desktop offers all that is wanted.
+    ///
     /// # Errors
     ///
     /// Returns [`InputError::Backend`] when the connection ends first, or
     /// `patience` does.
-    fn wait_for_a_pointer(&self, patience: Duration) -> Result<(), InputError> {
+    fn wait_for_all(&self, patience: Duration) -> Result<(), InputError> {
         let (mut offer, _) = self
             .changed
-            .wait_timeout_while(self.now(), patience, |offer| {
-                matches!(offer, Offer::Nothing)
-            })
+            .wait_timeout_while(
+                self.now(),
+                patience,
+                |offer| matches!(offer, Offer::Devices(devices) if !devices.are_all()),
+            )
             .unwrap_or_else(PoisonError::into_inner);
         let error = match &mut *offer {
-            Offer::Pointer(_) => return Ok(()),
+            Offer::Devices(devices) if devices.are_all() => return Ok(()),
+            Offer::Devices(_) => None,
             Offer::Over(error) => error.take(),
-            Offer::Nothing => None,
         };
-        let error = error.unwrap_or(DeskError::NoPointer);
+        let error = error.unwrap_or(DeskError::NotAll);
         Err(InputError::Backend(Box::new(error)))
-    }
-}
-
-/// A pointer the desktop lets this program move.
-#[derive(Debug)]
-struct Pointer {
-    connection: Connection,
-    device: Device,
-    absolute: ei::PointerAbsolute,
-}
-
-impl Pointer {
-    /// # Errors
-    ///
-    /// Fails when the connection is over.
-    fn go_to(&self, place: Point) -> Result<(), DeskError> {
-        // A desktop that does not read is told no more until it does: it
-        // would find the pointer's whole way there, to be gone through.
-        if !sent(&self.connection)? {
-            return Ok(());
-        }
-        self.absolute.motion_absolute(place.x, place.y);
-        self.device
-            .device()
-            .frame(self.connection.serial(), microseconds_now());
-        sent(&self.connection)?;
-        Ok(())
     }
 }
 
 /// Why a desktop takes no more input.
 #[derive(Debug, thiserror::Error)]
 enum DeskError {
-    /// It agreed to be controlled and offers nothing to do it with.
-    #[error("the desktop offered no pointer")]
-    NoPointer,
+    /// It agreed to be controlled and does not offer all it takes.
+    #[error("the desktop did not offer both a pointer and a keyboard")]
+    NotAll,
     /// The connection failed, or was closed without a word.
     #[error("the connection to the desktop is over")]
     Lost(#[from] io::Error),
@@ -214,8 +267,8 @@ enum DeskError {
 /// Never made: [`listen`] ends with an error only.
 enum Never {}
 
-/// Greets the desktop, asks it for a pointer, and keeps in `offered` what
-/// it offers, until the connection is over.
+/// Greets the desktop, asks it for the devices that are wanted, and keeps
+/// in `offered` what it offers, until the connection is over.
 fn listen(desktop: &ei::Context, offered: &Offered) -> Result<Never, DeskError> {
     let mut greeting = EiHandshaker::new(NAME, ei::handshake::ContextType::Sender);
     let greeted = loop {
@@ -236,9 +289,7 @@ fn listen(desktop: &ei::Context, offered: &Offered) -> Result<Never, DeskError> 
         while let Some(event) = events.next_event() {
             match event {
                 EiEvent::SeatAdded(added) => {
-                    added
-                        .seat
-                        .bind_capabilities(DeviceCapability::PointerAbsolute.into());
+                    added.seat.bind_capabilities(WANTED.into_iter().collect());
                 }
                 EiEvent::DeviceAdded(added) => {
                     let device = added.device.device();
@@ -247,16 +298,8 @@ fn listen(desktop: &ei::Context, offered: &Offered) -> Result<Never, DeskError> 
                     }
                 }
                 EiEvent::DeviceResumed(resumed) => {
-                    let device = resumed.device;
-                    if let Some(absolute) = device.interface::<ei::PointerAbsolute>() {
-                        uses += 1;
-                        device.device().start_emulating(connection.serial(), uses);
-                        offered.put(Pointer {
-                            connection: connection.clone(),
-                            device,
-                            absolute,
-                        });
-                    }
+                    uses += 1;
+                    offered.put(InUse::begun(&connection, resumed.device, uses));
                 }
                 EiEvent::DevicePaused(paused) => offered.take_back(&paused.device),
                 EiEvent::DeviceRemoved(removed) => offered.take_back(&removed.device),
@@ -292,26 +335,8 @@ fn next_message(desktop: &ei::Context) -> Result<ei::Event, DeskError> {
     }
 }
 
-/// Sends what waits to be sent. Returns whether all of it went: a desktop
-/// that does not read leaves no room for more.
-fn sent(connection: &Connection) -> Result<bool, DeskError> {
-    match connection.flush() {
-        Ok(()) => Ok(true),
-        Err(Errno::AGAIN) => Ok(false),
-        Err(error) => Err(DeskError::Lost(error.into())),
-    }
-}
-
 fn broken(error: impl std::fmt::Display) -> DeskError {
     DeskError::Protocol(error.to_string())
-}
-
-/// The time by the clock the protocol counts in.
-fn microseconds_now() -> u64 {
-    let now = clock_gettime(ClockId::Monotonic);
-    let seconds = u64::try_from(now.tv_sec).unwrap_or_default();
-    let microseconds = u64::try_from(now.tv_nsec / 1_000).unwrap_or_default();
-    seconds * 1_000_000 + microseconds
 }
 
 #[cfg(test)]

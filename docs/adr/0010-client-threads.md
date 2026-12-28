@@ -5,8 +5,8 @@
   (a device the two threads share), 0022 (presentation paced to the
   display), 0025 (a receiving thread that falls behind), 0034 (the
   newest frame taken just before each refresh), 0047 (a third thread,
-  which sends where the user points) and 0049 (the size of the window, and
-  full screen)
+  which sends where the user points), 0048 (and all else they do) and 0049
+  (the size of the window, and full screen)
 - Date: 2026-12-16
 - Refines: 0002 (synchronous layer traits), 0007 (stopping a pipeline)
 
