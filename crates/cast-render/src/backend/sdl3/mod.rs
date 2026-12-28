@@ -20,6 +20,7 @@ mod no_gpu;
 #[cfg(not(target_os = "windows"))]
 mod no_swap_chain;
 mod pacing;
+mod pointer;
 mod screen;
 #[cfg(target_os = "windows")]
 mod swap_chain;
@@ -28,9 +29,10 @@ use std::error::Error;
 use std::fmt;
 use std::time::Instant;
 
-use cast_frame::{Frame, FrameBuffer, GpuDevice, Size};
+use cast_frame::{Frame, FrameBuffer, GpuDevice, Place, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
+use sdl3::mouse::MouseUtil;
 use sdl3::pixels::Color;
 use sdl3::render::{Texture, TextureAccess, WindowCanvas};
 use sdl3::sys::render::{
@@ -44,6 +46,7 @@ use self::no_gpu as gpu;
 #[cfg(not(target_os = "windows"))]
 use self::no_swap_chain as swap_chain;
 use self::pacing::Drawing;
+use self::pointer::Pointer;
 use self::screen::Screen;
 use crate::{OnScreen, RenderError, Renderer, SurfaceState};
 
@@ -75,6 +78,9 @@ pub struct Sdl3Renderer {
     pacing: Pacing,
     /// How long presenting a frame took of late.
     drawing: Drawing,
+    /// Where the pointer is.
+    pointer: Pointer,
+    mouse: MouseUtil,
 }
 
 /// When a frame that is presented reaches the screen.
@@ -166,6 +172,8 @@ impl Sdl3Renderer {
             screen: Screen::default(),
             pacing,
             drawing: Drawing::default(),
+            pointer: Pointer::default(),
+            mouse: sdl.mouse(),
         };
         renderer.draw()?;
         Ok(renderer)
@@ -288,6 +296,19 @@ impl Renderer for Sdl3Renderer {
                     win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
                     ..
                 } => stale = true,
+                // In the pixels of the picture, which SDL knows how it has
+                // scaled and moved. Before the first one there is nothing
+                // to point at.
+                Event::MouseMotion { .. } => {
+                    if let Some(picture) = &self.picture
+                        && let Some(Event::MouseMotion { x, y, .. }) =
+                            event.get_converted_coords(&self.canvas)
+                    {
+                        let place = Place::at(x.into(), y.into(), picture.size);
+                        self.pointer.moved_to(place);
+                        self.mouse.show_cursor(self.pointer.is_shown());
+                    }
+                }
                 _ => {}
             }
         }
@@ -305,6 +326,15 @@ impl Renderer for Sdl3Renderer {
     fn caption(&mut self, caption: &str) -> Result<(), RenderError> {
         let title = format!("{} \u{b7} {caption}", self.title);
         self.canvas.window().set_title(&title).map_err(backend)
+    }
+
+    fn pointer(&mut self) -> Option<Place> {
+        self.pointer.take()
+    }
+
+    fn hide_pointer(&mut self, hidden: bool) {
+        self.pointer.hide(hidden);
+        self.mouse.show_cursor(self.pointer.is_shown());
     }
 
     fn on_screen(&mut self) -> OnScreen {
@@ -874,6 +904,66 @@ mod tests {
         refreshing(&mut renderer, start);
 
         assert_eq!(renderer.next_handover(start + REFRESH), None);
+    }
+
+    /// Moves the pointer to `x`, `y` in the window of `renderer`, and lets
+    /// the window notice.
+    fn point_at(renderer: &mut InMemory, x: f32, y: f32) {
+        let events = sdl3::init().unwrap().event().unwrap();
+        let moved = Event::MouseMotion {
+            timestamp: 0,
+            window_id: renderer.canvas.window().id(),
+            which: 0,
+            mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+            x,
+            y,
+            xrel: 0.0,
+            yrel: 0.0,
+        };
+        events.push_event(moved).unwrap();
+        renderer.attend().unwrap();
+    }
+
+    #[test]
+    fn the_pointer_is_where_the_picture_shows_what_is_under_it() {
+        // The picture fills the middle of a window twice as tall, at four
+        // times its size.
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+        let size = Size::new(16, 8);
+        point_at(&mut renderer, 32.0, 32.0);
+        assert_eq!(renderer.pointer(), None, "there is no picture yet");
+        renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
+
+        point_at(&mut renderer, 8.0, 20.0);
+        assert_eq!(renderer.pointer(), Place::at(2.0, 1.0, size));
+        assert_eq!(renderer.pointer(), None, "it has not moved since");
+
+        // Of two moves the newest counts.
+        point_at(&mut renderer, 0.0, 16.0);
+        point_at(&mut renderer, 63.0, 47.0);
+        assert_eq!(renderer.pointer(), Place::at(15.75, 7.75, size));
+
+        point_at(&mut renderer, 32.0, 8.0);
+        assert_eq!(renderer.pointer(), None, "it is above the picture");
+    }
+
+    #[test]
+    fn a_pointer_that_is_hidden_is_so_over_the_picture_alone() {
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+        let size = Size::new(16, 8);
+        renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
+        point_at(&mut renderer, 32.0, 32.0);
+        assert!(renderer.mouse.is_cursor_showing());
+
+        renderer.hide_pointer(true);
+        assert!(!renderer.mouse.is_cursor_showing());
+        point_at(&mut renderer, 32.0, 8.0);
+        assert!(renderer.mouse.is_cursor_showing());
+        point_at(&mut renderer, 32.0, 32.0);
+        assert!(!renderer.mouse.is_cursor_showing());
+
+        renderer.hide_pointer(false);
+        assert!(renderer.mouse.is_cursor_showing());
     }
 
     #[test]

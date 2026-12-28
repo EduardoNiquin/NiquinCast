@@ -3,7 +3,8 @@
 //! The thread that streams waits for frames, encodes them and hands them to
 //! the connection, and each of those takes its time. What the client says
 //! meanwhile is taken off the connection here, as it arrives, and left for
-//! the thread that streams to serve between two frames.
+//! the thread that streams to serve between two frames. Where the client
+//! points is served here, at once: it has nothing to do with the frames.
 
 use std::num::NonZeroU16;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use cast_proto::Message;
 use cast_transport::MessageReceiver;
 
+use super::control::Control;
 use crate::messaging::{self, Incoming};
 use crate::stop::RequestOnDrop;
 use crate::{SessionError, StopSignal};
@@ -48,24 +50,44 @@ pub(super) enum Heard {
         /// When it said so.
         arrived: Instant,
     },
+    /// Where to point, on a desktop that takes no more input: it does not
+    /// control this machine any longer.
+    ControlEnded,
 }
 
 impl Heard {
-    /// What `message` says, which `arrived` then.
+    /// What `message` says, which `arrived` then, for the thread that
+    /// streams to serve, if it is not served already: where to point is, by
+    /// `control`.
     ///
     /// After its greeting a client may ask for a keyframe or for what the
     /// clock reads, say which frames it lacks and how many frames it
-    /// decodes, and nothing else, so anything else it sends is an error.
-    fn from(message: &Message, arrived: Instant) -> Result<Self, SessionError> {
-        match *message {
-            Message::KeyframeRequest => Ok(Self::KeyframeRequest),
-            Message::Missing { since } => Ok(Self::Missing { since }),
-            Message::Ping { asked } => Ok(Self::Ping { asked, arrived }),
-            Message::DecodeRate { most } => Ok(Self::DecodeRate { most, arrived }),
-            Message::Hello { .. } | Message::Video(_) | Message::Pong { .. } => {
-                Err(SessionError::UnexpectedMessage(message.kind()))
-            }
-        }
+    /// decodes, point if it has `control`, and nothing else, so anything
+    /// else it sends is an error.
+    fn from(
+        message: &Message,
+        arrived: Instant,
+        control: Option<&mut Control>,
+    ) -> Result<Option<Self>, SessionError> {
+        let unexpected = || SessionError::UnexpectedMessage(message.kind());
+        Ok(Some(match *message {
+            Message::KeyframeRequest => Self::KeyframeRequest,
+            Message::Missing { since } => Self::Missing { since },
+            Message::Ping { asked } => Self::Ping { asked, arrived },
+            Message::DecodeRate { most } => Self::DecodeRate { most, arrived },
+            Message::Pointer(place) => match control.ok_or_else(unexpected)?.point_at(place) {
+                Ok(()) => return Ok(None),
+                Err(error) => {
+                    let error = cast_core::app::chain(&error);
+                    tracing::warn!(error, "the client no longer controls this machine");
+                    Self::ControlEnded
+                }
+            },
+            Message::Hello { .. }
+            | Message::Video(_)
+            | Message::Pong { .. }
+            | Message::Control { .. } => return Err(unexpected()),
+        }))
     }
 }
 
@@ -112,7 +134,8 @@ impl Said {
 }
 
 /// Runs `serve` on this thread, with what the client at the other end of
-/// `receiver` says while it runs, which another thread listens for.
+/// `receiver` says while it runs, which another thread listens for. That
+/// one moves the pointer for a client that has `control`.
 ///
 /// What the client has said by now is there when `serve` starts: what it
 /// says together with its greeting holds from the first frame on.
@@ -123,22 +146,29 @@ impl Said {
 /// thread to listen on.
 pub(super) fn while_listening_to<T>(
     receiver: &mut dyn MessageReceiver,
+    control: Option<Control>,
     serve: impl FnOnce(&Said) -> Result<T, SessionError>,
 ) -> Result<T, SessionError> {
     let over = StopSignal::new();
     let (saying, said) = sync_channel(MOST_WAITING);
+    let mut listening = Listening {
+        receiver,
+        control,
+        saying,
+        over: &over,
+    };
     let mut next = Next::MayCome;
     for _ in 0..MOST_WAITING {
         if next == Next::MayCome {
-            next = pass_on(receiver, &saying, Some(Instant::now()), &over);
+            next = listening.pass_on(Some(Instant::now()));
         }
     }
     thread::scope(|threads| {
         let listening = thread::Builder::new()
             .name("cast-listen".to_owned())
-            .spawn_scoped(threads, || {
+            .spawn_scoped(threads, move || {
                 while next != Next::Never {
-                    next = pass_on(receiver, &saying, None, &over);
+                    next = listening.pass_on(None);
                 }
             })
             .map_err(SessionError::Thread)?;
@@ -169,28 +199,42 @@ enum Next {
     Never,
 }
 
-/// Takes what the client says next off `receiver` and leaves it in
-/// `saying`. Waits for it until `deadline`, if there is one, and no longer
-/// than until the stream is `over`.
-fn pass_on(
-    receiver: &mut dyn MessageReceiver,
-    saying: &SyncSender<Result<Heard, SessionError>>,
-    deadline: Option<Instant>,
-    over: &StopSignal,
-) -> Next {
-    let said = match messaging::recv(receiver, deadline, over) {
-        Ok(Incoming::Message(message, _, arrived)) => Heard::from(&message, arrived),
-        Ok(Incoming::Ended) => Ok(Heard::Left),
-        Ok(Incoming::TimedOut) => return Next::NotYet,
-        Ok(Incoming::Stopped) => return Next::Never,
-        Err(error) => Err(error),
-    };
-    let last = matches!(said, Ok(Heard::Left) | Err(_));
-    // Fails once nobody serves the client any more.
-    if saying.send(said).is_err() || last {
-        Next::Never
-    } else {
-        Next::MayCome
+/// What it takes to listen to a client.
+struct Listening<'a> {
+    receiver: &'a mut dyn MessageReceiver,
+    /// What the client controls, if it does.
+    control: Option<Control>,
+    /// Where what it said is left to be served.
+    saying: SyncSender<Result<Heard, SessionError>>,
+    /// Requested once the stream is over.
+    over: &'a StopSignal,
+}
+
+impl Listening<'_> {
+    /// Takes what the client says next, and leaves it to be served unless
+    /// it is served here. Waits for it until `deadline`, if there is one,
+    /// and no longer than until the stream is over.
+    fn pass_on(&mut self, deadline: Option<Instant>) -> Next {
+        let said = match messaging::recv(self.receiver, deadline, self.over) {
+            Ok(Incoming::Message(message, _, arrived)) => {
+                match Heard::from(&message, arrived, self.control.as_mut()) {
+                    Ok(None) => return Next::MayCome,
+                    Ok(Some(heard)) => Ok(heard),
+                    Err(error) => Err(error),
+                }
+            }
+            Ok(Incoming::Ended) => Ok(Heard::Left),
+            Ok(Incoming::TimedOut) => return Next::NotYet,
+            Ok(Incoming::Stopped) => return Next::Never,
+            Err(error) => Err(error),
+        };
+        let last = matches!(said, Ok(Heard::Left) | Err(_));
+        // Fails once nobody serves the client any more.
+        if self.saying.send(said).is_err() || last {
+            Next::Never
+        } else {
+            Next::MayCome
+        }
     }
 }
 
@@ -230,7 +274,7 @@ mod tests {
             Received::Ended,
         ]);
 
-        while_listening_to(&mut client, |said| {
+        while_listening_to(&mut client, None, |said| {
             assert_eq!(next(said)?, Heard::Missing { since: 3 });
             assert_eq!(next(said)?, Heard::KeyframeRequest);
             assert_eq!(next(said)?, Heard::Left);
@@ -246,7 +290,7 @@ mod tests {
             message(&Message::Missing { since: 3 }),
         ]);
 
-        while_listening_to(&mut client, |said| {
+        while_listening_to(&mut client, None, |said| {
             assert_eq!(said.next()?, Some(Heard::KeyframeRequest));
             assert_eq!(said.next()?, Some(Heard::Missing { since: 3 }));
             Ok(())
@@ -262,7 +306,7 @@ mod tests {
         let waits = Arc::clone(&client.waits);
         let taken = || waits.lock().unwrap().len();
 
-        while_listening_to(&mut client, |_unserved| {
+        while_listening_to(&mut client, None, |_unserved| {
             // As many as may wait, and the one there is no room for.
             let deadline = Instant::now() + PATIENCE;
             while taken() <= MOST_WAITING && Instant::now() < deadline {
@@ -284,7 +328,7 @@ mod tests {
             ScriptedPeer::saying(std::iter::repeat_with(|| message(&request)).take(10));
         let wait = Duration::from_millis(50);
 
-        let (left, waited) = while_listening_to(&mut client, |said| {
+        let (left, waited) = while_listening_to(&mut client, None, |said| {
             let started = Instant::now();
             let left = said.that_it_left_by(started + wait);
             Ok((left, started.elapsed()))
@@ -305,7 +349,7 @@ mod tests {
         }
 
         let outcome = std::panic::catch_unwind(|| {
-            while_listening_to(&mut Broken, |said| next(said).map(drop))
+            while_listening_to(&mut Broken, None, |said| next(said).map(drop))
         });
 
         assert!(outcome.is_err(), "the panic went unnoticed: {outcome:?}");

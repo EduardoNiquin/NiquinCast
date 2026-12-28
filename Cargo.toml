@@ -17,6 +17,7 @@ cast-codec = { path = "crates/cast-codec" }
 cast-core = { path = "crates/cast-core" }
 cast-frame = { path = "crates/cast-frame" }
 cast-impair = { path = "crates/cast-impair" }
+cast-input = { path = "crates/cast-input" }
 cast-proto = { path = "crates/cast-proto" }
 cast-render = { path = "crates/cast-render" }
 cast-session = { path = "crates/cast-session" }

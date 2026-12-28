@@ -7,8 +7,10 @@
 //!
 //! A host runs on two threads. The one that calls [`HostPipeline::run`]
 //! streams, and serves what the client asks for between two frames. The
-//! other listens to the client all the time.
+//! other listens to the client all the time, and moves the pointer for a
+//! client that may control the host: at once, whatever the first is doing.
 
+mod control;
 mod hearing;
 mod pace;
 mod rate;
@@ -23,9 +25,11 @@ use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
 use cast_frame::{Codec, Frame};
+use cast_input::Injector;
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
 
+use self::control::Control;
 use self::hearing::{Heard, Said};
 use self::pace::Pace;
 use self::rate::RateControl;
@@ -65,6 +69,7 @@ pub struct HostPipeline {
     capturer: Box<dyn Capturer>,
     encoders: Vec<Box<dyn Encoder>>,
     connection: Connection,
+    injector: Option<Box<dyn Injector>>,
 }
 
 /// What a finished [`HostPipeline`] did.
@@ -105,7 +110,20 @@ impl HostPipeline {
             capturer,
             encoders,
             connection,
+            injector: None,
         }
+    }
+
+    /// Lets the client control this machine through `injector`: its user
+    /// moves the pointer over what they are shown of the desktop.
+    ///
+    /// Only for a client that is known to be one that may
+    /// ([ADR 0012](https://github.com/EduardoNiquin/NiquinCast/blob/main/docs/adr/0012-first-audit.md)).
+    /// It does not control a source that shows no part of the desktop.
+    #[must_use]
+    pub fn controlled_through(mut self, injector: Box<dyn Injector>) -> Self {
+        self.injector = Some(injector);
+        self
     }
 
     /// Streams on the calling thread until the capture source ends, `stop`
@@ -145,8 +163,10 @@ impl HostPipeline {
     /// the client can show none of this host's codecs, or when any stage
     /// fails. A client that vanishes surfaces as a transport error, and
     /// one that says anything after its greeting but a request for a
-    /// keyframe, a report of missing frames, a ping or a decode rate as an
-    /// unexpected message.
+    /// keyframe, a report of missing frames, a ping, a decode rate or, if it
+    /// may control this machine, a place of the pointer as an unexpected
+    /// message. A desktop that takes no more input ends the control and not
+    /// the stream.
     /// The client then sees the connection as lost. A client that takes no
     /// data for long surfaces as a transport error too.
     pub fn run(self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
@@ -156,7 +176,10 @@ impl HostPipeline {
             mut capturer,
             encoders,
             mut connection,
+            injector,
         } = self;
+        let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector));
+        let controlled = control.is_some();
 
         let offered: Vec<Codec> = encoders.iter().map(|encoder| encoder.codec()).collect();
         let limits = handshake::PROTOCOL_LIMITS;
@@ -168,14 +191,19 @@ impl HostPipeline {
             mut sender,
             mut receiver,
         } = connection;
-        let ending = hearing::while_listening_to(receiver.as_mut(), |said| {
+        let ending = hearing::while_listening_to(receiver.as_mut(), control, |said| {
             let mut serving = Serving {
                 capturer: capturer.as_mut(),
                 sender: sender.as_mut(),
                 said,
             };
             let ending = match encoder {
-                Some(mut encoder) => serving.stream(encoder.as_mut(), stop, &mut tally)?,
+                Some(mut encoder) => {
+                    if controlled && let Some(ending) = serving.tell_of_control(true)? {
+                        return Ok(ending);
+                    }
+                    serving.stream(encoder.as_mut(), stop, &mut tally)?
+                }
                 None => Ending::Finished,
             };
             match ending {
@@ -428,6 +456,11 @@ impl Serving<'_> {
                 Some(Heard::KeyframeRequest) => requests.keyframes.ask(),
                 Some(Heard::Missing { since }) => requests.recovery.ask(since),
                 Some(Heard::DecodeRate { most, arrived }) => pace.asked(most, arrived),
+                Some(Heard::ControlEnded) => {
+                    if let Some(ending) = self.tell_of_control(false)? {
+                        return Ok(Some(ending));
+                    }
+                }
                 Some(Heard::Ping { asked, arrived }) => {
                     let pong = Message::Pong {
                         asked,
@@ -441,6 +474,15 @@ impl Serving<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Tells the client whether it may control this machine from now on.
+    /// Returns how the stream ended, if the client has left.
+    fn tell_of_control(&mut self, allowed: bool) -> Result<Option<Ending>, SessionError> {
+        match messaging::send(self.sender, &Message::Control { allowed }) {
+            Ok(_) => Ok(None),
+            Err(failure) => self.after(failure).map(Some),
+        }
     }
 
     /// Closes the connection in an orderly way, and says how the stream

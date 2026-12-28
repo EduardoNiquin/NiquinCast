@@ -163,10 +163,17 @@ The pointer of the host, moved from the client, in order:
       user's decision of 2026-12-24: it knows where each display is. On the
       user's KDE it went to the exact place on both displays
       ([ADR 0046](adr/0046-moving-the-pointer-on-linux.md)) (#44)
-- [ ] **4. The pointer, end to end.** The window says where in the picture
+- [x] **4. The pointer, end to end.** The window says where in the picture
       the pointer is, the client sends the newest place, and the host moves
       its own there, for the clients whose fingerprint it was started with
-      (`--allow-control`). With the delay measured
+      (`--allow-control`). On one machine KDE had its pointer there 0.6 ms
+      after the window said so, 1.1 ms at the most
+      ([ADR 0047](adr/0047-the-pointer-end-to-end.md)) (#45)
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, over the
+        direct path: the pointer follows the hand, and the delay is hardly
+        felt. A desktop of 2560x1440 in a window with `--no-vsync`, over 63
+        seconds with 5 frames or more: 42 ms from capture to the screen in
+        the median second, 27 of them in `screen`, and none lost
 
 Then:
 
