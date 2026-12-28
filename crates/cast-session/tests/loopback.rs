@@ -898,7 +898,7 @@ fn each_side_accepts_what_the_protocol_document_says_it_does() {
     assert_eq!((host.reliable, host.unreliable), (64 * KIB, 0));
     assert_eq!(
         (client.reliable, client.unreliable),
-        (64 * KIB, 64 * KIB * KIB)
+        (96 * KIB, 64 * KIB * KIB)
     );
 }
 

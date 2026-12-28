@@ -4,7 +4,7 @@ pub mod backend;
 
 use std::time::{Duration, Instant};
 
-use cast_frame::{Frame, FrameError, Size};
+use cast_frame::{Frame, FrameError, PointerNews, Size};
 
 /// A source of raw frames.
 ///
@@ -23,6 +23,11 @@ pub trait Capturer: Send {
     /// the source is still running and the call can be repeated: no wait is
     /// unbounded, so the caller decides how long a frame is worth waiting
     /// for.
+    ///
+    /// The pointer is part of the frames of a source that says nothing of
+    /// it. One that leaves it out of its frames says from the start what
+    /// becomes of it, with [`Captured::Pointer`]: no frame comes because the
+    /// pointer has moved.
     ///
     /// # Errors
     ///
@@ -64,6 +69,9 @@ pub struct Region {
 pub enum Captured {
     /// The next frame of the source.
     Frame(Frame),
+    /// What became of the pointer, which is no part of the frames. A frame
+    /// may be there already too.
+    Pointer(PointerNews),
     /// The source had no new frame in the time allowed.
     TimedOut,
     /// The source has ended. Every later call reports the same.

@@ -17,6 +17,7 @@ mod awaiting;
 mod backlog;
 mod continuity;
 mod journey;
+mod pointer;
 mod reception;
 mod reorder;
 mod report;
@@ -36,6 +37,7 @@ use cast_transport::{Connection, ReceiveLimits};
 
 use self::awaiting::Awaiting;
 use self::journey::Journey;
+use self::pointer::HeardPointer;
 use self::reception::Reception;
 use self::report::Meter;
 use self::steering::Steering;
@@ -130,13 +132,14 @@ impl ClientPipeline {
         // on a request from outside, a closed window or a failure.
         let leave = StopSignal::new();
         let steering = Steering::default();
+        let pointer = HeardPointer::default();
 
         let (presented, received) = thread::scope(|threads| {
             let receiving = thread::Builder::new()
                 .name("cast-receive".to_owned())
                 .spawn_scoped(threads, || {
                     let _finished = Finished(&frames);
-                    reception.run(&frames, &meter, &steering, &leave)
+                    reception.run(&frames, &meter, &steering, &pointer, &leave)
                 })
                 .map_err(SessionError::Thread)?;
 
@@ -145,7 +148,7 @@ impl ClientPipeline {
             let presented = {
                 let _left = RequestOnDrop(&leave);
                 let renderer = renderer.as_mut();
-                present(renderer, &frames, &meter, &steering, stop, &leave)
+                present(renderer, &frames, &meter, &steering, &pointer, stop, &leave)
             };
             drop(renderer);
             let received = match receiving.join() {
@@ -204,7 +207,8 @@ struct Ready {
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
 /// Between frames it attends to the renderer, leaves in `steering` what the
-/// user does, and once a second reports what `meter` measured. A frame is
+/// user does, tells it what `pointer` has heard of that of the host, and once
+/// a second reports what `meter` measured. A frame is
 /// measured once the renderer says when it reached the screen, or that it
 /// does not know.
 fn present(
@@ -212,6 +216,7 @@ fn present(
     frames: &Latest<Ready>,
     meter: &Meter,
     steering: &Steering,
+    pointer: &HeardPointer,
     stop: &StopSignal,
     leave: &StopSignal,
 ) -> Result<u64, SessionError> {
@@ -231,6 +236,9 @@ fn present(
         if steers != steering.is_allowed() {
             steers = !steers;
             renderer.controls_host(steers);
+        }
+        while let Some(news) = pointer.next() {
+            renderer.host_pointer(news);
         }
         while let Some(input) = renderer.input() {
             steering.did(input);
@@ -365,6 +373,7 @@ mod tests {
             frames,
             &meter,
             &Steering::default(),
+            &HeardPointer::default(),
             &stop,
             &leave,
         )

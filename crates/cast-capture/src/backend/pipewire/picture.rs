@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use cast_frame::{Frame, FrameError, PixelFormat, Size};
-use pipewire::spa::buffer::DataType;
+use pipewire::spa::buffer::{ChunkFlags, DataType};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pipewire::spa::param::format_utils::parse_format;
@@ -98,6 +98,15 @@ pub(super) struct Chunk {
     /// Bytes from the start of a row to the start of the next. PipeWire
     /// counts it with a sign.
     pub(super) stride: i32,
+}
+
+/// Whether a buffer with `size` bytes of picture and these `flags` holds a
+/// picture worth looking at.
+///
+/// One without only carries news of the pointer. Some desktops then say that
+/// it holds nothing, and `KWin` marks as spoiled what it held before.
+pub(super) const fn is_there(size: u32, flags: ChunkFlags) -> bool {
+    size != 0 && !flags.contains(ChunkFlags::CORRUPTED)
 }
 
 /// What this side tells the desktop it can take: raw video in one of
@@ -246,7 +255,7 @@ pub(super) fn buffers_for(place: Place) -> Result<Vec<u8>, Unusable> {
 }
 
 /// The bytes PipeWire reads `description` from.
-fn written(description: Object) -> Result<Vec<u8>, Unusable> {
+pub(super) fn written(description: Object) -> Result<Vec<u8>, Unusable> {
     let bytes = std::io::Cursor::new(Vec::new());
     let (bytes, _) = PodSerializer::serialize(bytes, &Value::Object(description))
         .map_err(|error| Unusable::Unwritable(error.to_string()))?;
@@ -414,6 +423,13 @@ mod tests {
             rows,
             [[1, 2, 3, 4, 5, 6, 7, 8], [9, 10, 11, 12, 13, 14, 15, 16]]
         );
+    }
+
+    #[test]
+    fn a_buffer_that_only_tells_of_the_pointer_holds_no_picture() {
+        assert!(is_there(24, ChunkFlags::empty()));
+        assert!(!is_there(0, ChunkFlags::empty()));
+        assert!(!is_there(24, ChunkFlags::CORRUPTED));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Binary encoding of [`Message`]. Integers are little-endian.
 
+mod host_pointer;
 mod input;
 
 use std::num::NonZeroU16;
@@ -17,7 +18,8 @@ const TAG_PONG: u8 = 0x05;
 const TAG_DECODE_RATE: u8 = 0x06;
 const TAG_MISSING: u8 = 0x07;
 const TAG_CONTROL: u8 = 0x08;
-// The tags after these are those of what a user does: see `input`.
+// The other tags are those of what a user does, in `input`, and of what a
+// host says of its pointer, in `host_pointer`.
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 const MAGIC: [u8; 4] = *b"NQCT";
@@ -91,6 +93,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
         }
         Message::Control { allowed } => vec![TAG_CONTROL, u8::from(*allowed)],
         Message::Input(input) => input::encode(*input),
+        Message::HostPointer(pointer) => host_pointer::encode(pointer),
     }
 }
 
@@ -178,6 +181,10 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
             let allowed = reader.yes_or_no()?;
             reader.finished(Message::Control { allowed })
         }
+        tag if host_pointer::TAGS.contains(&tag) => {
+            let pointer = host_pointer::decode(tag, &mut reader)?;
+            reader.finished(Message::HostPointer(pointer))
+        }
         tag => {
             let input = input::decode(tag, &mut reader)?;
             reader.finished(Message::Input(input))
@@ -227,6 +234,11 @@ impl Reader<'_> {
             1 => Ok(true),
             other => Err(ProtoError::NeitherYesNorNo(other)),
         }
+    }
+
+    /// Everything that is left.
+    fn rest(&mut self) -> &[u8] {
+        std::mem::take(&mut self.remaining)
     }
 
     fn time(&mut self) -> Result<Duration, ProtoError> {
@@ -457,7 +469,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 11);
+        assert_eq!(PROTOCOL_VERSION, 13);
     }
 
     #[test]
@@ -478,7 +490,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x0B, 0x00, // version
+            0x0D, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];
