@@ -38,8 +38,8 @@ pub(super) struct Hearing {
 }
 
 /// Has `sound` play what will arrive, for as long as the player that is
-/// returned is kept. A client that cannot play it shows
-/// the stream all the same, and says so.
+/// returned is kept. A client that cannot play it shows the stream all the
+/// same, and says so.
 pub(super) fn start(sound: ClientSound) -> Option<(Box<dyn Player>, Hearing)> {
     let ClientSound {
         decoder,
@@ -94,69 +94,122 @@ impl Hearing {
 
 #[cfg(test)]
 mod tests {
-    use cast_audio::backend::raw::{RawDecoder, RawEncoder};
-    use cast_audio::backend::synthetic::tone;
-    use cast_audio::{Encoder, FRAME_LEN, FRAME_TIME, SILENCE, Sound, SoundSource};
+    use cast_audio::{AudioError, FRAME_LEN, FRAME_TIME, Frame, SILENCE, SoundSource};
     use cast_frame::EncodedSound;
     use cast_proto::Message;
 
+    use super::super::report::SoundReport;
     use super::*;
-    use crate::clock::StreamClock;
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// Lets a client hear a tone of `frames` frames, of which those that
-    /// `loses` names do not arrive, and returns what was counted.
-    fn heard(
-        frames: u32,
-        carried_along: bool,
-        loses: impl Fn(u32) -> bool,
-    ) -> super::super::report::SoundReport {
-        let start = Instant::now();
-        // The host's clock is ahead by an hour, and the way takes nothing.
-        let host = StreamClock::counting_from(start).at(start) + Duration::from_secs(3_600);
-        let mut clocks = ClockSync::starting_at(start);
-        let Message::Ping { asked } = clocks.ask(start) else {
-            panic!("a client asks with a ping");
-        };
-        clocks.answered(asked, (host, host), start).unwrap();
+    /// How far the host's clock is ahead of the client's.
+    const AHEAD: Duration = Duration::from_secs(3_600);
 
-        let mut buffer = Arc::new(Mutex::new(JitterBuffer::new(Box::new(RawDecoder))));
-        let mut hearing = Hearing {
-            buffer: Arc::clone(&buffer),
-            counted: (None, 0),
-        };
-        let meter = Meter::starting_at(start);
-        let mut encoder = RawEncoder::default();
-        let mut last: Option<EncodedSound> = None;
-        let mut out = [SILENCE; FRAME_LEN];
-        for frame in 0..frames {
-            let captured = FRAME_TIME * frame;
-            let samples = Box::new(tone());
-            let pts = host + captured;
-            let sound = encoder.encode(&Sound { pts, samples }).unwrap();
-            let before = last.replace(sound.clone()).filter(|_| carried_along);
-            let arrives = start + captured + FRAME_TIME;
-            if !loses(frame) {
-                let packet = SoundPacket { sound, before };
-                hearing.take(packet, arrives, &clocks, &meter);
-            }
-            // Four milliseconds after the packet, every time.
-            buffer.fill(&mut out, arrives + 4 * MS);
+    /// Makes the same loud frame of whatever it is given, and of nothing.
+    struct Loud;
+
+    impl Decoder for Loud {
+        fn decode(&mut self, _data: &[u8], frame: &mut Frame) -> Result<(), AudioError> {
+            self.conceal(frame)
         }
-        let end = start + FRAME_TIME * frames;
-        meter.report_if_due(0, end).unwrap().sound.unwrap()
+
+        fn conceal(&mut self, frame: &mut Frame) -> Result<(), AudioError> {
+            frame.fill([0.5; 2]);
+            Ok(())
+        }
+    }
+
+    /// A client that hears its host over a way that takes no time, by
+    /// clocks that the test reads.
+    struct Trial {
+        start: Instant,
+        clocks: ClockSync,
+        meter: Meter,
+        buffer: Arc<Mutex<JitterBuffer>>,
+        hearing: Hearing,
+        /// How many pieces of sound the host has made.
+        made: u32,
+    }
+
+    impl Trial {
+        fn new() -> Self {
+            let start = Instant::now();
+            let mut clocks = ClockSync::starting_at(start);
+            let Message::Ping { asked } = clocks.ask(start) else {
+                panic!("a client asks with a ping");
+            };
+            clocks.answered(asked, (AHEAD, AHEAD), start).unwrap();
+            let buffer = Arc::new(Mutex::new(JitterBuffer::new(Box::new(Loud))));
+            let hearing = Hearing {
+                buffer: Arc::clone(&buffer),
+                counted: (None, 0),
+            };
+            Self {
+                start,
+                clocks,
+                meter: Meter::starting_at(start),
+                buffer,
+                hearing,
+                made: 0,
+            }
+        }
+
+        /// The next piece of sound, and when it arrives: as soon as its last
+        /// sample was captured.
+        fn piece(&mut self) -> (EncodedSound, Instant) {
+            let captured = FRAME_TIME * self.made;
+            let sound = EncodedSound {
+                number: self.made.into(),
+                pts: AHEAD + captured,
+                data: vec![0].into(),
+            };
+            self.made += 1;
+            (sound, self.start + captured + FRAME_TIME)
+        }
+
+        /// Lets the player take 10 ms of sound at `now`.
+        fn play(&mut self, now: Instant) {
+            self.buffer.fill(&mut [SILENCE; FRAME_LEN], now);
+        }
+
+        /// Plays `seconds` of sound of which those pieces that `loses` names
+        /// do not arrive, and reports the last of them.
+        fn heard(
+            &mut self,
+            seconds: u32,
+            carried_along: bool,
+            loses: impl Fn(u32) -> bool,
+        ) -> SoundReport {
+            let mut before = None;
+            let mut report = None;
+            for number in 0..seconds * 100 {
+                let (sound, arrives) = self.piece();
+                let packet = SoundPacket {
+                    sound: sound.clone(),
+                    before: before.replace(sound).filter(|_| carried_along),
+                };
+                if !loses(number) {
+                    let Self { clocks, meter, .. } = self;
+                    self.hearing.take(packet, arrives, clocks, meter);
+                }
+                // Four milliseconds after the packet, every time.
+                self.play(arrives + 4 * MS);
+                report = self.meter.report_if_due(0, arrives).or(report);
+            }
+            report.unwrap().sound.unwrap()
+        }
     }
 
     #[test]
     fn the_age_of_sound_is_from_its_capture_to_its_turn() {
-        let report = heard(400, true, |_| false);
+        let report = Trial::new().heard(60, true, |_| false);
 
         // The frame itself, a period of the player and what is held on any
-        // network; more until it is known that this one is even.
-        let least = 22 * MS;
+        // network.
+        let age = 22 * MS;
         assert!(
-            (least..least + 20 * MS).contains(&report.latency),
+            report.latency.abs_diff(age) < MS,
             "it was {:?} old",
             report.latency
         );
@@ -165,15 +218,41 @@ mod tests {
 
     #[test]
     fn sound_that_was_lost_is_played_from_the_packet_after_it() {
-        // One in 50, from when the buffer knows the network on.
-        let loses = |frame: u32| frame > 200 && frame.is_multiple_of(50);
+        let loses = |number: u32| number.is_multiple_of(25) && number > 0;
 
-        let with = heard(2_000, true, loses);
-        let without = heard(2_000, false, loses);
+        let with = Trial::new().heard(30, true, loses);
+        let without = Trial::new().heard(30, false, loses);
 
-        // Of 36 that were lost a few are guessed, until the buffer has
-        // learned how much later the next packet comes.
-        assert!(without.guessed * 20.0 > 34.0, "{without:?}");
-        assert!(with.guessed * 20.0 < 6.0, "{with:?}");
+        // Four in the last second alone, which is what is counted.
+        assert!((without.guessed - 4.0).abs() < 0.5, "{without:?}");
+        assert!(with.guessed.abs() < f64::EPSILON, "{with:?}");
+    }
+
+    #[test]
+    fn sound_that_was_heard_once_is_counted_once() {
+        let mut trial = Trial::new();
+        trial.heard(3, true, |_| false);
+
+        // The player stands still from here on. The first piece finds that
+        // one was taken since the last arrived, and the others none.
+        let mut counted = Vec::new();
+        for second in 1..=3 {
+            let (sound, arrives) = trial.piece();
+            let packet = SoundPacket {
+                sound,
+                before: None,
+            };
+            let Trial {
+                clocks,
+                meter,
+                hearing,
+                ..
+            } = &mut trial;
+            hearing.take(packet, arrives, clocks, meter);
+            let report = meter.report_if_due(0, arrives + Duration::from_secs(second));
+            counted.push(report.unwrap().sound.is_some());
+        }
+
+        assert_eq!(counted, [true, false, false]);
     }
 }

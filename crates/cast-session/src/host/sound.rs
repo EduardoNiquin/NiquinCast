@@ -140,26 +140,121 @@ impl From<cast_audio::AudioError> for End {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use cast_audio::{AudioError, FRAME_LEN, SILENCE, Sound};
+    use cast_transport::TransportError;
 
     use super::*;
 
-    fn piece(number: u64, millis: u64) -> EncodedSound {
-        EncodedSound {
-            number,
-            pts: Duration::from_millis(millis),
-            data: Vec::new().into(),
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A source that gives a piece for each of these times, and then is
+    /// quiet without an end.
+    struct Scripted(Vec<Duration>);
+
+    impl SoundCapturer for Scripted {
+        fn next_sound(&mut self, timeout: Duration) -> Result<Heard, AudioError> {
+            if self.0.is_empty() {
+                thread::sleep(timeout);
+                return Ok(Heard::TimedOut);
+            }
+            Ok(Heard::Sound(Sound {
+                pts: self.0.remove(0),
+                samples: Box::new([SILENCE; FRAME_LEN]),
+            }))
         }
     }
 
-    #[test]
-    fn a_piece_leads_to_the_one_that_goes_on_where_it_ended() {
-        let before = piece(7, 100);
+    /// Numbers what it is given and keeps none of it.
+    #[derive(Default)]
+    struct Numbering(u64);
 
-        assert!(leads_to(&before, &piece(8, 110)));
-        // The clock of a capturer varies a little.
-        assert!(leads_to(&before, &piece(8, 114)));
-        assert!(!leads_to(&before, &piece(8, 400)), "after a pause");
-        assert!(!leads_to(&before, &piece(9, 114)), "one was left out");
+    impl Encoder for Numbering {
+        fn encode(&mut self, sound: &Sound) -> Result<EncodedSound, AudioError> {
+            let number = self.0;
+            self.0 += 1;
+            Ok(EncodedSound {
+                number,
+                pts: sound.pts,
+                data: Vec::new().into(),
+            })
+        }
+    }
+
+    /// Keeps every message, on a connection that never ends.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Vec<Message>>>);
+
+    impl PromptSender for Kept {
+        fn send(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(Message::decode(message).unwrap());
+            Ok(())
+        }
+    }
+
+    /// What is sent of sound captured at `times`, by a host whose client may
+    /// have asked for the time 300 ms before there was a source. The stream
+    /// lasts for 100 ms.
+    fn sent(times: Vec<Duration>) -> Vec<(Duration, Option<Duration>)> {
+        let greeted = Instant::now();
+        let clock = HostClock::of(greeted + 300 * MS, greeted);
+        let kept = Kept::default();
+        let sound = HostSound {
+            capturer: Box::new(Scripted(times)),
+            encoder: Box::<Numbering>::default(),
+        };
+        while_sending(Some((sound, Box::new(kept.clone()))), clock, || {
+            thread::sleep(100 * MS);
+            Ok(())
+        })
+        .unwrap();
+        let messages = kept.0.lock().unwrap();
+        let packets = messages.iter().map(|message| match message {
+            Message::Sound(packet) => packet,
+            other => panic!("the sound came as {other:?}"),
+        });
+        packets
+            .map(|packet| (packet.sound.pts, packet.before.as_ref().map(|b| b.pts)))
+            .collect()
+    }
+
+    #[test]
+    fn sound_is_stamped_as_its_client_reads_the_clock_and_brings_the_piece_before() {
+        // The clock of a capturer varies a little; and after 124 ms comes a
+        // pause.
+        let sent = sent(vec![100 * MS, 110 * MS, 124 * MS, 500 * MS, 510 * MS]);
+
+        assert_eq!(
+            sent,
+            [
+                (400 * MS, None),
+                (410 * MS, Some(400 * MS)),
+                (424 * MS, Some(410 * MS)),
+                (800 * MS, None),
+                (810 * MS, Some(800 * MS)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stream_whose_source_is_quiet_ends_when_it_is_over() {
+        assert_eq!(sent(Vec::new()), []);
+    }
+
+    #[test]
+    fn a_piece_that_follows_one_that_was_left_out_comes_without_it() {
+        let piece = |number, pts| EncodedSound {
+            number,
+            pts,
+            data: Vec::new().into(),
+        };
+
+        assert!(leads_to(&piece(7, 100 * MS), &piece(8, 110 * MS)));
+        assert!(!leads_to(&piece(7, 100 * MS), &piece(9, 110 * MS)));
     }
 }
