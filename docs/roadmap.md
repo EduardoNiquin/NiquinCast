@@ -198,7 +198,7 @@ Then:
       little as the network allows, and played through SDL3, which is WASAPI
       on Windows. On an even network the buffer adds 7.5 ms, and 27 where
       packets vary by 20; 2% of losses add nothing
-      ([ADR 0050](adr/0050-a-crate-for-sound.md)) (#TBD)
+      ([ADR 0050](adr/0050-a-crate-for-sound.md)) (#49)
   - [ ] Heard by hand on a sound card, on Linux and on Windows, with what
         SDL says its period is and the delay that is felt
 - [ ] **Audio, second half: sound in the stream.** A message for it, sent
