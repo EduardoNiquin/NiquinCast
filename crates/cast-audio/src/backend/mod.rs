@@ -8,6 +8,8 @@ pub mod opus;
 #[cfg(all(feature = "pipewire", target_os = "linux"))]
 mod pipewire;
 pub mod raw;
+#[cfg(feature = "sdl3")]
+pub mod sdl3;
 pub mod synthetic;
 
 use std::time::Instant;

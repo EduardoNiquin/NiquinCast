@@ -227,6 +227,7 @@ dependencies = [
  "cast-frame",
  "opusic-c",
  "pipewire",
+ "sdl3",
  "thiserror",
  "tracing",
 ]
