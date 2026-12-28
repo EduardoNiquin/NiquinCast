@@ -1,4 +1,5 @@
-//! What the user of a client does, on its way to the host.
+//! What the user of a client does, on its way to the host, and what they are
+//! to feel of it in their hands.
 //!
 //! The thread that presents learns what the user does, and must not wait
 //! for the connection; the one that receives may be decoding. So a third
@@ -11,6 +12,7 @@ use cast_proto::Message;
 
 use super::unsaid::Unsaid;
 use super::voice::Voice;
+use crate::rumbles::Rumbles;
 
 /// What the user does, until the host is told.
 #[derive(Default)]
@@ -19,6 +21,8 @@ pub(super) struct Steering {
     /// Told when there is something to tell and when there will be nothing
     /// more.
     changed: Condvar,
+    /// What the host has said of how the gamepads are to rumble.
+    pub(super) rumbles: Rumbles,
 }
 
 #[derive(Default)]

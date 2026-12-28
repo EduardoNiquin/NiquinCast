@@ -124,6 +124,105 @@ fn datagrams_cross_the_relay_both_ways() {
     assert!(eventually(|| relay.totals().to_client.forwarded_bytes == 8));
 }
 
+/// How many datagrams were seen at each hop of one way: sent, taken by the
+/// relay, sent on by it, and received at the other end.
+type Hops = [u64; 4];
+
+/// Sends 40 datagrams each way through a relay of its own, each alone and
+/// about 50 ms after the one before it, and returns where they were seen:
+/// to the host, and to the client. `place` tells links that run side by
+/// side apart.
+fn hops_of_lone_datagrams(place: u64) -> (Hops, Hops) {
+    const COUNT: u64 = 40;
+    let (host, relay, client, relay_seen_by_host) = connected(FAST);
+    // Without the greeting.
+    assert!(eventually(|| relay.totals().to_host.forwarded == 1));
+
+    for index in 0..COUNT {
+        thread::sleep(Duration::from_millis(45 + (index * 7 + place) % 13));
+        client.send_to(&[0], relay.address()).unwrap();
+        host.send_to(&[0], relay_seen_by_host).unwrap();
+    }
+    eventually(|| {
+        let totals = relay.totals();
+        (totals.to_host.forwarded, totals.to_client.forwarded) == (COUNT + 1, COUNT)
+    });
+
+    let totals = relay.totals();
+    let received = |socket: &UdpSocket| {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let mut waiting = 0;
+        while waiting < COUNT && socket.recv_from(&mut [0; 16]).is_ok() {
+            waiting += 1;
+        }
+        waiting
+    };
+    let (to_host, to_client) = (totals.to_host, totals.to_client);
+    (
+        [
+            COUNT,
+            to_host.taken - 1,
+            to_host.forwarded - 1,
+            received(&host),
+        ],
+        [
+            COUNT,
+            to_client.taken,
+            to_client.forwarded,
+            received(&client),
+        ],
+    )
+}
+
+/// On a machine that loses one, the failure says at which hop.
+#[test]
+fn a_datagram_that_comes_alone_is_carried() {
+    let hops: Vec<(Hops, Hops)> = thread::scope(|scope| {
+        let links: Vec<_> = (0..32)
+            .map(|place| scope.spawn(move || hops_of_lone_datagrams(place)))
+            .collect();
+        links.into_iter().map(|link| link.join().unwrap()).collect()
+    });
+
+    assert_eq!(hops, vec![([40; 4], [40; 4]); 32]);
+}
+
+#[test]
+fn a_relay_that_waits_for_a_datagram_stops_at_once() {
+    let host = socket();
+    for listen in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
+        let relay = Relay::start(
+            SocketAddr::from((listen, 0)),
+            host.local_addr().unwrap(),
+            FAST,
+        )
+        .unwrap();
+        // Long enough for its threads to wait.
+        thread::sleep(Duration::from_millis(100));
+
+        let started = Instant::now();
+        drop(relay);
+
+        // One whose threads are not woken leaves them behind after 2 s.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "it took {took:?}");
+    }
+}
+
+#[test]
+fn only_the_host_is_heard_from_the_host_s_side() {
+    let (host, relay, client, relay_seen_by_host) = connected(FAST);
+
+    let stranger = socket();
+    stranger.send_to(b"stranger", relay_seen_by_host).unwrap();
+    host.send_to(b"host", relay_seen_by_host).unwrap();
+
+    assert_eq!(receive(&client).0, b"host");
+    assert_eq!(relay.totals().to_client.taken, 1);
+}
+
 #[test]
 fn a_datagram_arrives_its_delay_after_it_was_taken() {
     const DELAY: Duration = Duration::from_millis(200);

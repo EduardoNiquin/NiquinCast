@@ -1,9 +1,12 @@
-//! Input: moves the pointer of this machine and presses its keys for
-//! whoever controls it.
+//! Input: moves the pointer of this machine, presses its keys and holds
+//! gamepads for whoever controls it.
 
 pub mod backend;
+mod gamepads;
 
 use cast_frame::{Switch, Wheel};
+
+pub use self::gamepads::{Gamepads, OnRumble};
 
 /// A place on the desktop, in the units in which the desktop arranges its
 /// displays: a display of twice the scale has half as many of them as
@@ -60,6 +63,15 @@ pub enum InputError {
     /// The desktop no longer lets the pointer and the keyboard be used.
     #[error("the desktop no longer lets the pointer and the keyboard be used")]
     Ended,
+    /// This build has no way of making gamepads on this system.
+    #[error("this build cannot make gamepads on this system")]
+    NoGamepads,
+    /// The user this program runs as may not make gamepads.
+    #[error(
+        "gamepads need the right to read and write `/dev/uinput`, which the udev rule in \
+         `packaging/linux/60-niquincast-uinput.rules` gives to the user of the machine"
+    )]
+    GamepadsForbidden(#[source] std::io::Error),
     /// The input backend reported a failure.
     #[error("the input backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),

@@ -1,0 +1,174 @@
+//! A display that Windows duplicates for this program.
+
+use std::time::{Duration, Instant};
+
+use cast_frame::{Frame, Size};
+use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Texture2D};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
+    DXGI_MODE_ROTATION_ROTATE270,
+};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    IDXGIOutputDuplication,
+};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::core::Interface;
+
+use super::dating::{self, Counter};
+use super::failed::{CallFailed, failed};
+use super::follow::{Failure, Screen};
+use super::picture::Pictures;
+use super::turn::Turn;
+use crate::Region;
+
+/// A duplicated display, and what is made of its pictures.
+#[derive(Debug)]
+pub(super) struct Source {
+    pub(super) duplication: IDXGIOutputDuplication,
+    /// The device it was duplicated for.
+    pub(super) device: ID3D11Device,
+    /// Whether its pictures stay on that device, for an encoder there.
+    pub(super) on_card: bool,
+    pub(super) region: Option<Region>,
+    /// What the timestamps of its pictures count from.
+    pub(super) epoch: Instant,
+}
+
+/// Takes the pictures of a duplicated display.
+///
+/// Windows lends one picture at a time, and it is given back just before
+/// the next one is asked for, as Windows recommends: until then it only
+/// notes what changes, and copies all of it at once.
+#[derive(Debug)]
+pub(super) struct Duplicated {
+    source: Source,
+    turn: Turn,
+    /// Whether Windows is owed the picture it lent last.
+    borrowed: bool,
+    /// What copies the pictures, once the first one has shown their size.
+    pictures: Option<Pictures>,
+}
+
+impl Duplicated {
+    #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
+    pub(super) fn new(source: Source) -> Self {
+        // SAFETY: a call on a duplication that is alive.
+        let description = unsafe { source.duplication.GetDesc() };
+        Self {
+            source,
+            turn: turn_for(description.Rotation),
+            borrowed: false,
+            pictures: None,
+        }
+    }
+
+    /// Gives back the picture that was lent last, if one was.
+    #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
+    fn give_back(&mut self) -> Result<(), CallFailed> {
+        if !std::mem::take(&mut self.borrowed) {
+            return Ok(());
+        }
+        // SAFETY: a call on a duplication that is alive, whose picture
+        // nothing holds any more.
+        unsafe { self.source.duplication.ReleaseFrame() }
+            .map_err(failed("IDXGIOutputDuplication::ReleaseFrame"))
+    }
+
+    /// Borrows the next picture, if one comes within `timeout`, with when
+    /// the screen showed it by the performance counter.
+    #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
+    fn borrow(&mut self, timeout: Duration) -> Result<Option<(ID3D11Texture2D, i64)>, CallFailed> {
+        const CALL: &str = "IDXGIOutputDuplication::AcquireNextFrame";
+        // Rounded up: a wait of less than a millisecond is not none.
+        let millis = timeout.as_nanos().div_ceil(1_000_000);
+        // One below the largest, which would mean without end.
+        let millis = u32::try_from(millis).unwrap_or(u32::MAX - 1);
+        let mut about = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut picture = None;
+        // SAFETY: a call on a duplication that is alive and holds no
+        // picture, which was given back before. What it says is written
+        // where it is asked for.
+        let lent = unsafe {
+            self.source
+                .duplication
+                .AcquireNextFrame(millis, &raw mut about, &raw mut picture)
+        };
+        match lent {
+            Ok(()) => {}
+            Err(none) if none.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+            Err(failure) => return Err(failed(CALL)(failure)),
+        }
+        // A wait that was abandoned, as when the desktop is gone, counts as
+        // a success and lends nothing.
+        let picture = picture.ok_or_else(|| failed(CALL)(DXGI_ERROR_ACCESS_LOST.into()))?;
+        self.borrowed = true;
+        let picture = picture
+            .cast()
+            .map_err(failed("IDXGIResource::QueryInterface(ID3D11Texture2D)"))?;
+        Ok(Some((picture, about.LastPresentTime)))
+    }
+}
+
+impl Screen for Duplicated {
+    fn next(&mut self, timeout: Duration) -> Result<Option<Frame>, Failure> {
+        self.give_back()?;
+        let Some((picture, presented)) = self.borrow(timeout)? else {
+            return Ok(None);
+        };
+        let counter = counter()?;
+        let now = self.source.epoch.elapsed();
+        let first = self.pictures.is_none();
+        let Some(pts) = dating::timestamp(presented, first, now, counter) else {
+            return Ok(None);
+        };
+
+        let size = size_of(&picture);
+        let pictures = match &mut self.pictures {
+            Some(pictures) if pictures.size() == size => pictures,
+            changed => {
+                let Source {
+                    device, on_card, ..
+                } = &self.source;
+                changed.insert(Pictures::new(device, size, self.turn, *on_card))
+            }
+        };
+        pictures.copy(&picture, pts).map(Some)
+    }
+
+    fn region(&self) -> Option<Region> {
+        self.source.region
+    }
+}
+
+/// How far the pictures of a display that Windows says is turned by
+/// `rotation` have to be turned to stand upright.
+const fn turn_for(rotation: DXGI_MODE_ROTATION) -> Turn {
+    match rotation {
+        DXGI_MODE_ROTATION_ROTATE90 => Turn::Quarter,
+        DXGI_MODE_ROTATION_ROTATE180 => Turn::Half,
+        DXGI_MODE_ROTATION_ROTATE270 => Turn::ThreeQuarters,
+        _ => Turn::None,
+    }
+}
+
+/// The size of `texture`, in pixels.
+#[allow(unsafe_code, reason = "Direct3D is reached only through unsafe calls")]
+fn size_of(texture: &ID3D11Texture2D) -> Size {
+    let mut description = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: the description is written where it is asked for.
+    unsafe { texture.GetDesc(&raw mut description) };
+    Size::new(description.Width, description.Height)
+}
+
+/// What the performance counter reads.
+#[allow(unsafe_code, reason = "Windows is reached only through unsafe calls")]
+fn counter() -> Result<Counter, CallFailed> {
+    let (mut now, mut per_second) = (0, 0);
+    // SAFETY: each number is written where it is asked for.
+    unsafe { QueryPerformanceCounter(&raw mut now) }.map_err(failed("QueryPerformanceCounter"))?;
+    // SAFETY: as above.
+    unsafe { QueryPerformanceFrequency(&raw mut per_second) }
+        .map_err(failed("QueryPerformanceFrequency"))?;
+    Ok(Counter { now, per_second })
+}

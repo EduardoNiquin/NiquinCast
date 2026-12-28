@@ -1,0 +1,622 @@
+//! Windows' own encoder, which works in software, is driven through the
+//! same code as a card's, where Windows has it: all but how a card's
+//! encoder says whose turn it is, and pictures on the card.
+//!
+//! The rest needs a graphics card with an encoder, and is run by hand on a
+//! machine that has one:
+//! `cargo test -p cast-codec --all-features -- --ignored mediafoundation`,
+//! or the program that builds, with `--ignored mediafoundation`.
+
+use std::num::NonZeroU32;
+use std::sync::OnceLock;
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
+
+use cast_frame::{EncodedFrame, Frame, PixelFormat, Size};
+use windows::Win32::Media::MediaFoundation::{MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT};
+
+use super::h264::Finished;
+use super::library::Library;
+use super::rate::Rate;
+use super::references::Order;
+use super::session::{Session, Transform};
+use super::transform::{Mft, MftError, Setup};
+use super::turns::Event;
+use super::{Device, MediaFoundationEncoder};
+use crate::{Encoder, Target};
+
+const SIZE: Size = Size::new(1280, 720);
+const FRAME_RATE: u32 = 60;
+
+/// Set where Windows is known to have Media Foundation and its encoder, as
+/// on CI: a test that found neither there would otherwise pass unseen.
+const REQUIRED: &str = "CAST_REQUIRES_MEDIA_FOUNDATION";
+
+fn target(bitrate: u32) -> Target {
+    Target {
+        bitrate: NonZeroU32::new(bitrate).unwrap(),
+        frame_rate: NonZeroU32::new(FRAME_RATE).unwrap(),
+    }
+}
+
+/// The time of frame `index` of a stream.
+fn pts_of(index: u32) -> Duration {
+    Duration::from_secs(1) * index / FRAME_RATE
+}
+
+/// A pixel of a picture: what is in its column and its row of a frame.
+type Picture = fn(u32, u32, u32) -> [u8; 4];
+
+/// Frame `index` of a stream of `picture`.
+fn frame(size: Size, index: u32, picture: Picture) -> Frame {
+    let pixels = (0..size.height)
+        .flat_map(|y| (0..size.width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| picture(x, y, index))
+        .collect();
+    Frame::from_packed(size, PixelFormat::Bgrx8, pixels, pts_of(index)).unwrap()
+}
+
+/// Stripes that move a little with every frame, as a window that is
+/// dragged does.
+fn moving(x: u32, y: u32, index: u32) -> [u8; 4] {
+    let shade = |value: u32| value.to_le_bytes()[0];
+    [
+        shade(x + 4 * index),
+        shade(y + 2 * index),
+        shade(x / 8 + y / 8),
+        0,
+    ]
+}
+
+/// A desktop: a flat background, a grid of thin lines and a block of
+/// strokes as thin as text, one line of which changes every four frames, as
+/// typing does.
+fn typing(x: u32, y: u32, index: u32) -> [u8; 4] {
+    let in_text = (100..700).contains(&x) && (100..500).contains(&y);
+    let is_typed = in_text && (200..212).contains(&y);
+    if x.is_multiple_of(64) || y.is_multiple_of(64) {
+        [200, 200, 200, 0]
+    } else if is_typed && (x / 3 + index / 4).is_multiple_of(4)
+        || in_text && (x / 2 + y / 3).is_multiple_of(5) && y % 12 < 8
+    {
+        [20, 20, 20, 0]
+    } else {
+        [60, 90, 120, 0]
+    }
+}
+
+/// The same desktop when nobody types.
+fn desktop(x: u32, y: u32, _index: u32) -> [u8; 4] {
+    typing(x, y, 0)
+}
+
+/// Noise that is new in every frame: the most a picture can cost.
+fn noise(x: u32, y: u32, index: u32) -> [u8; 4] {
+    let mut state = x
+        .wrapping_mul(0x9E37_79B1)
+        .wrapping_add(y.wrapping_mul(0x85EB_CA6B))
+        .wrapping_add(index.wrapping_mul(0xC2B2_AE35));
+    state ^= state >> 15;
+    state = state.wrapping_mul(0x2C1B_3C6D);
+    state ^= state >> 12;
+    state.to_le_bytes()
+}
+
+/// The kinds of the units a frame is made of.
+fn kinds(data: &[u8]) -> Vec<u8> {
+    data.windows(4)
+        .filter(|window| window[..3] == [0, 0, 1])
+        .map(|window| window[3] & 0x1F)
+        .collect()
+}
+
+/// Whether a stream can be picked up at a frame, by what is in it: both
+/// parameter sets, and slices that refer to nothing.
+fn starts_a_stream(data: &[u8]) -> bool {
+    let kinds = kinds(data);
+    [7, 8, 5].iter().all(|kind| kinds.contains(kind))
+}
+
+/// How close the brightness of `decoded` is to that of picture `index` of
+/// `picture`, in decibels: the more, the closer. Above 40 the eye does not
+/// tell them apart.
+#[cfg(feature = "ffmpeg")]
+fn closeness(decoded: &Frame, picture: Picture) -> f64 {
+    use cast_frame::FrameBuffer;
+
+    let FrameBuffer::Yuv420(planes) = decoded.buffer() else {
+        panic!("a video codec decoded to something other than planes");
+    };
+    // A decoder keeps the time of a picture to the microsecond.
+    let index = (0..1000)
+        .find(|&index| pts_of(index).as_micros() == decoded.pts().as_micros())
+        .unwrap();
+    let given = frame(decoded.size(), index, picture);
+    let FrameBuffer::Cpu(pixels) = given.buffer() else {
+        unreachable!("made of packed pixels");
+    };
+    let mut expected = vec![0; Frame::yuv420_len(decoded.size()).unwrap()];
+    super::nv12::convert(pixels, decoded.size(), &mut expected);
+    let squared: u64 = planes
+        .luma()
+        .iter()
+        .zip(&expected)
+        .map(|(is, was)| u64::from(is.abs_diff(*was)).pow(2))
+        .sum();
+    let samples = u64::try_from(planes.luma().len()).unwrap();
+    let hundredths = u32::try_from(squared * 100 / samples).unwrap();
+    10.0 * (255.0_f64.powi(2) * 100.0 / f64::from(hundredths.max(1))).log10()
+}
+
+/// The pictures that this machine's decoder of H.264 makes of `frames`.
+#[cfg(feature = "ffmpeg")]
+fn decoded(frames: impl IntoIterator<Item = EncodedFrame>) -> Vec<Frame> {
+    let mut decoder = super::super::decoders(None)
+        .into_iter()
+        .find(|decoder| decoder.codec() == cast_frame::Codec::H264)
+        .unwrap();
+    frames
+        .into_iter()
+        .filter_map(|frame| decoder.decode(frame).unwrap())
+        .collect()
+}
+
+/// Windows' own encoder, which does its work when it is called, made to say
+/// whose turn it is as one that works on its own does.
+struct OnCall {
+    encoder: Mft,
+    says: Sender<Event>,
+}
+
+impl Transform for OnCall {
+    type Error = MftError;
+
+    fn request_keyframe(&mut self) -> Result<(), MftError> {
+        self.encoder.request_keyframe()
+    }
+
+    fn order(&mut self, order: Order) -> Result<(), MftError> {
+        self.encoder.order(order)
+    }
+
+    fn set_rate(&mut self, rate: Rate) -> Result<(), MftError> {
+        self.encoder.set_rate(rate)
+    }
+
+    fn give(&mut self, frame: &Frame, number: u64) -> Result<(), MftError> {
+        self.encoder.give(frame, number)?;
+        self.says.send(Event::HasFrame).unwrap();
+        Ok(())
+    }
+
+    fn take(&mut self) -> Result<Option<(Vec<u8>, u64)>, MftError> {
+        let taken = self.encoder.take()?;
+        let next = if taken.is_some() {
+            Event::WantsPicture
+        } else {
+            Event::HasFrame
+        };
+        self.says.send(next).unwrap();
+        Ok(taken)
+    }
+}
+
+/// A stream at `bitrate` on Windows' own encoder. None where this Windows
+/// lacks it, and nobody said that it has it.
+fn in_software(size: Size, bitrate: u32) -> Option<Session<OnCall>> {
+    let is_required = std::env::var_os(REQUIRED).is_some();
+    let library = match Library::get() {
+        Ok(library) => library,
+        Err(failure) if is_required => panic!("{failure}"),
+        Err(_) => return None,
+    };
+    let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+    let activation = library.encoders(flags, None).unwrap().into_iter().next();
+    assert!(
+        activation.is_some() || !is_required,
+        "Media Foundation is here, without an encoder of H.264"
+    );
+    let setup = Setup {
+        size,
+        frame_rate: target(bitrate).frame_rate,
+        rate: Rate::of(target(bitrate), target(bitrate).frame_rate),
+        long_term: false,
+    };
+    let encoder = Mft::open(library, activation?, None, &setup).unwrap();
+    let header = encoder.header();
+    encoder.start().unwrap();
+    let (says, events) = mpsc::channel();
+    says.send(Event::WantsPicture).unwrap();
+    let encoder = OnCall { encoder, says };
+    Some(Session::new(encoder, events, &header, false).unwrap())
+}
+
+#[test]
+fn windows_own_encoder_makes_a_frame_of_every_picture_and_a_keyframe_when_asked() {
+    let size = Size::new(640, 360);
+    let Some(mut session) = in_software(size, 8_000_000) else {
+        return;
+    };
+
+    let made: Vec<Finished> = (0..30)
+        .map(|index| {
+            session
+                .encode(&frame(size, index, moving), index == 20)
+                .unwrap_or_else(|failure| panic!("picture {index}: {failure:?}"))
+        })
+        .collect();
+
+    for (index, frame) in made.iter().enumerate() {
+        let is_asked_for = index == 0 || index == 20;
+        assert_eq!(frame.keyframe, is_asked_for, "frame {index}");
+        assert_eq!(starts_a_stream(&frame.data), is_asked_for, "frame {index}");
+        assert!(
+            frame.quantizer.is_some(),
+            "how fine frame {index} is was not read, of units {:?}",
+            kinds(&frame.data)
+        );
+    }
+    #[cfg(feature = "ffmpeg")]
+    {
+        let frames = (0..).zip(made).map(|(index, made)| EncodedFrame {
+            codec: cast_frame::Codec::H264,
+            keyframe: made.keyframe,
+            pts: pts_of(index),
+            data: made.data.into(),
+        });
+        let pictures = decoded(frames);
+        // All of them: the stream says that nothing is held back.
+        assert_eq!(pictures.len(), 30);
+        for (index, picture) in pictures.iter().enumerate().skip(10) {
+            let closeness = closeness(picture, moving);
+            assert!(
+                closeness >= 30.0,
+                "picture {index} came back {closeness:.1} dB close"
+            );
+        }
+    }
+}
+
+#[test]
+fn windows_own_encoder_goes_on_without_a_keyframe_at_a_new_rate() {
+    let size = Size::new(640, 360);
+    let Some(mut session) = in_software(size, 8_000_000) else {
+        return;
+    };
+    let mut bytes = |rate: Option<u32>, indices: std::ops::Range<u32>| {
+        if let Some(rate) = rate {
+            let frame_rate = target(rate).frame_rate;
+            session
+                .retarget(Rate::of(target(rate), frame_rate))
+                .unwrap();
+        }
+        let first = indices.start;
+        let made: Vec<Finished> = indices
+            .map(|index| session.encode(&frame(size, index, noise), false).unwrap())
+            .collect();
+        let keyframes = made.iter().filter(|frame| frame.keyframe).count();
+        assert_eq!(keyframes, usize::from(first == 0), "from frame {first}");
+        made.iter().map(|frame| frame.data.len()).sum::<usize>()
+    };
+
+    let before = bytes(None, 0..60);
+    bytes(Some(3_000_000), 60..70);
+    let after = bytes(None, 70..130);
+
+    assert!(
+        after * 3 < before * 2,
+        "a second took {before} bytes at 8 Mbit/s and {after} at 3"
+    );
+}
+
+/// The card of this machine, which the tests below need: one for all of
+/// them, as a host has one.
+fn device() -> Device {
+    static DEVICE: OnceLock<Device> = OnceLock::new();
+    DEVICE
+        .get_or_init(|| match Device::open() {
+            Ok(device) => device,
+            Err(failure) => panic!("needs a card that Media Foundation encodes on: {failure:?}"),
+        })
+        .clone()
+}
+
+/// An encoder on the card, which keeps long-term references if `long_term`
+/// says so.
+fn on_the_card(bitrate: u32, long_term: bool) -> MediaFoundationEncoder {
+    MediaFoundationEncoder::new(device(), target(bitrate), long_term)
+}
+
+/// Frames `range` of a stream of `picture`, encoded.
+fn stream(
+    encoder: &mut MediaFoundationEncoder,
+    range: std::ops::Range<u32>,
+    picture: Picture,
+) -> Vec<EncodedFrame> {
+    range
+        .map(|index| {
+            encoder
+                .encode(&frame(SIZE, index, picture))
+                .unwrap_or_else(|failure| panic!("frame {index}: {failure:?}"))
+        })
+        .collect()
+}
+
+fn megabits(frames: &[EncodedFrame]) -> f64 {
+    let bytes: usize = frames.iter().map(|frame| frame.data.len()).sum();
+    let seconds = f64::from(u32::try_from(frames.len()).unwrap()) / f64::from(FRAME_RATE);
+    f64::from(u32::try_from(bytes).unwrap()) * 8.0 / seconds / 1e6
+}
+
+/// The places among `frames` of those a stream can be picked up at.
+fn keyframes_among(frames: &[EncodedFrame]) -> Vec<usize> {
+    let starts =
+        |(_, frame): &(usize, &EncodedFrame)| frame.keyframe || starts_a_stream(&frame.data);
+    let found = frames.iter().enumerate().filter(starts);
+    found.map(|(index, _)| index).collect()
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_card_does_everything_it_is_asked_for() {
+    let setup = Setup {
+        size: SIZE,
+        frame_rate: target(1).frame_rate,
+        rate: Rate::of(target(10_000_000), target(1).frame_rate),
+        long_term: true,
+    };
+
+    let refused = device().refused_of(&setup).unwrap();
+
+    // Not a fault of this program where it fails: it says what this card
+    // cannot do, which ADR 0058 leaves open for the cards nobody tried.
+    assert_eq!(refused, Vec::<&str>::new());
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_card_makes_a_frame_of_every_picture_and_a_keyframe_only_when_asked() {
+    let mut encoder = on_the_card(10_000_000, false);
+
+    let mut made = stream(&mut encoder, 0..60, moving);
+    encoder.request_keyframe();
+    made.extend(stream(&mut encoder, 60..120, moving));
+
+    assert_eq!(keyframes_among(&made), [0, 60]);
+    for (index, frame) in (0..).zip(&made) {
+        assert_eq!(frame.pts, pts_of(index));
+        // One slice, as NVENC makes: a decoder on a processor may take
+        // several for work it can share out, which costs it time.
+        let slices = kinds(&frame.data)
+            .into_iter()
+            .filter(|kind| matches!(kind, 1 | 5));
+        assert_eq!(slices.count(), 1, "slices of frame {index}");
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_still_picture_costs_next_to_nothing_once_it_is_fine() {
+    let mut encoder = on_the_card(2_000_000, false);
+    assert!(!encoder.can_refine());
+
+    let first = stream(&mut encoder, 0..1, desktop);
+    let was_coarse = encoder.can_refine();
+    stream(&mut encoder, 1..120, desktop);
+    let after = stream(&mut encoder, 120..180, desktop);
+
+    assert!(
+        was_coarse || first[0].data.len() < 100_000,
+        "a first frame of {} bytes says it is as fine as any",
+        first[0].data.len()
+    );
+    assert!(!encoder.can_refine(), "never as fine as it may be");
+    let rate = megabits(&after);
+    assert!(rate < 0.5, "a still picture took {rate:.2} Mbit/s");
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_card_keeps_to_a_cut_in_its_rate_without_a_keyframe() {
+    let mut encoder = on_the_card(20_000_000, false);
+    let mut made = stream(&mut encoder, 0..60, moving);
+    let mut spent = Vec::new();
+
+    for (place, asked) in (1..).zip([8_000_000, 4_000_000, 2_000_000]) {
+        encoder.retarget(target(asked));
+        let after = stream(
+            &mut encoder,
+            place * 60..(place + 1) * 60,
+            noise_in_a_corner,
+        );
+        spent.push((f64::from(asked) / 1e6, megabits(&after)));
+        made.extend(after);
+    }
+
+    // All of them before any is judged: where one is off, the others say
+    // whether it is the buffer, which delays, or the rate.
+    assert!(
+        spent
+            .iter()
+            .all(|(asked, spent)| (0.5 * asked..1.25 * asked).contains(spent)),
+        "asked for and spent in the second after, in Mbit/s: {spent:.2?}"
+    );
+    assert_eq!(keyframes_among(&made), [0]);
+}
+
+/// A desktop with a corner of noise, new in every frame: more than a small
+/// rate carries at its finest, and less than no quantizer can shed.
+fn noise_in_a_corner(x: u32, y: u32, index: u32) -> [u8; 4] {
+    if x < 320 && y < 180 {
+        noise(x, y, index)
+    } else {
+        desktop(x, y, index)
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn frames_of_another_size_start_the_stream_anew_and_odd_ones_are_refused() {
+    let smaller = Size::new(640, 480);
+    let mut encoder = on_the_card(10_000_000, false);
+    stream(&mut encoder, 0..2, moving);
+
+    let resized = encoder.encode(&frame(smaller, 2, moving)).unwrap();
+    let after = encoder.encode(&frame(smaller, 3, moving)).unwrap();
+    let odd = encoder.encode(&frame(Size::new(641, 480), 4, moving));
+
+    assert_eq!(keyframes_among(&[resized, after]), [0]);
+    assert!(
+        matches!(odd, Err(crate::CodecError::UnsupportedFrame(_))),
+        "got {odd:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on, and keeps long-term references"]
+fn a_card_leaves_a_lost_frame_out_without_a_keyframe() {
+    let mut encoder = on_the_card(4_000_000, true);
+    let before = stream(&mut encoder, 0..70, typing);
+
+    // Frame 50 was lost, and the host hears of it after frame 69.
+    assert!(
+        encoder.forget(pts_of(50)),
+        "the card keeps no long-term references"
+    );
+    let after = stream(&mut encoder, 70..100, typing);
+
+    assert_eq!(keyframes_among(&before), [0]);
+    assert_eq!(keyframes_among(&after), Vec::<usize>::new());
+    #[cfg(feature = "ffmpeg")]
+    {
+        use cast_frame::FrameBuffer;
+
+        let luma = |picture: &Frame| match picture.buffer() {
+            FrameBuffer::Yuv420(planes) => (picture.pts(), planes.luma().to_vec()),
+            _ => panic!("a video codec decoded to something other than planes"),
+        };
+        let whole = decoded([before.clone(), after.clone()].concat());
+        // Frames 50 to 69 never reach the client.
+        let lossy = decoded([before[..50].to_vec(), after].concat());
+
+        // Every picture after the loss is the one a decoder that had every
+        // frame makes.
+        assert_eq!(lossy.len(), 80);
+        for picture in &lossy {
+            let (pts, seen) = luma(picture);
+            let whole = whole.iter().map(luma).find(|(shown, _)| *shown == pts);
+            assert!(
+                whole.is_some_and(|(_, whole)| whole == seen),
+                "the picture at {pts:?} differs"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "ffmpeg")]
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn what_a_card_encodes_comes_back_as_good_as_the_same_picture() {
+    let pictures: [(&str, Picture); 2] = [("a desktop", desktop), ("stripes that move", moving)];
+    for (name, picture) in pictures {
+        let mut encoder = on_the_card(20_000_000, false);
+
+        let pictures = decoded(stream(&mut encoder, 0..60, picture));
+
+        assert_eq!(pictures.len(), 60, "{name}");
+        // The last ones: by then the encoder has caught up with the picture.
+        for shown in &pictures[50..] {
+            let closeness = closeness(shown, picture);
+            assert!(
+                closeness >= 40.0,
+                "{name} at {:?} came back {closeness:.1} dB close",
+                shown.pts()
+            );
+        }
+    }
+}
+
+/// Frame `index` of a stream of `picture` as a capturer that puts the
+/// screen on the card makes it: the second of two NV12 textures.
+#[allow(unsafe_code, reason = "Direct3D is reached only through unsafe calls")]
+fn on_card(index: u32, picture: Picture) -> Frame {
+    use cast_frame::{FrameBuffer, GpuPicture};
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_RENDER_TARGET, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
+
+    let made = frame(SIZE, index, picture);
+    let FrameBuffer::Cpu(pixels) = made.buffer() else {
+        unreachable!("made of packed pixels");
+    };
+    let mut planes = vec![0; Frame::yuv420_len(SIZE).unwrap()];
+    super::nv12::convert(pixels, SIZE, &mut planes);
+    let description = D3D11_TEXTURE2D_DESC {
+        Width: SIZE.width,
+        Height: SIZE.height,
+        MipLevels: 1,
+        ArraySize: 2,
+        Format: DXGI_FORMAT_NV12,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_RENDER_TARGET.0.cast_unsigned(),
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let black = vec![0; planes.len()];
+    let slice_of = |bytes: &[u8]| D3D11_SUBRESOURCE_DATA {
+        pSysMem: bytes.as_ptr().cast(),
+        SysMemPitch: SIZE.width,
+        SysMemSlicePitch: 0,
+    };
+    let contents = [slice_of(&black), slice_of(&planes)];
+    let mut texture = None;
+    // SAFETY: the description and the contents, one for each of the two
+    // textures and as long as its format takes, live through the call, and
+    // the texture is written where it is asked for.
+    unsafe {
+        device().gpu_device().device().CreateTexture2D(
+            &raw const description,
+            Some(contents.as_ptr()),
+            Some(&raw mut texture),
+        )
+    }
+    .unwrap();
+    let picture = GpuPicture::new(texture.unwrap(), 1, Box::new(()));
+    Frame::from_gpu(SIZE, picture, pts_of(index)).unwrap()
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_picture_on_the_card_is_encoded_where_it_is_in_the_stream_that_runs() {
+    let mut encoder = on_the_card(20_000_000, false);
+
+    let made: Vec<EncodedFrame> = (0..60)
+        .map(|index| {
+            // From memory first, and from the card from frame 30 on.
+            let frame = if index < 30 {
+                frame(SIZE, index, moving)
+            } else {
+                on_card(index, moving)
+            };
+            encoder
+                .encode(&frame)
+                .unwrap_or_else(|failure| panic!("frame {index}: {failure:?}"))
+        })
+        .collect();
+
+    assert_eq!(keyframes_among(&made), [0]);
+    #[cfg(feature = "ffmpeg")]
+    for shown in &decoded(made)[50..] {
+        let closeness = closeness(shown, moving);
+        assert!(
+            closeness >= 40.0,
+            "the picture at {:?} came back {closeness:.1} dB close",
+            shown.pts()
+        );
+    }
+}

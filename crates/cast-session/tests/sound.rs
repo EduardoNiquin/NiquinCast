@@ -192,7 +192,7 @@ fn sound_is_stamped_by_the_clock_of_the_pictures_and_brings_the_piece_before_it(
         assert_eq!(sound.pts, first.pts + FRAME_TIME * since);
         let before = before.unwrap();
         assert_eq!(before.number, sound.number - 1);
-        assert_eq!(before.pts, sound.pts - FRAME_TIME);
+        assert_eq!(before.pts + FRAME_TIME, sound.pts);
         assert_eq!(before.data.len(), sound.data.len());
         if sound.number == u64::from(FRAMES) - 1 {
             break;

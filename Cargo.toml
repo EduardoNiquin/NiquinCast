@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Eduardo Niquín"]
+license = "MIT"
 repository = "https://github.com/EduardoNiquin/NiquinCast"
 publish = false
 
@@ -31,6 +32,9 @@ bytes = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 directories = "6"
+# The devices of the Linux kernel's input: makes up a gamepad through uinput,
+# and answers the games that have it rumble (ADR 0054).
+evdev = "0.13.2"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Only to load the libraries of a graphics card's driver when a program
@@ -56,7 +60,7 @@ reed-solomon-simd = "3.1"
 reis = "0.7"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
-# Only to wait for a socket. The same version as that of `reis`.
+# Only to wait for a socket or a device. The same version as that of `reis`.
 rustix = { version = "1", features = ["event", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sdl3 = { version = "0.23", features = ["unsafe_textures"] }

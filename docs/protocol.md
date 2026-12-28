@@ -38,6 +38,8 @@ provides:
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
 | Pointer, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
+| Pad, Pad gone, Rumble | Reliable | Each holds until the next one |
+| Pointer unseen, look, shape, place, following | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
 
 The class of a message also limits its size. A side ends the connection when
@@ -45,7 +47,8 @@ it receives a larger one:
 
 | Class | Largest message | Accepted by |
 |---|---|---|
-| Reliable | 64 KiB | Both sides |
+| Reliable | 64 KiB | The host |
+| Reliable | 96 KiB | The client, for the largest shape of a pointer |
 | Unreliable | 64 MiB | The client; a host accepts none |
 | Prompt | What one datagram carries | The client; a host accepts none |
 
@@ -73,6 +76,14 @@ it receives a larger one:
 | `0x0D` | Let go |
 | `0x10` | Refused |
 | `0x11` | Sound |
+| `0x14` | Pad |
+| `0x15` | Pad gone |
+| `0x16` | Rumble |
+| `0x20` | Pointer unseen |
+| `0x21` | Pointer look |
+| `0x22` | Pointer shape |
+| `0x23` | Pointer place |
+| `0x24` | Pointer following |
 
 Any other tag is an error.
 
@@ -270,9 +281,13 @@ client keeps the sequence number it expects next and, for each frame:
   them, or the transport may be asking for what it lost. It waits for
   them, no more than 128 frames or 32 MiB of them at once. When they come,
   they and the frames that waited are taken in order. Once the frame has
-  waited a round trip and a half and 30 ms, at most 500 ms, the client
-  sends Missing with the number it expects, and the frame waits on: the
-  frames it depends on and the answer may each come first.
+  waited as long as the transport takes to repair the one it waits for
+  twice, by the round trip that frames see then, the client sends Missing
+  with the number it expects, and the frame waits on: the frames it depends
+  on and the answer may each come first. That round trip is the shortest
+  the client knows from its pings and the least queue that the frames
+  which wait found on their way; the wait is two of those round trips and a
+  quarter and 65 ms, at most a second.
 - **Equal, or independent of the one expected, or once the wait is given
   up:** the frames skipped in between count as lost. If any was skipped and
   the frame depends on one of them, it depends on a frame that is missing.
@@ -374,7 +389,7 @@ client its own frames. It holds until the client says another one.
 ## Control
 
 How a client controls its host: with the pointer, its buttons and its wheel,
-and with the keyboard.
+with the keyboard, and with gamepads.
 
 **Control**, sent by a host:
 
@@ -419,11 +434,49 @@ of its own, sent by the client:
 | usage | `u8` | Which key, by its place: its usage ID on the Keyboard/Keypad page (0x07) of the USB HID usage tables |
 | down | `u8` | 1 if it went down, 0 if it came up |
 
-**Let go**, the user holds nothing down any more, has no body.
+**Pad**, the user holds one of their gamepads like this from now on. The first
+for a slot says that one was plugged in:
 
-Any other value of `allowed`, `button` or `down`, and extra bytes in any of
-them, are errors. Every `usage` is valid. A host leaves out a key it does
-not have.
+| Field | Type | Meaning |
+|---|---|---|
+| slot | `u8` | Which gamepad, from 0 to 3 |
+| buttons | `u16` | A bit for each button, set if it is down |
+| left x | `i16` | The left stick, to the right; to the left if negative |
+| left y | `i16` | The same, down; up if negative |
+| right x | `i16` | The right stick, to the right |
+| right y | `i16` | The same, down |
+| left trigger | `u8` | How far the left trigger is pulled: 0 not at all, 255 all the way |
+| right trigger | `u8` | The same of the right one |
+
+| Bit | Button | Bit | Button | Bit | Button |
+|---|---|---|---|---|---|
+| 0 | South (A on an Xbox) | 5 | Guide | 10 | Right shoulder |
+| 1 | East (B) | 6 | Start | 11 | Up |
+| 2 | West (X) | 7 | Left stick | 12 | Down |
+| 3 | North (Y) | 8 | Right stick | 13 | Left |
+| 4 | Back | 9 | Left shoulder | 14 | Right |
+
+**Pad gone**, a gamepad is not there any more:
+
+| Field | Type | Meaning |
+|---|---|---|
+| slot | `u8` | Which one |
+
+**Let go**, the user holds nothing down any more, on their gamepads neither,
+has no body.
+
+And the other way, sent by a host to a client that controls it, **Rumble**, a
+game has one of its gamepads rumble like this from now on:
+
+| Field | Type | Meaning |
+|---|---|---|
+| slot | `u8` | Which one |
+| strong | `u16` | How strongly its heavy motor turns; 0 is not at all |
+| weak | `u16` | The same of its light one |
+
+Any other value of `allowed`, `button`, `down` or `slot`, bit 15 of `buttons`,
+and extra bytes in any of them, are errors. Every `usage` is valid. A host
+leaves out a key it does not have.
 
 A host moves its pointer to what the picture shows at that place: for a
 display of `W` units at `X`, to `X + x · W / 65,536`. A client rounds a place
@@ -434,17 +487,86 @@ went down in the picture, a place outside it is told as the nearest one
 inside; otherwise what happens outside is not sent.
 
 Of places that wait to be sent with nothing between them, a client sends only
-the newest. Everything else it sends. When it cannot, because more than 1,024
-messages wait, it drops all of them and sends Let go in their place.
+the newest; and of Pads of one slot with the same buttons down, likewise.
+Places and the Pads of other slots do not count as something between.
+Everything else it sends. When it cannot, because more than 1,024 messages
+wait, it drops all of them and sends Let go in their place, and then how each
+gamepad they spoke of is held by now.
 
 A client sends a key that is held once, and not again when its system repeats
 it: the host's own desktop does that. It sends Let go when its window loses
-the focus.
+the focus, and nothing of its gamepads until it has the focus again but which
+of them are there; then it sends a Pad for each on which something is held.
 
 A host holds down what the client said is down. It ignores a button or key
 that goes down twice, and one that comes up without being down. It lets go
 of all of it at Let go, when the control or the stream ends in any way, and
 when it has heard nothing at all from the client for 1.5 seconds.
+
+A host that has gamepads has one for each slot from its first Pad until Pad
+gone, or until the control ends, and holds it as the last Pad says; at rest
+where it lets go. One that has none ignores both. A gamepad that comes within
+a second of the one before it in its slot may be left out until the next Pad
+after that.
+
+A host sends a Rumble when what games ask of a gamepad has changed, and again
+every second for as long as it rumbles. A client lets a gamepad rest two
+seconds after its last Rumble. It ignores one for a slot in which it has no
+gamepad, and any that come after its control has ended.
+
+## The pointer of the host
+
+What a host whose pointer is no part of its picture says of it. A host whose
+pointer is drawn into the picture sends none of these, and a client that has
+been sent none takes the pointer to be there.
+
+**Pointer unseen**, there is none to be seen over the picture, because a
+program has hidden it or because it is somewhere else, has no body.
+
+**Pointer look**, there is one to be seen, and it looks like a shape the
+client has:
+
+| Field | Type | Meaning |
+|---|---|---|
+| number | `u8` | The number of the shape, below 64 |
+
+**Pointer shape**, there is one to be seen, and it looks like this shape, for
+which the number stands from now on:
+
+| Field | Type | Meaning |
+|---|---|---|
+| number | `u8` | The number of the shape, below 64 |
+| width | `u8` | Its width in pixels of the picture, from 1 to 128 |
+| height | `u8` | Its height, from 1 to 128 |
+| x | `u8` | The pixel it points with, from the left edge, below its width |
+| y | `u8` | The same, from the top edge, below its height |
+| pixels | 4 × `width` × `height` bytes | Red, green, blue and alpha of each, in rows from the top; the colours are not multiplied by alpha |
+
+**Pointer place**, it is at this place, and it was not the client that has
+moved it there:
+
+| Field | Type | Meaning |
+|---|---|---|
+| x | `u16` | Where in the picture it points, in 1/65,536 of its width from the left edge |
+| y | `u16` | The same, of its height from the top edge |
+
+**Pointer following**, it is where the client has moved it, after a place
+was told, has no body.
+
+Values outside of what is said here, and extra bytes, are errors. So is a
+number in Pointer look that no shape was sent for. A host ends the connection
+when a client sends any of these.
+
+A host that has a pointer to tell of says how it looks before it says where
+it is. It may leave out what a newer message of the same kind makes old. It
+says every place to a client that does not control it. To one that does, it
+says a place only when something else has moved the pointer there, and goes on
+until the client has moved it: then it sends Pointer following, once. When
+the control ends, it says the place.
+
+A client that controls its host shows a pointer of its own with these looks,
+where its user has it, and draws the one of the host only from a place it is
+told until its user moves theirs or it is told that the pointer follows.
 
 ## Ping and Pong
 

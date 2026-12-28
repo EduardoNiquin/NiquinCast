@@ -8,8 +8,10 @@ whoever finishes a step ticks it here, in the same pull request.
 - Work on the first unticked step of the current milestone, one step per
   branch and pull request.
 - A step is done when it is merged into `main` with `cargo xtask ci` and CI
-  green on Linux and Windows. Tick it in the pull request that finishes it,
-  with that pull request's number.
+  green on Linux and Windows. Tick it in the pull request that finishes it.
+  The numbers of pull requests from #1 to #52 below are those of the private
+  repository the project was in until 2026-12-28; steps ticked since then
+  name none.
 - When a step leaves something for later, add it here: under the milestone
   that needs it, or under [Housekeeping](#housekeeping) if none does.
 - When a known limit in [architecture.md](architecture.md) is closed, remove
@@ -190,8 +192,21 @@ Then:
   - [ ] Tried by hand too: a touchpad, back and forward, a key held while
         the connection is cut, and Alt+F4 in full screen
   - [ ] Keys that are not on the HID page of keyboards, as play and pause
-- [ ] The host's pointer drawn by the client, so that it follows the hand
-      at once instead of coming with the picture
+- [x] The host's pointer drawn by the client, so that it follows the hand
+      at once instead of coming with the picture. The desktop leaves it out
+      of the picture and says what it looks like; the client's own system
+      shows it where the hand is, and it is drawn over the picture where
+      something else moves it. One that moves over a still screen costs no
+      frame any more
+      ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md))
+  - [ ] Tried by hand on KDE and from the laptop: the shapes over a text, a
+        link and the edge of a window, their size in a window and in full
+        screen, a pointer that somebody moves at the host, and one that a
+        video player hides
+  - [ ] Seen that KDE does not ask again which screen to share, and that the
+        screen still stays on the card without the pointer in it
+  - [ ] If it is felt: a pointer that looks different without having moved,
+        which KDE tells only with the next move or picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
 - [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
@@ -207,7 +222,19 @@ Then:
   - [ ] If a window beside others is still to lose that wait: a swap chain
         of our own in place of SDL's, with a waitable object, and measured
         against it
-- [ ] Gamepads
+- [x] Gamepads: up to four of the client's, plugged into a Linux host as ones
+      of the Xbox 360 through `uinput`, and rumble back. They travel in the
+      stream of the keys, of which only the newest place of a stick counts,
+      and rest and go by the same rules. On one machine a button reaches a
+      program there in 1.1 ms, and a rumble comes back in 7.9
+      ([ADR 0054](adr/0054-gamepads.md))
+  - [ ] Tried by hand from the laptop with a real one: in a game, plugged in
+        and out while the stream runs, two at once, rumble, and the window
+        without the focus
+  - [ ] What the gamepad of an Xbox 360 has no place for, once somebody
+        misses it: paddles, a touchpad, motion, motors in the triggers
+  - [ ] A gamepad the host made is not taken for one of the client's when
+        both run on one machine
 - [x] **Audio, first half: `cast-audio`.** What a Linux host plays, captured
       with PipeWire, in Opus both ways, evened out by a buffer that holds as
       little as the network allows, and played through SDL3, which is WASAPI
@@ -221,7 +248,7 @@ Then:
       a host without sound to capture and a client without an output go on
       without it. It goes ahead of the frames, in datagrams that are never
       sent again, each with the piece before it once more
-      ([ADR 0055](adr/0055-sound-in-the-stream.md)) (#TBD)
+      ([ADR 0055](adr/0055-sound-in-the-stream.md))
   - [ ] What sound takes, off the rate that the encoder is asked for, and less
         of it on a link too narrow for both
   - [ ] Heard by hand at the laptop, over the network, beside a video with
@@ -397,6 +424,31 @@ Then:
         CI's Windows runner in three runs; held up for 150 ms, the test
         failed 5 times of 5, and in none of 54 with one to eight pauses now
         ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38)
+  - [x] After a queue had drained, a stream stood still for as long as the
+        queue had taken, and a round trip more, if the path lost the one
+        acknowledgement of its next frame; and the time a path stood idle
+        before a burst counted as time it was busy. It made
+        `a_connection_whose_queue_drained_carries_every_frame_again_within_a_second`
+        fail on CI's Windows runner in two runs of 2026-12-28
+        ([ADR 0052](adr/0052-a-queue-that-has-drained.md))
+  - [x] A client that had something to say, as its first ping, to a host
+        that had just closed the connection ended with an error and dropped
+        the frames that had arrived. The receiving half now says how the
+        connection ended
+  - [x] A client gave a direct path up for good if the first answer over it
+        was late. It checks for the whole second now
+        ([ADR 0043](adr/0043-a-direct-path.md)). It is what is
+        thought to have failed `both_ends_move_to_the_direct_path_they_find`
+        on CI's Windows runner on 2026-12-28; the test now shows what the
+        client found
+  - [ ] A connection says it is free while the end of a burst still waits on
+        its path: a message counts as in flight for a round trip from when
+        it was handed to QUIC, which holds up to 64 KiB of them for longer
+        than that after its window came down. Seen for 370 to 450 ms, with
+        45 to 56 kB on their way (ADR 0052)
+  - [ ] `tls::tests::a_client_that_proves_an_identity_is_let_in` said once
+        "a client was neither let in nor told", in 40 runs of the crate on
+        two processors each. Not looked at
   - [ ] `a_datagram_delayed_less_overtakes_one_before_it_when_the_link_reorders`
         of `cast-impair` failed on CI's Windows runner twice on 2026-12-22:
         the second datagram to the client did not come in 20 s. Not seen on
@@ -406,7 +458,16 @@ Then:
         entered the relay; one lost in it later would have made it 21.7. A
         receive that gives up as a datagram comes was suspected of it, and
         lost none of 1,920 sent about when the relay's gives up. The test
-        now says what the relay did
+        now says what the relay did. In two runs of six on 2026-12-28 the
+        numbers of the test of a queue that drained were those of one lost
+        datagram too (ADR 0052). The 1,920 all went to the host, and what
+        failed here went to the client. The relay no longer gives up a
+        receive, after which Windows does not say what state a socket is
+        in, and no longer connects its socket to the host. Whether that was
+        it is not known: `a_datagram_that_comes_alone_is_carried` sends
+        1,280 each way about when it gave up, and says at which hop one is
+        lost. Tick this once CI has run it on Windows and it passed for a
+        few weeks
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
@@ -496,12 +557,37 @@ Then:
         client): opened and closed side by side, they crash a thread of
         driver 620.85.02 now and then, in C as in Rust
         ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
-- [ ] The time a frame waits for the one before it until a keyframe is
-      asked for, by the round trip frames see then and not the shortest:
-      on a path that queued, 39 of 45 keyframes asked for at 1080p were
-      for frames that came 18 to 21 ms later. Together with video on
-      QUIC datagrams, where a frame lost for good would then cost as much
-      longer ([ADR 0033](adr/0033-recovery-from-a-lost-frame.md))
+- [x] The time a frame waits for the one before it until a keyframe is
+      asked for, by the round trip frames see then and not the shortest.
+      Most asks for frames still on their way were for frames that a
+      second repair of the transport brought, two round trips and a
+      quarter and 45 ms after they were known short, and the rest for
+      repairs a queue delayed. A frame now waits until a second repair
+      would have come, by the shortest round trip and the least queue the
+      frames that wait found: two of those round trips and a quarter and
+      65 ms, at most a second. Over 27 runs of 30 s, at round trips of 30,
+      100 and 260 ms, losses in bursts and links of 20 and 2.5 Mbit/s,
+      the client asked for no frame that came, where 10 of its 18 asks
+      were for such frames; the host sent 4 keyframes and 6 frames made
+      from an older picture fewer, and frames shown, `queue` and latency
+      are as before outside the seconds of a frame lost for good. Such a
+      frame stands the picture still longer: 57 ms at 30 ms, 110 at 100,
+      230 at 260, measured 265 to 275 ms at the start of a stream over
+      2.5 Mbit/s and 260 ms, where the stall of the connection gives one
+      up in every run and 10 to 13 frames more are lost; at 45 to 75 ms
+      it costs a keyframe where it cost a frame made from an older
+      picture. Measured again on the transport of
+      [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md), which
+      gives no frame up in these runs: 12 runs with this wait asked for no
+      frame and lost none, where 12 with the wait of before asked for 10
+      and lost 22
+      ([ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md)) (#34)
+  - [x] Frames given up mid-run by the transport after five requests: the
+        host's answers never left, each dropped as a datagram grown too
+        large for the path while its log counted it sent. One in a run or
+        two over 20 Mbit/s at 100 and 260 ms in bursts of five; each cost
+        a keyframe and the whole wait. Datagrams of the size every path
+        carries are never refused (ADR 0037, ADR 0038) (#35)
 - [x] Zero-copy capture: the screen goes from the desktop to NVENC without
       leaving the card. KWin lends it as a DMA-BUF in NVIDIA's tiles,
       which CUDA cannot read: the capturer reads it through EGL, draws it
@@ -587,10 +673,47 @@ Then:
 
 ## M4 Symmetry
 
-- [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
-      WASAPI capture. NVENC's own interface already loads its library
-      there; what it lacks is a device of Direct3D 11 to open a session on
+- [ ] Windows host: capture of the screen, NVENC over D3D11, `SendInput`,
+      WASAPI capture. Gamepads take a driver there. NVENC's own interface
+      already loads its library there; what it lacks is a device of Direct3D
+      11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+  - [x] The screen of Windows: the primary display, through DXGI's
+        duplication and not Windows Graphics Capture, which draws a border
+        that only a packaged program may ask to leave out. On the
+        encoder's card the video processor turns each picture into NV12;
+        otherwise it comes through memory. A display that is locked,
+        unplugged or changes its mode is asked for again until it is back
+        ([ADR 0057](adr/0057-the-screen-of-windows.md))
+  - [ ] Checked on the laptop, by the procedure of
+        [ADR 0057](adr/0057-the-screen-of-windows.md): the picture, the
+        pointer that is not in it, the lock screen, a change of
+        resolution, a display that is turned; and `place=Card` with its
+        colours once an encoder takes pictures there
+  - [ ] Whether an encoder that works on threads of its own is held up by
+        the capture, which keeps the device while it waits for a picture.
+        If it is, the wait has to be cut in short ones with pauses between
+  - [ ] The display chosen by the user, and not the primary one alone
+  - [ ] The region that control goes by follows a display that changes its
+        size or place while it is streamed: it is read once, when the
+        stream starts. With `SendInput`
+  - [ ] The display kept from going to sleep while it is streamed, and
+        woken when a client connects
+  - [ ] The lock screen and the questions for an administrator, which only
+        a program that runs as the system may duplicate: with unattended
+        access (M6)
+  - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
+        Foundation, from memory or from textures of Direct3D 11
+        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
+  - [ ] That encoder tried on the laptop with the Iris Xe: its ignored tests,
+        a stream of the test pattern, and what the log says it refuses
+  - [ ] What the laptop's decoder and Fedora's make of its long-term
+        references; on by themselves if the client says that it takes them
+  - [ ] HEVC through Media Foundation: its parameter sets put right and its
+        quantizer read, as for H.264
+  - [ ] Pictures in textures larger than they are, if the capturer makes such
+  - [ ] One reader of H.264's parameter sets for NVENC's backend and Media
+        Foundation's: the second reads and writes more, and could serve both
 - [ ] Linux client: hardware decoding and presentation
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
@@ -642,7 +765,9 @@ Then:
 ## M6 Product
 
 - [ ] Graphical interface
-- [ ] Installers: RPM with systemd unit and udev rules; MSI
+- [ ] Installers: RPM with systemd unit and udev rules; MSI. The rule that
+      lets a host make gamepads is there already, in `packaging/linux/`
+      ([ADR 0054](adr/0054-gamepads.md))
 - [ ] Updates
 - [ ] Unattended access
 

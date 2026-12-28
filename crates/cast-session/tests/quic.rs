@@ -9,7 +9,8 @@
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use cast_codec::backend::raw::RawDecoder;
 use cast_codec::{BITSTREAM_PADDING, CodecError, Decoder};
@@ -18,11 +19,12 @@ use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, Identity, QuicListener};
-use cast_transport::{Connection, Delivery, Listener, TransportError};
+use cast_transport::{Connection, Delivery, Listener, MessageSender, PromptSender, TransportError};
 
 use crate::common::{
     Background, PATIENCE, RecordingRenderer, assert_intact, eventually, frame_indices,
-    in_background, next_message, start_host, start_stoppable_client, synthetic_host, video_message,
+    in_background, next_message, start_client, start_host, start_stoppable_client, synthetic_host,
+    video_message,
 };
 
 const FRAME_COUNT: u64 = 30;
@@ -132,6 +134,88 @@ fn a_stopped_host_ends_the_stream_of_its_client_in_an_orderly_way() {
         host_summary.frames_sent
     );
     assert_eq!(client_summary.frames_lost, 0);
+}
+
+/// The sending half of a client that gets to say anything after its
+/// greeting only once its host has closed the connection, as on a machine
+/// too busy to run it sooner.
+struct Late {
+    inner: Box<dyn MessageSender>,
+    greeted: bool,
+    /// Disconnected once the host is done.
+    host_done: mpsc::Receiver<()>,
+    /// Whether the connection refused what it said for being closed.
+    refused: Arc<AtomicBool>,
+}
+
+impl MessageSender for Late {
+    fn send(&mut self, delivery: Delivery, message: Vec<u8>) -> Result<(), TransportError> {
+        if !std::mem::replace(&mut self.greeted, true) {
+            return self.inner.send(delivery, message);
+        }
+        let _ = self.host_done.recv_timeout(PATIENCE);
+        // The host is done a moment before this side knows it.
+        let mut outcome = Ok(());
+        eventually(|| {
+            outcome = self.inner.send(delivery, message.clone());
+            outcome.is_err()
+        });
+        let closed = matches!(outcome, Err(TransportError::Closed));
+        self.refused.fetch_or(closed, Ordering::Relaxed);
+        outcome
+    }
+
+    fn is_congested(&mut self) -> bool {
+        self.inner.is_congested()
+    }
+
+    fn capacity(&self) -> Option<u64> {
+        self.inner.capacity()
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        self.inner.prompt()
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        self.inner.close()
+    }
+}
+
+#[test]
+fn a_client_that_speaks_after_its_host_closed_still_shows_the_stream_to_its_end() {
+    let mut host = Host::listening();
+    let renderer = RecordingRenderer::default();
+    let presented = Arc::clone(&renderer.presented);
+    let (host_is_done, host_done) = mpsc::channel::<()>();
+    let refused = Arc::default();
+    let Connection { sender, receiver } = host.connect();
+    let connection = Connection {
+        sender: Box::new(Late {
+            inner: sender,
+            greeted: false,
+            host_done,
+            refused: Arc::clone(&refused),
+        }),
+        receiver,
+    };
+    let client = start_client(connection, renderer);
+
+    let sent = start_host(synthetic_host(host.accept(), Some(3)))
+        .finished()
+        .unwrap()
+        .frames_sent;
+    drop(host_is_done);
+    // An error here would mean that a stream which came whole failed.
+    let summary = client.finished().unwrap();
+
+    assert!(
+        refused.load(Ordering::Relaxed),
+        "the client said nothing after its host had closed"
+    );
+    assert_eq!(summary.frames_presented + summary.frames_skipped, sent);
+    assert_eq!(summary.frames_lost, 0);
+    assert_intact(&presented.lock().unwrap());
 }
 
 #[test]

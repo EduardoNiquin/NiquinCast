@@ -1,6 +1,7 @@
 # 0048. Buttons, the wheel and the keyboard
 
-- Status: accepted
+- Status: accepted; refined by 0054 (gamepads in the same queue, which rest
+  by the same rules)
 - Date: 2026-12-28
 - Refines: 0008 (what a client can leave behind on a host), 0010 (what the
   third thread of a client sends), 0045 (what else the listening thread

@@ -1,0 +1,6 @@
+# Lets the user who sits at this machine make up input devices, with which a
+# NiquinCast host plugs in the gamepads of its clients.
+#
+# It has to come before `73-seat-late.rules`, which gives the right to the
+# user of the seat: hence the number.
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"

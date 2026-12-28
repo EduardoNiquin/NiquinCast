@@ -13,11 +13,13 @@ use super::backlog::{Backlog, Waiting};
 use super::continuity::{Continuity, Standing, Wanted};
 use super::journey::{Arrival, InDecoder, Journey, Way};
 use super::notices::Greeted;
+use super::pointer::{HeardPointer, NeverSent};
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
 use super::sound::Hearing;
 use super::speed::{Speed, Word};
 use super::steering::Steering;
+use super::verdict::Verdict;
 use super::voice::Voice;
 use crate::clock::ClockSync;
 use crate::handshake::{self, Outcome};
@@ -75,14 +77,16 @@ impl Reception {
     /// Greets the host and leaves every frame of its stream in `frames`,
     /// until the host closes the connection or `stop` is requested. What
     /// it sees of the stream it counts in `meter`. Meanwhile the host is
-    /// told what `steering` holds. When the host greeted this client is noted
-    /// in `greeted`. Returns what became of the frames that
+    /// told what `steering` holds, and what it says of its pointer is left in
+    /// `pointer`. When the host greeted this client is noted in `greeted`.
+    /// Returns what became of the frames that
     /// never reached `frames`.
     pub(super) fn run(
         mut self,
         frames: &Latest<Ready>,
         meter: &Meter,
         steering: &Steering,
+        pointer: &HeardPointer,
         greeted: &Greeted,
         stop: &StopSignal,
     ) -> Result<Tally, SessionError> {
@@ -113,7 +117,9 @@ impl Reception {
                 let mut receiving = Receiving {
                     receiver: receiver.as_mut(),
                     voice: &voice,
+                    verdict: Verdict::default(),
                     steering,
+                    pointer,
                     hearing: self.hearing,
                 };
                 thread::scope(|threads| {
@@ -171,7 +177,10 @@ impl Drop for Finished<'_> {
 struct Receiving<'a> {
     receiver: &'a mut dyn MessageReceiver,
     voice: &'a Voice,
+    /// How the connection ended, once the host can be told nothing more.
+    verdict: Verdict,
     steering: &'a Steering,
+    pointer: &'a HeardPointer,
     hearing: Option<Hearing>,
 }
 
@@ -213,27 +222,17 @@ impl Receiving<'_> {
         loop {
             // Looked at before every wait: a host whose frames never stop
             // waiting to be taken must not keep the pings from leaving. A
-            // host that has closed the connection answers nothing.
-            if !ended && clocks.due().is_some_and(|due| due <= Instant::now()) {
+            // host that has closed the connection answers nothing, and one
+            // that cannot be told anything is not asked.
+            if !ended
+                && !self.verdict.is_awaited()
+                && clocks.due().is_some_and(|due| due <= Instant::now())
+            {
                 let ping = clocks.ask(Instant::now());
-                self.voice.say(&ping)?;
+                self.say(&ping)?;
             }
             if !ended && !backlog.is_full() {
-                // A frame that waits is decoded once nothing more has
-                // arrived. With none, the deadlines are that of the next
-                // ping and that of the frames that wait for one before
-                // them.
-                let deadline = if backlog.is_empty() {
-                    // Frames that have waited their time wait on for what
-                    // arrives, and no longer wake the client.
-                    let now = Instant::now();
-                    let reordered = reorder
-                        .deadline(clocks.round_trip())
-                        .filter(|deadline| *deadline > now);
-                    clocks.due().into_iter().chain(reordered).min()
-                } else {
-                    Some(Instant::now())
-                };
+                let deadline = self.wait_until(&backlog, &reorder, &clocks);
                 match messaging::recv(self.receiver, deadline, stop)? {
                     Incoming::Message(message, len, arrived_at) => {
                         let heard = Heard { len, arrived_at };
@@ -252,6 +251,10 @@ impl Receiving<'_> {
                         join(&mut backlog, &mut speed, given_up, &clocks);
                     }
                     Incoming::Stopped => return Ok((Ending::Stopped, tally(&stream))),
+                    // What arrived before the end is shown first.
+                    Incoming::TimedOut if backlog.is_empty() => {
+                        self.verdict.given_up(Instant::now())?;
+                    }
                     Incoming::TimedOut => {}
                 }
             } else if stop.is_requested() {
@@ -271,8 +274,10 @@ impl Receiving<'_> {
                     "frames waited their time for one before them: one independent of it is asked for"
                 );
             }
-            // A host that has closed the connection sends nothing more.
-            if !ended {
+            // A host that has closed the connection, or that cannot be told
+            // anything, sends nothing it is asked for.
+            let hears = !ended && !self.verdict.is_awaited();
+            if hears {
                 self.tell_what_it_decodes(&mut speed, &mut backlog)?;
             }
             let (lost_before, skipped_before) = (stream.lost, stream.skipped);
@@ -304,8 +309,7 @@ impl Receiving<'_> {
             if finished {
                 return Ok((Ending::ClosedByHost, tally(&stream)));
             }
-            // A host that has closed the connection sends nothing more.
-            if stuck && !ended {
+            if stuck && hears {
                 self.ask(&mut asked, wanted(&stream, &reorder))?;
             }
 
@@ -317,6 +321,33 @@ impl Receiving<'_> {
             }
             frames.put(ready);
         }
+    }
+
+    /// Until when to wait for what the host sends next.
+    ///
+    /// A frame that waits in `backlog` is decoded once nothing more has
+    /// arrived. With none, the deadlines are that of the next ping, that of
+    /// the frames that wait for one before them, and that of a connection
+    /// that has yet to say how it ended.
+    fn wait_until(
+        &self,
+        backlog: &Backlog,
+        reorder: &Reorder,
+        clocks: &ClockSync,
+    ) -> Option<Instant> {
+        let now = Instant::now();
+        if !backlog.is_empty() {
+            return Some(now);
+        }
+        // Frames that have waited their time wait on for what arrives, and
+        // no longer wake the client.
+        let reordered = reorder
+            .deadline(clocks.round_trip())
+            .filter(|deadline| *deadline > now);
+        let verdict = self.verdict.deadline();
+        // A host that cannot be told anything is not asked either.
+        let next_ping = clocks.due().filter(|_| verdict.is_none());
+        [next_ping, reordered, verdict].into_iter().flatten().min()
     }
 
     /// Tells the host how many frames a second its decoder decodes, if
@@ -336,7 +367,7 @@ impl Receiving<'_> {
             ?word,
             "the host is told how many frames the decoder decodes"
         );
-        self.voice.say(&word.message())?;
+        self.say(&word.message())?;
         if matches!(word, Word::Fewer(_)) {
             backlog.catch_up_anew();
         }
@@ -356,8 +387,17 @@ impl Receiving<'_> {
             Wanted::Keyframe => Message::KeyframeRequest,
         };
         tracing::debug!(?wanted, "the host is asked for a frame to go on from");
-        self.voice.say(&request)?;
+        self.say(&request)?;
         *asked = Some(now);
+        Ok(())
+    }
+
+    /// Says `message` to the host. One that has ended the connection does
+    /// not hear it, which is no failure of the stream: how that ended is
+    /// for the receiving half to say.
+    fn say(&mut self, message: &Message) -> Result<(), SessionError> {
+        let outcome = self.voice.say(message);
+        self.verdict.sent(outcome, Instant::now())?;
         Ok(())
     }
 }
@@ -489,9 +529,10 @@ struct Heard {
 
 impl Heard {
     /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
-    /// this client controls its host where `receiving` steers, sound is put
-    /// where it hears, and a frame is returned. A refusal ends the session. What arrives is counted in
-    /// `meter`.
+    /// this client controls its host, and what its gamepads are to do, where
+    /// `receiving` steers, what became of the pointer of the host in its
+    /// pointer, sound is put where it hears, and a frame is returned. A
+    /// refusal ends the session. What arrives is counted in `meter`.
     fn take(
         self,
         message: Message,
@@ -499,6 +540,7 @@ impl Heard {
         receiving: &mut Receiving<'_>,
         meter: &Meter,
     ) -> Result<Option<Delivered>, SessionError> {
+        let kind = message.kind();
         let packet = match message {
             Message::Video(packet) => packet,
             Message::Sound(packet) => {
@@ -514,7 +556,7 @@ impl Heard {
             } => {
                 let host = (heard, answered);
                 if clocks.answered(asked, host, self.arrived_at).is_err() {
-                    return Err(SessionError::UnexpectedMessage(message.kind()));
+                    return Err(SessionError::UnexpectedMessage(kind));
                 }
                 if let Some(round_trip) = clocks.round_trip() {
                     meter.round_trip(round_trip);
@@ -526,6 +568,16 @@ impl Heard {
                 receiving.steering.allow(allowed);
                 return Ok(None);
             }
+            Message::Rumble(slot, rumble) => {
+                receiving.steering.rumbles.say(slot, rumble);
+                return Ok(None);
+            }
+            Message::HostPointer(said) => {
+                let heard = receiving.pointer.heard(said);
+                return heard
+                    .map(|()| None)
+                    .map_err(|NeverSent| SessionError::UnexpectedMessage(kind));
+            }
             Message::Refused(refusal) => return Err(SessionError::Refused(refusal)),
             Message::Hello { .. }
             | Message::KeyframeRequest
@@ -533,14 +585,16 @@ impl Heard {
             | Message::Ping { .. }
             | Message::DecodeRate { .. }
             | Message::Input(_) => {
-                return Err(SessionError::UnexpectedMessage(message.kind()));
+                return Err(SessionError::UnexpectedMessage(kind));
             }
         };
         meter.arrived(self.len);
+        let way = arrival_of(&packet, self.arrived_at, clocks).way;
         Ok(Some(Delivered {
             packet,
             received: self.arrived_at,
             bytes: self.len,
+            queue: way.map(|way| way.queue),
         }))
     }
 }
@@ -601,4 +655,77 @@ fn decode(decoder: &mut dyn Decoder, packet: VideoPacket) -> Result<Option<Frame
             Undecodable::UntilAKeyframe(failure.into())
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use cast_frame::EncodedFrame;
+
+    use super::*;
+    use crate::testing::ScriptedPeer;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// A frame that the host handed to the transport when its clock read
+    /// `sent`.
+    fn video(sent: Duration) -> Message {
+        Message::Video(VideoPacket {
+            sequence: 1,
+            independent_from: 1,
+            sent,
+            frame: EncodedFrame {
+                codec: Codec::H264,
+                keyframe: false,
+                pts: sent,
+                data: vec![0; 10].into(),
+            },
+        })
+    }
+
+    #[test]
+    fn a_frame_says_what_queue_it_found_on_its_way_once_the_clocks_are_related() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        let mut clocks = ClockSync::starting_at(start);
+        let steering = Steering::default();
+        let pointer = HeardPointer::default();
+        let mut connection = ScriptedPeer::silent().connection();
+        let voice = Voice::new(connection.sender);
+        let mut receiving = Receiving {
+            receiver: connection.receiver.as_mut(),
+            voice: &voice,
+            verdict: Verdict::default(),
+            steering: &steering,
+            pointer: &pointer,
+            hearing: None,
+        };
+        let heard = |arrived_at| Heard {
+            len: 10,
+            arrived_at,
+        };
+
+        // Before an answer to a ping, nothing is known of the way.
+        let frame = heard(start)
+            .take(video(MS), &mut clocks, &mut receiving, &meter)
+            .unwrap();
+        assert_eq!(frame.unwrap().queue, None);
+
+        // The host's clock reads what the client's does, and a round trip
+        // takes 20 ms at the fastest.
+        let Message::Ping { asked } = clocks.ask(start) else {
+            panic!("a client asks with a ping");
+        };
+        let pong = Message::Pong {
+            asked,
+            heard: 10 * MS,
+            answered: 10 * MS,
+        };
+        let answer = heard(start + 20 * MS).take(pong, &mut clocks, &mut receiving, &meter);
+        assert!(answer.unwrap().is_none());
+
+        // Sent at 100 ms, arrived 40 ms later: 10 ms of way and 30 of queue.
+        let frame =
+            heard(start + 140 * MS).take(video(100 * MS), &mut clocks, &mut receiving, &meter);
+        assert_eq!(frame.unwrap().unwrap().queue, Some(30 * MS));
+    }
 }

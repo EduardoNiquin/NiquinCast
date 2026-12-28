@@ -2,6 +2,8 @@
 
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
+#[cfg(all(feature = "mediafoundation", any(target_os = "windows", test)))]
+mod mediafoundation;
 #[cfg(feature = "nvenc")]
 mod nvenc;
 pub mod raw;
@@ -17,9 +19,22 @@ use crate::{Decoder, Encoder, Target};
 #[derive(Debug, Clone)]
 pub struct Hardware {
     codecs: Vec<Codec>,
-    /// The graphics card its encoders encode on, and take pictures on.
+    card: Card,
+}
+
+/// The graphics card the encoders of this machine encode on, and take
+/// pictures on, by the interface it is reached through.
+#[derive(Debug, Clone)]
+enum Card {
     #[cfg(feature = "nvenc")]
-    device: Option<nvenc::Device>,
+    Nvenc(nvenc::Device),
+    #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
+    MediaFoundation {
+        device: mediafoundation::Device,
+        /// Whether its encoders keep long-term references.
+        long_term: bool,
+    },
+    None,
 }
 
 impl Hardware {
@@ -27,8 +42,9 @@ impl Hardware {
     /// trying each on the graphics card it opens for them. That takes a
     /// moment, and is done once.
     ///
-    /// A build without a backend, like a machine without such hardware,
-    /// finds none.
+    /// NVENC is looked for first, and then, on Windows, what the driver of
+    /// any card brings. A build without a backend, like a machine without
+    /// such hardware, finds none.
     #[must_use]
     pub fn probe() -> Self {
         #[cfg(feature = "nvenc")]
@@ -40,11 +56,48 @@ impl Hardware {
                 .ok();
             let codecs = device.as_ref().map_or_else(Vec::new, nvenc::usable);
             // A card that encodes nothing is not held.
-            let device = device.filter(|_| !codecs.is_empty());
-            Self { codecs, device }
+            if let Some(device) = device.filter(|_| !codecs.is_empty()) {
+                let card = Card::Nvenc(device);
+                return Self { codecs, card };
+            }
         }
-        #[cfg(not(feature = "nvenc"))]
-        Self { codecs: Vec::new() }
+        #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
+        {
+            let device = mediafoundation::Device::open().inspect_err(|failure| {
+                tracing::info!(%failure, "this machine has no graphics card that Media Foundation encodes on");
+            });
+            if let Ok(device) = device {
+                return Self {
+                    codecs: vec![Codec::H264],
+                    card: Card::MediaFoundation {
+                        device,
+                        long_term: false,
+                    },
+                };
+            }
+        }
+        Self {
+            codecs: Vec::new(),
+            card: Card::None,
+        }
+    }
+
+    /// Lets the encoders that have no other way back from a lost frame than
+    /// a keyframe keep long-term references for it: those of Media
+    /// Foundation. Not every decoder takes a stream that has them (ADR
+    /// 0058), so they keep none unless this is called. Others do as they
+    /// did.
+    #[must_use]
+    pub fn with_long_term_references(self) -> Self {
+        let card = match self.card {
+            #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
+            Card::MediaFoundation { device, .. } => Card::MediaFoundation {
+                device,
+                long_term: true,
+            },
+            card => card,
+        };
+        Self { card, ..self }
     }
 
     /// The codecs that were found, most wanted first.
@@ -58,12 +111,13 @@ impl Hardware {
     /// them the way through memory (ADR 0031).
     #[must_use]
     pub fn gpu_device(&self) -> Option<GpuDevice> {
-        #[cfg(feature = "nvenc")]
-        {
-            self.device.as_ref().map(nvenc::Device::gpu_device)
+        match &self.card {
+            #[cfg(feature = "nvenc")]
+            Card::Nvenc(device) => Some(device.gpu_device()),
+            #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
+            Card::MediaFoundation { device, .. } => Some(device.gpu_device()),
+            Card::None => None,
         }
-        #[cfg(not(feature = "nvenc"))]
-        None
     }
 
     /// An encoder of each codec that was found, most wanted first, for a
@@ -71,22 +125,29 @@ impl Hardware {
     /// it encodes.
     #[must_use]
     pub fn encoders(&self, target: Target) -> Vec<Box<dyn Encoder>> {
-        #[cfg(feature = "nvenc")]
-        {
-            let Some(device) = &self.device else {
-                return Vec::new();
-            };
-            let encoder = |codec: &Codec| {
-                let encoder = nvenc::NvencEncoder::of(*codec, target, device.clone())?;
-                Some(Box::new(encoder) as Box<dyn Encoder>)
-            };
-            self.codecs.iter().filter_map(encoder).collect()
-        }
-        #[cfg(not(feature = "nvenc"))]
-        {
-            let _ = target;
-            Vec::new()
-        }
+        let encoder = |codec: &Codec| -> Option<Box<dyn Encoder>> {
+            match &self.card {
+                #[cfg(feature = "nvenc")]
+                Card::Nvenc(device) => {
+                    let encoder = nvenc::NvencEncoder::of(*codec, target, device.clone())?;
+                    Some(Box::new(encoder))
+                }
+                #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
+                Card::MediaFoundation { device, long_term } => {
+                    let encoder = mediafoundation::MediaFoundationEncoder::new(
+                        device.clone(),
+                        target,
+                        *long_term,
+                    );
+                    Some(Box::new(encoder))
+                }
+                Card::None => {
+                    let _ = (codec, target);
+                    None
+                }
+            }
+        };
+        self.codecs.iter().filter_map(encoder).collect()
     }
 }
 

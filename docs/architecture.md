@@ -11,8 +11,9 @@ Input and audio travel over the same transport: input from client to host,
 audio from host to client.
 
 Today host and client run as separate programs connected over QUIC. The host
-captures the screen on Linux, or generates a test pattern anywhere, and
-encodes the stream on an NVIDIA card, in HEVC or H.264. Where the desktop
+captures the screen, or generates a test pattern, and encodes the stream on
+an NVIDIA card, in HEVC or H.264, or on Windows on any card whose driver
+brings an encoder of H.264. Where a Linux desktop
 lends its screen on that card, the picture stays there from the desktop to
 the encoder. The client decodes it
 and shows it in a window: on a Windows machine on the graphics card the
@@ -20,7 +21,8 @@ window draws with, where the card takes the stream, and in software
 otherwise. Where either side lacks a codec the
 other has, the stream is sent uncompressed. A client that the host was told
 to let control it moves the pointer of a Linux desktop, clicks, scrolls and
-types from its window. Real backends replace the rest one layer at a time.
+types from its window, and plugs its gamepads into the host, where games have
+them rumble. Real backends replace the rest one layer at a time.
 
 ## Workspace layout
 
@@ -38,21 +40,21 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, refusal |
-| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
-| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
+| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder on Windows, for an encoder on Linux |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal |
+| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out (Linux) |
+| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides |
-| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
+| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
-| `cast-render` | Presentation of decoded frames, and what the user does in the window | exists: null, SDL3 window |
+| `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
 
 | App | Responsibility | Status |
 |---|---|---|
-| `cast-host` | Streams this machine's display | streams the screen on Linux, a test pattern anywhere |
+| `cast-host` | Streams this machine's display | streams the screen, or a test pattern |
 | `cast-client` | Displays a host's stream | shows it in a window or in full screen |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
 | `cast-signal` | Signaling and pairing service | planned |
@@ -103,10 +105,13 @@ makes its first, and attends to the renderer between frames. A second thread
 receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. A third one
 sends what the user does, in order, from a queue of 1,024 in which only
-places of the pointer that follow one another are merged. See
+places of the pointer that follow one another are merged, and those of the
+sticks of a gamepad. How the host has the gamepads rumble goes the other way,
+from the second thread to the first, which has the window. See
 [ADR 0010](adr/0010-client-threads.md),
-[ADR 0047](adr/0047-the-pointer-end-to-end.md) and
-[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+[ADR 0047](adr/0047-the-pointer-end-to-end.md),
+[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md) and
+[ADR 0054](adr/0054-gamepads.md).
 
 A client that the host refuses ends its connection and then says why in its
 window, on the thread that calls `run`, until the user closes it.
@@ -127,11 +132,18 @@ lets go of what they hold down when the client leaves, is lost or falls
 silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 
+Each gamepad a client plugs into a Linux host has a thread there that answers
+the games that have it rumble, and nothing else: they wait for it in the
+kernel. It leaves how strongly the gamepad rumbles for the thread that
+streams, which tells the client between two frames. See
+[ADR 0054](adr/0054-gamepads.md).
+
 The thread of a client that receives takes every frame that has arrived before it decodes the next.
 A frame that arrives before one it depends on waits for it instead of
-costing a keyframe; a keyframe waits for nothing. After a round trip and a
-half the client asks its host for a frame independent of the one awaited
-all the same, and the frame waits on for whichever comes first. When the
+costing a keyframe; a keyframe waits for nothing. Once the transport
+would have repaired the frame awaited twice, by the round trip frames see
+then, the client asks its host for a frame independent of it all the
+same, and the frame waits on for whichever comes first. When the
 frame it is about to decode has waited more than 100 ms for the decoder,
 and a newer one waits behind it, it catches up: it goes on from the newest
 keyframe that waits, or leaves every frame out and asks its host for a
@@ -142,8 +154,9 @@ decoder all along, and asks for more again once it has room for them. See
 [ADR 0025](adr/0025-a-bound-on-how-late-a-client-falls.md),
 [ADR 0026](adr/0026-frames-wait-their-turn.md),
 [ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
-[ADR 0035](adr/0035-a-client-says-what-it-decodes.md) and
-[ADR 0036](adr/0036-nvenc-by-its-own-interface.md).
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md),
+[ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
+[ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md).
 
 The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
@@ -167,6 +180,18 @@ report has changed and no frame came for 100 ms; such a picture is not
 counted as a frame. See
 [ADR 0049](adr/0049-the-window-over-the-whole-display.md).
 
+The pointer of the host comes beside the picture where its desktop can leave
+it out. The capturer wakes the thread that streams with what became of it,
+and that thread tells the client at once, without a frame. The thread of the
+client that receives leaves it in a slot of the newest, from which the one
+that presents hands it to the renderer. While the client moves the pointer,
+the system of the client draws it, with the shape it has on the host, where
+the hand is. The host does not tell the client those places: it knows them
+from what its listening thread was asked for in the last second. A pointer
+that something else moves, or that a client only watches, is drawn over the
+picture, with the next frame or after 20 ms without one. See
+[ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
+
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
 into the window. The device is protected for it, so that the calls of the
@@ -185,6 +210,21 @@ on the card tells its source to keep to memory before the first frame. See
 [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md),
 [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
 [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
+
+On Windows the capturer has no thread of its own. The thread that streams
+asks Windows for a picture and copies it there and then: on the card of the
+encoder, whose video processor turns it into NV12, or through memory. While
+it waits for a picture, Direct3D keeps the device from every other thread,
+so an encoder must have finished a frame when it hands it over. A display
+that Windows keeps to itself, as while the desktop is locked, is asked for
+again every 100 ms, and is a screen that stands still meanwhile. See
+[ADR 0057](adr/0057-the-screen-of-windows.md).
+
+On Windows an encoder of Media Foundation works on its own and says when it
+takes a picture and when it has a frame. A thread of the backend listens to
+it and passes that on; the thread that encodes gives a picture when one is
+wanted, waits for its frame, and gives up on the encoder after two seconds.
+See [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md).
 
 Sound has threads of its own in its layer, on both sides. PipeWire calls
 back on one of the capturer, which cuts what is played into frames of 10 ms
@@ -302,15 +342,27 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0012](adr/0012-first-audit.md) and
   [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
 - **Control:** of a Linux desktop alone, whose portal hands out a socket for
-  libei, and with the pointer over the display that is shown. The pointer is
-  seen as late as the picture it is part of. The keys the client's system
+  libei, and with the pointer over the display that is shown. The pointer
+  follows the hand at once, and what it does is seen as late as the picture;
+  on a desktop that only draws it into the picture, it is as late too. KDE
+  says that it looks different only when it moves or the picture changes,
+  and says the same of one that a program hides and one on another display.
+  A client on a Wayland desktop that is scaled by a fraction shows it a
+  little soft. The keys the client's system
   keeps for itself reach the host in full screen alone, Ctrl+Alt+Delete
   never does, and neither do keys that are not on the HID page of keyboards,
   as play and pause. A key held through a gap in the connection of 1.5
   seconds comes up. See
   [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
-  [ADR 0047](adr/0047-the-pointer-end-to-end.md) and
-  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+  [ADR 0047](adr/0047-the-pointer-end-to-end.md),
+  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md) and
+  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
+- **Gamepads:** four at the most, on a Linux host whose user may write to
+  `/dev/uinput`; games see each as one of the Xbox 360, without paddles,
+  touchpads, motion or motors in the triggers. A game on a screen that stands
+  still has one rumble up to 50 ms late. A client on the machine of its host
+  finds the gamepads the host makes and plugs them in again, up to those
+  four. See [ADR 0054](adr/0054-gamepads.md).
 - **Host:** streams to one client at a time, because two sessions of NVENC in
   one process crash its driver now and then. Another client is told that the
   host is busy and has to try again by itself, also for the five seconds it
@@ -334,16 +386,18 @@ These gaps are deliberate and are closed by the step that first needs them.
   a few lost packets for the path, not for a full queue; its limits were
   set on one path. On a queue it comes down at once to what came through
   it, and whether the connection is congested goes by the round trip of
-  the newest packet acknowledged, so a link that narrows under a stream
+  the newest packet acknowledged, until less is in flight than the path
+  holds without a queue, so a link that narrows under a stream
   costs it frames for a round trip or two, not seconds
   ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md),
-  [ADR 0041](adr/0041-a-start-judged-by-what-came-through.md)). A frame that loses a packet waits a round trip for its
+  [ADR 0041](adr/0041-a-start-judged-by-what-came-through.md),
+  [ADR 0052](adr/0052-a-queue-that-has-drained.md)). A frame that loses a packet waits a round trip for its
   retransmission, and the frames after it wait with it: the picture stands
   still meanwhile. Error correction is a step of M3. A frame that does not
   come before the frame asked for in its place costs a frame that NVENC
   makes from an older one, as long as it still refers to one before it:
   the last 16 frames it made, which the waits of a stream of 60 frames a
-  second outlast on a round trip longer than about 80 ms. Beyond, and for
+  second outlast on a round trip longer than about 45 ms. Beyond, and for
   a frame that fails to decode, it costs a keyframe, with its burst on the
   link; see
   [ADR 0006](adr/0006-real-time-flow.md),
@@ -351,8 +405,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0026](adr/0026-frames-wait-their-turn.md),
   [ADR 0027](adr/0027-rate-control.md),
   [ADR 0033](adr/0033-recovery-from-a-lost-frame.md),
-  [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
-  [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md).
+  [ADR 0036](adr/0036-nvenc-by-its-own-interface.md),
+  [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md) and
+  [ADR 0038](adr/0038-a-wait-by-the-round-trip-frames-see.md).
 - **Losses:** parity is sized for losses that fall apart, at the share the
   connection saw over the last second or two, and leaves one frame in a
   hundred short of what it lost. Such a frame, and one hit by a burst
@@ -392,9 +447,10 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
   keyframe, which frames it lacks, how many frames a second it decodes and,
-  if it may, what its user does, and ask what the clock of its host reads.
+  if it may, what its user does, with their gamepads too, and ask what the
+  clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
-  picture to the host until a refresh of the client's display begins to
+  picture to the host, or on Windows from the moment it drew it, until a refresh of the client's display begins to
   show it, where the system says when that was: on Windows, by the
   statistics of the swap chain. Elsewhere it ends when the renderer has
   taken the frame, and the wait for the refresh that shows it is outside
@@ -404,9 +460,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   back; where it is not, the time on the way is off by half the
   difference. See
   [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
-- **Codec:** hardware encodes on NVIDIA cards alone, through NVENC's own
-  interface, on Linux alone: Windows has no device for it yet. A frame
-  captured in memory is copied twice on its way to the card, one captured
+- **Codec:** on Linux hardware encodes on NVIDIA cards alone, through NVENC's
+  own interface, which has no device on Windows yet. There Media Foundation
+  encodes, in H.264 alone, and no card has run it yet: what a driver makes of
+  what it is asked for is not known. A lost frame costs it a keyframe unless
+  the host is started with `--long-term-references`, which the decoder of
+  Fedora may not take. It takes no picture of odd size
+  ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md)). For NVENC, a
+  frame captured in memory is copied twice on its way to the card, one captured
   on the card not at all. A frame a client lacks is left out of what later
   frames refer to while NVENC still refers to one before it; long-term
   references would reach further, and OpenH264 does not decode NVENC's
@@ -427,11 +488,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md) and
   [ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md).
 - **Frame:** a picture on the graphics card is, on Windows, a texture of
-  Direct3D 11 that a decoder made, and on Linux memory of CUDA that a
-  capturer filled: NVIDIA's alone, so that no other vendor's encoder could
-  take it as it is. Nothing captures to the card or encodes from it on
-  Windows yet. See
-  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
+  Direct3D 11 that a decoder or a capturer made, and on Linux memory of
+  CUDA that a capturer filled: NVIDIA's alone, so that no other vendor's
+  encoder could take it as it is. The encoder on Windows takes a texture
+  only if it is exactly as large as its picture. See
+  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md),
+  [ADR 0057](adr/0057-the-screen-of-windows.md) and
+  [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md).
 - **Window:** in a window beside others, on Windows, a frame waits one to
   two refreshes in the desktop's composition; whether full screen skips it
   has not been looked at yet. On Wayland a window as large as its display
@@ -445,7 +508,15 @@ These gaps are deliberate and are closed by the step that first needs them.
   refresh later. See
   [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
   [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
-- **Capture:** one screen, picked by the user of the host, on Linux only,
+- **Capture on Windows:** the primary display alone, and nobody is asked.
+  Nothing of it was tried on a real desktop yet. While the desktop is locked
+  or asks for an administrator, the client goes on seeing the last picture,
+  and a host started or connected to then has no screen to show. A display
+  on another card than the encoder's comes through memory. A pointer that
+  the card does not draw over the desktop is part of the picture. The colours
+  of a display in HDR were not looked at. See
+  [ADR 0057](adr/0057-the-screen-of-windows.md).
+- **Capture on Linux:** one screen, picked by the user of the host,
   from a desktop that draws in BGRX or BGRA. With an NVIDIA card and its
   driver, every frame is copied once on the card, out of the DMA-BUF the
   desktop lends; elsewhere, or when the desktop lends none, once out of
@@ -459,20 +530,20 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
   [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
 - **Sound:** it is captured on Linux only. A host whose client is there keeps
-  its output awake, at periods of 5.3 ms. Nothing was tried on a sound card
-  or on Windows: what playing adds there is known from the source of SDL3,
-  and is not in what the client reports. Losses in bursts are heard: a packet
-  brings only the piece before it. Sound takes 300 kbit/s whatever the link
-  carries, and is sent to a client that does not play it. Host and client on
-  one machine hear each other, over and over. Sound that failed comes back
-  with the next client. A stream starts unevenly, so its sound comes up to
-  60 ms later than it has to for its first 10 to 20 seconds. A picture that is
-  held up for long, as by losses in bursts at a round trip of 260 ms, comes
-  some 110 ms after its sound. On a link of 1 Mbit/s sound costs the picture
-  nearly half its frames and 170 ms: such a link is better off with
-  `--no-sound`. Sound is held for a period of the player beyond what the network calls
-  for, 10 ms on most Windows machines, and three packets in ten seconds may
-  come too late for it. Opus is not told how many packets are lost. See
+  its output awake, at periods of 5.3 ms. Nothing was tried on a sound card or
+  on Windows: what playing adds there is known from the source of SDL3, and is
+  not in what the client reports. Losses in bursts are heard: a packet brings
+  only the piece before it. Sound takes 300 kbit/s whatever the link carries,
+  and is sent to a client that does not play it. Host and client on one
+  machine hear each other, over and over. Sound that failed comes back with
+  the next client. A stream starts unevenly, so its sound comes up to 60 ms
+  later than it has to for its first 10 to 20 seconds. A picture that is held
+  up for long, as by losses in bursts at a round trip of 260 ms, comes some
+  110 ms after its sound. On a link of 1 Mbit/s sound costs the picture nearly
+  half its frames and 170 ms: such a link is better off with `--no-sound`.
+  Sound is held for a period of the player beyond what the network calls for,
+  10 ms on most Windows machines, and three packets in ten seconds may come
+  too late for it. Opus is not told how many packets are lost. See
   [ADR 0050](adr/0050-a-crate-for-sound.md) and
   [ADR 0055](adr/0055-sound-in-the-stream.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
@@ -508,8 +579,8 @@ crates/cast-render/src/
 - `#[cfg(target_os)]` keeps a backend to the platforms it exists on.
 - `cast-frame`, a foundation crate, has a `backend/` too: what a picture on
   the graphics card is on each system, which the stages that make and take
-  such pictures there share: the decoder and the renderer on Windows
-  (`d3d11.rs`), the capturer and the encoder on Linux (`cuda.rs`).
+  such pictures there share: on Windows the decoder and the renderer, and
+  the capturer (`d3d11.rs`), the capturer and the encoder on Linux (`cuda.rs`).
 - A layer whose backends differ by platform offers one function that opens
   the one this system has, as `cast_capture::backend::screen` does, so that
   an app chooses a backend without naming a platform.

@@ -1,6 +1,7 @@
 # 0039. An encoder that keeps to its rate
 
-- Status: accepted
+- Status: accepted; refined by 0058 (the same buffer for encoders that are
+  not NVENC)
 - Date: 2026-12-23
 - Refines: 0013 (how far the encoder may run ahead of its rate), 0027 (how
   the bitrate goes up) and 0036 (what NVENC is asked for)

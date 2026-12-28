@@ -26,8 +26,9 @@ use crate::conditions::{Conditions, Jitter};
 use crate::relay::{Filter, Way};
 use crate::report::Counters;
 
-/// How often every thread of a lane checks whether it should stop.
-pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How often the threads of a lane that carry and deliver check whether they
+/// should stop. The one that receives is woken for it.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The largest datagram UDP carries. A smaller buffer would cut larger
 /// datagrams short on some systems and make receiving them fail on others.
 const MAX_DATAGRAM: usize = 65_535;
@@ -44,6 +45,8 @@ pub(crate) struct Lane {
     pub(crate) entrance: UdpSocket,
     pub(crate) exit: Exit,
     pub(crate) client: Arc<Client>,
+    /// The only one whose datagrams are taken from the host's side.
+    pub(crate) host: SocketAddr,
     pub(crate) filter: Arc<Filter>,
     pub(crate) counters: Arc<Counters>,
     pub(crate) stopped: Arc<AtomicBool>,
@@ -51,8 +54,8 @@ pub(crate) struct Lane {
 
 /// Where a lane sends what it carries.
 pub(crate) enum Exit {
-    /// To the host, to which the socket is connected.
-    Host(UdpSocket),
+    /// To the host, at its address.
+    Host(UdpSocket, SocketAddr),
     /// To the client the relay serves.
     Client(UdpSocket),
 }
@@ -73,6 +76,7 @@ impl Lane {
             entrance,
             exit,
             client,
+            host,
             filter,
             counters,
             stopped,
@@ -89,9 +93,11 @@ impl Lane {
                 Arc::clone(&stopped),
             );
             move || {
-                receive(
-                    way, &entrance, &client, &*filter, &queue, &counters, &stopped,
-                );
+                let from = match way {
+                    Way::ToHost => Source::Clients(&client),
+                    Way::ToClient => Source::Host(host),
+                };
+                receive(&entrance, &from, &*filter, &queue, &counters, &stopped);
             }
         };
         threads.push(thread::Builder::new().name(name("in")).spawn(receiving)?);
@@ -145,10 +151,39 @@ impl Client {
     }
 }
 
+/// Whose datagrams a lane takes.
+enum Source<'a> {
+    /// Those of any client, the last of which is noted.
+    Clients(&'a Client),
+    /// Those of the host at this address, and nobody else's.
+    Host(SocketAddr),
+}
+
+impl Source<'_> {
+    fn way(&self) -> Way {
+        match self {
+            Self::Clients(_) => Way::ToHost,
+            Self::Host(_) => Way::ToClient,
+        }
+    }
+
+    /// Whether a datagram of `sender` is taken.
+    fn takes(&self, sender: SocketAddr) -> bool {
+        match self {
+            Self::Clients(client) => {
+                client.heard_from(sender);
+                true
+            }
+            // An IPv6 address may come back with a scope it was not given.
+            Self::Host(host) => (sender.ip(), sender.port()) == (host.ip(), host.port()),
+        }
+    }
+}
+
 impl Exit {
     fn send(&self, datagram: &[u8], client: &Client) -> io::Result<usize> {
         match self {
-            Self::Host(socket) => socket.send(datagram),
+            Self::Host(socket, host) => socket.send_to(datagram, *host),
             Self::Client(socket) => match client.address() {
                 Some(address) => socket.send_to(datagram, address),
                 None => Err(ErrorKind::NotConnected.into()),
@@ -244,35 +279,37 @@ struct InTransit {
 /// Queues every datagram that arrives at `entrance`, or drops it when the
 /// queue is full.
 fn receive(
-    way: Way,
     entrance: &UdpSocket,
-    client: &Client,
+    from: &Source<'_>,
     filter: &Filter,
     queue: &Queue,
     counters: &Counters,
     stopped: &AtomicBool,
 ) {
+    let way = from.way();
     let mut buffer = vec![0; MAX_DATAGRAM];
-    while !stopped.load(Ordering::Relaxed) {
-        let (len, sender) = match entrance.recv_from(&mut buffer) {
+    loop {
+        let received = entrance.recv_from(&mut buffer);
+        // What wakes this thread to stop is nobody's datagram.
+        if stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        let (len, sender) = match received {
             Ok(received) => received,
-            // The time to look at `stopped` again.
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                continue;
-            }
             // Most likely word that an earlier datagram found nobody at
-            // its address. A connected socket says so on every system, and
-            // on Windows any socket does. The socket goes on working.
+            // its address, which Windows gives to whoever receives next.
+            // The socket goes on working.
             Err(error) => {
                 tracing::debug!(way = way.name(), %error, "a receive failed");
                 continue;
             }
         };
         let datagram = &buffer[..len];
-        if way == Way::ToHost {
-            client.heard_from(sender);
+        if !from.takes(sender) || !filter(way, datagram) {
+            continue;
         }
-        if filter(way, datagram) && !queue.push(datagram) {
+        counters.taken();
+        if !queue.push(datagram) {
             counters.overflowed();
         }
     }

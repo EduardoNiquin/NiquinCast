@@ -2,28 +2,31 @@
 //!
 //! Only the newest frame waits to be captured. A host that falls behind the
 //! screen is handed what the screen shows now, not what it showed a while
-//! ago.
+//! ago. The same goes for the pointer, which waits beside it.
 
 use std::error::Error;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use cast_frame::{Frame, FrameBuffer};
+use cast_frame::{Frame, FrameBuffer, PointerNews, UntoldPointer};
 
 use crate::{CaptureError, Captured};
 
-/// The newest frame of a screen, and how its stream ended once it has.
+/// The newest frame of a screen, what became of its pointer since somebody
+/// asked, and how its stream ended once it has.
 #[derive(Debug)]
 pub(super) struct Frames {
     state: Mutex<State>,
-    /// Told when a frame is left and when the stream ends.
+    /// Told when a frame or news of the pointer are left and when the stream
+    /// ends.
     changed: Condvar,
 }
 
 #[derive(Debug)]
 struct State {
     newest: Option<Frame>,
+    pointer: UntoldPointer,
     end: Option<End>,
 }
 
@@ -58,6 +61,7 @@ impl Frames {
         Self {
             state: Mutex::new(State {
                 newest: None,
+                pointer: UntoldPointer::default(),
                 end: None,
             }),
             changed: Condvar::new(),
@@ -80,6 +84,20 @@ impl Frames {
         self.changed.notify_one();
         // Freed here, where nobody waits for it.
         drop(unwanted);
+    }
+
+    /// Leaves `news` of the pointer to be captured, in place of what they
+    /// make old. Those that come after the end of the stream are discarded,
+    /// as a frame is.
+    pub(super) fn say(&self, news: PointerNews) {
+        {
+            let mut state = self.state();
+            if state.end.is_some() {
+                return;
+            }
+            state.pointer.add(news);
+        }
+        self.changed.notify_one();
     }
 
     /// Leaves out the frame that waits, if its picture is on the graphics
@@ -116,17 +134,23 @@ impl Frames {
         self.state().end.is_some()
     }
 
-    /// Waits up to `timeout` for a frame and takes it.
+    /// Waits up to `timeout` for a frame or news of the pointer, and takes
+    /// them: the pointer first, which is said in no time.
     ///
     /// A frame that waits is still handed out after the stream has ended.
     /// How it ended is what every call after that reports.
     pub(super) fn take(&self, timeout: Duration) -> Result<Captured, CaptureError> {
-        let nothing_yet = |state: &mut State| state.newest.is_none() && state.end.is_none();
+        let nothing_yet = |state: &mut State| {
+            state.newest.is_none() && state.pointer.is_empty() && state.end.is_none()
+        };
         let (mut state, _) = self
             .changed
             .wait_timeout_while(self.state(), timeout, nothing_yet)
             .unwrap_or_else(PoisonError::into_inner);
 
+        if let Some(news) = state.pointer.take() {
+            return Ok(Captured::Pointer(news));
+        }
         if let Some(frame) = state.newest.take() {
             return Ok(Captured::Frame(frame));
         }
@@ -235,6 +259,45 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_is_told_before_the_frame_that_waits_and_neither_is_lost() {
+        let at = |x| PointerNews::At(cast_frame::Place { x, y: 0 });
+        let told = |frames: &Frames| match frames.take(NO_WAIT).unwrap() {
+            Captured::Pointer(news) => news,
+            other => panic!("expected the pointer, got {other:?}"),
+        };
+        let frames = Frames::new();
+
+        frames.put(frame(1));
+        frames.say(at(1));
+        frames.say(PointerNews::Unseen);
+        frames.say(at(2));
+
+        assert_eq!(told(&frames), PointerNews::Unseen);
+        assert_eq!(told(&frames), at(2));
+        assert_eq!(taken(&frames), 1);
+        assert!(matches!(frames.take(NO_WAIT), Ok(Captured::TimedOut)));
+    }
+
+    #[test]
+    fn a_wait_ends_as_soon_as_the_pointer_moves() {
+        let frames = Frames::new();
+        let started = Instant::now();
+
+        let captured = thread::scope(|threads| {
+            let waiting = threads.spawn(|| frames.take(PATIENCE));
+            thread::sleep(Duration::from_millis(50));
+            frames.say(PointerNews::Unseen);
+            waiting.join().unwrap()
+        });
+
+        assert!(
+            matches!(captured, Ok(Captured::Pointer(PointerNews::Unseen))),
+            "got {captured:?}"
+        );
+        assert!(started.elapsed() < PATIENCE, "nobody woke the wait");
+    }
+
+    #[test]
     fn a_stream_that_failed_says_why_every_time() {
         let frames = Frames::new();
 
@@ -276,6 +339,7 @@ mod tests {
         // The frame that waited is still handed out, the late one never is.
         assert_eq!(taken(&frames), 1);
         frames.put(frame(2));
+        frames.say(PointerNews::Unseen);
 
         assert!(frames.take(NO_WAIT).is_err());
     }

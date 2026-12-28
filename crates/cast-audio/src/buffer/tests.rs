@@ -192,9 +192,9 @@ fn sound_is_held_longer_for_as_long_as_somebody_asks() {
     let mut trial = Trial::of((0..9_000).map(|number| (ms(0), packet(number))));
     let mut asked = |least, seconds: u64| {
         trial.buffer.hold_at_least(least);
-        let end = trial.now + ms(seconds * 1_000);
-        trial.play_until(end);
-        trial.delay_since(end - ms(1_000))
+        let start = trial.now;
+        trial.play_until(start + ms(seconds * 1_000));
+        trial.delay_since(start + ms((seconds - 1) * 1_000))
     };
 
     // The frame itself is on top of all.

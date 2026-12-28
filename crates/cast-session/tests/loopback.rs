@@ -48,7 +48,7 @@ const ROOMY: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 const CRAMPED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 /// What the side played by the test does once it has said its part.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Ending {
     /// Stays connected and says nothing more.
     Stays,
@@ -280,6 +280,37 @@ impl MessageSender for ScriptedLink {
 
     fn is_congested(&mut self) -> bool {
         self.congested
+    }
+
+    fn capacity(&self) -> Option<u64> {
+        None
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        unimplemented!("there is no sound here")
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+/// The sending half of a client whose host hears its greeting and nothing
+/// after it: the connection fails to take the rest.
+struct OnlyGreets {
+    greeted: bool,
+}
+
+impl MessageSender for OnlyGreets {
+    fn send(&mut self, _delivery: Delivery, _message: Vec<u8>) -> Result<(), TransportError> {
+        if std::mem::replace(&mut self.greeted, true) {
+            return Err(TransportError::Lost("the peer is gone".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn is_congested(&mut self) -> bool {
+        false
     }
 
     fn capacity(&self) -> Option<u64> {
@@ -902,7 +933,7 @@ fn each_side_accepts_what_the_protocol_document_says_it_does() {
     assert_eq!((host.reliable, host.unreliable), (64 * KIB, 0));
     assert_eq!(
         (client.reliable, client.unreliable),
-        (64 * KIB, 64 * KIB * KIB)
+        (96 * KIB, 64 * KIB * KIB)
     );
 }
 
@@ -1171,6 +1202,34 @@ fn host_learns_how_its_client_went_when_sending_to_it_fails() {
                 matches!(outcome, Err(SessionError::Transport(_))),
                 "a client that was lost gave {outcome:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn client_learns_how_its_host_went_when_speaking_to_it_fails() {
+    for ending in [Ending::Closes, Ending::Vanishes, Ending::Stays] {
+        let messages = [greeting(), video_message(0)];
+        let (host, client) = loopback::pair(capacity_for(&messages));
+        let _host = script(host, &messages, ending);
+        let client = Connection {
+            sender: Box::new(OnlyGreets { greeted: false }),
+            receiver: client.receiver,
+        };
+        let renderer = RecordingRenderer::default();
+        let presented = Arc::clone(&renderer.presented);
+
+        let outcome = start_client(client, renderer).finished();
+
+        match ending {
+            Ending::Closes => {
+                assert!(outcome.is_ok(), "a host that closed gave {outcome:?}");
+                assert_presented(&presented.lock().unwrap(), &[0]);
+            }
+            Ending::Vanishes | Ending::Stays => assert!(
+                matches!(outcome, Err(SessionError::Transport(_))),
+                "a host that ended as {ending:?} gave {outcome:?}"
+            ),
         }
     }
 }

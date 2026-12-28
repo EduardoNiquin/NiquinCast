@@ -261,7 +261,7 @@ impl ClientCertVerifier for AnyClient {
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use rustls::sign::{CertifiedKey, SingleCertAndKey};
 
@@ -293,24 +293,30 @@ mod tests {
         let config = over_quic(proving(tls), LIMITS, false).unwrap();
 
         let endpoint = Endpoint::open(localhost, None).unwrap();
-        let ended = endpoint.runtime.block_on(async {
+        // Kept until the host has decided: one that left is not let in.
+        let connection = endpoint.runtime.block_on(async {
             let connecting =
                 endpoint
                     .quic
                     .connect_with(config, listener.local_address(), SERVER_NAME);
-            // A client is done with the handshake before its host has seen
-            // what it proves, so it may learn of the refusal afterwards.
-            match connecting.unwrap().await {
-                Err(_) => true,
-                Ok(connection) => {
-                    let closed = tokio::time::timeout(PATIENCE / 10, connection.closed());
-                    closed.await.is_ok()
-                }
-            }
+            connecting.unwrap().await.ok()
         });
-        let admitted = listener.accept(Duration::ZERO).is_some();
-        assert_ne!(ended, admitted, "a client was neither let in nor told");
-        ended
+        // A client is done with the handshake before its host has seen what
+        // it proves, so it may learn of the refusal afterwards.
+        let is_told = || {
+            let closed = connection.as_ref().map(quinn::Connection::close_reason);
+            closed.is_none_or(|reason| reason.is_some())
+        };
+        let started = Instant::now();
+        while started.elapsed() < PATIENCE {
+            if listener.accept(Duration::from_millis(5)).is_some() {
+                return false;
+            }
+            if is_told() {
+                return true;
+            }
+        }
+        panic!("a client was neither let in nor told");
     }
 
     #[test]

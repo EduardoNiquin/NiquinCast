@@ -1,14 +1,16 @@
 //! Input implementations.
 
-// Reached through `injector` alone: an app that named it would build on one
+// Reached through `injector` and `gamepads` alone: an app that named it would build on one
 // system only.
 #[cfg(all(feature = "libei", target_os = "linux"))]
 mod libei;
 pub mod synthetic;
+#[cfg(all(feature = "uinput", target_os = "linux"))]
+mod uinput;
 
 use std::path::Path;
 
-use crate::{Injector, InputError};
+use crate::{Gamepads, Injector, InputError};
 
 /// Takes hold of this machine's pointer and keyboard, with the backend this
 /// system has.
@@ -31,5 +33,23 @@ pub fn injector(memory: &Path) -> Result<Box<dyn Injector>, InputError> {
     {
         let _ = memory;
         Err(InputError::Unavailable)
+    }
+}
+
+/// Gamepads that games on this machine take for real ones, with the backend
+/// this system has. There is none until one is held.
+///
+/// # Errors
+///
+/// Returns [`InputError::NoGamepads`] when this build cannot make any on
+/// this system, and [`InputError::GamepadsForbidden`] when its user may not.
+pub fn gamepads() -> Result<Box<dyn Gamepads>, InputError> {
+    #[cfg(all(feature = "uinput", target_os = "linux"))]
+    {
+        Ok(Box::new(uinput::UinputGamepads::open()?))
+    }
+    #[cfg(not(all(feature = "uinput", target_os = "linux")))]
+    {
+        Err(InputError::NoGamepads)
     }
 }

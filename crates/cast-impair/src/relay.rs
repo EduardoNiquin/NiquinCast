@@ -6,15 +6,21 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::conditions::{Conditions, Link};
-use crate::lane::{Client, Exit, Lane, POLL_INTERVAL};
+use crate::lane::{Client, Exit, Lane};
 use crate::report::{Counters, Totals};
 
 /// How often a relay that serves says what its link did.
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
+/// How often the threads of a relay that stops are woken until they have
+/// ended: one word is enough, unless the system loses it.
+const WAKE_INTERVAL: Duration = Duration::from_millis(5);
+/// How long the threads of a relay may take to end. Those that no word
+/// reaches, as when the address they listen on is gone, are left behind.
+const STOP_PATIENCE: Duration = Duration::from_secs(2);
 
 /// What decides, as each datagram reaches the relay, whether it is carried
 /// at all. One it refuses is not counted: to the link it never came.
@@ -34,6 +40,8 @@ pub struct Relay {
     /// conditions it started in, until it is set to another.
     rate: Arc<AtomicU32>,
     stopped: Arc<AtomicBool>,
+    /// The sockets the lanes receive from, to wake them at the end.
+    entrances: [UdpSocket; 2],
     threads: Vec<JoinHandle<()>>,
     to_host: Arc<Counters>,
     to_client: Arc<Counters>,
@@ -130,12 +138,7 @@ impl Relay {
         } = link.into();
         let towards_clients = bind(listen)?;
         let towards_host = bind(nearest_to(host))?;
-        towards_host
-            .connect(host)
-            .map_err(|source| RelayError::Reach {
-                address: host,
-                source,
-            })?;
+        reach(host)?;
         let address = towards_clients.local_addr().map_err(RelayError::System)?;
 
         // Dropped on an error below, which stops the lanes already started.
@@ -143,6 +146,7 @@ impl Relay {
             address,
             rate: Arc::new(AtomicU32::new(conditions.bytes_per_second.get())),
             stopped: Arc::new(AtomicBool::new(false)),
+            entrances: [try_clone(&towards_clients)?, try_clone(&towards_host)?],
             threads: Vec::new(),
             to_host: Arc::default(),
             to_client: Arc::default(),
@@ -158,8 +162,9 @@ impl Relay {
             jitter,
             rate: Arc::clone(&relay.rate),
             entrance: try_clone(&towards_clients)?,
-            exit: Exit::Host(try_clone(&towards_host)?),
+            exit: Exit::Host(try_clone(&towards_host)?, host),
             client: Arc::clone(&client),
+            host,
             filter: Arc::clone(&filter),
             counters: Arc::clone(&relay.to_host),
             stopped: Arc::clone(&relay.stopped),
@@ -172,6 +177,7 @@ impl Relay {
             entrance: towards_host,
             exit: Exit::Client(towards_clients),
             client,
+            host,
             filter,
             counters: Arc::clone(&relay.to_client),
             stopped: Arc::clone(&relay.stopped),
@@ -237,13 +243,26 @@ impl Relay {
         totals
     }
 
-    /// Stops every lane and waits for its threads, which look at the
-    /// signal at least every [`POLL_INTERVAL`].
+    /// Stops every lane and waits for its threads. Those that receive wait
+    /// for as long as nothing comes, so something does.
     fn stop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + STOP_PATIENCE;
+        while self.threads.iter().any(|thread| !thread.is_finished()) {
+            if Instant::now() >= deadline {
+                tracing::warn!("a relay stopped, and left a thread behind that still receives");
+                break;
+            }
+            for entrance in &self.entrances {
+                wake(entrance);
+            }
+            thread::sleep(WAKE_INTERVAL);
+        }
         for thread in self.threads.drain(..) {
-            // A thread that panicked has been reported by the panic hook.
-            let _ = thread.join();
+            if thread.is_finished() {
+                // One that panicked has been reported by the panic hook.
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -264,15 +283,37 @@ impl Way {
     }
 }
 
-/// A socket bound to `address`, that gives up receiving often enough for
-/// its thread to see a request to stop.
+/// A socket bound to `address`, whose receives wait for as long as nothing
+/// comes. One that gave up after a while could look at once whether to stop,
+/// but Windows does not say what becomes of a socket whose receive gave up
+/// ("indeterminate"), and a datagram that came then might be lost.
 fn bind(address: SocketAddr) -> Result<UdpSocket, RelayError> {
-    let bind_error = |source| RelayError::Bind { address, source };
-    let socket = UdpSocket::bind(address).map_err(bind_error)?;
-    socket
-        .set_read_timeout(Some(POLL_INTERVAL))
-        .map_err(RelayError::System)?;
-    Ok(socket)
+    UdpSocket::bind(address).map_err(|source| RelayError::Bind { address, source })
+}
+
+/// Fails if this machine has no way to `host`.
+fn reach(host: SocketAddr) -> Result<(), RelayError> {
+    bind(nearest_to(host))?
+        .connect(host)
+        .map_err(|source| RelayError::Reach {
+            address: host,
+            source,
+        })
+}
+
+/// Sends `socket` something from itself, which ends a receive that waits.
+fn wake(socket: &UdpSocket) {
+    let sent = socket.local_addr().and_then(|own| {
+        let ip = match own.ip() {
+            ip if !ip.is_unspecified() => ip,
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        socket.send_to(&[], SocketAddr::new(ip, own.port()))
+    });
+    if let Err(error) = sent {
+        tracing::debug!(%error, "a thread of a relay could not be woken");
+    }
 }
 
 /// Where the socket towards `host` is bound: on the loopback interface for

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub(super) use cast_impair::{Conditions, Loss};
+pub(super) use cast_impair::{Conditions, Loss, Totals};
 use cast_impair::{Relay, Way};
 
 /// What may wait for the link each way while it is busy: about what a
@@ -37,6 +37,8 @@ pub(super) struct SlowLink {
     /// The places of the datagrams of the host to lose, counted among
     /// those of [`COUNTED`] bytes or more, and how many were counted.
     losses: Arc<Mutex<(Vec<usize>, usize)>>,
+    /// Set to lose the next datagram for the host.
+    lose_next_to_host: Arc<AtomicBool>,
 }
 
 impl SlowLink {
@@ -59,13 +61,15 @@ impl SlowLink {
         let deaf_clients = Arc::new(AtomicBool::new(false));
         let from_host = Arc::new(Mutex::new(Vec::new()));
         let losses = Arc::new(Mutex::new((Vec::new(), 0)));
+        let lose_next_to_host = Arc::new(AtomicBool::new(false));
         let filter = {
+            let lose_next_to_host = Arc::clone(&lose_next_to_host);
             let deaf_clients = Arc::clone(&deaf_clients);
             let from_host = Arc::clone(&from_host);
             let losses = Arc::clone(&losses);
             move |way, datagram: &[u8]| {
                 if way == Way::ToHost {
-                    return true;
+                    return !lose_next_to_host.swap(false, Ordering::Relaxed);
                 }
                 let mut sizes = from_host.lock().unwrap_or_else(PoisonError::into_inner);
                 if sizes.len() < RECORDED {
@@ -91,6 +95,7 @@ impl SlowLink {
             deaf_clients,
             from_host,
             losses,
+            lose_next_to_host,
         }
     }
 
@@ -118,11 +123,29 @@ impl SlowLink {
 }
 
 impl SlowLink {
+    /// Loses the next datagram a client sends, as an acknowledgement on its
+    /// way to the host.
+    pub(super) fn lose_next_to_host(&self) {
+        self.lose_next_to_host.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether it was lost by now.
+    pub(super) fn has_lost_to_host(&self) -> bool {
+        !self.lose_next_to_host.load(Ordering::Relaxed)
+    }
+}
+
+impl SlowLink {
     /// Bytes of the host's datagrams that have left the link for a client
     /// so far. While any wait for the link, or are on their way through
     /// it, this goes on growing.
     pub(super) fn carried_to_clients(&self) -> u64 {
-        self.relay.totals().to_client.forwarded_bytes
+        self.totals().to_client.forwarded_bytes
+    }
+
+    /// What the relay has done so far.
+    pub(super) fn totals(&self) -> Totals {
+        self.relay.totals()
     }
 }
 

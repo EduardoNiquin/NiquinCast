@@ -2,7 +2,7 @@
 
 use cast_frame::{Button, Input, Key, Place, Switch, Wheel};
 
-use super::Reader;
+use super::{Reader, pad};
 use crate::ProtoError;
 
 const TAG_POINTER: u8 = 0x09;
@@ -27,6 +27,7 @@ pub(super) fn encode(input: Input) -> Vec<u8> {
         }
         Input::Down(switch) => encode_switch(switch, true),
         Input::Up(switch) => encode_switch(switch, false),
+        Input::Pad(slot, held) => pad::encode(slot, held),
         Input::LetGo => vec![TAG_LET_GO],
     }
 }
@@ -52,6 +53,8 @@ pub(super) fn decode(tag: u8, reader: &mut Reader<'_>) -> Result<Input, ProtoErr
             let down = i16::from_le_bytes(reader.array()?);
             return Ok(Input::Wheel(Wheel { right, down }));
         }
+        pad::TAG_PAD => return pad::decode(reader),
+        pad::TAG_PAD_GONE => return pad::decode_gone(reader),
         TAG_LET_GO => return Ok(Input::LetGo),
         TAG_BUTTON => Switch::Button(button_from_id(reader.u8()?)?),
         TAG_KEY => Switch::Key(Key(reader.u8()?)),
