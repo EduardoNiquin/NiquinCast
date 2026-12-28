@@ -47,14 +47,14 @@ const MOST_REGISTERED: usize = 16;
 
 /// The frames' worth of bits a session may spend ahead of its rate.
 ///
-/// The card keeps to its rate only with room for more than two. With the
-/// room of one frame, which FFmpeg was given (ADR 0013), its rate control
-/// stays at the floor on quality and spends twice to five times the rate
-/// on a picture that moves evenly, as the test pattern does, from the
-/// session's start or after a change of rate alike; with two it holds a
-/// quantizer too fine by a third. From two and a half on it keeps to the
-/// rate within a second, and its frames are no larger than with one: four
-/// is twice what failed (ADR 0039).
+/// The card keeps to its rate only with room for three or more. With the
+/// room of one frame, which FFmpeg was given (ADR 0013), it spends up to
+/// five times the rate on a picture that moves evenly, as the test pattern
+/// does, from the session's start or after a change of rate alike; with two
+/// and a half it still does at 1 to 1.5 Mbit/s. Four is one more than the
+/// least that kept to every rate tried. It costs larger keyframes where the
+/// rate is high, up to twice as large at 8 Mbit/s, which then take two
+/// frames' time to send (ADR 0039).
 const BUFFERED_FRAMES: u32 = 4;
 
 /// What a session is opened for.

@@ -236,20 +236,29 @@ Next, in order:
         cost a fifth more packets, and at 720p over 260 ms in bursts some
         7 to 20 ms more from capture to presentation
         ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)) (#35)
-  - [ ] Rate control measured anew for an encoder whose changes cost
-        nothing: its steps, the waits before going up, and the share of
-        what the connection carries. Measured with the step above, nothing
-        changed: over 2.5 Mbit/s and 260 ms the host changes its rate 19 to 30 times
-        in 32 s, and a step up by two steps into what the connection says
-        it carries, some 40% more than the link once the encoder's
-        overspending and the parity are on the wire, costs about a second
-        of fewer frames every ten seconds or so; steps of one, which now
-        cost nothing, would cost less (ADR 0037) (#35)
-  - [ ] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5, with
-        `--bitrate 8`, went on sending 5 Mbit/s of the 1080p test pattern
-        for three to five seconds, and the host held it at its floor
-        meanwhile; with `--bitrate 20` it kept to 1.3. Seen on both sides of
-        ADR 0037, over a link that widened from 2.5 to 20 Mbit/s
+  - [x] Rate control measured anew for an encoder whose changes cost
+        nothing. The bitrate goes up one step at a time instead of two:
+        over 2.5 Mbit/s and 260 ms that loses one packet in 50, a 1080p
+        test pattern shows 1789 to 1832 frames in 32 s where it showed
+        1626 to 1758, and after its first two seconds none with fewer than
+        50, where four or five were.
+        The second of room before a step and the four fifths of what the
+        connection carries stay: half a second, two seconds, seven tenths
+        and nine tenths were no better
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#PR)
+  - [x] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5 went on sending
+        5 Mbit/s of the 1080p test pattern for three to five seconds. Its
+        rate control had room for one frame's bits, too little for it to
+        keep to any rate; with room for four it keeps to a new rate from
+        the first second on. Keyframes of a desktop at 8 Mbit/s are about
+        twice as large for it, 35 to 43 kB
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#PR)
+  - [ ] The second second of a stream over a link of 2.5 Mbit/s and 260 ms:
+        in about two starts of three the connection finds its limit after
+        a second instead of half of one, and the stream shows 9 to 31
+        frames in that second, half a second late. So does the second in
+        which a link narrows from 20 to 2.5 Mbit/s: 10 to 23 frames,
+        up to 0.8 s late. Both are the congestion controller's (ADR 0039)
   - [ ] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
         burst of five exceeds the parity of more frames, and their repairs
         cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037)

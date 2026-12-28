@@ -459,7 +459,7 @@ fn test_pattern(index: u32) -> Frame {
     let rows: Vec<Vec<u8>> = (0..=u8::MAX)
         .map(|green| {
             let mut row = row.clone();
-            for pixel in row.chunks_exact_mut(4) {
+            for pixel in row.as_chunks_mut::<4>().0 {
                 pixel[1] = green;
             }
             row

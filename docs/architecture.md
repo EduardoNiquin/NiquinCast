@@ -186,8 +186,10 @@ The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
 fifths of it, up to what the user of the host allows, and told how many
 frames a second it is really given: on a slower link the frames get
-smaller instead of fewer. NVENC changes its rate in the stream that runs,
-without a keyframe. Before encoding a frame the host still asks the
+smaller instead of fewer. The bitrate comes down at once and goes up one
+step at a time. NVENC changes its rate in the stream that runs, without a
+keyframe, and has the bits of four frames to run ahead by, the room it
+needs to keep to a rate. Before encoding a frame the host still asks the
 transport whether the connection is congested. If it is, the frame is held
 back until there is room, and left out when a newer one comes first. A
 frame is held back the same way until the client is due one, when the
@@ -195,8 +197,9 @@ client has said how many frames a second it decodes; the encoder is then
 told that many, so that each frame gets more of the bitrate. See
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0016](adr/0016-second-audit.md),
-[ADR 0027](adr/0027-rate-control.md) and
-[ADR 0035](adr/0035-a-client-says-what-it-decodes.md).
+[ADR 0027](adr/0027-rate-control.md),
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md) and
+[ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md).
 
 Once the screen stops changing, the host sends its last picture again every
 50 ms: while the encoder can make it finer, and once more after that, for a
