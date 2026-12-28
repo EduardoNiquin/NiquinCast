@@ -165,8 +165,8 @@ host with 64 KiB and 173 with 16; without sound, 25 to 41.
 **Beside the picture.** The real host and client, a test pattern of 1080p60, a
 tone played into a private PipeWire and the client playing into another output
 of it; picture decoded on the processor, a frame late. Medians of 21 s, from
-the fifth on, of three runs without sound and with it; the pictures of the two
-differ by no more than those of one do.
+the fifth on, of three runs without sound and of three with it. Where the link
+carries the stream, the two differ by no more than the runs of one kind do.
 
 | Link | frames/s | `host_ms` | `queue_ms` | `decode_ms` |
 |---|---|---|---|---|
@@ -182,9 +182,10 @@ encoder was asked for less. At 1 Mbit/s the encoder makes no less than 0.5,
 and sound costs the picture nearly half its frames and 170 ms.
 
 How old the sound was, in ms, against the picture, once it had settled, which
-takes 5 ms each second from up to 60 above (at 260 ms, 85): 27 against 29 to 38
-without a link, 161 against 175 at 260 ms. Behind it by 50 to 70 at 2.5 Mbit/s
-and 260 ms. With 2% lost five in a row at 260 ms the picture was 350 to 390
+takes 5 ms each second from some 35 above (at 260 ms, 85): 27 to 44 against 28
+to 56 without a link, where the picture is as old as the refresh it meets makes
+it, and 161 against 175 at 260 ms. Behind it by 60 to 70 at 2.5 Mbit/s and
+260 ms. With 2% lost five in a row at 260 ms the picture was 350 to 390
 old, and the sound ahead of it by 102 to 117 with the wait and by 139 to 172
 without; at 1 Mbit/s by 42 and by 59.
 
