@@ -498,7 +498,7 @@ Then:
         busy second: 5.1 ms from capture to sending where it was 6.2, and
         2.7 of them encoding where it was 4.3. It is what a host does now
         without being asked, and `--through-memory` turns it off
-        ([ADR 0056](adr/0056-on-the-card-without-being-asked.md)) (#TBD)
+        ([ADR 0056](adr/0056-on-the-card-without-being-asked.md)) (#51)
   - [ ] The desktop's own processor time with and without it, with the same
         picture on the screen
 - [x] Presentation paced to the display. The window waits for the display
