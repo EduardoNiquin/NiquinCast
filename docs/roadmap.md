@@ -169,7 +169,11 @@ The pointer of the host, moved from the client, in order:
       (`--allow-control`). On one machine KDE had its pointer there 0.6 ms
       after the window said so, 1.1 ms at the most
       ([ADR 0047](adr/0047-the-pointer-end-to-end.md)) (#45)
-  - [ ] Tried by hand from the laptop, with the delay that is felt
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, over the
+        direct path: the pointer follows the hand, and the delay is hardly
+        felt. A desktop of 2560x1440 in a window with `--no-vsync`, over 63
+        seconds with 5 frames or more: 42 ms from capture to the screen in
+        the median second, 27 of them in `screen`, and none lost
 
 Then:
 
