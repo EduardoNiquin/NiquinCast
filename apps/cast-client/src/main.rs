@@ -7,12 +7,16 @@
 //! draws with, where the card can, so that a picture does not leave it.
 //! The window waits for the display to refresh before it shows a frame,
 //! unless it is told to show each one at once. It can cover the whole
-//! display, and show over the picture how the stream is doing.
+//! display, and show over the picture how the stream is doing. What the host
+//! plays is heard beside it, where this machine has an output.
 
 use std::net::ToSocketAddrs;
 use std::process::ExitCode;
 
 use anyhow::Context;
+use cast_audio::AudioError;
+use cast_audio::backend::opus::OpusDecoder;
+use cast_audio::backend::sdl3::Sdl3Player;
 use cast_codec::Decoder;
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::{app, paths};
@@ -20,7 +24,7 @@ use cast_frame::GpuDevice;
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
-use cast_session::{ClientPipeline, StopSignal};
+use cast_session::{ClientPipeline, ClientSound, StopSignal};
 use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{self, Direct, Identity};
 use clap::{Args, Parser};
@@ -48,12 +52,24 @@ struct Cli {
     direct: bool,
 
     /// Receive and count the frames without showing them, as a machine
-    /// without a display needs.
+    /// without a display needs. Nothing is played either.
     #[arg(long)]
     no_window: bool,
 
+    /// Play no sound.
+    #[arg(long)]
+    no_sound: bool,
+
     #[command(flatten)]
     window: WindowOptions,
+}
+
+impl Cli {
+    /// Whether the sound of the host is played: beside a window, unless the
+    /// user wants none. A client without one only counts.
+    fn plays_sound(&self) -> bool {
+        !self.no_sound && !self.no_window
+    }
 }
 
 /// How the window opens and shows the stream.
@@ -133,8 +149,26 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
         let device = window.gpu_device();
         (Box::new(window), device)
     };
-    ClientPipeline::new(connection, decoders(device.as_ref()), renderer).run(&stop)?;
+    let mut client = ClientPipeline::new(connection, decoders(device.as_ref()), renderer);
+    if cli.plays_sound() {
+        match sound() {
+            Ok(sound) => client = client.with_sound(sound),
+            Err(error) => {
+                let error = app::chain(&error);
+                tracing::warn!(error, "the stream is shown without sound");
+            }
+        }
+    }
+    client.run(&stop)?;
     Ok(())
+}
+
+/// The output of this machine, and what it needs of the sound of a host.
+fn sound() -> Result<ClientSound, AudioError> {
+    Ok(ClientSound {
+        decoder: Box::new(OpusDecoder::new()?),
+        player: Box::new(Sdl3Player::open()?),
+    })
 }
 
 /// The decoders this client has, on `device` where they can be. The last
@@ -160,6 +194,21 @@ mod tests {
     #[test]
     fn the_command_line_is_well_formed() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn sound_is_played_beside_a_window_unless_the_user_wants_none() {
+        let plays = |extra: &[&str]| {
+            let fingerprint = "00".repeat(32);
+            let host = ["cast-client", "host:1", "--fingerprint", &fingerprint];
+            Cli::try_parse_from(host.iter().chain(extra))
+                .unwrap()
+                .plays_sound()
+        };
+
+        assert!(plays(&[]));
+        assert!(!plays(&["--no-sound"]));
+        assert!(!plays(&["--no-window"]));
     }
 
     #[test]

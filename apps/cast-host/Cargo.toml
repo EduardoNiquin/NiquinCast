@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+cast-audio = { workspace = true, features = ["opus", "pipewire"] }
 cast-capture = { workspace = true, features = ["pipewire"] }
 cast-codec = { workspace = true, features = ["nvenc"] }
 cast-core.workspace = true
