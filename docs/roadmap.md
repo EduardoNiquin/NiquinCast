@@ -637,10 +637,36 @@ Then:
 
 ## M4 Symmetry
 
-- [ ] Windows host: Windows Graphics Capture, NVENC over D3D11, `SendInput`,
+- [ ] Windows host: capture of the screen, NVENC over D3D11, `SendInput`,
       WASAPI capture. NVENC's own interface already loads its library
       there; what it lacks is a device of Direct3D 11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+  - [x] The screen of Windows: the primary display, through DXGI's
+        duplication and not Windows Graphics Capture, which draws a border
+        that only a packaged program may ask to leave out. On the
+        encoder's card the video processor turns each picture into NV12;
+        otherwise it comes through memory. A display that is locked,
+        unplugged or changes its mode is asked for again until it is back
+        ([ADR 0057](adr/0057-the-screen-of-windows.md))
+  - [ ] The tests of the capture run by CI on Windows: they were only
+        compiled for it so far
+  - [ ] Checked on the laptop, by the procedure of
+        [ADR 0057](adr/0057-the-screen-of-windows.md): the picture, the
+        pointer that is not in it, the lock screen, a change of
+        resolution, a display that is turned; and `place=Card` with its
+        colours once an encoder takes pictures there
+  - [ ] Whether an encoder that works on threads of its own is held up by
+        the capture, which keeps the device while it waits for a picture.
+        If it is, the wait has to be cut in short ones with pauses between
+  - [ ] The display chosen by the user, and not the primary one alone
+  - [ ] The region that control goes by follows a display that changes its
+        size or place while it is streamed: it is read once, when the
+        stream starts. With `SendInput`
+  - [ ] The display kept from going to sleep while it is streamed, and
+        woken when a client connects
+  - [ ] The lock screen and the questions for an administrator, which only
+        a program that runs as the system may duplicate: with unattended
+        access (M6)
 - [ ] Linux client: hardware decoding and presentation
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
