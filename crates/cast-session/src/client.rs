@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use cast_codec::Decoder;
 use cast_core::metrics;
-use cast_frame::Frame;
+use cast_frame::{Frame, PadSlot};
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits};
 
@@ -204,7 +204,7 @@ struct Ready {
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
 /// Between frames it attends to the renderer, leaves in `steering` what the
-/// user does, and once a second reports what `meter` measured. A frame is
+/// user does, has their gamepads rumble as the host says there, and once a second reports what `meter` measured. A frame is
 /// measured once the renderer says when it reached the screen, or that it
 /// does not know.
 fn present(
@@ -234,6 +234,11 @@ fn present(
         }
         while let Some(input) = renderer.input() {
             steering.did(input);
+        }
+        for slot in PadSlot::ALL {
+            if let Some(rumble) = steering.rumbles.take(slot) {
+                renderer.rumble(slot, rumble);
+            }
         }
         let interval = if steers {
             STEER_INTERVAL

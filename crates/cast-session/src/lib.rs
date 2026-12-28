@@ -17,6 +17,7 @@ mod host;
 mod latest;
 mod measure;
 mod messaging;
+mod rumbles;
 mod stop;
 #[cfg(test)]
 mod testing;
