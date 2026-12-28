@@ -16,6 +16,7 @@ cast-capture.workspace = true
 cast-codec.workspace = true
 cast-core.workspace = true
 cast-frame.workspace = true
+cast-input.workspace = true
 cast-proto.workspace = true
 cast-render.workspace = true
 cast-transport.workspace = true

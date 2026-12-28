@@ -1,10 +1,10 @@
-//! Presentation of decoded frames.
+//! Presentation of decoded frames, and what the user does to them.
 
 pub mod backend;
 
 use std::time::Instant;
 
-use cast_frame::Frame;
+use cast_frame::{Frame, Input};
 
 /// A surface that shows frames to the user.
 ///
@@ -42,6 +42,31 @@ pub trait Renderer {
     fn caption(&mut self, _caption: &str) -> Result<(), RenderError> {
         Ok(())
     }
+
+    /// What the user did next to the picture, in the order they did it, as
+    /// far as [`attend`](Self::attend) has learned: none once everything
+    /// was handed out. What is not asked for before `attend` is called
+    /// again is forgotten.
+    ///
+    /// What the user does elsewhere is not told, such as a click beside the
+    /// picture. A key that is held down is told once, however often the
+    /// system repeats it. Whatever went down comes up again: once the user
+    /// lets go of it, or with [`Input::LetGo`] when they turn to something
+    /// else, and the surface no longer learns what they do.
+    ///
+    /// None where nobody can do anything to the picture, and that is what a
+    /// renderer says unless it says otherwise.
+    fn input(&mut self) -> Option<Input> {
+        None
+    }
+
+    /// Takes note of whether what the user does here controls the host,
+    /// which it does not until this says so.
+    ///
+    /// While it does, a surface hides the pointer of this machine over the
+    /// picture, which has one of its own that follows it, and may take for
+    /// the host the keys that the system of this machine keeps for itself.
+    fn controls_host(&mut self, _controls: bool) {}
 
     /// When the frames presented so far reached the screen, as far as the
     /// system says. It learns of them some time after `present` has

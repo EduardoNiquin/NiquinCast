@@ -1,5 +1,7 @@
 //! Binary encoding of [`Message`]. Integers are little-endian.
 
+mod input;
+
 use std::num::NonZeroU16;
 use std::time::Duration;
 
@@ -14,6 +16,8 @@ const TAG_PING: u8 = 0x04;
 const TAG_PONG: u8 = 0x05;
 const TAG_DECODE_RATE: u8 = 0x06;
 const TAG_MISSING: u8 = 0x07;
+const TAG_CONTROL: u8 = 0x08;
+// The tags after these are those of what a user does: see `input`.
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 const MAGIC: [u8; 4] = *b"NQCT";
@@ -85,6 +89,8 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             let times = [micros(*asked), micros(*heard), micros(*answered)];
             [&[TAG_PONG][..], times.as_flattened()].concat()
         }
+        Message::Control { allowed } => vec![TAG_CONTROL, u8::from(*allowed)],
+        Message::Input(input) => input::encode(*input),
     }
 }
 
@@ -168,7 +174,14 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
                 answered,
             })
         }
-        tag => Err(ProtoError::UnknownMessage(tag)),
+        TAG_CONTROL => {
+            let allowed = reader.yes_or_no()?;
+            reader.finished(Message::Control { allowed })
+        }
+        tag => {
+            let input = input::decode(tag, &mut reader)?;
+            reader.finished(Message::Input(input))
+        }
     }
 }
 
@@ -206,6 +219,14 @@ impl Reader<'_> {
 
     fn u8(&mut self) -> Result<u8, ProtoError> {
         self.array::<1>().map(|[byte]| byte)
+    }
+
+    fn yes_or_no(&mut self) -> Result<bool, ProtoError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(ProtoError::NeitherYesNorNo(other)),
+        }
     }
 
     fn time(&mut self) -> Result<Duration, ProtoError> {
@@ -343,6 +364,19 @@ mod tests {
     }
 
     #[test]
+    fn whether_a_client_may_control_is_a_yes_or_a_no() {
+        for (allowed, expected) in [(false, [0x08, 0x00]), (true, [0x08, 0x01])] {
+            let message = Message::Control { allowed };
+
+            assert_eq!(encode(&message), expected);
+            assert_eq!(decode(expected.to_vec()), Ok(message));
+        }
+        assert_eq!(decode(vec![0x08, 2]), Err(ProtoError::NeitherYesNorNo(2)));
+        assert_eq!(decode(vec![0x08]), Err(ProtoError::Truncated));
+        assert_eq!(decode(vec![0x08, 1, 0]), Err(ProtoError::TrailingBytes));
+    }
+
+    #[test]
     fn a_ping_and_a_pong_are_exactly_their_fields() {
         let time = Duration::ZERO;
         let pong = Message::Pong {
@@ -423,7 +457,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 9);
+        assert_eq!(PROTOCOL_VERSION, 11);
     }
 
     #[test]
@@ -444,7 +478,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x09, 0x00, // version
+            0x0B, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];

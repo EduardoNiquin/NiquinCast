@@ -2,13 +2,41 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use tokio::sync::Notify;
 
-use super::link::CLOSE_ABORTED;
+use super::link::{CLOSE_ABORTED, Endpoint};
 
 /// What a client is told when the listener it waited for is gone.
 const NOBODY_LISTENS: &[u8] = b"the host stopped listening";
+
+/// A client that has connected.
+#[derive(Debug)]
+pub(super) struct Client {
+    pub(super) connection: quinn::Connection,
+    /// The endpoint its connection runs on, if it is not the listener's.
+    pub(super) endpoint: Option<Arc<Endpoint>>,
+}
+
+impl From<quinn::Connection> for Client {
+    fn from(connection: quinn::Connection) -> Self {
+        Self {
+            connection,
+            endpoint: None,
+        }
+    }
+}
+
+impl Client {
+    fn is_present(&self) -> bool {
+        self.connection.close_reason().is_none()
+    }
+
+    fn turn_away(&self) {
+        self.connection.close(CLOSE_ABORTED, NOBODY_LISTENS);
+    }
+}
 
 /// The clients a listener has admitted and not accepted yet.
 ///
@@ -26,7 +54,7 @@ pub(super) struct WaitingRoom {
 #[derive(Debug)]
 struct State {
     /// Connected clients, in the order they arrived.
-    waiting: VecDeque<quinn::Connection>,
+    waiting: VecDeque<Client>,
     /// Places held for clients that are still connecting.
     held: usize,
     /// Cleared when the listener is gone: nobody waits or arrives any more.
@@ -48,11 +76,9 @@ impl WaitingRoom {
 
     /// Holds a place for a client that is about to connect, if one is free.
     pub(super) fn hold_a_place(self: &Arc<Self>) -> Option<Place> {
-        let mut state = self.state();
         // A client that left no longer needs its place.
-        state
-            .waiting
-            .retain(|client| client.close_reason().is_none());
+        self.forget_the_gone();
+        let mut state = self.state();
         if !state.open || state.waiting.len() + state.held >= self.places {
             return None;
         }
@@ -64,7 +90,7 @@ impl WaitingRoom {
 
     /// Waits for a client and takes it from the room: the one that has
     /// waited longest among those still connected.
-    pub(super) async fn next(&self) -> quinn::Connection {
+    pub(super) async fn next(&self) -> Client {
         loop {
             if let Some(client) = self.first_present() {
                 return client;
@@ -78,22 +104,35 @@ impl WaitingRoom {
     /// Turns away the clients that wait, and from now on every client that
     /// arrives.
     pub(super) fn close(&self) {
-        let mut state = self.state();
-        state.open = false;
-        for client in state.waiting.drain(..) {
-            client.close(CLOSE_ABORTED, NOBODY_LISTENS);
+        let turned_away = {
+            let mut state = self.state();
+            state.open = false;
+            std::mem::take(&mut state.waiting)
+        };
+        for client in &turned_away {
+            client.turn_away();
         }
     }
 
-    fn first_present(&self) -> Option<quinn::Connection> {
-        let mut state = self.state();
-        while let Some(client) = state.waiting.pop_front() {
-            // A client that left while it waited is not worth a session.
-            if client.close_reason().is_none() {
-                return Some(client);
-            }
+    fn first_present(&self) -> Option<Client> {
+        // A client that left while it waited is not worth a session.
+        self.forget_the_gone();
+        self.state().waiting.pop_front()
+    }
+
+    fn forget_the_gone(&self) {
+        let gone: VecDeque<Client> = {
+            let mut state = self.state();
+            let waiting = std::mem::take(&mut state.waiting);
+            let (present, gone) = waiting.into_iter().partition(Client::is_present);
+            state.waiting = present;
+            gone
+        };
+        // One that had an endpoint of its own leaves it to be shut down,
+        // which blocks, and this may run where nothing should.
+        if gone.iter().any(|client| client.endpoint.is_some()) {
+            thread::spawn(move || drop(gone));
         }
-        None
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -110,13 +149,13 @@ pub(super) struct Place {
 
 impl Place {
     /// Seats `client`, now connected, in the place that was held for it.
-    pub(super) fn seat(self, client: quinn::Connection) {
+    pub(super) fn seat(self, client: Client) {
         {
             let mut state = self.room.state();
             if state.open {
                 state.waiting.push_back(client);
             } else {
-                client.close(CLOSE_ABORTED, NOBODY_LISTENS);
+                client.turn_away();
             }
         }
         self.room.seated.notify_one();

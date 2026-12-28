@@ -31,7 +31,7 @@ use cast_frame::GpuDevice;
 use self::frames::Frames;
 use self::portal::Shared;
 use self::stream::Following;
-use crate::{CaptureError, Captured, Capturer};
+use crate::{CaptureError, Captured, Capturer, Region};
 
 /// Captures a screen that the user of the desktop agreed to share.
 #[derive(Debug)]
@@ -42,7 +42,7 @@ pub(super) struct PipewireCapturer {
     // Declared in the order they have to end: first the thread that reads
     // the stream, then the session that feeds it.
     following: Following,
-    _shared: Shared,
+    shared: Shared,
 }
 
 impl PipewireCapturer {
@@ -67,7 +67,7 @@ impl PipewireCapturer {
             frames,
             epoch,
             following,
-            _shared: shared,
+            shared,
         })
     }
 }
@@ -79,6 +79,10 @@ impl Capturer for PipewireCapturer {
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         self.frames.take(timeout)
+    }
+
+    fn region(&self) -> Option<Region> {
+        self.shared.region()
     }
 
     fn keep_to_memory(&mut self) {

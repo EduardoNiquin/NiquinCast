@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **9**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **11**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -34,6 +34,8 @@ provides:
 | Missing | Reliable | The stream cannot go on without its answer |
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
+| Control | Reliable | It holds until the host says otherwise |
+| Pointer, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -59,6 +61,12 @@ it receives a larger one:
 | `0x05` | Pong |
 | `0x06` | Decode rate |
 | `0x07` | Missing |
+| `0x08` | Control |
+| `0x09` | Pointer |
+| `0x0A` | Wheel |
+| `0x0B` | Button |
+| `0x0C` | Key |
+| `0x0D` | Let go |
 
 Any other tag is an error.
 
@@ -160,11 +168,11 @@ call for is an error.
    client ends the connection when it receives a frame of another codec.
 
 A second Hello after the first is an error. After its Hello a client sends
-requests for a keyframe, Missing, pings and decode rates and nothing
-else: a host ends the connection when it receives anything else from it. A
-client ends it when its host asks for a keyframe, sends Missing, a ping or
-a decode rate, or sends a pong that answers no ping the client is waiting
-on.
+requests for a keyframe, Missing, pings and decode rates, what its user does
+once its host has [let it](#control), and nothing else: a host ends the
+connection when it receives anything else from it. A client ends it when its
+host asks for a keyframe, sends Missing, a ping, a decode rate or input,
+or sends a pong that answers no ping the client is waiting on.
 
 ## Sending video
 
@@ -278,6 +286,81 @@ Extra bytes are an error. Any number is taken as it is: one above what the
 host has changes nothing, and one below what the decoder decodes costs the
 client its own frames. It holds until the client says another one.
 
+## Control
+
+How a client controls its host: with the pointer, its buttons and its wheel,
+and with the keyboard.
+
+**Control**, sent by a host:
+
+| Field | Type | Meaning |
+|---|---|---|
+| allowed | `u8` | 1 if the client may control the host from now on, 0 if it no longer may |
+
+A client may not control its host until it is told so. A host that lets it
+says so before its first frame, and says when that ends; one that does not
+says nothing. A host ends the connection when a client that was never let
+sends any of the messages below. Once the control has ended it ignores what
+was on its way.
+
+What the user does travels in the order they did it, each thing in a message
+of its own, sent by the client:
+
+**Pointer**, the user moved the pointer:
+
+| Field | Type | Meaning |
+|---|---|---|
+| x | `u16` | Where in the picture the user points, in 1/65,536 of its width from the left edge |
+| y | `u16` | The same, of its height from the top edge |
+
+**Wheel**, the user turned the wheel, or scrolled with a touchpad:
+
+| Field | Type | Meaning |
+|---|---|---|
+| right | `i16` | How far to the right, in 1/120 of a notch; to the left if negative |
+| down | `i16` | How far down, towards the end of a document; up if negative |
+
+**Button**, a button of the pointer went down or came up:
+
+| Field | Type | Meaning |
+|---|---|---|
+| button | `u8` | 0 left, 1 right, 2 middle, 3 back, 4 forward |
+| down | `u8` | 1 if it went down, 0 if it came up |
+
+**Key**, a key went down or came up:
+
+| Field | Type | Meaning |
+|---|---|---|
+| usage | `u8` | Which key, by its place: its usage ID on the Keyboard/Keypad page (0x07) of the USB HID usage tables |
+| down | `u8` | 1 if it went down, 0 if it came up |
+
+**Let go**, the user holds nothing down any more, has no body.
+
+Any other value of `allowed`, `button` or `down`, and extra bytes in any of
+them, are errors. Every `usage` is valid. A host leaves out a key it does
+not have.
+
+A host moves its pointer to what the picture shows at that place: for a
+display of `W` units at `X`, to `X + x · W / 65,536`. A client rounds a place
+up to the next share, so that it comes back in the pixel it was made from. It
+sends one when the pointer has moved within the picture, and before a Button
+or a Wheel, which happen where the pointer is. While a button is held that
+went down in the picture, a place outside it is told as the nearest one
+inside; otherwise what happens outside is not sent.
+
+Of places that wait to be sent with nothing between them, a client sends only
+the newest. Everything else it sends. When it cannot, because more than 1,024
+messages wait, it drops all of them and sends Let go in their place.
+
+A client sends a key that is held once, and not again when its system repeats
+it: the host's own desktop does that. It sends Let go when its window loses
+the focus.
+
+A host holds down what the client said is down. It ignores a button or key
+that goes down twice, and one that comes up without being down. It lets go
+of all of it at Let go, when the control or the stream ends in any way, and
+when it has heard nothing at all from the client for 1.5 seconds.
+
 ## Ping and Pong
 
 How a client learns what the stream clock of its host reads, and how long the
@@ -338,16 +421,22 @@ way.
 
 ## QUIC mapping
 
-Version: **3**. Implemented by the `quic` backend of `cast-transport`; its
+Version: **4**. Implemented by the `quic` backend of `cast-transport`; its
 tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0006](adr/0006-real-time-flow.md),
-[ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
-[ADR 0030](adr/0030-video-on-datagrams.md).
+[ADR 0008](adr/0008-clients-the-host-does-not-trust.md),
+[ADR 0030](adr/0030-video-on-datagrams.md) and
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md).
 
-The connection uses TLS 1.3 with the ALPN name `niquincast/3`, where the
-number is the version of this mapping. The host proves an identity that the
+The connection uses TLS 1.3 with the ALPN name `niquincast/4`, where the
+number is the version of this mapping. A side that looks for a
+[direct path](#a-direct-path) offers or takes `niquincast/4+direct` too,
+and prefers it. The host proves an identity that the
 client recognizes by its fingerprint
-([ADR 0005](adr/0005-host-identity.md)).
+([ADR 0005](adr/0005-host-identity.md)). The client proves an identity of the
+same kind: the host asks for its certificate in the handshake, and turns away
+a client that shows none or does not hold its private key. Which identity it
+is does not matter to the connection; the host is told.
 
 Reliable messages travel on a unidirectional stream opened by their
 sender, and unreliable ones in QUIC datagrams (RFC 9221), which are never
@@ -440,17 +529,24 @@ it cannot put together from what came:
 - for as many fragments as it lacks, those it lacks first in order, and as
   many again for each time it asked for it before;
 - again after each retry time while it is still short, five times in all.
-  The next retry time after the fifth, it gives the message up.
+  The next retry time after the fifth, it gives the message up;
+- while no later message, nor the last fragment of this one, has arrived,
+  what it lacks may not have been sent yet: any fragment of it that comes
+  starts the retry time again, and one that had not come before starts the
+  five requests again. A message held up on its way is not given up while
+  it goes on arriving
+  ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)).
 
 It also gives up a message when 64 others are being put together, or when
 the fragments of incomplete messages would hold more than twice the
 largest unreliable message it accepts, the oldest first.
 
 A sender keeps the datagrams of the last 64 messages it sent, of 8 MiB in
-all at the most, each for seven retry times by its own round trip. It
-answers a request for a message it keeps with the fragments named, at most
-six times for one message, ahead of the messages that wait to leave and
-within the congestion window. A request for a message it no longer keeps,
+all at the most, each for seven retry times by its own round trip after the
+last of its fragments left. It answers a request for a message it keeps
+with those of the fragments named that have left already, at most six times
+for one message, ahead of the messages that wait to leave and within the
+congestion window: the others are on their way. A request for a message it no longer keeps,
 or asked for more often, is ignored. A side closes the connection when a
 request names a message it never sent, or a place past the last fragment
 of the message.
@@ -497,6 +593,37 @@ its reliable stream, and closes the connection once the peer has
 acknowledged that: what left before had its chance to arrive. The
 connection ended in an orderly way when the peer finished its reliable
 stream or closed with code 1. Any other end means the connection was lost.
+
+### A direct path
+
+With the ALPN name `niquincast/4+direct`, and only then, the client opens a
+bidirectional stream before anything else, and the two sides tell each
+other on it where the internet sees them
+([ADR 0043](adr/0043-a-direct-path.md)). It carries words of seven bytes:
+
+| Field | Type | Meaning |
+|---|---|---|
+| kind | `u8` | `0x00` stay, `0x01` at |
+| address | 4 bytes | For *at*, an IPv4 address in network order; otherwise zero |
+| port | `u16` | For *at*, its UDP port; otherwise zero |
+
+1. The client says at which address the internet sees a socket it has just
+   opened. The host answers with the address of a socket of its own, the
+   same one each time, or with *stay* if it does not know it.
+2. Both send STUN binding requests (RFC 8489, no attributes) from those
+   sockets to the address the other named, every 50 ms, and answer each
+   other's with a success response that has `XOR-MAPPED-ADDRESS`.
+3. If none of the client's is answered in a second it opens another socket
+   and starts again at 1, up to four times.
+4. If one is, and the path is the faster one, the client opens a second
+   QUIC connection over it, with the ALPN name `niquincast/4`. Everything
+   in this document then happens on that connection, and the client closes
+   the first with code 1.
+5. Otherwise the client says *stay*, and everything happens on the first
+   connection.
+
+A host takes no address of a private network, and accepts on that socket
+nothing but one connection from the address the client named last.
 
 ## Changing the protocol
 

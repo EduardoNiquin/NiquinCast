@@ -212,22 +212,29 @@ impl Renderer for Closable {
 }
 
 /// The receiving half of a client that greets and then says nothing, or
-/// leaves as soon as it is waited for.
+/// leaves once its host has tried to send it a frame.
 struct QuietClient {
     said: Option<Vec<u8>>,
-    /// Whether a wait of any length finds the connection ended in order.
-    leaves_when_waited_for: bool,
+    /// The frames its host has tried to send, if it leaves after the first.
+    leaves_after: Option<Arc<AtomicU32>>,
     waits_left: u32,
 }
 
 impl QuietClient {
-    fn greeting_then(leaves_when_waited_for: bool) -> Self {
+    fn that_stays() -> Self {
         Self {
             said: Some(greeting()),
-            leaves_when_waited_for,
+            leaves_after: None,
             // Far more than any test needs, so that a host that never stops
             // asking fails its test instead of running for ever.
             waits_left: 100_000,
+        }
+    }
+
+    fn that_leaves_after(frames_tried: &Arc<AtomicU32>) -> Self {
+        Self {
+            leaves_after: Some(Arc::clone(frames_tried)),
+            ..Self::that_stays()
         }
     }
 }
@@ -241,7 +248,9 @@ impl MessageReceiver for QuietClient {
             .waits_left
             .checked_sub(1)
             .expect("the host went on asking a client that says nothing");
-        if self.leaves_when_waited_for && !timeout.is_zero() {
+        if let Some(tried) = &self.leaves_after
+            && tried.load(Ordering::Relaxed) > 0
+        {
             return Ok(Received::Ended);
         }
         thread::sleep(timeout);
@@ -2079,7 +2088,7 @@ fn a_host_sends_a_frame_anyway_once_it_has_skipped_for_long() {
             refusal: || TransportError::Lost("the peer stopped taking data".to_owned()),
             frames_tried: Arc::clone(&frames_tried),
         }),
-        receiver: Box::new(QuietClient::greeting_then(false)),
+        receiver: Box::new(QuietClient::that_stays()),
     };
     let started = std::time::Instant::now();
 
@@ -2110,7 +2119,7 @@ fn a_frame_captured_while_a_stop_was_requested_is_not_sent() {
             refusal: || TransportError::Closed,
             frames_tried: Arc::clone(&frames_tried),
         }),
-        receiver: Box::new(QuietClient::greeting_then(false)),
+        receiver: Box::new(QuietClient::that_stays()),
     };
     let stop = StopSignal::new();
     let capturer = StopsWhileCapturing {
@@ -2131,13 +2140,14 @@ fn a_frame_captured_while_a_stop_was_requested_is_not_sent() {
 fn a_frame_that_cannot_be_sent_is_not_taken_for_a_client_that_left() {
     // The client leaves just then, as far as the receiving half can tell.
     // It still is the frame that failed, and for a reason of its own.
+    let frames_tried = Arc::new(AtomicU32::new(0));
     let connection = Connection {
         sender: Box::new(ScriptedLink {
             congested: false,
             refusal: || TransportError::MessageTooLarge { len: 2, limit: 1 },
-            frames_tried: Arc::default(),
+            frames_tried: Arc::clone(&frames_tried),
         }),
-        receiver: Box::new(QuietClient::greeting_then(true)),
+        receiver: Box::new(QuietClient::that_leaves_after(&frames_tried)),
     };
 
     let outcome = start_host(synthetic_host(connection, None)).finished();
@@ -2170,6 +2180,50 @@ fn host_of_a_still_screen(
         Some(Message::Hello { .. })
     ));
     (host, client)
+}
+
+#[test]
+fn a_client_that_says_much_at_once_is_served_at_once_while_the_screen_stands_still() {
+    // With one message served for each wait for a frame, this many took two
+    // seconds, and a client that never stopped fell ever further behind.
+    const PINGS: u64 = 40;
+    let stop = StopSignal::new();
+    let (host, client) = host_of_a_still_screen(&stop);
+    let Connection {
+        mut sender,
+        mut receiver,
+    } = client;
+    let started = Instant::now();
+
+    // On a thread of its own: there is room for fewer than that on the way.
+    let asking = thread::spawn(move || {
+        for index in 0..PINGS {
+            let ping = Message::Ping {
+                asked: Duration::from_micros(index),
+            };
+            sender.send(Delivery::Reliable, ping.encode()).unwrap();
+        }
+        sender
+    });
+    let answered: Vec<Message> = (0..PINGS)
+        .map(|_| match receiver.recv(PATIENCE).unwrap() {
+            Received::Message(bytes, _) => Message::decode(bytes).unwrap(),
+            other => panic!("expected an answer, got {other:?}"),
+        })
+        .collect();
+
+    let took = started.elapsed();
+    // Kept until the host has ended: without it the client would be lost.
+    let _sender = asking.join().unwrap();
+    // Before anything is checked: a check that fails must not leave the
+    // host running.
+    stop.request();
+    host.finished().unwrap();
+    let in_order = answered.iter().zip(0..).all(|(answer, index)| {
+        matches!(answer, Message::Pong { asked, .. } if *asked == Duration::from_micros(index))
+    });
+    assert!(in_order, "the client was answered {answered:?}");
+    assert!(took < Duration::from_secs(1), "the answers took {took:?}");
 }
 
 #[test]

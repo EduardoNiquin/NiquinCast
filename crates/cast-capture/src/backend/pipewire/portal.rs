@@ -4,9 +4,7 @@
 //! the desktop asks its user, and what the user picks is offered through a
 //! connection to PipeWire made for this program alone.
 //!
-//! The desktop hands out a token with its answer. Shown again the next
-//! time, it lets the desktop give the same answer without asking, so the
-//! token is kept in a file.
+//! The answer is remembered, so that the next time nobody is asked.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +15,8 @@ use ashpd::desktop::screencast::{
     StartCastOptions,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
+use cast_core::answers;
+use cast_frame::Size;
 use futures_util::StreamExt;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
@@ -24,7 +24,7 @@ use tokio::task::JoinHandle;
 
 use super::frames::Frames;
 use super::stream::Source;
-use crate::CaptureError;
+use crate::{CaptureError, Region};
 
 /// How long the portal gets to end a session when it is given up.
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -38,6 +38,8 @@ pub(super) struct Shared {
     /// Tells the task that holds the session to end it.
     give_up: Option<oneshot::Sender<()>>,
     watching: Option<JoinHandle<()>>,
+    /// Where on the desktop the screen is, if the desktop said so.
+    region: Option<Region>,
 }
 
 impl Shared {
@@ -63,15 +65,21 @@ impl Shared {
         // Dropped without a word if the negotiation fails, which ends the
         // session as giving it up does.
         let (give_up, leaving) = oneshot::channel();
-        let (watching, source) = runtime
+        let (watching, source, region) = runtime
             .block_on(negotiate(memory, leaving, frames))
             .map_err(refusal)?;
         let shared = Self {
             runtime,
             give_up: Some(give_up),
             watching: Some(watching),
+            region,
         };
         Ok((shared, source))
+    }
+
+    /// Where on the desktop the screen is, if the desktop said so.
+    pub(super) const fn region(&self) -> Option<Region> {
+        self.region
     }
 }
 
@@ -93,13 +101,13 @@ impl Drop for Shared {
 
 /// Goes through the steps of the portal that end with a shared screen.
 ///
-/// Returns the task that holds the session, which `leaving` ends, and where
-/// the screen is offered.
+/// Returns the task that holds the session, which `leaving` ends, where the
+/// screen is offered, and where it is on the desktop.
 async fn negotiate(
     memory: &Path,
     leaving: oneshot::Receiver<()>,
     frames: Arc<Frames>,
-) -> Result<(JoinHandle<()>, Source), ashpd::Error> {
+) -> Result<(JoinHandle<()>, Source, Option<Region>), ashpd::Error> {
     // A connection of its own, made on the runtime of this capturer. The
     // one the bindings would share between all their users belongs to the
     // runtime that first asked for it, and stops answering when that
@@ -118,7 +126,7 @@ async fn negotiate(
     // The task says so, or is gone: either way there is nothing to wait for.
     let _ = watching_began.await;
 
-    let remembered = remembered_in(memory);
+    let remembered = answers::remembered_in(memory);
     let wanted = SelectSourcesOptions::default()
         .set_sources(SourceType::MONITOR)
         .set_multiple(false)
@@ -134,12 +142,12 @@ async fn negotiate(
         .start(&*session, None, StartCastOptions::default())
         .await?
         .response()?;
-    // A token is good for one use: each answer brings the next one.
     if let Some(token) = shared.restore_token() {
-        remember_in(memory, token);
+        answers::remember_in(memory, token);
     }
     let screen = shared.streams().first().ok_or(ashpd::Error::NoResponse)?;
     let node = screen.pipe_wire_node_id();
+    let region = region_of(screen.position(), screen.size());
 
     let remote = portal
         .open_pipe_wire_remote(&*session, OpenPipeWireRemoteOptions::default())
@@ -148,7 +156,7 @@ async fn negotiate(
         remote: Some(remote),
         node,
     };
-    Ok((watching, source))
+    Ok((watching, source, region))
 }
 
 /// Holds `session` until the desktop ends it, which ends the stream of
@@ -187,27 +195,13 @@ async fn watch(
     }
 }
 
-/// The token of the last answer, if one was kept in `memory`.
-fn remembered_in(memory: &Path) -> Option<String> {
-    let token = std::fs::read_to_string(memory).ok()?;
-    let token = token.trim();
-    (!token.is_empty()).then(|| token.to_owned())
-}
-
-/// Keeps `token` in `memory` for the next time. If it cannot be kept, the
-/// desktop asks its user again, which is all that is lost.
-fn remember_in(memory: &Path, token: &str) {
-    let kept = memory
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(memory, token));
-    if let Err(error) = kept {
-        tracing::warn!(
-            file = %memory.display(),
-            %error,
-            "the answer of the desktop could not be remembered"
-        );
-    }
+/// The part of the desktop at `position` and of `size`, as the portal says
+/// them. It need not say either, and a size is nothing it could get wrong
+/// but by leaving it out.
+fn region_of(position: Option<(i32, i32)>, size: Option<(i32, i32)>) -> Option<Region> {
+    let ((x, y), (width, height)) = position.zip(size)?;
+    let size = Size::new(width.try_into().ok()?, height.try_into().ok()?);
+    (!size.is_empty()).then_some(Region { x, y, size })
 }
 
 fn refusal(error: ashpd::Error) -> CaptureError {
@@ -222,25 +216,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_answer_is_remembered_from_one_run_to_the_next() {
-        let directory = tempfile::tempdir().unwrap();
-        // In a directory that does not exist yet, as on a first run.
-        let memory = directory.path().join("state").join("screen");
-        assert_eq!(remembered_in(&memory), None);
+    fn a_screen_is_on_the_desktop_only_where_the_portal_says_so() {
+        let known = region_of(Some((1_080, 0)), Some((2_560, 1_440)));
 
-        remember_in(&memory, "first");
-        remember_in(&memory, "second");
-
-        assert_eq!(remembered_in(&memory).as_deref(), Some("second"));
-    }
-
-    #[test]
-    fn a_file_that_holds_no_token_remembers_nothing() {
-        let directory = tempfile::tempdir().unwrap();
-        let memory = directory.path().join("screen");
-        std::fs::write(&memory, " \n").unwrap();
-
-        assert_eq!(remembered_in(&memory), None);
+        let expected = Region {
+            x: 1_080,
+            y: 0,
+            size: Size::new(2_560, 1_440),
+        };
+        assert_eq!(known, Some(expected));
+        assert_eq!(region_of(None, Some((2_560, 1_440))), None);
+        assert_eq!(region_of(Some((1_080, 0)), None), None);
+        assert_eq!(region_of(Some((0, 0)), Some((-1, 5))), None);
+        assert_eq!(region_of(Some((0, 0)), Some((0, 0))), None);
     }
 
     #[test]

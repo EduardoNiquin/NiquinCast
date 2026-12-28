@@ -17,6 +17,7 @@ cast-codec = { path = "crates/cast-codec" }
 cast-core = { path = "crates/cast-core" }
 cast-frame = { path = "crates/cast-frame" }
 cast-impair = { path = "crates/cast-impair" }
+cast-input = { path = "crates/cast-input" }
 cast-proto = { path = "crates/cast-proto" }
 cast-render = { path = "crates/cast-render" }
 cast-session = { path = "crates/cast-session" }
@@ -24,7 +25,7 @@ cast-transport = { path = "crates/cast-transport" }
 
 # External crates
 anyhow = "1"
-ashpd = { version = "0.14", default-features = false, features = ["screencast", "tokio"] }
+ashpd = { version = "0.14", default-features = false, features = ["remote_desktop", "screencast", "tokio"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
@@ -34,6 +35,9 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 # Only to load the libraries of a graphics card's driver when a program
 # runs, so that it builds and runs where they are missing (ADR 0031).
 libloading = "0.8"
+# libopus. Without its feature `bundled` it links the library of the system;
+# with it, it builds the one it carries (ADR 0050).
+opusic-c = { version = "1.6", default-features = false }
 # Modifiers of DMA-BUFs need the flag that leaves their choice open, of
 # PipeWire 0.3.33.
 pipewire = { version = "0.10", features = ["v0_3_33"] }
@@ -46,8 +50,13 @@ quinn-proto = { version = "0.11", default-features = false }
 # every datagram of a message of any size. Pure Rust, which picks the
 # processor's vector instructions at run time.
 reed-solomon-simd = "3.1"
+# The protocol of libei, on which a Wayland desktop takes input, in Rust
+# alone (ADR 0046).
+reis = "0.7"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
+# Only to wait for a socket. The same version as that of `reis`.
+rustix = { version = "1", features = ["event", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sdl3 = { version = "0.23", features = ["unsafe_textures"] }
 # Only for the sizes of the buffers of a UDP socket, which `quinn` takes as
@@ -57,11 +66,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-windows = { version = "0.101", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_Performance"] }
+windows = { version = "0.101", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_System_Performance"] }
 
 [workspace.lints.rust]
 # `deny`, not `forbid`: FFI modules opt in with an explicit `#[allow(unsafe_code)]`.

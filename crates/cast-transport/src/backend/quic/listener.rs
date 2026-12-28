@@ -2,14 +2,26 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
-use super::identity::Identity;
+use super::direct::{self, Direct};
+use super::identity::{Fingerprint, Identity};
 use super::link::{self, Endpoint, setup_error};
 use super::tls;
-use super::waiting_room::WaitingRoom;
+use super::waiting_room::{Client, Place, WaitingRoom};
 use crate::{Connection, ReceiveLimits, TransportError};
+
+/// A client that was accepted.
+#[derive(Debug)]
+pub struct Accepted {
+    /// The connection to it.
+    pub connection: Connection,
+    /// The identity it proved. Any client proves one: that it is one whose
+    /// user the host trusts is for the program to see.
+    pub client: Fingerprint,
+}
 
 /// Accepts connections from clients.
 ///
@@ -44,6 +56,26 @@ impl QuicListener {
         Self::bind_with_stall_timeout(address, identity, limits, STALL_TIMEOUT)
     }
 
+    /// Like [`bind`](Self::bind), for a host that helps those of its
+    /// clients that ask for it to find a `direct` path, as
+    /// [`connect_directly`](super::connect_directly) does.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`bind`](Self::bind).
+    pub fn bind_with_direct_paths(
+        address: SocketAddr,
+        identity: &Identity,
+        limits: ReceiveLimits,
+        direct: Direct,
+    ) -> Result<Self, TransportError> {
+        let offer = Offer {
+            direct,
+            config: tls::server(identity, limits, false)?,
+        };
+        Self::start(address, identity, limits, STALL_TIMEOUT, Some(offer))
+    }
+
     /// Like [`bind`](Self::bind), with another time after which a stalled
     /// client is given up on. Tests use it to see a stall without the wait.
     pub(super) fn bind_with_stall_timeout(
@@ -52,14 +84,26 @@ impl QuicListener {
         limits: ReceiveLimits,
         stall_timeout: Duration,
     ) -> Result<Self, TransportError> {
-        let config = tls::server(identity, limits)?;
+        Self::start(address, identity, limits, stall_timeout, None)
+    }
+
+    fn start(
+        address: SocketAddr,
+        identity: &Identity,
+        limits: ReceiveLimits,
+        stall_timeout: Duration,
+        offer: Option<Offer>,
+    ) -> Result<Self, TransportError> {
+        let config = tls::server(identity, limits, offer.is_some())?;
         let endpoint = Endpoint::open(address, Some(config))?;
         let local_address = endpoint.quic.local_addr().map_err(setup_error)?;
 
         let room = WaitingRoom::with_places(WAITING_CLIENTS);
-        endpoint
-            .runtime
-            .spawn(admit_clients(endpoint.quic.clone(), Arc::clone(&room)));
+        endpoint.runtime.spawn(admit_clients(
+            endpoint.quic.clone(),
+            Arc::clone(&room),
+            offer.map(Arc::new),
+        ));
         Ok(Self {
             endpoint,
             local_address,
@@ -75,9 +119,9 @@ impl QuicListener {
         self.local_address
     }
 
-    /// Waits up to `timeout` for a client and returns the connection to it,
-    /// or `None` when no client arrived in that time.
-    pub fn accept(&mut self, timeout: Duration) -> Option<Connection> {
+    /// Waits up to `timeout` for a client and returns it, or `None` when no
+    /// client arrived in that time.
+    pub fn accept(&mut self, timeout: Duration) -> Option<Accepted> {
         let Self {
             endpoint,
             room,
@@ -89,8 +133,23 @@ impl QuicListener {
         // client that already waits wins over a timeout that has run out.
         let waited = async { tokio::time::timeout(timeout, room.next()).await };
         let client = endpoint.runtime.block_on(waited).ok()?;
-        Some(link::establish(endpoint, client, *limits, *stall_timeout))
+        // The handshake fails without one, so this lets nobody go.
+        let fingerprint = tls::proved_by(&client.connection)?;
+        let endpoint = client.endpoint.as_ref().unwrap_or(endpoint);
+        let connection = link::establish(endpoint, client.connection, *limits, *stall_timeout);
+        Some(Accepted {
+            connection,
+            client: fingerprint,
+        })
     }
+}
+
+/// What a listener offers the clients that look for a direct path.
+#[derive(Debug)]
+struct Offer {
+    direct: Direct,
+    /// For the connection over that path.
+    config: quinn::ServerConfig,
 }
 
 impl Drop for QuicListener {
@@ -105,7 +164,7 @@ impl Drop for QuicListener {
 /// Each handshake runs on its own, so a slow or failing client delays nobody.
 /// Nothing a stranger can cause is logged above `debug`: the log is not
 /// theirs to fill.
-async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>) {
+async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Option<Arc<Offer>>) {
     while let Some(incoming) = quic.accept().await {
         let remote = incoming.remote_address();
 
@@ -124,14 +183,42 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>) {
             incoming.refuse();
             continue;
         };
+        let offer = offer.clone();
         tokio::spawn(async move {
             match incoming.await {
                 Ok(client) => {
                     tracing::info!(%remote, "a client connected");
-                    place.seat(client);
+                    match offer {
+                        Some(offer) if direct::is_wanted_by_both(&client) => {
+                            // It blocks, and the client holds its place
+                            // while it lasts, so few of these run at once.
+                            thread::spawn(move || seat_closer(client, &offer, place));
+                        }
+                        _ => place.seat(client.into()),
+                    }
                 }
                 Err(error) => tracing::debug!(%remote, %error, "a connection attempt failed"),
             }
         });
     }
+}
+
+/// Seats the client at the other end of `first` in `place`, with the direct
+/// connection to it if one is found.
+fn seat_closer(first: quinn::Connection, offer: &Offer, place: Place) {
+    let found = direct::to_the_client(&first, &offer.direct, offer.config.clone());
+    let client = if let Some((endpoint, connection)) = found {
+        tracing::info!(
+            remote = %connection.remote_address(),
+            round_trip_ms = connection.rtt().as_millis(),
+            "the client moved to a direct path"
+        );
+        Client {
+            connection,
+            endpoint: Some(endpoint),
+        }
+    } else {
+        first.into()
+    };
+    place.seat(client);
 }

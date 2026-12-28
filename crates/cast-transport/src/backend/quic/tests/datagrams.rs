@@ -55,29 +55,28 @@ fn messages_that_lost_datagrams_arrive_whole() {
 fn a_message_that_lost_more_than_its_parity_is_asked_for_until_it_arrives() {
     let (mut host, mut client, link) = connected_through_a_lossy_link();
     // Three datagrams and one of parity, of which three are lost: the
-    // client asks for two, of which one is lost again, and then for more.
+    // client asks for two once the next message arrives, whose four are
+    // the places after them, of which one is lost again, and then for more.
     let message = pattern(3_000, 1);
-    link.lose(&[0, 1, 2, 5]);
-
-    host.sender
-        .send(Delivery::Unreliable, message.clone())
-        .unwrap();
-    // Only the first of the next is lost: the client knows then that the
-    // first one came short, and the second needs nothing.
-    thread::sleep(SETTLE);
     let next = pattern(3_000, 2);
-    host.sender
-        .send(Delivery::Unreliable, next.clone())
-        .unwrap();
-    host.sender.close().unwrap();
+    link.lose(&[0, 1, 2, 8]);
 
-    let received = receive_all(&mut client);
-    assert!(
-        received == [message, next],
-        "{} messages arrived, of {:?} bytes",
-        received.len(),
-        received.iter().map(Vec::len).collect::<Vec<_>>()
-    );
+    for sent in [&message, &next] {
+        host.sender
+            .send(Delivery::Unreliable, sent.clone())
+            .unwrap();
+    }
+
+    // Both are waited for before the host closes, and in any order. The
+    // second follows at once: should the parity of the first be lost too,
+    // as Windows loses a datagram of the relay now and then, the client
+    // hears of the first by the second, while the host still keeps it.
+    let mut received = [super::message(&mut client), super::message(&mut client)];
+    received.sort_unstable();
+    let mut sent = [message, next];
+    sent.sort_unstable();
+    assert!(received == sent, "a message was altered");
+    host.sender.close().unwrap();
 }
 
 #[test]
