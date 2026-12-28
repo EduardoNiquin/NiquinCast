@@ -394,14 +394,14 @@ Then:
         before a burst counted as time it was busy. It made
         `a_connection_whose_queue_drained_carries_every_frame_again_within_a_second`
         fail on CI's Windows runner in two runs of 2026-12-28
-        ([ADR 0052](adr/0052-a-queue-that-has-drained.md)) (#TBD)
+        ([ADR 0052](adr/0052-a-queue-that-has-drained.md))
   - [x] A client that had something to say, as its first ping, to a host
         that had just closed the connection ended with an error and dropped
         the frames that had arrived. The receiving half now says how the
-        connection ended (#TBD)
+        connection ended
   - [x] A client gave a direct path up for good if the first answer over it
         was late. It checks for the whole second now
-        ([ADR 0043](adr/0043-a-direct-path.md)) (#TBD). It is what is
+        ([ADR 0043](adr/0043-a-direct-path.md)). It is what is
         thought to have failed `both_ends_move_to_the_direct_path_they_find`
         on CI's Windows runner on 2026-12-28; the test now shows what the
         client found
