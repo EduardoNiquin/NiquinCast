@@ -183,10 +183,12 @@ Then:
       focus, or the client leaves, is lost or falls silent. In full screen
       the keys of the client's system reach the host
       ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#48)
-  - [ ] Tried by hand from the laptop: clicks, drags, a notch of the wheel
-        and its direction, a touchpad, back and forward, typing with
-        accents, Alt+Tab, Alt+F4 and the Windows key in full screen, and a
-        key held while the connection is cut
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, and all of
+        it works: clicks, a double click, dragging a window, the wheel, and
+        typing with accents, `ñ` and AltGr
+  - [ ] Tried by hand too: a touchpad, back and forward, a key held while
+        the connection is cut, and whether Alt+Tab, Alt+F4 and the Windows
+        key act on the host in full screen
   - [ ] Keys that are not on the HID page of keyboards, as play and pause
 - [ ] The host's pointer drawn by the client, so that it follows the hand
       at once instead of coming with the picture
@@ -196,9 +198,12 @@ Then:
       a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
       switch both, and the keys of the system are taken in full screen
       ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#47)
-  - [ ] Looked at on the laptop: size, full screen, chords, the report, and
-        `screen` in a window against full screen, with and without
-        `--no-vsync`. In a window it was 26.7 of 42.1 ms
+  - [x] Full screen looked at on the laptop by the user, on 2026-12-28: it
+        covers the display. A test pattern of 1080p60 over the direct path,
+        25 s a run, from capture to the screen in the median second, none
+        lost: 19 ms in full screen with `--no-vsync`, of which `screen` is
+        0.4, where a window took 40 and 25.5; with the display waited for,
+        39 ms where a window took 53
   - [ ] If a window beside others is still to lose that wait: a swap chain
         of our own in place of SDL's, with a waitable object, and measured
         against it
