@@ -20,7 +20,8 @@ use cast_core::{app, paths};
 use cast_frame::{GpuDevice, Size};
 use cast_input::Injector;
 use cast_session::{HostPipeline, SessionError, StopSignal};
-use cast_transport::backend::quic::{Accepted, Direct, Fingerprint, Identity, QuicListener};
+use cast_transport::backend::quic::{Direct, Identity, QuicListener};
+use cast_transport::{Accepted, Fingerprint, Listener};
 use clap::Parser;
 
 /// File, inside the application's data directory, in which the screen is

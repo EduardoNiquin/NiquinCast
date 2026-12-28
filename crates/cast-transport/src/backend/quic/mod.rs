@@ -3,7 +3,7 @@
 //! The host listens with a [`QuicListener`] and proves an [`Identity`]; a
 //! client calls [`connect`] with the [`Fingerprint`] of the host it expects
 //! and refuses any other. A client proves an identity of its own, and its
-//! host is told which ([`Accepted`]): what each client may do is for the
+//! host is told which ([`Accepted`](crate::Accepted)): what each client may do is for the
 //! program to decide (ADR 0044).
 //!
 //! # How messages travel
@@ -67,10 +67,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::thread;
 
 pub use self::direct::Direct;
-pub use self::identity::{Fingerprint, Identity, IdentityError, InvalidFingerprint};
+pub use self::identity::{Identity, IdentityError};
 use self::link::Endpoint;
-pub use self::listener::{Accepted, QuicListener};
-use crate::{Connection, ReceiveLimits, TransportError};
+pub use self::listener::QuicListener;
+use crate::{Connection, Fingerprint, ReceiveLimits, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
 /// carries no meaning.
