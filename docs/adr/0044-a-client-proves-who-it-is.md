@@ -1,6 +1,7 @@
 # 0044. A client proves who it is
 
-- Status: accepted; refined by 0047 (the clients that control a host)
+- Status: accepted; refined by 0047 (the clients that control a host) and
+  0051 (the session tells clients apart by their fingerprint)
 - Date: 2026-12-24
 - Refines: 0005 (what a client proves), 0008 (what a listener asks of a
   client it does not know) and 0012 (what has to come before input)

@@ -43,6 +43,20 @@ pub trait Renderer {
         Ok(())
     }
 
+    /// Shows `notice` to the user, until the next frame is presented: what
+    /// they have to know while there is no picture, or when no more will
+    /// come. Says whether they can see it.
+    ///
+    /// Nobody looks at a surface that is not a window, and that is what a
+    /// renderer says unless it says otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`RenderError`] when the surface fails.
+    fn notice(&mut self, _notice: &str) -> Result<bool, RenderError> {
+        Ok(false)
+    }
+
     /// What the user did next to the picture, in the order they did it, as
     /// far as [`attend`](Self::attend) has learned: none once everything
     /// was handed out. What is not asked for before `attend` is called
