@@ -24,14 +24,16 @@ tells the host when that is:
   it at an edge.
 - libei and the portal say nothing of a pointer that a program holds.
 
-Read in the source of KWin 6.8.4, of what a program that holds the pointer
-does to what we inject:
+Read in the source of KWin 6.8.4, and seen on one that draws to memory, with
+a window of SDL on it that holds the pointer, of what becomes of what we
+inject then:
 
 - a pointer that is locked does not move, wherever it is told to go;
 - a place carries no motion: the program under the pointer is told of none;
 - a motion reaches the program, whether the pointer is locked or not. What
   arrives over libei is told to it as both the accelerated and the plain
-  motion: **the desktop does not accelerate it**;
+  motion: **the desktop does not accelerate it**. 100 motions of 400 in a
+  row arrived as 40,000, and one of 0.25 as 0.25;
 - once a program lets go, it may have the pointer put somewhere else.
 
 ## Decision
@@ -87,9 +89,9 @@ does to what we inject:
 
 **The host moves by a device of its own**
 
-- libei has one capability for places and another for motion. KDE gives both
-  for the consent to the pointer that is asked for already, by its source, so
-  its user is not asked again.
+- libei has one capability for places and another for motion. KWin gives both
+  for the consent to the pointer that is asked for already, so its user has
+  nothing new to agree to.
 - It offers them as two devices, each with buttons and a wheel, and keeps
   track of what is down on each. A button that is let go of on the other one
   stays down. So buttons and the wheel go to the one that takes places,

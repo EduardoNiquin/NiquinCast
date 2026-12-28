@@ -5,7 +5,8 @@
 //! This injector asks the portal for remote control, which makes the
 //! desktop ask its user the first time. The desktop then hands out a socket
 //! on which it takes input from this program alone, and offers a pointer
-//! that goes where it is told, on any display, and a keyboard.
+//! that goes where it is told, on any display, one that goes as far as it is
+//! told, and a keyboard.
 //!
 //! # Threads
 //!
