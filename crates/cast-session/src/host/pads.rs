@@ -227,10 +227,12 @@ mod tests {
     fn a_machine_that_fails_is_left_alone_with_none_of_its_pads_plugged_in() {
         let machine = PlayedPads::that_break_after(1);
         let mut pads = pads_of(&machine);
-        let now = Instant::now();
+        let mut now = Instant::now();
 
+        // Slowly enough for each to be plugged in anew.
         for left_trigger in 0..5 {
             pads.hold(SLOT, Some(pulled(left_trigger)), now);
+            now += PLUGGING_SPACING;
         }
 
         assert_eq!(machine.told(), [(SLOT, Some(pulled(0))), (SLOT, None)]);

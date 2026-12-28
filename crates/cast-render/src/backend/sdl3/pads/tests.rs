@@ -172,6 +172,13 @@ fn every_button_is_told_as_it_goes_down_and_up() {
 }
 
 #[test]
+fn a_button_has_the_same_number_here_and_on_its_way() {
+    for (place, (button, told)) in (0..).zip(BUTTONS) {
+        assert_eq!((button as i32, told as i32), (place, place));
+    }
+}
+
+#[test]
 fn sticks_and_triggers_are_told_over_their_whole_range() {
     let mut window = controlling();
     let pad = MadeUp::plugged_in();
