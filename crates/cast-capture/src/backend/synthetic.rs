@@ -159,7 +159,8 @@ pub fn test_pointer(size: Size, frame_index: u64) -> Vec<PointerNews> {
     let is_new = frame_index.is_multiple_of(POINTER_KEEPS_ITS_LOOK);
     let step = u8::try_from(frame_index % u64::from(STEPS)).unwrap_or_default();
     let along = |side: u32| f64::from(side) * f64::from(step) / f64::from(STEPS);
-    let place = Place::nearest(along(size.width), along(size.height), size);
+    let place = Place::nearest(along(size.width), along(size.height), size)
+        .filter(|_| look != PointerNews::Unseen);
 
     let look = is_new.then_some(look);
     look.into_iter().chain(place.map(PointerNews::At)).collect()
@@ -373,7 +374,7 @@ mod tests {
         let size = Size::new(200, 100);
         let look = |index| match &test_pointer(size, index)[..] {
             [PointerNews::Looks(shape), PointerNews::At(_)] => Some(shape.size()),
-            [PointerNews::Unseen, PointerNews::At(_)] => None,
+            [PointerNews::Unseen] => None,
             other => panic!("the look of the pointer is missing: {other:?}"),
         };
 
