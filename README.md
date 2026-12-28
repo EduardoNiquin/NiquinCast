@@ -6,11 +6,12 @@ The project is in an early stage. Host and client connect over the network
 with an encrypted QUIC transport, in which the client verifies the host. The
 host streams the screen of a Linux desktop, encoded in HEVC or H.264 on an
 NVIDIA card; with NVIDIA's own driver the screen goes from the desktop to
-the encoder without leaving the card. The client decodes it and shows it in
-a window. On Windows
-the client decodes on the graphics card where the card takes the stream,
-and in software elsewhere. Without an NVIDIA card on the host, or a codec
-both sides have, the stream is sent uncompressed.
+the encoder without leaving the card. A host on Windows streams its primary
+display, encoded in H.264 by any graphics card whose driver brings an
+encoder for Media Foundation. The client decodes the stream and shows it in
+a window. On Windows it decodes on the graphics card where the card takes
+the stream, and in software elsewhere. Without such a card on the host, or a
+codec both sides have, the stream is sent uncompressed.
 
 ## Requirements
 
@@ -35,7 +36,9 @@ both sides have, the stream is sent uncompressed.
   which NVIDIA's driver brings, when it starts, and `libEGL.so.1` when it
   starts to capture. A driver that serves NVENC's interface 13.0 or later
   (570 and later) encodes; without one the host streams uncompressed, and
-  captures in memory where EGL is missing.
+  captures in memory where EGL is missing. On Windows it encodes through
+  Media Foundation, which the N editions lack until their Media Feature Pack
+  is installed, and Windows Server until `Server-Media-Foundation` is.
 - Optional: [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) for the
   dependency audit. The gate is skipped locally when it is missing and always
   runs in CI.
@@ -60,9 +63,9 @@ cargo run --release -p cast-host
 ```
 
 On Linux the host streams the screen. The first time, the desktop asks which
-screen to share; the answer is remembered. Where there is no screen to
-capture yet, as on Windows, or just to try the connection, it can stream a
-moving test pattern instead:
+screen to share; the answer is remembered. On Windows it streams the primary
+display, and nobody is asked; it does not start while the desktop is locked.
+Just to try the connection, it can stream a moving test pattern instead:
 
 ```bash
 cargo run --release -p cast-host -- --test-pattern
@@ -89,9 +92,9 @@ and remembers the answer. One that was asked for the pointer alone, by an
 earlier version, asks again.
 
 When it starts, the host says which codecs the hardware of the machine
-encodes, and where the desktop puts the screen it shares: `place=Card {…}`
-when it stays on the graphics card, `place=Memory` when it comes through
-memory; a warning says why where the card could have been used and was not.
+encodes, and where the desktop puts the screen it shares: `place=Card {…}`,
+or `place=Card` on Windows, when it stays on the graphics card,
+`place=Memory` when it comes through memory; a warning says why where the card could have been used and was not.
 `--through-memory` takes it through memory in any case, for a card or a
 desktop that shows it wrong on the way over the card.
 The client says which codecs its system decodes, and with the first

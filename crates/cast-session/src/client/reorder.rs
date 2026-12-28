@@ -1,31 +1,38 @@
 //! Frames that arrive before one they depend on, waiting for it.
 //!
-//! Frames may arrive out of order: one whose packet was lost comes after
-//! the frames sent after it, once its packet has been sent again. A frame
-//! that arrives early waits for those before it instead of costing a
-//! keyframe. Once it has waited about as long as a packet sent again takes,
-//! the host is worth asking for a frame that does not depend on the one
-//! awaited, but the frame waits on: whichever comes first, the frame
-//! before it or one independent of it, lets the stream go on. A keyframe
-//! depends on nothing, and waits for nothing.
+//! Frames may arrive out of order: one that lost more than its parity comes
+//! after the frames sent after it, once the transport has asked for it
+//! again. A frame that arrives early waits for those before it instead of
+//! costing a keyframe. Once it has waited as long as the transport takes
+//! to repair a frame twice, by the round trip frames see then, the host is
+//! worth asking for a frame that does not depend on the one awaited, but
+//! the frame waits on: whichever comes first, the frame before it or one
+//! independent of it, lets the stream go on. A keyframe depends on nothing,
+//! and waits for nothing.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use cast_proto::VideoPacket;
 
-/// What a frame waits beyond a round trip and a half for the ones before
-/// it, before a keyframe is asked for: the time a peer may take to
-/// acknowledge a packet, which is 25 ms in QUIC, and some jitter.
-const SLACK: Duration = Duration::from_millis(30);
+/// What the transport waits, besides its round trips, until the second
+/// repair of a frame comes: 10 ms before it first asks for the frame, and
+/// 25 ms, what a peer may wait before it acknowledges, and 10 ms more
+/// before it asks again, as the QUIC mapping of `docs/protocol.md` says.
+const TO_A_SECOND_REPAIR: Duration = Duration::from_millis(45);
+
+/// What a frame waits beyond the second repair of the one before it: the
+/// timers of both sides, and jitter.
+const SLACK: Duration = Duration::from_millis(20);
 
 /// The round trip a frame waits by while none is known.
 const UNKNOWN_ROUND_TRIP: Duration = Duration::from_millis(100);
 
-/// The longest a frame waits for the ones before it before a keyframe is
-/// asked for. A keyframe asked for then comes about as soon as a frame sent
-/// again would.
-const LONGEST_WAIT: Duration = Duration::from_millis(500);
+/// The longest a frame waits for the ones before it before one independent
+/// of them is asked for. A host keeps the last 64 frames it sent to send
+/// again, a second of a stream of 60 frames a second: one that has not
+/// come by then is not coming.
+const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
 /// Frames that may wait at once.
 const MOST_FRAMES: usize = 128;
@@ -42,6 +49,9 @@ pub(crate) struct Delivered {
     pub(crate) received: Instant,
     /// What it took on the transport.
     pub(crate) bytes: usize,
+    /// How long it took on its way beyond the fastest the way goes, once
+    /// the clocks of host and client are related: the queue it found.
+    pub(crate) queue: Option<Duration>,
 }
 
 /// The frames that wait for one before them, by their numbers.
@@ -100,11 +110,11 @@ impl Reorder {
     }
 
     /// When the frame that has waited longest has waited its time, given
-    /// the `round_trip` to the host if it is known: a frame independent of
-    /// the one awaited is then worth asking for.
+    /// the shortest `round_trip` to the host if it is known: a frame
+    /// independent of the one awaited is then worth asking for.
     pub(crate) fn deadline(&self, round_trip: Option<Duration>) -> Option<Instant> {
         let (_, oldest) = self.waiting.first_key_value()?;
-        Some(oldest.received + wait(round_trip))
+        Some(oldest.received + wait(self.round_trip_seen(round_trip)))
     }
 
     /// The number of the frame that the frames which wait are waiting for,
@@ -124,6 +134,16 @@ impl Reorder {
         released
     }
 
+    /// The round trip that a frame sent again sees now, when the shortest is
+    /// `round_trip`, if that is known: that and the queue that the frames
+    /// which wait found on their way. Of those, the least: a frame that was
+    /// sent again itself, or one large enough to take long at the rate of
+    /// the link, took longer than the queue.
+    fn round_trip_seen(&self, round_trip: Option<Duration>) -> Duration {
+        let queue = self.waiting.values().filter_map(|frame| frame.queue).min();
+        round_trip.unwrap_or(UNKNOWN_ROUND_TRIP) + queue.unwrap_or_default()
+    }
+
     /// Moves to `released` the frames that wait and follow each other from
     /// the next one in order. Their wait ended `now`.
     fn release_in_order(&mut self, released: &mut Vec<Delivered>, now: Instant) {
@@ -136,15 +156,20 @@ impl Reorder {
     }
 }
 
-/// How long a frame waits for the ones before it before a keyframe is asked
-/// for, when a round trip to the host takes `round_trip`, if that is known.
+/// How long a frame waits for the ones before it before one independent of
+/// them is asked for, when a frame sent again takes `round_trip` to come.
 ///
-/// A packet that was lost is sent again once later ones are acknowledged,
-/// and arrives a round trip after them; a frame that waits a round trip
-/// and a half has room for the round trip to be longer than its shortest.
-fn wait(round_trip: Option<Duration>) -> Duration {
-    let round_trip = round_trip.unwrap_or(UNKNOWN_ROUND_TRIP);
-    (round_trip.saturating_mul(3) / 2 + SLACK).min(LONGEST_WAIT)
+/// The transport asks for a frame that parity cannot rebuild an eighth of a
+/// round trip and 10 ms after it knows the frame is short, about when the
+/// frame after it arrives, and the frame comes a round trip later. Where
+/// that repair is lost too, it asks again a round trip, 25 ms and as much
+/// as before later: the second repair comes two round trips and a quarter
+/// and 45 ms after the first frame that waits. A frame waits for it: one
+/// in 50 to 100 that the transport repairs takes two requests, and a
+/// frame asked for in its place costs the link a frame or a keyframe for
+/// nothing.
+fn wait(round_trip: Duration) -> Duration {
+    (round_trip.saturating_mul(9) / 4 + TO_A_SECOND_REPAIR + SLACK).min(LONGEST_WAIT)
 }
 
 #[cfg(test)]
@@ -173,7 +198,14 @@ mod tests {
             },
             received,
             bytes: 10,
+            queue: None,
         }
+    }
+
+    /// `frame`, which found `queue` on its way.
+    fn queued(mut frame: Delivered, queue: Duration) -> Delivered {
+        frame.queue = Some(queue);
+        frame
     }
 
     /// The numbers of `frames`.
@@ -297,17 +329,45 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_waits_a_round_trip_and_a_half_and_some_slack() {
+    fn a_frame_waits_for_a_second_repair_of_the_one_before_it() {
         let now = Instant::now();
         let mut reorder = Reorder::new();
         in_order(&mut reorder, &[(0, KEY), (2, DELTA)], now);
 
-        let round_trip = Some(100 * MS);
-        assert_eq!(reorder.deadline(round_trip), Some(now + 180 * MS));
-        assert_eq!(reorder.deadline(None), Some(now + 180 * MS));
-        assert_eq!(reorder.deadline(Some(20 * MS)), Some(now + 60 * MS));
-        // But no longer than a keyframe would take to come.
+        // Two round trips and a quarter, 45 ms of the transport's own and
+        // 20 ms of slack.
+        assert_eq!(reorder.deadline(Some(100 * MS)), Some(now + 290 * MS));
+        assert_eq!(reorder.deadline(None), Some(now + 290 * MS));
+        assert_eq!(reorder.deadline(Some(20 * MS)), Some(now + 110 * MS));
+        assert_eq!(reorder.deadline(Some(260 * MS)), Some(now + 650 * MS));
+        // But no longer than the host keeps a frame to send again.
         assert_eq!(reorder.deadline(Some(2_000 * MS)), Some(now + LONGEST_WAIT));
+    }
+
+    #[test]
+    fn a_frame_waits_by_the_round_trip_frames_see_and_not_the_shortest() {
+        let now = Instant::now();
+        let mut reorder = Reorder::new();
+        in_order(&mut reorder, &[(0, KEY)], now);
+
+        // A path that queues 40 ms: a frame sent again takes 140 ms.
+        reorder.arrive(queued(frame(2, DELTA, now), 40 * MS), now);
+
+        assert_eq!(reorder.deadline(Some(100 * MS)), Some(now + 380 * MS));
+    }
+
+    #[test]
+    fn the_queue_a_frame_sent_again_sees_is_the_least_the_frames_that_wait_found() {
+        let now = Instant::now();
+        let mut reorder = Reorder::new();
+        in_order(&mut reorder, &[(0, KEY)], now);
+        // Sent again itself, or large: longer than the queue.
+        reorder.arrive(queued(frame(2, DELTA, now), 200 * MS), now);
+        reorder.arrive(queued(frame(3, DELTA, now), 20 * MS), now);
+        // Before the clocks were related.
+        reorder.arrive(frame(4, DELTA, now), now);
+
+        assert_eq!(reorder.deadline(Some(100 * MS)), Some(now + 335 * MS));
     }
 
     #[test]

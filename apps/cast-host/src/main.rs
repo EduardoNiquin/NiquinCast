@@ -23,7 +23,7 @@ use cast_input::Injector;
 use cast_session::{HostPipeline, HostStages, OpenError, StageFactory, StopSignal};
 use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{Direct, Identity, QuicListener};
-use clap::Parser;
+use clap::{Args, Parser};
 
 /// File, inside the application's data directory, in which the screen is
 /// remembered that the user of this machine agreed to share.
@@ -84,6 +84,20 @@ struct Cli {
     /// them wrong.
     #[arg(long, conflicts_with = "test_pattern")]
     through_memory: bool,
+
+    #[command(flatten)]
+    encoding: Encoding,
+}
+
+/// How this machine's hardware encodes a stream.
+#[derive(Debug, Args)]
+struct Encoding {
+    /// Let an encoder that goes through Media Foundation, on Windows, leave
+    /// a lost frame out of what the next ones refer to, where it can,
+    /// instead of sending a keyframe. For clients that decode on a graphics
+    /// card: the decoder of others may fail the whole stream.
+    #[arg(long)]
+    long_term_references: bool,
 
     /// The most megabits per second a stream may take when this machine's
     /// hardware encodes it. The host asks for less when the connection
@@ -207,13 +221,18 @@ struct Encoders {
 impl Encoders {
     /// Finds the encoders of this machine's hardware, for streams of
     /// `target`.
-    fn found_for(target: Target) -> Self {
+    fn found_for(target: Target, long_term_references: bool) -> Self {
         let hardware = Hardware::probe();
         if hardware.codecs().is_empty() {
             tracing::warn!("no hardware encoder was found: streams are sent uncompressed");
         } else {
             tracing::info!(codecs = ?hardware.codecs(), "hardware encoders found");
         }
+        let hardware = if long_term_references {
+            hardware.with_long_term_references()
+        } else {
+            hardware
+        };
         Self { hardware, target }
     }
 
@@ -270,10 +289,11 @@ fn main() -> ExitCode {
 /// Serves clients until the process is asked to stop.
 fn stream(cli: &Cli) -> anyhow::Result<()> {
     let source = Source::chosen_by(cli)?;
-    let encoders = Encoders::found_for(Target {
-        bitrate: cli.bitrate,
+    let target = Target {
+        bitrate: cli.encoding.bitrate,
         frame_rate: source.frame_rate(),
-    });
+    };
+    let encoders = Encoders::found_for(target, cli.encoding.long_term_references);
     // Pictures stay on the card the encoders take them on, where there is
     // one, unless the user wants them out of it (ADR 0056).
     let device = if cli.through_memory {
@@ -360,14 +380,17 @@ mod tests {
     #[test]
     fn the_codecs_a_client_is_told_are_those_of_the_encoders_it_then_gets() {
         // On a machine with a card and on one without.
-        let encoders = Encoders::found_for(Target {
+        let target = Target {
             bitrate: NonZeroU32::new(2_000_000).unwrap(),
             frame_rate: NonZeroU32::new(60).unwrap(),
-        });
+        };
+        for long_term_references in [false, true] {
+            let encoders = Encoders::found_for(target, long_term_references);
 
-        let opened: Vec<_> = encoders.for_a_stream().iter().map(|e| e.codec()).collect();
+            let opened: Vec<_> = encoders.for_a_stream().iter().map(|e| e.codec()).collect();
 
-        assert_eq!(encoders.codecs(), opened);
+            assert_eq!(encoders.codecs(), opened);
+        }
     }
 
     #[test]
