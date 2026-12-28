@@ -40,6 +40,16 @@ jobs:
       - name: Build FFmpeg
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-ffmpeg
+      # Windows Server leaves Media Foundation out until it is asked for.
+      # With it comes an encoder of H.264 in software, which the tests of
+      # that backend then insist on.
+      - name: Install Media Foundation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Install-WindowsFeature Server-Media-Foundation | Format-List
+          Get-Item C:\Windows\System32\mfplat.dll, C:\Windows\System32\mfh264enc.dll
+          echo "CAST_REQUIRES_MEDIA_FOUNDATION=1" >> $env:GITHUB_ENV
       - name: Run every quality gate
         run: cargo xtask ci
       - name: Upload the xtask report
@@ -84,6 +94,14 @@ jobs:
         uses: ./.github/actions/windows-ffmpeg
       - name: Build the release binaries
         run: cargo build --release --locked -p cast-host -p cast-client -p cast-link
+      # Those that need a graphics card, to be run on a machine that has one.
+      - name: Build the tests of the encoders
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --release --locked --no-run -p cast-codec --all-features --message-format=json \
+            | jq -r 'select(.executable != null and .profile.test) | .executable' \
+            | while read -r tests; do cp "$tests" target/release/cast-codec-tests.exe; done
       - name: Upload the binaries
         uses: actions/upload-artifact@v7
         with:
@@ -95,4 +113,5 @@ jobs:
             target/release/cast-host.exe
             target/release/cast-client.exe
             target/release/cast-link.exe
+            target/release/cast-codec-tests.exe
           if-no-files-found: error

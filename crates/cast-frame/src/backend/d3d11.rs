@@ -39,7 +39,8 @@ impl fmt::Debug for GpuDevice {
 }
 
 /// A picture held on the graphics card: one slice of an array of NV12
-/// textures of Direct3D 11, as a decoder of video makes it.
+/// textures of Direct3D 11, as a decoder of video makes it, or a capturer
+/// for an encoder.
 ///
 /// NV12 is the layout of [`Yuv420Buffer`](crate::Yuv420Buffer) with the two
 /// planes of chroma woven into one. The textures may be larger than the

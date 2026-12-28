@@ -52,8 +52,8 @@ pub trait Capturer: Send {
 }
 
 /// A part of a desktop, in the units in which the desktop arranges its
-/// displays. A display of twice the scale has half as many of them as
-/// pixels.
+/// displays. On Linux a display of twice the scale has half as many of them
+/// as pixels; on Windows they are its pixels, whatever its scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     /// Its left edge, from that of the desktop.

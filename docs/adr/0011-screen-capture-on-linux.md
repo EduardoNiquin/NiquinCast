@@ -2,8 +2,8 @@
 
 - Status: accepted; refined by 0012 (the buffers asked for, and the end of
   a stream), 0031 (pictures on the graphics card), 0051 (a client waits
-  for the user's answer, and is told if there is none) and 0053 (the
-  pointer beside the picture)
+  for the user's answer, and is told if there is none), 0053 (the
+  pointer beside the picture) and 0057 (the screen of Windows)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0007 (bounded waits), 0009 (native
   backends)
