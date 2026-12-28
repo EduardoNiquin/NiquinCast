@@ -1,7 +1,7 @@
 # 0040. Parity for losses in bursts
 
 - Status: accepted
-- Date: 2026-12-23
+- Date: 2026-12-23; measured again on 2026-12-28
 - Refines: 0030 (how much parity a message gets, and what the sender
   knows of bursts), 0037 (what datagrams of 1,200 bytes cost in bursts)
 
@@ -235,6 +235,32 @@ Other agents compiled on the machine between runs and at times during
 them, which shows in the time to encode and decode and not in "path and
 wait": the third run after, at 30 ms and scattered, took 107 ms to decode a
 frame in its first second and 26 at its end.
+
+**Measured again on 2026-12-28**, since what is around this step changed:
+how the congestion controller hears of a queue
+([ADR 0052](0052-a-queue-that-has-drained.md)), how long a client waits
+for a frame before the others
+([ADR 0038](0038-a-wait-by-the-round-trip-frames-see.md)), and the buffer
+of NVENC and the steps of its rate
+([ADR 0039](0039-an-encoder-that-keeps-to-its-rate.md)). "Before" is `main`
+at e997dba, "after" the same with this step, on the same machine, whose
+load after each round was 4.1, 1.7 and 1.3 of 16 processors. The runs are
+of 24 s, in turn, with the side that goes first changing, and the columns
+are those above. Every link loses one packet in 50, five in a row.
+
+| Stream and link | | Frames shown | Lost | Repaired | Latency, ms | Worst second, ms | Path and wait, ms | Sent over video | On the wire, Mbit/s |
+|---|---|---|---|---|---|---|---|---|---|
+| 1080p at 8, 20 Mbit/s, 100 ms | before | 1403, 1405, 1406 | 0, 0, 0 | 70, 68, 69 | 122, 115, 116 | 156, 153, 131 | 81, 80, 81 | 1.23, 1.23, 1.23 | 6.2, 6.2, 6.2 |
+|  | after | 1411, 1411, 1411 | 0, 0, 0 | 2, 2, 2 | 82, 81, 81 | 83, 81, 81 | 54, 54, 54 | 1.54, 1.54, 1.54 | 7.8, 7.8, 7.8 |
+| The same, 260 ms | before | 1362, 1361, 1361 | 0, 0, 0 | 65, 64, 66 | 332, 331, 330 | 479, 606, 469 | 261, 261, 257 | 1.21, 1.21, 1.21 | 6.3, 6.2, 6.3 |
+|  | after | 1375, 1375, 1375 | 0, 0, 0 | 2, 1, 2 | 161, 161, 161 | 219, 161, 221 | 134, 134, 134 | 1.54, 1.54, 1.54 | 7.9, 7.9, 7.9 |
+| 1080p at 20, 2.5 Mbit/s, 30 ms | before | 1399, 1397, 1395 | 0, 0, 0 | 35, 39, 36 | 56, 57, 57 | 68, 70, 69 | 28, 29, 29 | 1.38, 1.32, 1.29 | 2.1, 2.2, 2.1 |
+|  | after | 1391, 1394, 1400 | 0, 0, 0 | 36, 35, 38 | 54, 54, 54 | 72, 64, 64 | 26, 29, 28 | 1.46, 1.42, 1.38 | 2.0, 2.0, 2.0 |
+
+What this step brings is what it brought: the latency of losses that fall
+apart, for a quarter more on the wire. "Before" no longer loses frames at
+260 ms, which is ADR 0038's. Over 2.5 Mbit/s it neither gains nor costs
+anything that shows beside the difference between runs.
 
 **The length of runs measured**, against the numbers of the packets QUIC
 found lost, from its log, in runs of 12 s with this step:

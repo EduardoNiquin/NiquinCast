@@ -371,8 +371,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   what of it was in flight is sent twice
   ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)). A frame of
   fewer datagrams than a run has gets the parity of losses that fall
-  apart, and waits when a run hits it: at 5
-  in a row, those of 720p at 4 Mbit/s that take four, and most over a link
+  apart, and waits when a run hits it: at 5 in a row, those of 720p at
+  4 Mbit/s that take four, and most over a link
   of a few megabits a second. The length is an average: where short and
   long runs mix, the longest are not covered. Losses that begin on a clean
   path meet frames without parity. Parity is at most as much as the frame,
