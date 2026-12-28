@@ -580,6 +580,18 @@ Then:
       WASAPI capture. NVENC's own interface already loads its library
       there; what it lacks is a device of Direct3D 11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+  - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
+        Foundation, from memory or from textures of Direct3D 11
+        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md)) (#TBD)
+  - [ ] That encoder tried on the laptop with the Iris Xe: its ignored tests,
+        a stream of the test pattern, and what the log says it refuses
+  - [ ] What the laptop's decoder and Fedora's make of its long-term
+        references; on by themselves if the client says that it takes them
+  - [ ] HEVC through Media Foundation: its parameter sets put right and its
+        quantizer read, as for H.264
+  - [ ] Pictures in textures larger than they are, if the capturer makes such
+  - [ ] One reader of H.264's parameter sets for NVENC's backend and Media
+        Foundation's: the second reads and writes more, and could serve both
 - [ ] Linux client: hardware decoding and presentation
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest

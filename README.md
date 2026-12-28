@@ -7,10 +7,11 @@ with an encrypted QUIC transport, in which the client verifies the host. The
 host streams the screen of a Linux desktop, encoded in HEVC or H.264 on an
 NVIDIA card; with NVIDIA's own driver the screen goes from the desktop to
 the encoder without leaving the card. The client decodes it and shows it in
-a window. On Windows
-the client decodes on the graphics card where the card takes the stream,
-and in software elsewhere. Without an NVIDIA card on the host, or a codec
-both sides have, the stream is sent uncompressed.
+a window. A host on Windows streams a test pattern so far, encoded in H.264
+by any graphics card whose driver brings an encoder for Media Foundation. On
+Windows the client decodes on the graphics card where the card takes the
+stream, and in software elsewhere. Without such a card on the host, or a
+codec both sides have, the stream is sent uncompressed.
 
 ## Requirements
 
@@ -35,7 +36,9 @@ both sides have, the stream is sent uncompressed.
   which NVIDIA's driver brings, when it starts, and `libEGL.so.1` when it
   starts to capture. A driver that serves NVENC's interface 13.0 or later
   (570 and later) encodes; without one the host streams uncompressed, and
-  captures in memory where EGL is missing.
+  captures in memory where EGL is missing. On Windows it encodes through
+  Media Foundation, which the N editions lack until their Media Feature Pack
+  is installed, and Windows Server until `Server-Media-Foundation` is.
 - Optional: [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) for the
   dependency audit. The gate is skipped locally when it is missing and always
   runs in CI.

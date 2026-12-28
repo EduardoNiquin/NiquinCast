@@ -12,7 +12,8 @@ audio from host to client.
 
 Today host and client run as separate programs connected over QUIC. The host
 captures the screen on Linux, or generates a test pattern anywhere, and
-encodes the stream on an NVIDIA card, in HEVC or H.264. Where the desktop
+encodes the stream on an NVIDIA card, in HEVC or H.264, or on Windows on
+any card whose driver brings an encoder of H.264. Where a Linux desktop
 lends its screen on that card, the picture stays there from the desktop to
 the encoder. The client decodes it
 and shows it in a window: on a Windows machine on the graphics card the
@@ -38,10 +39,10 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
+| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder on Windows, for an encoder on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, refusal |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
-| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
+| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists, joined to nothing yet: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
@@ -185,6 +186,12 @@ on the card tells its source to keep to memory before the first frame. See
 [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md),
 [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
 [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
+
+On Windows an encoder of Media Foundation works on its own and says when it
+takes a picture and when it has a frame. A thread of the backend listens to
+it and passes that on; the thread that encodes gives a picture when one is
+wanted, waits for its frame, and gives up on the encoder after two seconds.
+See [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md).
 
 Sound has threads of its own in its layer, on both sides. PipeWire calls
 back on one of the capturer, which cuts what is played into frames of 10 ms
@@ -391,9 +398,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   back; where it is not, the time on the way is off by half the
   difference. See
   [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
-- **Codec:** hardware encodes on NVIDIA cards alone, through NVENC's own
-  interface, on Linux alone: Windows has no device for it yet. A frame
-  captured in memory is copied twice on its way to the card, one captured
+- **Codec:** on Linux hardware encodes on NVIDIA cards alone, through NVENC's
+  own interface, which has no device on Windows yet. There Media Foundation
+  encodes, in H.264 alone, and no card has run it yet: what a driver makes of
+  what it is asked for is not known. A lost frame costs it a keyframe unless
+  the host is started with `--long-term-references`, which the decoder of
+  Fedora may not take. It takes no picture of odd size
+  ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md)). For NVENC, a
+  frame captured in memory is copied twice on its way to the card, one captured
   on the card not at all. A frame a client lacks is left out of what later
   frames refer to while NVENC still refers to one before it; long-term
   references would reach further, and OpenH264 does not decode NVENC's
@@ -416,9 +428,11 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Frame:** a picture on the graphics card is, on Windows, a texture of
   Direct3D 11 that a decoder made, and on Linux memory of CUDA that a
   capturer filled: NVIDIA's alone, so that no other vendor's encoder could
-  take it as it is. Nothing captures to the card or encodes from it on
-  Windows yet. See
-  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
+  take it as it is. Nothing captures to the card on Windows yet; the
+  encoder there takes a texture only if it is exactly as large as its
+  picture. See
+  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
+  [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md).
 - **Window:** in a window beside others, on Windows, a frame waits one to
   two refreshes in the desktop's composition; whether full screen skips it
   has not been looked at yet. On Wayland a window as large as its display
