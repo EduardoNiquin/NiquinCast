@@ -14,14 +14,22 @@ workspace = true
 [features]
 # Opus, both ways.
 opus = ["dep:opusic-c"]
+# What the machine plays, through PipeWire.
+pipewire = ["dep:pipewire", "dep:tracing"]
 
 [dependencies]
 cast-frame.workspace = true
 opusic-c = { workspace = true, optional = true }
 thiserror.workspace = true
+tracing = { workspace = true, optional = true }
 
 # Where the libraries come from depends on the system. Windows has no place
 # for shared libraries, so both are built from source, with CMake, and
 # become part of the program. Elsewhere they are those the system provides.
 [target.'cfg(target_os = "windows")'.dependencies]
 opusic-c = { workspace = true, optional = true, features = ["bundled"] }
+
+# PipeWire is how a Linux desktop plays its sound, and it exists nowhere
+# else.
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { workspace = true, optional = true }

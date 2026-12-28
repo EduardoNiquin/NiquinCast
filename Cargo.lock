@@ -226,7 +226,9 @@ version = "0.1.0"
 dependencies = [
  "cast-frame",
  "opusic-c",
+ "pipewire",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
