@@ -8,8 +8,10 @@ whoever finishes a step ticks it here, in the same pull request.
 - Work on the first unticked step of the current milestone, one step per
   branch and pull request.
 - A step is done when it is merged into `main` with `cargo xtask ci` and CI
-  green on Linux and Windows. Tick it in the pull request that finishes it,
-  with that pull request's number.
+  green on Linux and Windows. Tick it in the pull request that finishes it.
+  The numbers of pull requests from #1 to #52 below are those of the private
+  repository the project was in until 2026-12-28; steps ticked since then
+  name none.
 - When a step leaves something for later, add it here: under the milestone
   that needs it, or under [Housekeeping](#housekeeping) if none does.
 - When a known limit in [architecture.md](architecture.md) is closed, remove
