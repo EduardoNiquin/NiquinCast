@@ -87,3 +87,30 @@ for nothing.
 - On a path so narrow that its packets are acknowledged one at a time, below
   some 400 kbit/s, a queue brings the rate down by 15% a round trip and not
   at once to what came through.
+
+## Measured
+
+On 2026-12-28. The two tests of a drained queue, on Linux beside 32 busy
+loops:
+
+| Test | Before | After |
+| --- | --- | --- |
+| `a_connection_whose_queue_drained_...` | 2 of 60 failed (57% and 63% sent) | 0 of 60, and 0 of 20 on the final code |
+| `a_queue_that_drained_holds_no_frame_back_...` | 24 of 24 failed (no busy loops) | 0 of 24, and 0 of 20 on the final code |
+
+A stream of 32 s through `cast-link --rate 2.5 --delay 130`, the test
+pattern at 1080p with `--bitrate 20`, before and after in turn on one
+machine. Frames shown, frames lost, and the median of the latency the
+client reports each second, from its sixth:
+
+| Lost | | Shown | Lost | Latency, ms | Worst second, frames |
+| --- | --- | --- | --- | --- | --- |
+| 1 in 500 | before | 1702, 1710, 1631 | 3, 0, 0 | 218, 190, 204 | 14, 13, 13 |
+| | after | 1689, 1686, 1673 | 0, 1, 0 | 217, 183, 215 | 17, 17, 13 |
+| 1 in 50 | before | 1646, 1669, 1751, 1704 | 0, 0, 0, 0 | 162, 162, 164, 162 | 12, 13, 12, 14 |
+| | after | 1689, 1731, 1703 | 0, 0, 0 | 162, 164, 162 | 13, 10, 10 |
+
+No difference shows beyond that between runs: what ADR 0037 brought is
+kept, and a stream like this one gains nothing that can be seen. A fourth
+run of the last row was stopped twice over by the script that ran it, and
+its client did not say its totals.
