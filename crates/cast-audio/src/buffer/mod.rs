@@ -111,6 +111,9 @@ pub struct Report {
     /// would have brought it until its turn among the samples the player
     /// takes. What the player does with them comes on top.
     pub held: Duration,
+    /// When the sound of that frame was captured, on the clock of the host,
+    /// and when it is its turn. None before there was any.
+    pub taken: Option<(Duration, Instant)>,
 }
 
 impl JitterBuffer {
@@ -180,7 +183,8 @@ impl JitterBuffer {
                 gap = packet.pts > self.pts.saturating_add(FRAME_TIME / 2);
                 self.pts = packet.pts;
             }
-            let excess = self.excess(self.pts, at);
+            let pts = self.pts;
+            let excess = self.excess(pts, at);
             if (gap || self.quiet) && excess < -HALF_A_FRAME {
                 break;
             }
@@ -194,7 +198,7 @@ impl JitterBuffer {
                     break;
                 }
                 self.guess(frame);
-                self.note(excess);
+                self.note(excess, (pts, at));
                 return true;
             }
 
@@ -208,7 +212,7 @@ impl JitterBuffer {
                 continue;
             }
             self.report.played += 1;
-            self.note(excess);
+            self.note(excess, (pts, at));
             return true;
         }
         self.pause();
@@ -277,8 +281,10 @@ impl JitterBuffer {
         self.pts = self.pts.saturating_add(FRAME_TIME);
     }
 
-    /// Takes note of how long a frame was held that is played now.
-    fn note(&mut self, excess: i64) {
+    /// Takes note of how long a frame was held that is played now: when it
+    /// was captured, and when it is its turn, says `taken`.
+    fn note(&mut self, excess: i64, taken: (Duration, Instant)) {
+        self.report.taken = Some(taken);
         self.speed.note(excess);
         let held = excess.saturating_add(self.to_be_held());
         self.report.held = Duration::from_micros(held.try_into().unwrap_or_default());
