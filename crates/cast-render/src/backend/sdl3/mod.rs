@@ -26,6 +26,7 @@ mod no_gpu;
 #[cfg(not(target_os = "windows"))]
 mod no_swap_chain;
 mod pacing;
+mod pads;
 mod pointer;
 mod report;
 mod screen;
@@ -36,7 +37,7 @@ use std::error::Error;
 use std::fmt;
 use std::time::Instant;
 
-use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, Size};
+use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, PadSlot, Rumble, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
 use sdl3::mouse::MouseUtil;
@@ -57,6 +58,7 @@ use self::no_gpu as gpu;
 #[cfg(not(target_os = "windows"))]
 use self::no_swap_chain as swap_chain;
 use self::pacing::Drawing;
+use self::pads::Pads;
 use self::pointer::Pointer;
 use self::report::Report;
 use self::screen::Screen;
@@ -95,6 +97,8 @@ pub struct Sdl3Renderer {
     drawing: Drawing,
     /// What the user did to the picture.
     doings: Doings,
+    /// The gamepads of this machine.
+    pads: Pads,
     /// Whether the pointer is shown.
     pointer: Pointer,
     mouse: MouseUtil,
@@ -191,6 +195,10 @@ impl Sdl3Renderer {
         let canvas = sdl3::render::create_renderer(window, None).map_err(backend)?;
         pace(&canvas, opening.pacing)?;
         let events = sdl.event_pump().map_err(backend)?;
+        // A window without gamepads is worth no less.
+        let gamepads = sdl.gamepad().inspect_err(|error| {
+            tracing::warn!(%error, "the gamepads of this machine cannot be used");
+        });
         tracing::info!(
             driver = video.current_video_driver(),
             ?opening,
@@ -208,6 +216,7 @@ impl Sdl3Renderer {
             pacing: opening.pacing,
             drawing: Drawing::default(),
             doings: Doings::default(),
+            pads: Pads::of(gamepads.ok()),
             pointer: Pointer::default(),
             mouse: sdl.mouse(),
             fit: Fit::default(),
@@ -367,6 +376,7 @@ impl Renderer for Sdl3Renderer {
                             None => {}
                         }
                     }
+                    self.pads.learn(&event, &mut self.doings);
                     let size = self.picture.as_ref().map(|picture| picture.size);
                     if let Some(is_over) = self.doings.learn(&event, &self.canvas, size) {
                         self.pointer.moved(is_over);
@@ -406,6 +416,11 @@ impl Renderer for Sdl3Renderer {
         self.pointer.hide(controls);
         self.mouse.show_cursor(self.pointer.is_shown());
         self.system_keys.reach_the_host(controls);
+        self.pads.follow(controls, &mut self.doings);
+    }
+
+    fn rumble(&mut self, slot: PadSlot, rumble: Rumble) {
+        self.pads.rumble(slot, rumble);
     }
 
     fn on_screen(&mut self) -> OnScreen {
@@ -553,6 +568,10 @@ mod tests {
         report: false,
     };
 
+    /// The vendor and the product of the gamepads that tests make up, which
+    /// are kept free for that.
+    pub(super) const MADE_UP_PAD: (u16, u16) = (0x1209, 0x0001);
+
     /// SDL belongs to one thread at a time, and each test runs on its own.
     pub(super) static SDL: Mutex<()> = Mutex::new(());
 
@@ -582,6 +601,12 @@ mod tests {
             let alone = SDL.lock().unwrap_or_else(PoisonError::into_inner);
             sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy");
             sdl3::hint::set("SDL_RENDER_DRIVER", "software");
+            // What is plugged into this machine has no part in a test.
+            let (vendor, product) = MADE_UP_PAD;
+            sdl3::hint::set(
+                "SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT",
+                &format!("{vendor:#06x}/{product:#06x}"),
+            );
             Self {
                 renderer: Sdl3Renderer::open_with_size("test", size, opening).unwrap(),
                 _alone: alone,

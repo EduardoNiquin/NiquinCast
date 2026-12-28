@@ -4,7 +4,7 @@ pub mod backend;
 
 use std::time::Instant;
 
-use cast_frame::{Frame, Input};
+use cast_frame::{Frame, Input, PadSlot, Rumble};
 
 /// A surface that shows frames to the user.
 ///
@@ -66,7 +66,14 @@ pub trait Renderer {
     /// While it does, a surface hides the pointer of this machine over the
     /// picture, which has one of its own that follows it, and may take for
     /// the host the keys that the system of this machine keeps for itself.
+    /// The gamepads of this machine are told from then on, those that are
+    /// plugged in already first.
     fn controls_host(&mut self, _controls: bool) {}
+
+    /// Has the gamepad that was told as `slot` rumble like this from now on,
+    /// if it is still there and can. It rests by itself unless it is told
+    /// again within two seconds.
+    fn rumble(&mut self, _slot: PadSlot, _rumble: Rumble) {}
 
     /// When the frames presented so far reached the screen, as far as the
     /// system says. It learns of them some time after `present` has
