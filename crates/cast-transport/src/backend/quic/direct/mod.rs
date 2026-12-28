@@ -155,18 +155,11 @@ async fn open_to_the_host(
             return None;
         }
 
-        let checked = timeout(ATTEMPT_TIMEOUT, async {
-            loop {
-                if let Heard::Answer(round_trip) = path.hear(host).await {
-                    return round_trip;
-                }
-            }
-        });
-        let Ok(round_trip) = checked.await else {
+        let given = first.rtt();
+        let Some(round_trip) = checked(&mut path, host, given).await else {
             tracing::debug!(attempt, "nobody answered on the direct path");
             continue;
         };
-        let given = first.rtt();
         tracing::info!(
             attempt,
             round_trip_ms = round_trip.as_millis(),
@@ -177,6 +170,26 @@ async fn open_to_the_host(
     }
     tracing::info!("no direct path to the host was found");
     None
+}
+
+/// Checks `path` to `host` for as long as an attempt lasts, or until an
+/// answer took less there and back than `given`. Returns the least that any
+/// took, or `None` if nobody answered.
+///
+/// One answer that is late says little of a path: either machine may have
+/// been busy at that moment, and what is decided by it holds for the whole
+/// connection.
+async fn checked(path: &mut Path, host: SocketAddrV4, given: Duration) -> Option<Duration> {
+    let mut least: Option<Duration> = None;
+    let _ = timeout(ATTEMPT_TIMEOUT, async {
+        while least.is_none_or(|least| least >= given) {
+            if let Heard::Answer(round_trip) = path.hear(host).await {
+                least = Some(least.map_or(round_trip, |least| least.min(round_trip)));
+            }
+        }
+    })
+    .await;
+    least
 }
 
 /// The host's side: helps the client at the other end of `first` to open a

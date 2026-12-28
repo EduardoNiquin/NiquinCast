@@ -257,6 +257,57 @@ fn only_addresses_of_the_internet_are_public() {
     }
 }
 
+/// The least that a path took there and back, checked against a first
+/// connection of 60 ms, to a peer that answers the first `late` checks
+/// 100 ms late and the others at once.
+fn checked_with_late_answers(late: usize) -> Option<Duration> {
+    let runtime = Endpoint::runtime().unwrap();
+    let mut path = runtime.block_on(async { Path::from_port(0) }).unwrap();
+    let peer = UdpSocket::bind(LOCALHOST).unwrap();
+    let SocketAddr::V4(at) = peer.local_addr().unwrap() else {
+        unreachable!("the peer is on IPv4");
+    };
+    // It ends once nobody has checked for a while.
+    peer.set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let answering = thread::spawn(move || {
+        let mut buffer = [0; 512];
+        let mut answered = 0;
+        while let Ok((len, from)) = peer.recv_from(&mut buffer) {
+            let Some(Message::Request(transaction)) = Message::read(&buffer[..len]) else {
+                continue;
+            };
+            let answer = Message::Answer(transaction, at).write();
+            let peer = peer.try_clone().unwrap();
+            let wait = Duration::from_millis(if answered < late { 100 } else { 0 });
+            answered += 1;
+            thread::spawn(move || {
+                thread::sleep(wait);
+                let _ = peer.send_to(&answer, from);
+            });
+        }
+    });
+
+    let least = runtime.block_on(checked(&mut path, at, Duration::from_millis(60)));
+    drop(path);
+    answering.join().unwrap();
+    least
+}
+
+#[test]
+fn a_path_is_not_given_up_for_an_answer_that_was_late() {
+    let least = checked_with_late_answers(4).unwrap();
+
+    assert!(least < Duration::from_millis(60), "{least:?}");
+}
+
+#[test]
+fn a_path_whose_every_answer_is_late_is_the_slower_one() {
+    let least = checked_with_late_answers(usize::MAX).unwrap();
+
+    assert!(least >= Duration::from_millis(100), "{least:?}");
+}
+
 #[test]
 fn a_packet_of_quic_is_left_in_the_socket_and_a_check_is_not() {
     let runtime = Endpoint::runtime().unwrap();
