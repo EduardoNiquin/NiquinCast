@@ -42,7 +42,7 @@ Crates are created when their first real code is written.
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
-| `cast-input` | Input capture (client) and injection (host) | planned |
+| `cast-input` | Input: moves the pointer of this machine | exists: synthetic, libei through the desktop's portal (Linux); no app uses it yet |
 | `cast-audio` | Audio capture, coding and playback | planned |
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines | exists |

@@ -24,7 +24,7 @@ cast-transport = { path = "crates/cast-transport" }
 
 # External crates
 anyhow = "1"
-ashpd = { version = "0.14", default-features = false, features = ["screencast", "tokio"] }
+ashpd = { version = "0.14", default-features = false, features = ["remote_desktop", "screencast", "tokio"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
@@ -46,8 +46,13 @@ quinn-proto = { version = "0.11", default-features = false }
 # every datagram of a message of any size. Pure Rust, which picks the
 # processor's vector instructions at run time.
 reed-solomon-simd = "3.1"
+# The protocol of libei, on which a Wayland desktop takes input, in Rust
+# alone (ADR 0046).
+reis = "0.7"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
+# Only to wait for a socket. The same version as that of `reis`.
+rustix = { version = "1", features = ["event", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sdl3 = { version = "0.23", features = ["unsafe_textures"] }
 # Only for the sizes of the buffers of a UDP socket, which `quinn` takes as

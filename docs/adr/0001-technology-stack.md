@@ -1,8 +1,8 @@
 # 0001. Technology stack
 
 - Status: accepted; refined by 0004 (video on streams, not datagrams), 0009
-  (native backends), 0011 (screen capture on Linux) and 0013 (hardware
-  encoding)
+  (native backends), 0011 (screen capture on Linux), 0013 (hardware
+  encoding) and 0046 (input on Linux hosts through libei, not `uinput`)
 - Date: 2026-12-15
 
 ## Context
