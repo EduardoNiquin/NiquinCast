@@ -11,6 +11,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Opus, both ways.
+opus = ["dep:opusic-c"]
+
 [dependencies]
 cast-frame.workspace = true
+opusic-c = { workspace = true, optional = true }
 thiserror.workspace = true
+
+# Where the libraries come from depends on the system. Windows has no place
+# for shared libraries, so both are built from source, with CMake, and
+# become part of the program. Elsewhere they are those the system provides.
+[target.'cfg(target_os = "windows")'.dependencies]
+opusic-c = { workspace = true, optional = true, features = ["bundled"] }
