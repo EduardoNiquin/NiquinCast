@@ -7,6 +7,7 @@
 //! Times travel in microseconds. Those of a host are readings of its stream
 //! clock, which counts from a moment the host fixes for the stream.
 
+mod refusal;
 mod wire;
 
 use std::num::NonZeroU16;
@@ -14,11 +15,13 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Place};
 
+pub use self::refusal::Refusal;
+
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 10;
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,9 @@ pub enum Message {
     /// Sent by a client that may control its host: where in the picture its
     /// user has moved the pointer to.
     Pointer(Place),
+    /// Sent by a host that streams nothing, or nothing more, to a client it
+    /// has greeted: why not. It is the last message of the host.
+    Refused(Refusal),
 }
 
 impl Message {
@@ -98,6 +104,7 @@ impl Message {
             Self::Pong { .. } => "pong",
             Self::Control { .. } => "control",
             Self::Pointer(_) => "pointer",
+            Self::Refused(_) => "refusal",
         }
     }
 
@@ -166,4 +173,7 @@ pub enum ProtoError {
     /// A yes or no is neither.
     #[error("{0:#04x} is neither yes nor no")]
     NeitherYesNorNo(u8),
+    /// The reason of a refusal is not part of this protocol version.
+    #[error("unknown reason for a refusal {0:#04x}")]
+    UnknownRefusal(u8),
 }

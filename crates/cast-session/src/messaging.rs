@@ -108,7 +108,9 @@ const fn delivery_of(message: &Message) -> Delivery {
         | Message::DecodeRate { .. }
         | Message::Control { .. }
         // The last place is where the pointer stays, so it must arrive.
-        | Message::Pointer(_) => Delivery::Reliable,
+        | Message::Pointer(_)
+        // The last word of a host: the client waits for nothing after it.
+        | Message::Refused(_) => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }

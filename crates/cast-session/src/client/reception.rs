@@ -75,11 +75,7 @@ impl Reception {
         steering: &Steering,
         stop: &StopSignal,
     ) -> Result<Tally, SessionError> {
-        let shown: Vec<Codec> = self
-            .decoders
-            .iter()
-            .map(|decoder| decoder.codec())
-            .collect();
+        let shown = self.codecs();
         let limits = handshake::PROTOCOL_LIMITS;
         let greeted = handshake::perform(&mut self.connection, &shown, limits, stop)?;
         let mut decoder = match greeted {
@@ -93,7 +89,12 @@ impl Reception {
         let voice = Voice::new(sender);
         let (ending, tally) = match &mut decoder {
             Some(decoder) => {
-                tracing::info!(codec = ?decoder.codec(), "client stream started");
+                // The host opens its screen only now that it knows its client,
+                // and may have to ask its user first.
+                tracing::info!(
+                    codec = ?decoder.codec(),
+                    "the host greeted this client; the picture comes once the host has its screen"
+                );
                 let mut receiving = Receiving {
                     receiver: receiver.as_mut(),
                     voice: &voice,
@@ -117,19 +118,24 @@ impl Reception {
         Ok(tally)
     }
 
+    /// The codecs this client shows.
+    fn codecs(&self) -> Vec<Codec> {
+        self.decoders
+            .iter()
+            .map(|decoder| decoder.codec())
+            .collect()
+    }
+
     /// Takes the decoder of the stream from a host that sends `offered`,
     /// most wanted first: the one for the first of those codecs that this
     /// client has a decoder of.
     fn decoder_for(&mut self, offered: &[Codec]) -> Result<Box<dyn Decoder>, SessionError> {
-        let codecs = || self.decoders.iter().map(|decoder| decoder.codec());
-        let place_of = |wanted: &Codec| codecs().position(|codec| codec == *wanted);
-        let Some(place) = offered.iter().find_map(place_of) else {
-            return Err(SessionError::NoCommonCodec {
-                host: offered.to_vec(),
-                client: codecs().collect(),
-            });
-        };
-        let decoder = self.decoders.swap_remove(place);
+        let shown = self.codecs();
+        let codec = handshake::agree(offered, &shown)?;
+        let place = shown.iter().position(|shown| *shown == codec);
+        let decoder = self
+            .decoders
+            .swap_remove(place.expect("a codec both have is one of this client's"));
         // The others would hold what they need to decode for nothing.
         self.decoders.clear();
         Ok(decoder)
@@ -469,7 +475,8 @@ struct Heard {
 impl Heard {
     /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
     /// this client controls its host in `steering`, and a frame is
-    /// returned. What arrives is counted in `meter`.
+    /// returned. A refusal ends the session. What arrives is counted in
+    /// `meter`.
     fn take(
         self,
         message: Message,
@@ -498,6 +505,7 @@ impl Heard {
                 steering.allow(allowed);
                 return Ok(None);
             }
+            Message::Refused(refusal) => return Err(SessionError::Refused(refusal)),
             Message::Hello { .. }
             | Message::KeyframeRequest
             | Message::Missing { .. }

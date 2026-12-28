@@ -2,6 +2,8 @@
 
 #![allow(dead_code, reason = "each test file uses only part of these helpers")]
 
+pub(crate) mod serving;
+
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
