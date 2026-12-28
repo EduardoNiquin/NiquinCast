@@ -7,8 +7,9 @@
 //!
 //! A host runs on two threads. The one that calls [`HostPipeline::run`]
 //! streams, and serves what the client asks for between two frames. The
-//! other listens to the client all the time, and moves the pointer for a
-//! client that may control the host: at once, whatever the first is doing.
+//! other listens to the client all the time, and does what the user of a
+//! client that may control the host does: at once, whatever the first is
+//! doing.
 
 mod clock;
 mod control;
@@ -125,7 +126,9 @@ impl HostPipeline {
     }
 
     /// Lets the client control this machine through `injector`: its user
-    /// moves the pointer over what they are shown of the desktop.
+    /// moves the pointer over what they are shown of the desktop, clicks,
+    /// scrolls and types. What they hold down when the stream ends is let
+    /// go of.
     ///
     /// Only for a client that is known to be one that may
     /// ([ADR 0012](https://github.com/EduardoNiquin/NiquinCast/blob/main/docs/adr/0012-first-audit.md)).
@@ -174,9 +177,9 @@ impl HostPipeline {
     /// fails. A client that vanishes surfaces as a transport error, and
     /// one that says anything after its greeting but a request for a
     /// keyframe, a report of missing frames, a ping, a decode rate or, if it
-    /// may control this machine, a place of the pointer as an unexpected
-    /// message. A desktop that takes no more input ends the control and not
-    /// the stream.
+    /// may control this machine, what its user did as an unexpected message.
+    /// A desktop that takes no more input ends the control and not the
+    /// stream.
     /// The client then sees the connection as lost, unless it is one it was
     /// told the reason of: another version of the protocol, no codec in
     /// common, or a source that failed. A client that takes no data for long

@@ -1,9 +1,11 @@
 //! Binary encoding of [`Message`]. Integers are little-endian.
 
+mod input;
+
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Payload, Place};
+use cast_frame::{Codec, EncodedFrame, Payload};
 
 use crate::{Message, PROTOCOL_VERSION, ProtoError, Refusal, VideoPacket};
 
@@ -15,8 +17,8 @@ const TAG_PONG: u8 = 0x05;
 const TAG_DECODE_RATE: u8 = 0x06;
 const TAG_MISSING: u8 = 0x07;
 const TAG_CONTROL: u8 = 0x08;
-const TAG_POINTER: u8 = 0x09;
 const TAG_REFUSED: u8 = 0x10;
+// The other tags are those of what a user does: see `input`.
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 /// This, the tag before it and the version after it are read by every
@@ -95,10 +97,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             [&[TAG_PONG][..], times.as_flattened()].concat()
         }
         Message::Control { allowed } => vec![TAG_CONTROL, u8::from(*allowed)],
-        Message::Pointer(Place { x, y }) => {
-            let shares = [x.to_le_bytes(), y.to_le_bytes()];
-            [&[TAG_POINTER][..], shares.as_flattened()].concat()
-        }
+        Message::Input(input) => input::encode(*input),
         Message::Refused(refusal) => vec![TAG_REFUSED, refusal_id(*refusal)],
     }
 }
@@ -184,23 +183,17 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
             })
         }
         TAG_CONTROL => {
-            let allowed = match reader.u8()? {
-                0 => false,
-                1 => true,
-                other => return Err(ProtoError::NeitherYesNorNo(other)),
-            };
+            let allowed = reader.yes_or_no()?;
             reader.finished(Message::Control { allowed })
-        }
-        TAG_POINTER => {
-            let x = u16::from_le_bytes(reader.array()?);
-            let y = u16::from_le_bytes(reader.array()?);
-            reader.finished(Message::Pointer(Place { x, y }))
         }
         TAG_REFUSED => {
             let refusal = refusal_from_id(reader.u8()?)?;
             reader.finished(Message::Refused(refusal))
         }
-        tag => Err(ProtoError::UnknownMessage(tag)),
+        tag => {
+            let input = input::decode(tag, &mut reader)?;
+            reader.finished(Message::Input(input))
+        }
     }
 }
 
@@ -255,6 +248,14 @@ impl Reader<'_> {
 
     fn u8(&mut self) -> Result<u8, ProtoError> {
         self.array::<1>().map(|[byte]| byte)
+    }
+
+    fn yes_or_no(&mut self) -> Result<bool, ProtoError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(ProtoError::NeitherYesNorNo(other)),
+        }
     }
 
     fn time(&mut self) -> Result<Duration, ProtoError> {
@@ -402,30 +403,6 @@ mod tests {
         assert_eq!(decode(vec![0x08, 2]), Err(ProtoError::NeitherYesNorNo(2)));
         assert_eq!(decode(vec![0x08]), Err(ProtoError::Truncated));
         assert_eq!(decode(vec![0x08, 1, 0]), Err(ProtoError::TrailingBytes));
-    }
-
-    #[test]
-    fn a_pointer_has_the_documented_layout() {
-        let message = Message::Pointer(Place {
-            x: 0x0102,
-            y: 0x0A0B,
-        });
-
-        let bytes = encode(&message);
-
-        #[rustfmt::skip]
-        let expected = [
-            0x09, // tag
-            0x02, 0x01, // x
-            0x0B, 0x0A, // y
-        ];
-        assert_eq!(bytes, expected);
-        assert_eq!(decode(bytes.clone()), Ok(message));
-        assert_eq!(decode(bytes[..4].to_vec()), Err(ProtoError::Truncated));
-        assert_eq!(
-            decode([&bytes[..], &[0]].concat()),
-            Err(ProtoError::TrailingBytes)
-        );
     }
 
     #[test]

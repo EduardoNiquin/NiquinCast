@@ -13,7 +13,7 @@ mod wire;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Place};
+use cast_frame::{Codec, EncodedFrame, Input, Switch};
 
 pub use self::refusal::Refusal;
 
@@ -82,9 +82,8 @@ pub enum Message {
         /// host has said so, it may not.
         allowed: bool,
     },
-    /// Sent by a client that may control its host: where in the picture its
-    /// user has moved the pointer to.
-    Pointer(Place),
+    /// Sent by a client that may control its host: what its user did.
+    Input(Input),
     /// Sent by a host that streams nothing, or nothing more, to a client it
     /// has greeted: why not. It is the last message of the host.
     Refused(Refusal),
@@ -103,7 +102,11 @@ impl Message {
             Self::DecodeRate { .. } => "decode rate",
             Self::Pong { .. } => "pong",
             Self::Control { .. } => "control",
-            Self::Pointer(_) => "pointer",
+            Self::Input(Input::Pointer(_)) => "pointer",
+            Self::Input(Input::Wheel(_)) => "wheel",
+            Self::Input(Input::Down(Switch::Button(_)) | Input::Up(Switch::Button(_))) => "button",
+            Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
+            Self::Input(Input::LetGo) => "let go",
             Self::Refused(_) => "refusal",
         }
     }
@@ -173,6 +176,9 @@ pub enum ProtoError {
     /// A yes or no is neither.
     #[error("{0:#04x} is neither yes nor no")]
     NeitherYesNorNo(u8),
+    /// The button is not part of this protocol version.
+    #[error("unknown button {0:#04x}")]
+    UnknownButton(u8),
     /// The reason of a refusal is not part of this protocol version.
     #[error("unknown reason for a refusal {0:#04x}")]
     UnknownRefusal(u8),

@@ -6,7 +6,8 @@
 //! they share no other. It is decoded on the graphics card the window
 //! draws with, where the card can, so that a picture does not leave it.
 //! The window waits for the display to refresh before it shows a frame,
-//! unless it is told to show each one at once.
+//! unless it is told to show each one at once. It can cover the whole
+//! display, and show over the picture how the stream is doing.
 
 use std::net::ToSocketAddrs;
 use std::process::ExitCode;
@@ -18,11 +19,11 @@ use cast_core::{app, paths};
 use cast_frame::GpuDevice;
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
-use cast_render::backend::sdl3::{Pacing, Sdl3Renderer};
+use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, StopSignal};
 use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{self, Direct, Identity};
-use clap::Parser;
+use clap::{Args, Parser};
 
 /// What the title bar of the window says.
 const WINDOW_TITLE: &str = "NiquinCast";
@@ -51,23 +52,43 @@ struct Cli {
     #[arg(long)]
     no_window: bool,
 
+    #[command(flatten)]
+    window: WindowOptions,
+}
+
+/// How the window opens and shows the stream.
+#[derive(Debug, Args)]
+struct WindowOptions {
     /// Show each frame as soon as it is ready, without waiting for the
     /// display to refresh (vsync): sooner, but the picture may tear.
     #[arg(long, conflicts_with = "no_window")]
     no_vsync: bool,
+
+    /// Start with the window over the whole display. Ctrl+Alt+Shift+F
+    /// switches it at any time, and Ctrl+Alt+Shift+Q closes it.
+    #[arg(long, conflicts_with = "no_window")]
+    full_screen: bool,
+
+    /// Start with the report of the stream drawn over the picture.
+    /// Ctrl+Alt+Shift+S shows or hides it at any time.
+    #[arg(long, conflicts_with = "no_window")]
+    report: bool,
 }
 
-impl Cli {
-    /// When the window shows a frame. Waiting for the display costs a
-    /// frame half a refresh on average where the system says when the
-    /// display refreshes, and elsewhere up to two more in `show` when
-    /// frames come faster than the display; a torn picture is a fault
-    /// anyone sees.
-    fn pacing(&self) -> Pacing {
-        if self.no_vsync {
-            Pacing::Immediate
-        } else {
-            Pacing::Display
+impl WindowOptions {
+    /// How the window opens. Waiting for the display costs a frame half a
+    /// refresh on average where the system says when the display refreshes,
+    /// and elsewhere up to two more in `show` when frames come faster than
+    /// the display; a torn picture is a fault anyone sees.
+    fn opening(&self) -> Opening {
+        Opening {
+            pacing: if self.no_vsync {
+                Pacing::Immediate
+            } else {
+                Pacing::Display
+            },
+            full_screen: self.full_screen,
+            report: self.report,
         }
     }
 }
@@ -107,7 +128,7 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
     let (renderer, device): (Box<dyn Renderer>, _) = if cli.no_window {
         (Box::new(NullRenderer), None)
     } else {
-        let window = Sdl3Renderer::open(WINDOW_TITLE, cli.pacing())
+        let window = Sdl3Renderer::open(WINDOW_TITLE, cli.window.opening())
             .context("could not open a window; `--no-window` runs without one")?;
         let device = window.gpu_device();
         (Box::new(window), device)
@@ -142,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_waits_for_the_display_unless_told_otherwise() {
+    fn the_window_opens_as_the_command_line_says() {
         let parse = |extra: &[&str]| {
             let fingerprint = "00".repeat(32);
             let arguments = [
@@ -151,10 +172,34 @@ mod tests {
                 "--fingerprint",
                 &fingerprint,
             ];
-            Cli::try_parse_from(arguments.iter().chain(extra)).unwrap()
+            Cli::try_parse_from(arguments.iter().chain(extra))
+                .unwrap()
+                .window
+                .opening()
         };
 
-        assert_eq!(parse(&[]).pacing(), Pacing::Display);
-        assert_eq!(parse(&["--no-vsync"]).pacing(), Pacing::Immediate);
+        // It waits for the display, beside other windows, with its report
+        // in its title alone, unless it is told otherwise.
+        let plain = Opening {
+            pacing: Pacing::Display,
+            full_screen: false,
+            report: false,
+        };
+        assert_eq!(parse(&[]), plain);
+        assert_eq!(
+            parse(&["--no-vsync"]),
+            Opening {
+                pacing: Pacing::Immediate,
+                ..plain
+            }
+        );
+        assert_eq!(
+            parse(&["--full-screen", "--report"]),
+            Opening {
+                full_screen: true,
+                report: true,
+                ..plain
+            }
+        );
     }
 }

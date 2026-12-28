@@ -99,7 +99,7 @@ pub(crate) fn hear_the_greeting(
             | Message::Pong { .. }
             | Message::DecodeRate { .. }
             | Message::Control { .. }
-            | Message::Pointer(_)
+            | Message::Input(_)
             | Message::Refused(_)) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }

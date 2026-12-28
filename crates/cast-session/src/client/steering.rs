@@ -1,82 +1,103 @@
-//! The pointer of a client's user, on its way to the host.
+//! What the user of a client does, on its way to the host.
 //!
-//! The thread that presents learns where the pointer is, and must not wait
+//! The thread that presents learns what the user does, and must not wait
 //! for the connection; the one that receives may be decoding. So a third
-//! one sends: only the newest place, since a pointer is wanted where it is
-//! and not where it was.
+//! one sends, in the order it was done.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use cast_frame::Place;
+use cast_frame::Input;
 use cast_proto::Message;
 
+use super::unsaid::Unsaid;
 use super::voice::Voice;
-use crate::latest::{Latest, Taken};
 
-/// How long the thread that sends waits before it looks again. It is woken
-/// by what it waits for, so this only has to end.
-const PATIENCE: Duration = Duration::from_secs(1);
-
-/// Where the user points, until the host is told.
+/// What the user does, until the host is told.
+#[derive(Default)]
 pub(super) struct Steering {
-    places: Latest<Place>,
-    allowed: AtomicBool,
+    state: Mutex<State>,
+    /// Told when there is something to tell and when there will be nothing
+    /// more.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    /// Whether the host lets this client control it.
+    allowed: bool,
+    unsaid: Unsaid,
+    finished: bool,
 }
 
 impl Steering {
-    pub(super) fn new() -> Self {
-        Self {
-            places: Latest::new(),
-            allowed: AtomicBool::new(false),
-        }
-    }
-
-    /// Takes note of whether the host lets this client control it.
+    /// Takes note of whether the host lets this client control it. What
+    /// waits for a host that no longer does is not for it any more: by then
+    /// it has let go of everything by itself.
     pub(super) fn allow(&self, allowed: bool) {
-        self.allowed.store(allowed, Ordering::Relaxed);
+        let mut state = self.state();
+        state.allowed = allowed;
+        state.unsaid.clear();
     }
 
     /// Whether the host lets this client control it now.
     pub(super) fn is_allowed(&self) -> bool {
-        self.allowed.load(Ordering::Relaxed)
+        self.state().allowed
     }
 
-    /// Takes note that the user points at `place`, which replaces one that
-    /// was not sent yet.
-    pub(super) fn point_at(&self, place: Place) {
-        self.places.put(place);
+    /// Takes note that the user did `input`, if that concerns the host.
+    pub(super) fn did(&self, input: Input) {
+        let mut state = self.state();
+        if state.allowed {
+            state.unsaid.add(input);
+            drop(state);
+            self.changed.notify_one();
+        }
     }
 
-    /// Tells the host through `voice` where the user points, until this is
-    /// finished or the connection has ended.
+    /// Tells the host through `voice` what the user does, until this is
+    /// finished and all was told, or the connection has ended.
     pub(super) fn tell(&self, voice: &Voice) {
-        loop {
-            match self.places.take(PATIENCE) {
-                Taken::Value(place) => {
-                    // The thread that receives learns how the connection
-                    // ended, and says so.
-                    if voice.say(&Message::Pointer(place)).is_err() {
-                        return;
-                    }
-                }
-                Taken::Nothing => {}
-                Taken::Finished => return,
+        while let Some(input) = self.next() {
+            // The thread that receives learns how the connection ended, and
+            // says so.
+            if voice.say(&Message::Input(input)).is_err() {
+                return;
             }
         }
     }
 
     /// Says that nothing more is to be told.
     pub(super) fn finish(&self) {
-        self.places.finish();
+        self.state().finished = true;
+        self.changed.notify_one();
+    }
+
+    /// Waits for what the host is to be told next, or none once there will
+    /// be nothing more.
+    fn next(&self) -> Option<Input> {
+        self.changed
+            .wait_while(self.state(), |state| {
+                state.unsaid.is_empty() && !state.finished
+            })
+            .unwrap_or_else(PoisonError::into_inner)
+            .unsaid
+            .next()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // Every change leaves the state consistent, so it is usable even if
+        // a thread panicked while holding it.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
     use std::thread;
+    use std::time::Duration;
 
+    use cast_frame::{Button, Place, Switch};
     use cast_transport::{Delivery, MessageSender, TransportError};
 
     use super::*;
@@ -112,8 +133,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_slow_connection_is_told_the_newest_place_and_not_the_way_there() {
+    /// What a host is told over a connection that takes nothing while the
+    /// user does what `meanwhile` holds, after what they did `first`.
+    fn told(first: Input, meanwhile: impl IntoIterator<Item = Input>) -> Vec<Message> {
         let (let_through, lets) = mpsc::channel();
         let (waits, waiting) = mpsc::channel();
         let took = Arc::default();
@@ -122,25 +144,68 @@ mod tests {
             waits,
             took: Arc::clone(&took),
         }));
-        let steering = Steering::new();
-        let place = |x: u16| Place { x, y: 0 };
+        let steering = Steering::default();
+        steering.allow(true);
 
         thread::scope(|threads| {
             threads.spawn(|| steering.tell(&voice));
-            steering.point_at(place(0));
+            steering.did(first);
             // The first is on its way, and the others come meanwhile.
-            let first = waiting.recv_timeout(Duration::from_secs(10));
-            for x in 1..100 {
-                steering.point_at(place(x));
+            let on_its_way = waiting.recv_timeout(Duration::from_secs(10));
+            for input in meanwhile {
+                steering.did(input);
             }
-            let _ = let_through.send(());
-            let _ = let_through.send(());
+            for _ in 0..10 {
+                let _ = let_through.send(());
+            }
             steering.finish();
             drop(let_through);
-            first.unwrap();
+            on_its_way.unwrap();
         });
+        std::mem::take(&mut took.lock().unwrap())
+    }
 
-        let expected = [place(0), place(99)].map(Message::Pointer);
-        assert_eq!(*took.lock().unwrap(), expected);
+    fn at(x: u16) -> Input {
+        Input::Pointer(Place { x, y: 0 })
+    }
+
+    #[test]
+    fn a_slow_connection_is_told_the_newest_place_and_not_the_way_there() {
+        let told = told(at(0), (1..100).map(at));
+
+        assert_eq!(told, [at(0), at(99)].map(Message::Input));
+    }
+
+    #[test]
+    fn a_slow_connection_is_told_of_every_click_where_it_was() {
+        let button = Switch::Button(Button::Left);
+        let click = |x| [at(x - 1), at(x), Input::Down(button), Input::Up(button)];
+
+        let told = told(at(0), [click(10), click(20)].concat());
+
+        let expected = [
+            at(0),
+            at(10),
+            Input::Down(button),
+            Input::Up(button),
+            at(20),
+            Input::Down(button),
+            Input::Up(button),
+        ];
+        assert_eq!(told, expected.map(Message::Input));
+    }
+
+    #[test]
+    fn what_waits_for_a_host_that_ends_the_control_is_not_told() {
+        let steering = Steering::default();
+
+        steering.did(at(1));
+        steering.allow(true);
+        steering.did(at(2));
+        steering.allow(false);
+        steering.did(at(3));
+        steering.finish();
+
+        assert_eq!(steering.next(), None);
     }
 }

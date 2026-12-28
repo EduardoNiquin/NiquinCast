@@ -29,8 +29,10 @@ use clap::Parser;
 /// remembered that the user of this machine agreed to share.
 const SCREEN_MEMORY: &str = "shared-screen";
 
-/// The same, for the user's leave to move the pointer.
-const POINTER_MEMORY: &str = "shared-pointer";
+/// The same, for the user's leave to use the pointer and the keyboard. The
+/// name is from when it was the pointer alone; an answer from then is not
+/// taken for one about both.
+const CONTROL_MEMORY: &str = "shared-pointer";
 
 /// Streams this machine's display to NiquinCast clients.
 #[derive(Debug, Parser)]
@@ -49,8 +51,9 @@ struct Cli {
     direct: bool,
 
     /// Let the client with this fingerprint control this machine: its user
-    /// moves the pointer. A client prints its fingerprint when it starts.
-    /// Can be given more than once; any other client only watches.
+    /// moves the pointer, clicks, scrolls and types. A client prints its
+    /// fingerprint when it starts. Can be given more than once; any other
+    /// client only watches.
     #[arg(long, value_name = "FINGERPRINT", conflicts_with = "test_pattern")]
     allow_control: Vec<Fingerprint>,
 
@@ -155,19 +158,21 @@ impl Controllers {
     fn chosen_by(cli: &Cli) -> anyhow::Result<Self> {
         Ok(Self {
             allowed: cli.allow_control.clone(),
-            memory: paths::data_dir()?.join(POINTER_MEMORY),
+            memory: paths::data_dir()?.join(CONTROL_MEMORY),
         })
     }
 
-    /// Asks the user of this machine for the pointer, if any client is to
-    /// control it, so that they are asked while they are there to answer.
+    /// Asks the user of this machine for its pointer and keyboard, if any
+    /// client is to control it, so that they are asked while they are there to answer.
     fn ask(&self) -> anyhow::Result<()> {
         if self.allowed.is_empty() {
             return Ok(());
         }
-        cast_input::backend::pointer(&self.memory)
+        cast_input::backend::injector(&self.memory)
             .map(drop)
-            .context("the pointer cannot be moved; without `--allow-control` clients only watch")
+            .context(
+                "this machine cannot be controlled; without `--allow-control` clients only watch",
+            )
     }
 
     /// What `client` controls this machine through, if it may. A desktop
@@ -176,7 +181,7 @@ impl Controllers {
         if !self.allowed.contains(&client) {
             return None;
         }
-        match cast_input::backend::pointer(&self.memory) {
+        match cast_input::backend::injector(&self.memory) {
             Ok(injector) => {
                 tracing::info!("the client controls this machine");
                 Some(injector)
@@ -185,7 +190,7 @@ impl Controllers {
                 let error = app::chain(&error);
                 tracing::warn!(
                     error,
-                    "the client only watches: the pointer cannot be moved"
+                    "the client only watches: this machine cannot be controlled"
                 );
                 None
             }

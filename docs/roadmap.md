@@ -177,13 +177,36 @@ The pointer of the host, moved from the client, in order:
 
 Then:
 
-- [ ] Buttons and the wheel, and the keyboard, by the same way
+- [x] Buttons and the wheel, and the keyboard, by the same way. What the user
+      does travels in one stream, in order; keys by their place on the
+      keyboard. Nothing stays down on the host when the window loses the
+      focus, or the client leaves, is lost or falls silent. In full screen
+      the keys of the client's system reach the host
+      ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#48)
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, and all of
+        it works: clicks, a double click, dragging a window, the wheel, and
+        typing with accents, `ñ` and AltGr
+  - [ ] Tried by hand too: a touchpad, back and forward, a key held while
+        the connection is cut, and whether Alt+Tab, Alt+F4 and the Windows
+        key act on the host in full screen
+  - [ ] Keys that are not on the HID page of keyboards, as play and pause
 - [ ] The host's pointer drawn by the client, so that it follows the hand
       at once instead of coming with the picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
-- [ ] A window that opens at the size of the stream, and a full-screen mode,
+- [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
-      a title bar has nowhere to show it
+      a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
+      switch both, and the keys of the system are taken in full screen
+      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#47)
+  - [x] Full screen looked at on the laptop by the user, on 2026-12-28: it
+        covers the display. A test pattern of 1080p60 over the direct path,
+        25 s a run, from capture to the screen in the median second, none
+        lost: 19 ms in full screen with `--no-vsync`, of which `screen` is
+        0.4, where a window took 40 and 25.5; with the display waited for,
+        39 ms where a window took 53
+  - [ ] If a window beside others is still to lose that wait: a swap chain
+        of our own in place of SDL's, with a waitable object, and measured
+        against it
 - [ ] Gamepads
 - [ ] Audio: Opus, captured with PipeWire, played with WASAPI
 - [x] More than one client, or a clear refusal: a `Listener` contract, with
