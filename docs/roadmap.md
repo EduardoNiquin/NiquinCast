@@ -222,6 +222,8 @@ Then:
       without it. It goes ahead of the frames, in datagrams that are never
       sent again, each with the piece before it once more
       ([ADR 0055](adr/0055-sound-in-the-stream.md)) (#TBD)
+  - [ ] What sound takes, off the rate that the encoder is asked for, and less
+        of it on a link too narrow for both
   - [ ] Heard by hand at the laptop, over the network, beside a video with
         speech: whether the lips fit, and whether anything crackles
   - [ ] Host and client on one machine without hearing each other: the

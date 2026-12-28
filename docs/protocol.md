@@ -510,8 +510,9 @@ Version: **5**. Implemented by the `quic` backend of `cast-transport`; its
 tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md),
-[ADR 0030](adr/0030-video-on-datagrams.md) and
-[ADR 0044](adr/0044-a-client-proves-who-it-is.md).
+[ADR 0030](adr/0030-video-on-datagrams.md),
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
+[ADR 0055](adr/0055-sound-in-the-stream.md).
 
 The connection uses TLS 1.3 with the ALPN name `niquincast/5`, where the
 number is the version of this mapping. A side that looks for a

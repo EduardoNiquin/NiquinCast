@@ -90,12 +90,12 @@ and remembers the answer. One that was asked for the pointer alone, by an
 earlier version, asks again.
 
 The client hears what the host plays, whichever output that goes to. The host
-goes on playing it too: mute its output to hear it at the client alone, which
-changes nothing of what the client hears. Without sound it cannot capture, as
-on Windows, or without an output at the client, the stream goes on and the
-program says so. `--no-sound` turns it off, on either side. Give it when both
-run on one machine: the client would play into what the host captures, again
-and again.
+goes on playing it too. Mute its output to hear it at the client alone: what
+is captured is the sound before the volume of the output. A host that cannot
+capture sound, as on Windows, and a client without an output go on without it
+and say so. `--no-sound` turns it off, on either side. Give it to one of them
+when both run on one machine: the client would play into what the host
+captures, again and again.
 
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`

@@ -239,8 +239,9 @@ Sound travels in prompt messages, a datagram each, which leave ahead of what
 waits and are never sent again. Each brings the piece before it once more, so
 that one that is lost costs no sound: the buffer of the client learns to wait
 the 10 ms that the next one takes. What sound takes of a connection is no
-reason to hold frames back. Pictures and sound are stamped by one clock and
-each is presented as soon as it can be; neither waits for the other. See
+reason to hold frames back. Pictures and sound are stamped by one clock. The
+picture never waits for the sound; the sound waits for a picture that is so
+late that it would be noticed. See
 [ADR 0055](adr/0055-sound-in-the-stream.md).
 
 The address a client is given may lead to its host by a long way. When both
@@ -463,10 +464,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   and is not in what the client reports. Losses in bursts are heard: a packet
   brings only the piece before it. Sound takes 300 kbit/s whatever the link
   carries, and is sent to a client that does not play it. Host and client on
-  one machine hear each other, over and over. Nothing holds the sound back
-  when the picture is late, and sound that failed comes back with the next
-  client.
-  Sound is held for a period of the player beyond what the network calls
+  one machine hear each other, over and over. Sound that failed comes back
+  with the next client. A stream starts unevenly, so its sound comes up to
+  60 ms later than it has to for its first 10 to 20 seconds. A picture that is
+  held up for long, as by losses in bursts at a round trip of 260 ms, comes
+  some 110 ms after its sound. On a link of 1 Mbit/s sound costs the picture
+  nearly half its frames and 170 ms: such a link is better off with
+  `--no-sound`. Sound is held for a period of the player beyond what the network calls
   for, 10 ms on most Windows machines, and three packets in ten seconds may
   come too late for it. Opus is not told how many packets are lost. See
   [ADR 0050](adr/0050-a-crate-for-sound.md) and
