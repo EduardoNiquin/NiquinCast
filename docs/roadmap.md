@@ -181,7 +181,21 @@ Then:
       with the report of the stream drawn over the picture: a window without
       a title bar has nowhere to show it
 - [ ] Gamepads
-- [ ] Audio: Opus, captured with PipeWire, played with WASAPI
+- [x] **Audio, first half: `cast-audio`.** What a Linux host plays, captured
+      with PipeWire, in Opus both ways, evened out by a buffer that holds as
+      little as the network allows, and played through SDL3, which is WASAPI
+      on Windows. On an even network the buffer adds 7.5 ms, and 27 where
+      packets vary by 20; 2% of losses add nothing
+      ([ADR 0050](adr/0050-a-crate-for-sound.md)) (#TBD)
+  - [ ] Heard by hand on a sound card, on Linux and on Windows, with what
+        SDL says its period is and the delay that is felt
+- [ ] **Audio, second half: sound in the stream.** A message for it, sent
+      beside the video and played by the client, in time with the picture;
+      a host without sound to capture and a client without an output go on
+      without it
+  - [ ] Opus told how many packets are lost, once the connection says so:
+        it recovers sooner, and is 2 dB worse meanwhile
+  - [ ] What Windows plays, captured, by the loopback of WASAPI
 - [ ] More than one client, or a clear refusal: a `Listener` contract, with
       the serve loop moved from the app into `cast-session`. With it, the
       host greets before it opens the capture, and a greeting that is

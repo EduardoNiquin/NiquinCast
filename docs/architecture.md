@@ -38,13 +38,13 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
+| `cast-frame` | Raw and encoded frame types, and encoded sound, exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, pointer |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine | exists: synthetic, libei through the desktop's portal (Linux) |
-| `cast-audio` | Audio capture, coding and playback | planned |
+| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists, joined to nothing yet: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
@@ -165,6 +165,14 @@ a client with an encoder that takes nothing on the card tells its source
 to keep to memory before the first frame. See
 [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
 [ADR 0036](adr/0036-nvenc-by-its-own-interface.md).
+
+Sound has threads of its own in its layer, on both sides. PipeWire calls
+back on one of the capturer, which cuts what is played into frames of 10 ms
+that wait for the caller, 200 ms of them at most. On the client the player
+takes samples on the thread that feeds the sound card, straight from the
+buffer that the packets are put into: it decodes there, and waits for
+nothing but the moment another thread takes to put a packet in. See
+[ADR 0050](adr/0050-a-crate-for-sound.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -395,6 +403,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   again when a client connects, and that client gives up after five
   seconds. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
+- **Sound:** `cast-audio` captures, codes and plays it, and no stream
+  carries it yet. It is captured on Linux only. A host that listens keeps
+  its output awake, at periods of 5.3 ms. Nothing was tried on a sound card
+  or on Windows: what playing adds there is known from the source of SDL3.
+  Sound is held for a period of the player beyond what the network calls
+  for, 10 ms on most Windows machines, and three packets in ten seconds may
+  come too late for it. Opus is not told how many packets are lost. See
+  [ADR 0050](adr/0050-a-crate-for-sound.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A capturer that waits for the user's answer about
   the screen does not look at the stop signal.
