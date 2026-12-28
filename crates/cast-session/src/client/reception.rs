@@ -674,6 +674,7 @@ mod tests {
         let meter = Meter::starting_at(start);
         let mut clocks = ClockSync::starting_at(start);
         let steering = Steering::default();
+        let pointer = HeardPointer::default();
         let heard = |arrived_at| Heard {
             len: 10,
             arrived_at,
@@ -681,7 +682,7 @@ mod tests {
 
         // Before an answer to a ping, nothing is known of the way.
         let frame = heard(start)
-            .take(video(MS), &mut clocks, &steering, &meter)
+            .take(video(MS), &mut clocks, &steering, &pointer, &meter)
             .unwrap();
         assert_eq!(frame.unwrap().queue, None);
 
@@ -695,11 +696,12 @@ mod tests {
             heard: 10 * MS,
             answered: 10 * MS,
         };
-        let answer = heard(start + 20 * MS).take(pong, &mut clocks, &steering, &meter);
+        let answer = heard(start + 20 * MS).take(pong, &mut clocks, &steering, &pointer, &meter);
         assert!(answer.unwrap().is_none());
 
         // Sent at 100 ms, arrived 40 ms later: 10 ms of way and 30 of queue.
-        let frame = heard(start + 140 * MS).take(video(100 * MS), &mut clocks, &steering, &meter);
+        let frame =
+            heard(start + 140 * MS).take(video(100 * MS), &mut clocks, &steering, &pointer, &meter);
         assert_eq!(frame.unwrap().unwrap().queue, Some(30 * MS));
     }
 }
