@@ -13,6 +13,7 @@ use super::backlog::{Backlog, Waiting};
 use super::continuity::{Continuity, Standing, Wanted};
 use super::journey::{Arrival, InDecoder, Journey, Way};
 use super::notices::Greeted;
+use super::pointer::{HeardPointer, NeverSent};
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
 use super::speed::{Speed, Word};
@@ -67,14 +68,16 @@ impl Reception {
     /// Greets the host and leaves every frame of its stream in `frames`,
     /// until the host closes the connection or `stop` is requested. What
     /// it sees of the stream it counts in `meter`. Meanwhile the host is
-    /// told what `steering` holds. When the host greeted this client is noted
-    /// in `greeted`. Returns what became of the frames that
+    /// told what `steering` holds, and what it says of its pointer is left in
+    /// `pointer`. When the host greeted this client is noted in `greeted`.
+    /// Returns what became of the frames that
     /// never reached `frames`.
     pub(super) fn run(
         mut self,
         frames: &Latest<Ready>,
         meter: &Meter,
         steering: &Steering,
+        pointer: &HeardPointer,
         greeted: &Greeted,
         stop: &StopSignal,
     ) -> Result<Tally, SessionError> {
@@ -106,6 +109,7 @@ impl Reception {
                     receiver: receiver.as_mut(),
                     voice: &voice,
                     steering,
+                    pointer,
                 };
                 thread::scope(|threads| {
                     thread::Builder::new()
@@ -163,6 +167,7 @@ struct Receiving<'a> {
     receiver: &'a mut dyn MessageReceiver,
     voice: &'a Voice,
     steering: &'a Steering,
+    pointer: &'a HeardPointer,
 }
 
 impl Receiving<'_> {
@@ -228,7 +233,7 @@ impl Receiving<'_> {
                     Incoming::Message(message, len, arrived_at) => {
                         let heard = Heard { len, arrived_at };
                         if let Some(frame) =
-                            heard.take(message, &mut clocks, self.steering, meter)?
+                            heard.take(message, &mut clocks, self.steering, self.pointer, meter)?
                         {
                             let now = Instant::now();
                             note_a_mended_stream(&reorder, &frame, now, clocks.round_trip());
@@ -482,15 +487,18 @@ struct Heard {
 impl Heard {
     /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
     /// this client controls its host, and what its gamepads are to do, in
-    /// `steering`, and a frame is returned. A refusal ends the session. What
-    /// arrives is counted in `meter`.
+    /// `steering`, what became of the pointer of the host in `pointer`, and a
+    /// frame is returned. A refusal ends the session. What arrives is counted
+    /// in `meter`.
     fn take(
         self,
         message: Message,
         clocks: &mut ClockSync,
         steering: &Steering,
+        pointer: &HeardPointer,
         meter: &Meter,
     ) -> Result<Option<Delivered>, SessionError> {
+        let kind = message.kind();
         let packet = match message {
             Message::Video(packet) => packet,
             Message::Pong {
@@ -500,7 +508,7 @@ impl Heard {
             } => {
                 let host = (heard, answered);
                 if clocks.answered(asked, host, self.arrived_at).is_err() {
-                    return Err(SessionError::UnexpectedMessage(message.kind()));
+                    return Err(SessionError::UnexpectedMessage(kind));
                 }
                 if let Some(round_trip) = clocks.round_trip() {
                     meter.round_trip(round_trip);
@@ -516,6 +524,12 @@ impl Heard {
                 steering.rumbles.say(slot, rumble);
                 return Ok(None);
             }
+            Message::HostPointer(said) => {
+                let heard = pointer.heard(said);
+                return heard
+                    .map(|()| None)
+                    .map_err(|NeverSent| SessionError::UnexpectedMessage(kind));
+            }
             Message::Refused(refusal) => return Err(SessionError::Refused(refusal)),
             Message::Hello { .. }
             | Message::KeyframeRequest
@@ -523,7 +537,7 @@ impl Heard {
             | Message::Ping { .. }
             | Message::DecodeRate { .. }
             | Message::Input(_) => {
-                return Err(SessionError::UnexpectedMessage(message.kind()));
+                return Err(SessionError::UnexpectedMessage(kind));
             }
         };
         meter.arrived(self.len);

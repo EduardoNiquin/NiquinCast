@@ -8,8 +8,10 @@ whoever finishes a step ticks it here, in the same pull request.
 - Work on the first unticked step of the current milestone, one step per
   branch and pull request.
 - A step is done when it is merged into `main` with `cargo xtask ci` and CI
-  green on Linux and Windows. Tick it in the pull request that finishes it,
-  with that pull request's number.
+  green on Linux and Windows. Tick it in the pull request that finishes it.
+  The numbers of pull requests from #1 to #52 below are those of the private
+  repository the project was in until 2026-12-28; steps ticked since then
+  name none.
 - When a step leaves something for later, add it here: under the milestone
   that needs it, or under [Housekeeping](#housekeeping) if none does.
 - When a known limit in [architecture.md](architecture.md) is closed, remove
@@ -190,8 +192,21 @@ Then:
   - [ ] Tried by hand too: a touchpad, back and forward, a key held while
         the connection is cut, and Alt+F4 in full screen
   - [ ] Keys that are not on the HID page of keyboards, as play and pause
-- [ ] The host's pointer drawn by the client, so that it follows the hand
-      at once instead of coming with the picture
+- [x] The host's pointer drawn by the client, so that it follows the hand
+      at once instead of coming with the picture. The desktop leaves it out
+      of the picture and says what it looks like; the client's own system
+      shows it where the hand is, and it is drawn over the picture where
+      something else moves it. One that moves over a still screen costs no
+      frame any more
+      ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md))
+  - [ ] Tried by hand on KDE and from the laptop: the shapes over a text, a
+        link and the edge of a window, their size in a window and in full
+        screen, a pointer that somebody moves at the host, and one that a
+        video player hides
+  - [ ] Seen that KDE does not ask again which screen to share, and that the
+        screen still stays on the card without the pointer in it
+  - [ ] If it is felt: a pointer that looks different without having moved,
+        which KDE tells only with the next move or picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
 - [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
@@ -212,7 +227,7 @@ Then:
       stream of the keys, of which only the newest place of a stick counts,
       and rest and go by the same rules. On one machine a button reaches a
       program there in 1.1 ms, and a rumble comes back in 7.9
-      ([ADR 0054](adr/0054-gamepads.md)) (#TBD)
+      ([ADR 0054](adr/0054-gamepads.md))
   - [ ] Tried by hand from the laptop with a real one: in a game, plugged in
         and out while the stream runs, two at once, rumble, and the window
         without the focus

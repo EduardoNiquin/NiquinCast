@@ -88,6 +88,11 @@ first time, the desktop asks its user for the pointer and the keyboard too,
 and remembers the answer. One that was asked for the pointer alone, by an
 earlier version, asks again.
 
+The pointer in the window follows the hand at once, and looks as that of the
+host does: the picture comes without it on a desktop that can leave it out,
+as KDE can, and is drawn with it on any other. A client that only watches
+sees the pointer of the host in the picture, beside its own.
+
 The gamepads of that client's machine are plugged into the host too, four at
 the most, while it controls it: games there see each as one of the Xbox 360,
 and have it rumble in the hands of the user. They rest while the window has
@@ -262,3 +267,8 @@ Two things that look like problems and are not:
 - [Protocol](docs/protocol.md): the messages and how they travel over QUIC.
 - [Conventions](docs/conventions.md): code, testing, logging and Git standards.
 - [Decision records](docs/adr/): why things are the way they are.
+
+## License
+
+[MIT](LICENSE). The libraries it is built with have licences of their own;
+[deny.toml](deny.toml) lists those that are allowed.

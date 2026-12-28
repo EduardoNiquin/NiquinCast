@@ -90,6 +90,7 @@ impl Heard {
             | Message::Pong { .. }
             | Message::Control { .. }
             | Message::Rumble(..)
+            | Message::HostPointer(_)
             | Message::Refused(_) => return Err(unexpected()),
         }))
     }

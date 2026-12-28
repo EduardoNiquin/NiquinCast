@@ -5,6 +5,10 @@
 //! size of the first one, can cover the whole display, and draws the report
 //! of the stream over the picture when it is asked to.
 //!
+//! Where the pointer of the host is no part of the picture, that of this
+//! machine takes its looks while it moves it, and it is drawn over the
+//! picture where something else does (ADR 0053).
+//!
 //! The program chooses whether a frame waits for the display to refresh
 //! before it is shown, whole, or is shown at once, where the screen may tear
 //! ([`Pacing`]).
@@ -16,8 +20,10 @@
 //! window says so too ([`Renderer::on_screen`]).
 
 mod command;
+mod cursor;
 #[cfg(target_os = "windows")]
 mod d3d11;
+mod drawn_pointer;
 mod fit;
 mod full_screen;
 mod input;
@@ -30,6 +36,7 @@ mod pacing;
 mod pads;
 mod pointer;
 mod report;
+mod scale;
 mod screen;
 #[cfg(target_os = "windows")]
 mod swap_chain;
@@ -39,10 +46,9 @@ use std::error::Error;
 use std::fmt;
 use std::time::Instant;
 
-use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, PadSlot, Rumble, Size};
+use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, PadSlot, PointerNews, Rumble, Size};
 use sdl3::EventPump;
 use sdl3::event::{Event, WindowEvent};
-use sdl3::mouse::MouseUtil;
 use sdl3::pixels::Color;
 use sdl3::render::{Texture, TextureAccess, WindowCanvas};
 use sdl3::sys::render::{
@@ -50,8 +56,10 @@ use sdl3::sys::render::{
 };
 
 use self::command::Command;
+use self::cursor::Cursor;
 #[cfg(target_os = "windows")]
 use self::d3d11 as gpu;
+use self::drawn_pointer::DrawnPointer;
 use self::fit::Fit;
 use self::full_screen::SystemKeys;
 use self::input::Doings;
@@ -64,6 +72,7 @@ use self::pacing::Drawing;
 use self::pads::Pads;
 use self::pointer::Pointer;
 use self::report::Report;
+use self::scale::Scale;
 use self::screen::Screen;
 use crate::{OnScreen, RenderError, Renderer, SurfaceState};
 
@@ -84,8 +93,13 @@ const SURROUND: Color = Color::RGB(0, 0, 0);
 pub struct Sdl3Renderer {
     /// What the title bar says before any caption.
     title: String,
+    /// What the system draws where the pointer is. Declared before what
+    /// keeps SDL running, which it has to go before.
+    cursor: Cursor,
     /// What the window shows, once a frame has arrived.
     picture: Option<Picture>,
+    /// The pointer of the host, where it is drawn over the picture.
+    drawn_pointer: DrawnPointer,
     canvas: WindowCanvas,
     events: EventPump,
     /// Set once the user has asked for the window to close.
@@ -102,9 +116,8 @@ pub struct Sdl3Renderer {
     doings: Doings,
     /// The gamepads of this machine.
     pads: Pads,
-    /// Whether the pointer is shown.
+    /// Which pointer is shown.
     pointer: Pointer,
-    mouse: MouseUtil,
     /// Whether the window has taken the size of the stream.
     fit: Fit,
     /// The keys of the system, which the window may take for the host.
@@ -212,7 +225,9 @@ impl Sdl3Renderer {
 
         let mut renderer = Self {
             title: title.to_owned(),
+            cursor: Cursor::new(sdl.mouse()),
             picture: None,
+            drawn_pointer: DrawnPointer::default(),
             canvas,
             events,
             closed: false,
@@ -223,7 +238,6 @@ impl Sdl3Renderer {
             doings: Doings::default(),
             pads: Pads::of(gamepads.ok()),
             pointer: Pointer::default(),
-            mouse: sdl.mouse(),
             fit: Fit::default(),
             system_keys: SystemKeys::default(),
             report: Report::new(opening.report),
@@ -279,9 +293,18 @@ impl Sdl3Renderer {
         Ok(())
     }
 
+    /// Has the system show the pointer of this machine as it is to be seen
+    /// now, over the picture as large as it is shown now.
+    fn show_pointer(&mut self) {
+        if let Some(picture) = &self.picture {
+            let scale = Scale::of(self.canvas.window(), picture.size);
+            self.cursor.follow(&self.pointer.own(), scale);
+        }
+    }
+
     /// Paints the window: the picture, if there is one, surrounded by black,
-    /// and over it the notice, if there is one, or else the report, if it is
-    /// to be shown.
+    /// and over it the pointer of the host and the notice, if there is one,
+    /// or else the report, if they are to be shown.
     fn draw(&mut self) -> Result<(), RenderError> {
         self.canvas.set_draw_color(SURROUND);
         self.canvas.clear();
@@ -289,12 +312,17 @@ impl Sdl3Renderer {
             self.canvas
                 .copy(&picture.texture, None, None)
                 .map_err(backend)?;
+            if let Some((shape, place)) = self.pointer.drawn() {
+                self.drawn_pointer
+                    .draw(&mut self.canvas, shape, place, picture.size)?;
+            }
         }
         match &self.notice {
             Some(notice) => notice.draw(&mut self.canvas)?,
             None => self.report.draw(&mut self.canvas)?,
         }
         if self.canvas.present() {
+            self.pointer.is_drawn();
             self.report.is_drawn();
             Ok(())
         } else {
@@ -390,8 +418,7 @@ impl Renderer for Sdl3Renderer {
                     self.pads.learn(&event, &mut self.doings);
                     let size = self.picture.as_ref().map(|picture| picture.size);
                     if let Some(is_over) = self.doings.learn(&event, &self.canvas, size) {
-                        self.pointer.moved(is_over);
-                        self.mouse.show_cursor(self.pointer.is_shown());
+                        self.pointer.moved(is_over, Instant::now());
                     }
                 }
             }
@@ -400,7 +427,9 @@ impl Renderer for Sdl3Renderer {
             self.fit.follow(self.canvas.window_mut(), picture.size);
         }
         self.system_keys.follow(self.canvas.window_mut());
-        if stale || self.report.is_overdue(Instant::now()) {
+        self.show_pointer();
+        let now = Instant::now();
+        if stale || self.pointer.is_overdue(now) || self.report.is_overdue(now) {
             self.repaint()?;
         }
 
@@ -429,15 +458,19 @@ impl Renderer for Sdl3Renderer {
     }
 
     fn controls_host(&mut self, controls: bool) {
-        // The pointer of the host is part of the picture.
-        self.pointer.hide(controls);
-        self.mouse.show_cursor(self.pointer.is_shown());
+        self.pointer.controls_host(controls);
+        self.show_pointer();
         self.system_keys.reach_the_host(controls);
         self.pads.follow(controls, &mut self.doings);
     }
 
     fn rumble(&mut self, slot: PadSlot, rumble: Rumble) {
         self.pads.rumble(slot, rumble);
+    }
+
+    fn host_pointer(&mut self, news: PointerNews) {
+        self.pointer.host(news, Instant::now());
+        self.show_pointer();
     }
 
     fn on_screen(&mut self) -> OnScreen {
@@ -559,7 +592,7 @@ mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use cast_frame::{PixelFormat, Place};
+    use cast_frame::{PixelFormat, Place, PointerShape};
     use sdl3::keyboard::{Keycode, Mod, Scancode};
 
     use super::*;
@@ -1132,17 +1165,92 @@ mod tests {
         let size = Size::new(16, 8);
         renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
         point_at(&mut renderer, 32.0, 32.0);
-        assert!(renderer.mouse.is_cursor_showing());
+        assert!(renderer.cursor.seen().1);
 
         renderer.controls_host(true);
-        assert!(!renderer.mouse.is_cursor_showing());
+        assert!(!renderer.cursor.seen().1);
         point_at(&mut renderer, 32.0, 8.0);
-        assert!(renderer.mouse.is_cursor_showing());
+        assert!(renderer.cursor.seen().1);
         point_at(&mut renderer, 32.0, 32.0);
-        assert!(!renderer.mouse.is_cursor_showing());
+        assert!(!renderer.cursor.seen().1);
 
         renderer.controls_host(false);
-        assert!(renderer.mouse.is_cursor_showing());
+        assert!(renderer.cursor.seen().1);
+    }
+
+    /// A blue shape of `size` that points with the pixel at `hotspot`.
+    fn blue(size: Size, hotspot: (u32, u32)) -> PointerNews {
+        let pixels = usize::try_from(size.width * size.height).unwrap();
+        let shape = PointerShape::new(size, hotspot, [0, 0, 255, 255].repeat(pixels));
+        PointerNews::Looks(shape.unwrap())
+    }
+
+    /// The columns and rows of `renderer` that show blue, from the first to
+    /// the last.
+    fn where_blue_is(renderer: &InMemory, side: usize) -> Option<[usize; 4]> {
+        let shown = renderer.shown();
+        let blue: Vec<_> = (0..side * side)
+            .map(|pixel| (pixel % side, pixel / side))
+            .filter(|&(x, y)| shown.at(x, y) == BLUE)
+            .collect();
+        let (xs, ys) = (blue.iter().map(|at| at.0), blue.iter().map(|at| at.1));
+        Some([xs.clone().min()?, xs.max()?, ys.clone().min()?, ys.max()?])
+    }
+
+    #[test]
+    fn the_pointer_takes_the_looks_of_that_of_the_host_at_the_size_of_the_picture() {
+        // The picture is shown at half its size.
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+        let size = Size::new(128, 128);
+        renderer.present(&quarters(size, [RED; 4], 0)).unwrap();
+        renderer.controls_host(true);
+        point_at(&mut renderer, 32.0, 32.0);
+        assert_eq!(renderer.cursor.seen(), (None, false));
+
+        renderer.host_pointer(blue(Size::new(24, 32), (0, 0)));
+        assert_eq!(renderer.cursor.seen(), (Some(Size::new(12, 16)), true));
+        // The window has no part in it.
+        assert_eq!(where_blue_is(&renderer, 64), None);
+
+        renderer.host_pointer(PointerNews::Unseen);
+        assert!(!renderer.cursor.seen().1);
+        renderer.host_pointer(blue(Size::new(8, 8), (0, 0)));
+        assert_eq!(renderer.cursor.seen(), (Some(Size::new(4, 4)), true));
+
+        // That of a window again, for one that only watches.
+        renderer.controls_host(false);
+        assert_eq!(renderer.cursor.seen(), (None, true));
+    }
+
+    #[test]
+    fn a_pointer_that_something_else_moves_is_drawn_where_it_points() {
+        // The picture fills the middle of a window twice as tall, at twice
+        // its size: from 16 to 48 of its 64 rows.
+        let mut renderer = InMemory::with_window(Size::new(64, 64));
+        let size = Size::new(32, 16);
+        let picture = quarters(size, [RED; 4], 0);
+        renderer.present(&picture).unwrap();
+        let at = |x, y| PointerNews::At(Place::at(x, y, size).unwrap());
+
+        renderer.host_pointer(blue(Size::new(4, 3), (1, 2)));
+        renderer.host_pointer(at(10.0, 8.0));
+        renderer.present(&picture).unwrap();
+        // From 9 to 12 and from 6 to 8 of the picture.
+        assert_eq!(where_blue_is(&renderer, 64), Some([18, 25, 28, 33]));
+
+        // Without a frame, it is drawn once it has waited for one. What SDL
+        // says of the new window is out of the way by then: that has it
+        // painted again too.
+        renderer.attend().unwrap();
+        renderer.host_pointer(at(20.0, 8.0));
+        std::thread::sleep(Duration::from_millis(30));
+        renderer.attend().unwrap();
+        assert_eq!(where_blue_is(&renderer, 64), Some([38, 45, 28, 33]));
+        assert_eq!(renderer.presented, 2, "that was no frame");
+
+        renderer.host_pointer(PointerNews::Unseen);
+        renderer.present(&picture).unwrap();
+        assert_eq!(where_blue_is(&renderer, 64), None);
     }
 
     #[test]

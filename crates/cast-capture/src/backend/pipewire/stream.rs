@@ -5,6 +5,9 @@
 //! card first and copies each there; it falls back to memory, for good,
 //! when the desktop lends none, when a picture cannot be copied, or when
 //! it is told that the encoder takes none (ADR 0031).
+//!
+//! Where the pointer comes beside the picture, every buffer tells of it, and
+//! one that comes because it has moved tells of nothing else (ADR 0053).
 
 use std::cell::Cell;
 use std::os::fd::OwnedFd;
@@ -15,16 +18,18 @@ use std::time::Instant;
 
 use cast_frame::{Frame, GpuDevice};
 
+use pipewire::buffer::Buffer;
 use pipewire::context::ContextRc;
 use pipewire::main_loop::MainLoopRc;
 use pipewire::properties::properties;
-use pipewire::spa::buffer::{ChunkFlags, DataType};
+use pipewire::spa::buffer::DataType;
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::Pod;
 use pipewire::spa::utils::{Direction, Fraction};
 use pipewire::stream::{Stream, StreamFlags, StreamListener, StreamRc, StreamState};
 
 use super::card::{Copier, DmaBuf};
+use super::cursor::{self, Cursor, Said};
 use super::frames::Frames;
 use super::picture::{self, Chunk, Layout, Place, Readable, Unusable};
 use crate::CaptureError;
@@ -37,6 +42,8 @@ pub(super) struct Source {
     pub(super) remote: Option<OwnedFd>,
     /// Which of the things on offer there is the screen.
     pub(super) node: u32,
+    /// Whether the pointer is no part of the pictures, and comes beside them.
+    pub(super) pointer_beside: bool,
 }
 
 /// A thread that follows a screen. Dropping it ends the thread.
@@ -214,6 +221,7 @@ fn connect(
         layout: None,
         epoch,
         connected: false,
+        cursor: source.pointer_beside.then(Cursor::default),
         copier,
         in_memory: Rc::clone(&in_memory),
     };
@@ -301,6 +309,8 @@ struct Watcher {
     epoch: Instant,
     /// Set once the stream has been joined to the screen.
     connected: bool,
+    /// The pointer, where it comes beside the pictures.
+    cursor: Option<Cursor>,
     /// What copies a picture on the card, while pictures may be there.
     copier: Option<Copier>,
     /// Set once pictures are taken in memory alone.
@@ -325,7 +335,7 @@ impl Watcher {
             return;
         };
 
-        match settle(stream, format) {
+        match settle(stream, format, self.cursor.is_some()) {
             Ok((layout, at_most)) => {
                 tracing::info!(
                     width = layout.size.width,
@@ -343,11 +353,13 @@ impl Watcher {
 
     fn process(&mut self, stream: &Stream) {
         // Only the newest picture is worth copying. Dropping a buffer hands
-        // it back to PipeWire unread.
-        let mut newest = None;
-        while let Some(buffer) = stream.dequeue_buffer() {
-            newest = Some(buffer);
-        }
+        // it back to PipeWire unread. A newer one that only tells of the
+        // pointer does not take the place of a picture, and each is asked
+        // for the pointer: how it looks is told once.
+        let newest = std::iter::from_fn(|| stream.dequeue_buffer())
+            .inspect(|buffer| self.follow_the_pointer(buffer))
+            .filter_map(|mut buffer| holds_a_picture(&mut buffer).then_some(buffer))
+            .last();
         // Nothing follows the end of a stream, so nothing is copied for it.
         if self.frames.is_over() {
             return;
@@ -376,12 +388,6 @@ impl Watcher {
             size: data.chunk().size(),
             stride: data.chunk().stride(),
         };
-        // A buffer without a picture only carries news about the pointer,
-        // and one the desktop marks as spoiled holds no picture worth
-        // showing.
-        if chunk.size == 0 || data.chunk().flags().contains(ChunkFlags::CORRUPTED) {
-            return;
-        }
         // Only memory that can be read was asked for.
         let Some(memory) = data.data() else {
             self.frames.fail(Unusable::NotMapped);
@@ -395,9 +401,28 @@ impl Watcher {
         }
     }
 
+    /// Tells what `buffer` says of the pointer, where it comes beside the
+    /// pictures.
+    fn follow_the_pointer(&mut self, buffer: &Buffer<'_>) {
+        let (Some(cursor), Some(layout)) = (&mut self.cursor, self.layout) else {
+            return;
+        };
+        let Some(said) = buffer.find_meta::<Said>() else {
+            // Every buffer is like this one: what each has beside its
+            // picture is settled before the first.
+            tracing::warn!("the desktop does not say where its pointer is: clients will see none");
+            self.cursor = None;
+            return;
+        };
+        for news in cursor.learn(said, layout.size) {
+            tracing::trace!(?news, "the pointer changed");
+            self.frames.say(news);
+        }
+    }
+
     /// The picture of a buffer on the card, copied there for the encoder;
-    /// none for a buffer that holds no picture or is not to be read, and
-    /// none, from now on, when it cannot be copied.
+    /// none for a buffer that is not to be read, and none, from now on, when
+    /// it cannot be copied.
     fn on_the_card(
         &mut self,
         stream: &Stream,
@@ -415,9 +440,6 @@ impl Watcher {
         };
         let copier = self.copier.as_mut()?;
         let chunk = data.chunk();
-        if chunk.size() == 0 || chunk.flags().contains(ChunkFlags::CORRUPTED) {
-            return None;
-        }
         let buffer = DmaBuf {
             fd: data.fd(),
             offset: chunk.offset(),
@@ -453,14 +475,28 @@ impl Watcher {
     }
 }
 
+/// Whether `buffer` holds a picture, and not only news of the pointer.
+fn holds_a_picture(buffer: &mut Buffer<'_>) -> bool {
+    buffer.datas_mut().first().is_some_and(|data| {
+        let chunk = data.chunk();
+        picture::is_there(chunk.size(), chunk.flags())
+    })
+}
+
 /// Reads the `format` the desktop settled on, and answers with the kinds of
-/// buffer this side can read.
-fn settle(stream: &Stream, format: &Pod) -> Result<(Layout, Fraction), CaptureError> {
+/// buffer this side can read, and that they are to tell of the pointer if it
+/// is `beside` the picture.
+fn settle(stream: &Stream, format: &Pod, beside: bool) -> Result<(Layout, Fraction), CaptureError> {
     let announced = picture::announced(format).map_err(backend)?;
-    let readable = picture::buffers_for(announced.0.place).map_err(backend)?;
-    stream
-        .update_params(&mut [description(&readable)?])
-        .map_err(backend)?;
+    let mut answer = vec![picture::buffers_for(announced.0.place).map_err(backend)?];
+    if beside {
+        answer.push(cursor::asked_for().map_err(backend)?);
+    }
+    let mut answer = answer
+        .iter()
+        .map(|description_of| description(description_of))
+        .collect::<Result<Vec<_>, _>>()?;
+    stream.update_params(&mut answer).map_err(backend)?;
     Ok(announced)
 }
 

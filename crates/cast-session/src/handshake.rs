@@ -101,6 +101,7 @@ pub(crate) fn hear_the_greeting(
             | Message::Control { .. }
             | Message::Input(_)
             | Message::Rumble(..)
+            | Message::HostPointer(_)
             | Message::Refused(_)) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }

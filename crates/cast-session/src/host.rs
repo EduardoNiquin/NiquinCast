@@ -11,11 +11,13 @@
 //! client that may control the host does: at once, whatever the first is
 //! doing.
 
+mod asked;
 mod clock;
 mod control;
 mod hearing;
 mod pace;
 mod pads;
+mod pointer;
 mod rate;
 mod recovery;
 mod report;
@@ -29,7 +31,7 @@ use std::time::{Duration, Instant};
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_frame::{Codec, Frame, PadSlot};
+use cast_frame::{Codec, Frame, PadSlot, PointerNews};
 use cast_input::{Gamepads, Injector};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
@@ -39,6 +41,7 @@ use self::control::Control;
 use self::hearing::{Heard, Said};
 use self::pace::Pace;
 use self::pads::Pads;
+use self::pointer::ToldPointer;
 use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
 use self::report::{Stages, Window};
@@ -298,6 +301,7 @@ pub(crate) fn stream(
     let pads = Pads::of(gamepads, Arc::clone(&rumbles));
     let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector, pads));
     let controlled = control.is_some();
+    let pointer = ToldPointer::to(control.as_ref().map(Control::asked));
     let clock = HostClock::of(capturer.epoch(), since);
     let Connection { sender, receiver } = connection;
 
@@ -307,6 +311,7 @@ pub(crate) fn stream(
             capturer: capturer.as_mut(),
             sender: sender.as_mut(),
             said,
+            pointer,
             clock,
             rumbling: Rumbling::of(rumbles),
         };
@@ -378,6 +383,7 @@ struct Serving<'a> {
     capturer: &'a mut dyn Capturer,
     sender: &'a mut dyn MessageSender,
     said: &'a Said,
+    pointer: ToldPointer,
     clock: HostClock,
     /// What the client is told of its gamepads.
     rumbling: Rumbling,
@@ -412,19 +418,7 @@ impl Serving<'_> {
         // an older picture for as long as it does.
         let mut held: Option<Held> = None;
         let ending = loop {
-            // A source may have nothing new for long: a screen that does
-            // not change. The wait is cut short so that the stop signal and
-            // the client are looked at meanwhile, shorter still while a
-            // frame waits for the connection, and so that a picture that
-            // stands is sent again in time.
-            let wait = match held {
-                Some(_) => RETRY_INTERVAL,
-                None => still
-                    .due_in(Instant::now())
-                    .map_or(StopSignal::CHECK_INTERVAL, |due| {
-                        due.min(StopSignal::CHECK_INTERVAL)
-                    }),
-            };
+            let wait = patience_with_the_source(held.is_some(), &still);
             let captured = self.capturer.next_frame(wait)?;
             let taken = Instant::now();
             // Looked at after the wait, so that a frame captured while a
@@ -451,6 +445,12 @@ impl Serving<'_> {
                         }
                     }
                     still.changed();
+                }
+                // No frame, and the picture stands as still as it did.
+                Captured::Pointer(news) => {
+                    if let Some(ending) = self.tell_of_pointer(news)? {
+                        return Ok(ending);
+                    }
                 }
                 Captured::TimedOut => {}
                 Captured::Ended => break Ending::Finished,
@@ -573,8 +573,14 @@ impl Serving<'_> {
                 Some(Heard::Missing { since }) => requests.recovery.ask(since),
                 Some(Heard::DecodeRate { most, arrived }) => pace.asked(most, arrived),
                 Some(Heard::ControlEnded) => {
-                    if let Some(ending) = self.tell_of_control(false)? {
-                        return Ok(Some(ending));
+                    let ending = self.tell_of_control(false)?;
+                    let watched = self.pointer.only_watched();
+                    let ending = match (ending, watched) {
+                        (None, Some(told)) => self.tell(&Message::HostPointer(told))?,
+                        (ending, _) => ending,
+                    };
+                    if ending.is_some() {
+                        return Ok(ending);
                     }
                 }
                 Some(Heard::Ping { asked, arrived }) => {
@@ -595,7 +601,22 @@ impl Serving<'_> {
     /// Tells the client whether it may control this machine from now on.
     /// Returns how the stream ended, if the client has left.
     fn tell_of_control(&mut self, allowed: bool) -> Result<Option<Ending>, SessionError> {
-        match messaging::send(self.sender, &Message::Control { allowed }) {
+        self.tell(&Message::Control { allowed })
+    }
+
+    /// Tells the client what became of the pointer, unless it was the client
+    /// that has moved it. Returns how the stream ended, if the client has
+    /// left.
+    fn tell_of_pointer(&mut self, news: PointerNews) -> Result<Option<Ending>, SessionError> {
+        match self.pointer.tell(news) {
+            Some(told) => self.tell(&Message::HostPointer(told)),
+            None => Ok(None),
+        }
+    }
+
+    /// Sends `message`. Returns how the stream ended, if the client has left.
+    fn tell(&mut self, message: &Message) -> Result<Option<Ending>, SessionError> {
+        match messaging::send(self.sender, message) {
             Ok(_) => Ok(None),
             Err(failure) => self.after(failure).map(Some),
         }
@@ -754,6 +775,23 @@ impl Keyframes {
         self.last = Some(now);
         self.asked = false;
     }
+}
+
+/// How long to wait for a source that may have nothing new for long: a
+/// screen that does not change.
+///
+/// The wait is cut short so that the stop signal and the client are looked
+/// at meanwhile, shorter still while a frame waits for the connection, which
+/// `is_one_held` says, and so that the picture `still` holds is sent again in
+/// time.
+fn patience_with_the_source(is_one_held: bool, still: &StillPicture) -> Duration {
+    if is_one_held {
+        return RETRY_INTERVAL;
+    }
+    let due = still.due_in(Instant::now());
+    due.map_or(StopSignal::CHECK_INTERVAL, |due| {
+        due.min(StopSignal::CHECK_INTERVAL)
+    })
 }
 
 /// The picture `still` holds, as a frame to send again, if it is due now

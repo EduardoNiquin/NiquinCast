@@ -12,6 +12,9 @@ use crate::{SessionError, StopSignal};
 /// Largest message of each delivery class, as specified in
 /// `docs/protocol.md`.
 const MAX_RELIABLE_LEN: usize = 64 * 1024;
+/// The same of what a host sends: the largest shape of a pointer, and room
+/// for what is said of it.
+const MAX_RELIABLE_FROM_A_HOST: usize = 96 * 1024;
 const MAX_UNRELIABLE_LEN: usize = 64 * 1024 * 1024;
 
 /// What a host accepts from a client, which sends it no video.
@@ -25,7 +28,7 @@ pub(crate) const HOST_RECEIVES: ReceiveLimits = ReceiveLimits {
 /// memory of its message, which has the room a decoder reads past the end
 /// of a bitstream.
 pub(crate) const CLIENT_RECEIVES: ReceiveLimits = ReceiveLimits {
-    reliable: MAX_RELIABLE_LEN,
+    reliable: MAX_RELIABLE_FROM_A_HOST,
     unreliable: MAX_UNRELIABLE_LEN,
     tailroom: cast_codec::BITSTREAM_PADDING,
 };
@@ -107,6 +110,9 @@ const fn delivery_of(message: &Message) -> Delivery {
         // arrive, and after what it said before.
         | Message::DecodeRate { .. }
         | Message::Control { .. }
+        // What the pointer looks like holds until it changes, and a number
+        // means nothing before the shape it stands for.
+        | Message::HostPointer(_)
         // A button that is let go of has to come up, and the last place is
         // where the pointer stays: all of it must arrive, in order.
         | Message::Input(_)
@@ -125,11 +131,24 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use cast_frame::{PointerShape, Size};
+    use cast_proto::HostPointer;
+
     use super::*;
     use crate::testing::ScriptedPeer;
 
     /// Longer than anything here takes: a test that waits it out has failed.
     const PATIENCE: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_client_accepts_the_largest_shape_of_a_pointer() {
+        let side = PointerShape::MOST_SIDE;
+        let pixels = vec![0xFF; 4 * 128 * 128];
+        let shape = PointerShape::new(Size::new(side, side), (0, 0), pixels).unwrap();
+        let message = Message::HostPointer(HostPointer::LooksNew { number: 0, shape });
+
+        assert!(message.encode().len() <= CLIENT_RECEIVES.reliable);
+    }
 
     fn greeting() -> Message {
         Message::Hello {
