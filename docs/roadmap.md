@@ -198,7 +198,7 @@ Then:
       shows it where the hand is, and it is drawn over the picture where
       something else moves it. One that moves over a still screen costs no
       frame any more
-      ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md)) (#TBD)
+      ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md))
   - [ ] Tried by hand on KDE and from the laptop: the shapes over a text, a
         link and the edge of a window, their size in a window and in full
         screen, a pointer that somebody moves at the host, and one that a
