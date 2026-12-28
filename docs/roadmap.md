@@ -201,8 +201,8 @@ Then:
         link and the edge of a window, their size in a window and in full
         screen, a pointer that somebody moves at the host, and one that a
         video player hides
-  - [ ] Seen with `--on-card` too, and that KDE does not ask again which
-        screen to share
+  - [ ] Seen that KDE does not ask again which screen to share, and that the
+        screen still stays on the card without the pointer in it
   - [ ] If it is felt: a pointer that looks different without having moved,
         which KDE tells only with the next move or picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
