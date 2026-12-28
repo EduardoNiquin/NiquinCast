@@ -8,8 +8,10 @@ whoever finishes a step ticks it here, in the same pull request.
 - Work on the first unticked step of the current milestone, one step per
   branch and pull request.
 - A step is done when it is merged into `main` with `cargo xtask ci` and CI
-  green on Linux and Windows. Tick it in the pull request that finishes it,
-  with that pull request's number.
+  green on Linux and Windows. Tick it in the pull request that finishes it.
+  The numbers of pull requests from #1 to #52 below are those of the private
+  repository the project was in until 2026-12-28; steps ticked since then
+  name none.
 - When a step leaves something for later, add it here: under the milestone
   that needs it, or under [Housekeeping](#housekeeping) if none does.
 - When a known limit in [architecture.md](architecture.md) is closed, remove
@@ -23,16 +25,16 @@ whoever finishes a step ticks it here, in the same pull request.
 |---|---|---|---|
 | M0 Foundations | Workspace, CI, hardware-free backends, protocol skeleton | Synthetic host to null client over loopback, green on Linux and Windows | done |
 | M1 Video on a LAN | Linux host (PipeWire, NVENC) to Windows client (D3D11VA, D3D11) | 1080p60 stable, with measured latency | exit check left |
-| M2 Interaction | Input, gamepads, audio | Playable on a LAN | |
-| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | **in progress** |
+| M2 Interaction | Input, gamepads, audio | Playable on a LAN | **in progress** |
+| M3 Quality | Rate control, error correction, zero-copy capture | Holds 2% packet loss without visible artifacts | steps left |
 | M4 Symmetry | Windows host, Linux client | All four host and client combinations work | |
 | M5 Internet | Signaling, pairing, NAT traversal, relay | Connects outside the LAN without opening ports | |
 | M6 Product | Graphical interface, installers, updates, unattended access | Installable by a third party | |
 
-M3 is the current milestone by the user's decision of 2026-12-21. The exit
-check of M1 waits for both machines to be on one network, and M2 comes after
-M3. Steps of M3 that do not touch the same code are worked on side by side,
-each on its own branch and pull request.
+M2 is the current milestone by the user's decision of 2026-12-24: the host
+is to be controlled from the client, the pointer first. What is unticked in
+M3, the current one from 2026-12-21 until then, waits. The exit check of M1
+waits for both machines to be on one network.
 
 ## M0 Foundations
 
@@ -143,22 +145,110 @@ Next, in order:
 
 ## M2 Interaction
 
-- [ ] Messages from client to host, on a reliable stream with priority over
-      video and a receive queue of its own
-- [ ] Keyboard and mouse: captured by SDL3, injected with `uinput`. A host
-      takes no input from a client it has not authenticated
-      ([ADR 0012](adr/0012-first-audit.md)): pairing, or a first form of it,
-      comes before this step. Moving it up from M5 is the user's decision
-- [ ] A window that opens at the size of the stream, and a full-screen mode,
+The pointer of the host, moved from the client, in order:
+
+- [x] **1. A client proves who it is**, as a host does, and the host is told
+      which one it serves (QUIC mapping 4) (#42). A first form of the pairing of
+      M5, moved up by the user on 2026-12-24: a host takes no input from a
+      client it has not authenticated
+      ([ADR 0012](adr/0012-first-audit.md),
+      [ADR 0044](adr/0044-a-client-proves-who-it-is.md))
+- [x] **2. The host hears its client on a thread of its own.** It took one
+      message for each frame, and waited up to 50 ms for a frame while the
+      screen stood still: a pointer that moves 125 times a second would
+      have fallen ever further behind. 40 messages to the host of a still
+      screen are served in 0.1 s instead of 2
+      ([ADR 0045](adr/0045-a-host-that-listens-all-the-time.md)) (#43)
+- [x] **3. `cast-input`:** moves the pointer of this machine. On Linux
+      through the desktop's portal for remote control and libei, instead of
+      the `uinput` of [ADR 0001](adr/0001-technology-stack.md), by the
+      user's decision of 2026-12-24: it knows where each display is. On the
+      user's KDE it went to the exact place on both displays
+      ([ADR 0046](adr/0046-moving-the-pointer-on-linux.md)) (#44)
+- [x] **4. The pointer, end to end.** The window says where in the picture
+      the pointer is, the client sends the newest place, and the host moves
+      its own there, for the clients whose fingerprint it was started with
+      (`--allow-control`). On one machine KDE had its pointer there 0.6 ms
+      after the window said so, 1.1 ms at the most
+      ([ADR 0047](adr/0047-the-pointer-end-to-end.md)) (#45)
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, over the
+        direct path: the pointer follows the hand, and the delay is hardly
+        felt. A desktop of 2560x1440 in a window with `--no-vsync`, over 63
+        seconds with 5 frames or more: 42 ms from capture to the screen in
+        the median second, 27 of them in `screen`, and none lost
+
+Then:
+
+- [x] Buttons and the wheel, and the keyboard, by the same way. What the user
+      does travels in one stream, in order; keys by their place on the
+      keyboard. Nothing stays down on the host when the window loses the
+      focus, or the client leaves, is lost or falls silent. In full screen
+      the keys of the client's system reach the host
+      ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#48)
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, and all of
+        it works: clicks, a double click, dragging a window, the wheel, and
+        typing with accents, `ñ` and AltGr. In full screen Alt+Tab and the
+        Windows key act on the host
+  - [ ] Tried by hand too: a touchpad, back and forward, a key held while
+        the connection is cut, and Alt+F4 in full screen
+  - [ ] Keys that are not on the HID page of keyboards, as play and pause
+- [ ] The host's pointer drawn by the client, so that it follows the hand
+      at once instead of coming with the picture
+- [ ] A pointer that a program holds, as games do: motion instead of places
+- [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
-      a title bar has nowhere to show it
+      a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
+      switch both, and the keys of the system are taken in full screen
+      ([ADR 0049](adr/0049-the-window-over-the-whole-display.md)) (#47)
+  - [x] Full screen looked at on the laptop by the user, on 2026-12-28: it
+        covers the display. A test pattern of 1080p60 over the direct path,
+        25 s a run, from capture to the screen in the median second, none
+        lost: 19 ms in full screen with `--no-vsync`, of which `screen` is
+        0.4, where a window took 40 and 25.5; with the display waited for,
+        39 ms where a window took 53
+  - [ ] If a window beside others is still to lose that wait: a swap chain
+        of our own in place of SDL's, with a waitable object, and measured
+        against it
 - [ ] Gamepads
-- [ ] Audio: Opus, captured with PipeWire, played with WASAPI
-- [ ] More than one client, or a clear refusal: a `Listener` contract, with
+- [x] **Audio, first half: `cast-audio`.** What a Linux host plays, captured
+      with PipeWire, in Opus both ways, evened out by a buffer that holds as
+      little as the network allows, and played through SDL3, which is WASAPI
+      on Windows. On an even network the buffer adds 7.5 ms, and 27 where
+      packets vary by 20; 2% of losses add nothing
+      ([ADR 0050](adr/0050-a-crate-for-sound.md)) (#49)
+  - [ ] Heard by hand on a sound card, on Linux and on Windows, with what
+        SDL says its period is and the delay that is felt
+- [ ] **Audio, second half: sound in the stream.** A message for it, sent
+      beside the video and played by the client, in time with the picture;
+      a host without sound to capture and a client without an output go on
+      without it
+  - [ ] Opus told how many packets are lost, once the connection says so:
+        it recovers sooner, and is 2 dB worse meanwhile
+  - [ ] What Windows plays, captured, by the loopback of WASAPI
+- [x] More than one client, or a clear refusal: a `Listener` contract, with
       the serve loop moved from the app into `cast-session`. With it, the
       host greets before it opens the capture, and a greeting that is
       refused reaches the peer before the connection is dropped, so that a
-      client of another version is told so
+      client of another version is told so. One client is streamed to at a
+      time; the others hear at once that the host is busy, and one that
+      crashed takes its place back
+      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
+  - [ ] Tried by hand with two machines: the second is told that the host is
+        busy, and a client that is killed and started again is streamed to
+        at once
+  - [ ] Tried by hand with the remembered answers of the desktop removed: a
+        client waits while the user of the host is asked, and is told if
+        they say no
+  - [x] What a client is refused for, and that it waits for the host's user,
+        in its window instead of its log alone
+  - [ ] Both looked at in a window on a real screen, on Linux and Windows,
+        also in full screen
+  - [ ] Words in the window for a client that loses its connection, which
+        still closes without any
+  - [ ] Words for the user when the QUIC mappings differ, where TLS says "no
+        application protocol"
+  - [ ] A client that leaves while the desktop asks for the screen keeps the
+        place until the user of the host has answered
 
 ## M3 Quality
 
@@ -207,9 +297,15 @@ Next, in order:
       pattern showed 52 frames a second instead of 16, and arrived 165 ms
       after its capture instead of 272
       ([ADR 0027](adr/0027-rate-control.md)) (#25)
-  - [ ] Checked on the real link to the laptop: frames shown a second, how
-        often the bitrate changes, and the picture by eye, with a desktop
-        and with the test pattern
+  - [x] Checked on the real link to the laptop with the test pattern, on
+        2026-12-23: at 1080p, 267 ms there and back, `--bitrate 20`, seven
+        runs of 12 to 30 s showed 55 to 60 frames a second in their median
+        second and lost none; the host asked for 20 Mbit/s all along in six
+        of them, of which the pattern took 5.6, and changed it twice in one
+  - [x] The same with a desktop, and the picture by eye, by the user on the
+        same day: a desktop of 2560x1440 with a moving test page, 74 busy
+        seconds at 9.4 Mbit/s, 55 frames a second in the median one and
+        fewer than 45 in 17 of them, none lost, no tearing seen
 - [x] A change of NVENC's rate without a keyframe. The host encodes
       through NVENC's own interface, which changes the rate in the stream
       that runs: no keyframe and no frame out of budget at the change, and
@@ -236,20 +332,29 @@ Next, in order:
         cost a fifth more packets, and at 720p over 260 ms in bursts some
         7 to 20 ms more from capture to presentation
         ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md)) (#35)
-  - [ ] Rate control measured anew for an encoder whose changes cost
-        nothing: its steps, the waits before going up, and the share of
-        what the connection carries. Measured with the step above, nothing
-        changed: over 2.5 Mbit/s and 260 ms the host changes its rate 19 to 30 times
-        in 32 s, and a step up by two steps into what the connection says
-        it carries, some 40% more than the link once the encoder's
-        overspending and the parity are on the wire, costs about a second
-        of fewer frames every ten seconds or so; steps of one, which now
-        cost nothing, would cost less (ADR 0037) (#35)
-  - [ ] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5, with
-        `--bitrate 8`, went on sending 5 Mbit/s of the 1080p test pattern
-        for three to five seconds, and the host held it at its floor
-        meanwhile; with `--bitrate 20` it kept to 1.3. Seen on both sides of
-        ADR 0037, over a link that widened from 2.5 to 20 Mbit/s
+  - [x] Rate control measured anew for an encoder whose changes cost
+        nothing. The bitrate goes up one step at a time instead of two:
+        over 2.5 Mbit/s and 260 ms that loses one packet in 50, a 1080p
+        test pattern shows 1789 to 1832 frames in 32 s where it showed
+        1626 to 1758, and after its first two seconds none with fewer than
+        50, where four or five were.
+        The second of room before a step and the four fifths of what the
+        connection carries stay: half a second, two seconds, seven tenths
+        and nine tenths were no better
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#52)
+  - [x] NVENC asked for 1.0 Mbit/s soon after 2.1 to 2.5 went on sending
+        5 Mbit/s of the 1080p test pattern for three to five seconds. Its
+        rate control had room for one frame's bits, too little for it to
+        keep to any rate; with room for four it keeps to a new rate from
+        the first second on. Keyframes of a desktop at 8 Mbit/s are about
+        twice as large for it, 35 to 43 kB
+        ([ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md)) (#52)
+  - [ ] The second second of a stream over a link of 2.5 Mbit/s and 260 ms:
+        in about two starts of three the connection finds its limit after
+        a second instead of half of one, and the stream shows 9 to 31
+        frames in that second, half a second late. So does the second in
+        which a link narrows from 20 to 2.5 Mbit/s: 10 to 23 frames,
+        up to 0.8 s late. Both are the congestion controller's (ADR 0039)
   - [x] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
         burst of five exceeded the parity of more frames, and their repairs
         cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037).
@@ -263,7 +368,7 @@ Next, in order:
         where it took 239 to 255. Losses that fall apart get the parity
         they got. Over 2.5 Mbit/s and 30 ms it gains nothing, and shows one
         frame in a hundred fewer
-        ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md)) (#PR)
+        ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md))
   - [ ] Parity for runs by the room the link has. A frame of fewer datagrams
         than a run gets the parity of losses that fall apart; as much
         parity as data took 720p over 20 Mbit/s and 260 ms in bursts from
@@ -271,10 +376,6 @@ Next, in order:
         frames over 2.5 Mbit/s, where parity for whole runs gains nothing
         either. What the connection carries, against what the stream
         sends, would tell the two apart (ADR 0040)
-  - [ ] `messages_that_lost_datagrams_arrive_whole` of `cast-transport`
-        fails with every processor taken twice over: the second message
-        does not arrive before the connection closes. 7 runs of 40 with
-        ADR 0041, 4 of 40 with ADR 0040, on Linux
   - [x] A start whose first keyframe filled the window while only the
         packets that set the connection up came back, 30 ms late, fell to
         the least rate, 128 kbit/s, and grew from there by 5% a round
@@ -294,12 +395,61 @@ Next, in order:
         carry each time; and one such round trip that carried a few
         hundred bytes ends the doubling of the start, at 850 kbit/s
         (ADR 0041)
+  - [x] A message that takes long to cross its link, as a keyframe over a
+        narrow one, was given up after one pause of the path or of either
+        machine, while it went on arriving: the client asked for all it
+        lacked, the host sent what had not left yet twice over, and the
+        client counted the requests to the end all the same. The host sends
+        again only what has left, and keeps a message from when it has; the
+        client does not give up a message that goes on arriving. It made
+        `a_delivery_that_takes_long_is_waited_for_at_the_close` fail on
+        CI's Windows runner in three runs; held up for 150 ms, the test
+        failed 5 times of 5, and in none of 54 with one to eight pauses now
+        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38)
+  - [x] After a queue had drained, a stream stood still for as long as the
+        queue had taken, and a round trip more, if the path lost the one
+        acknowledgement of its next frame; and the time a path stood idle
+        before a burst counted as time it was busy. It made
+        `a_connection_whose_queue_drained_carries_every_frame_again_within_a_second`
+        fail on CI's Windows runner in two runs of 2026-12-28
+        ([ADR 0052](adr/0052-a-queue-that-has-drained.md))
+  - [x] A client that had something to say, as its first ping, to a host
+        that had just closed the connection ended with an error and dropped
+        the frames that had arrived. The receiving half now says how the
+        connection ended
+  - [x] A client gave a direct path up for good if the first answer over it
+        was late. It checks for the whole second now
+        ([ADR 0043](adr/0043-a-direct-path.md)). It is what is
+        thought to have failed `both_ends_move_to_the_direct_path_they_find`
+        on CI's Windows runner on 2026-12-28; the test now shows what the
+        client found
+  - [ ] A connection says it is free while the end of a burst still waits on
+        its path: a message counts as in flight for a round trip from when
+        it was handed to QUIC, which holds up to 64 KiB of them for longer
+        than that after its window came down. Seen for 370 to 450 ms, with
+        45 to 56 kB on their way (ADR 0052)
+  - [ ] `tls::tests::a_client_that_proves_an_identity_is_let_in` said once
+        "a client was neither let in nor told", in 40 runs of the crate on
+        two processors each. Not looked at
   - [ ] `a_datagram_delayed_less_overtakes_one_before_it_when_the_link_reorders`
         of `cast-impair` failed on CI's Windows runner twice on 2026-12-22:
         the second datagram to the client did not come in 20 s. Not seen on
-        Linux in 40 runs with every processor taken three times over. The
-        test now says what the relay did, which tells a datagram lost in
-        the relay from one lost outside it
+        Linux in 40 runs with every processor taken three times over, nor
+        on that runner in 320 runs, 64 at a time, on 2026-12-23. Both
+        failures took 22.1 s, what the test takes if one of the two never
+        entered the relay; one lost in it later would have made it 21.7. A
+        receive that gives up as a datagram comes was suspected of it, and
+        lost none of 1,920 sent about when the relay's gives up. The test
+        now says what the relay did. In two runs of six on 2026-12-28 the
+        numbers of the test of a queue that drained were those of one lost
+        datagram too (ADR 0052). The 1,920 all went to the host, and what
+        failed here went to the client. The relay no longer gives up a
+        receive, after which Windows does not say what state a socket is
+        in, and no longer connects its socket to the host. Whether that was
+        it is not known: `a_datagram_that_comes_alone_is_carried` sends
+        1,280 each way about when it gave up, and says at which hop one is
+        lost. Tick this once CI has run it on Windows and it passed for a
+        few weeks
 - [x] A client whose decoder is slower than its stream says how many frames
       it decodes, and its host sends it no more (protocol version 8). Once
       it is more than 100 ms behind and its decoder takes longer over a
@@ -325,7 +475,9 @@ Next, in order:
       ([ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md)) (#22)
   - [ ] Counted on the laptop: "Receive Errors" of `netstat -s -p udp`
         over a minute of a busy screen, with the client of `main` and with
-        this one, as the ADR says
+        this one, as the ADR says. With the test pattern at 1080p, on
+        2026-12-23, it stayed at 0 in seven runs; Windows gives a socket
+        64 KiB unasked and gave the client the 1.5 MiB it asked for
 - [x] Video on QUIC datagrams with fragmentation and forward error
       correction, as a new version of the QUIC mapping. An unreliable
       message is cut into datagrams, a Reed-Solomon code over all of them
@@ -336,9 +488,16 @@ Next, in order:
       from capture to the client instead of 108, for three tenths more on
       the wire; in bursts of five, none lost either, as before
       ([ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
-  - [ ] Checked on the real link to the laptop: frames shown and lost,
-        `queue`, and what the parity costs, with a desktop and with the
-        test pattern
+  - [x] Checked on the real link to the laptop with the test pattern, in
+        the same runs: no frame lost, 2 to 42 packets of 6,500 to 19,300
+        lost, some of them in bursts, `queue` 6 to 9 ms in the median
+        second, and headers, parity and repairs 1.5 to 5.5% of the wire.
+        A frame that lost more than its parity came 316 to 334 ms after it
+        was known short, and those after it waited: a second or two of
+        390 to 480 ms from capture to presentation in four of the runs
+  - [x] The same with a desktop, in the user's own run above: no frame
+        lost, `queue` 5.3 ms in the median second, and six seconds of more
+        than 230 ms from capture to presentation
 - [x] Intra-refresh, and recovery from a lost frame without a full keyframe,
       looked into. NVENC through FFmpeg 9.0.3 refreshes the picture only
       all the time, which costs a still 1080p desktop 1.7 to 2.5 Mbit/s
@@ -395,16 +554,16 @@ Next, in order:
       loaded when a capture starts. On buffers made as KWin makes them,
       capture and HEVC encoding take 2.8 ms a frame at 1440p where they
       took 5.4 to 7.2, and the desktop no longer reads the screen back.
-      A host does it when started with `--on-card`
       ([ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md)) (#29)
-  - [ ] Checked on the real screen, and then made what a host does without
-        being asked: the picture by eye, moving windows and
-        video, for parts drawn late (the desktop offers no explicit
-        synchronization); the log says `place=Card`; and `capture` and
-        `encode` of the host's line of the second, with the host of
-        before and of after, and the desktop's own time with
-        `pidstat -p $(pidof kwin_wayland) 1`. The step could not: the
-        portal asked its user again when it was opened for it
+  - [x] Checked on the real screen by the user, on 2026-12-28, watching from
+        the laptop in full screen with a video and windows that move: no
+        part of the picture came late. A desktop of 2560x1440, in the median
+        busy second: 5.1 ms from capture to sending where it was 6.2, and
+        2.7 of them encoding where it was 4.3. It is what a host does now
+        without being asked, and `--through-memory` turns it off
+        ([ADR 0056](adr/0056-on-the-card-without-being-asked.md)) (#51)
+  - [ ] The desktop's own processor time with and without it, with the same
+        picture on the screen
 - [x] Presentation paced to the display. The window waits for the display
       to refresh, so that a picture is not torn, and `--no-vsync` shows
       each frame at once; what the wait costs is in `show`
@@ -426,6 +585,10 @@ Next, in order:
   - [ ] Checked on the laptop with a stream as fast as its display, with
         the client of before and this one: `show` and `screen` together,
         `decode`, and the picture by eye
+  - [ ] On the laptop, with the display waited for, the picture stood still
+        for a moment twice in 15 s with no packet lost: a second with 39
+        frames shown, then one of 60 with 17 or 18 left out and 230 to
+        250 ms in `decode`. Not seen with `--no-vsync` (2026-12-23)
 - [x] A tool that adds loss and delay to a link between two machines, to
       test all of the above. `cast-link` puts the relay of the transport's
       tests, now the crate `cast-impair`, between a client and its host,
@@ -455,8 +618,10 @@ Next, in order:
       there the stage is absent. The host's screen is not on the way of a
       stream, and nothing is built on the host
       ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md)) (#27)
-  - [ ] Checked on the laptop: that the caption has `screen`, and what it
-        reads with and without `--no-vsync`
+  - [ ] Checked on the laptop: that the caption has `screen`. What it
+        reads there at 1080p, on 2026-12-23, by the client's log: 25 to
+        33 ms with the display waited for, 22 to 27 with `--no-vsync`, in
+        the median second
 - [ ] A capture dated by the desktop: KWin writes into the header of each
       PipeWire buffer the refresh at which it recorded the picture, a
       little before the capturer has it. With zero-copy capture, which
@@ -482,7 +647,7 @@ Next, in order:
 ## M5 Internet
 
 - [ ] Pairing: the host authenticates its clients. Identity moves out of the
-      QUIC backend
+      QUIC backend; its fingerprint already has
 - [ ] A floor on the pace of a peer. One that takes or acknowledges a little
       now and then is never given up on
       ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md))
@@ -492,9 +657,28 @@ Next, in order:
       Parsec connects: each side learns its public address from a STUN
       server, the signaling service exchanges them, and both send to each
       other at once so that each router takes the other's packets for
-      answers. Measure first what it gains: on 2026-12-21 the path to the
-      laptop was already direct through Tailscale, which connects the
-      same way, and it takes 260 ms
+      answers. What it gains on a way measured on 2026-12-23:
+      7.5 ms there and back instead of 270. A network may send plain QUIC
+      a long way round, and a session that begins with the connectivity
+      checks of ICE (STUN binding requests, both ways) by the short one,
+      with whatever follows them. Through a
+      bridge that opens the path so and carries the datagrams of
+      NiquinCast, the test pattern at 1080p took 59 ms from capture to
+      presentation in the median second instead of 183 to 205, and 53
+      with `--no-vsync` instead of 169 to 177, in one run of each, with
+      no frame lost
+  - [x] The checks go out of the socket QUIC uses, before its handshake, and
+        again when nobody answers: on both ports tried, the first session
+        that began with them did not arrive, and all those after it did
+        ([ADR 0043](adr/0043-a-direct-path.md), #40)
+  - [x] Until there is a signaling service, host and client hand each other
+        their addresses over a connection they already have, such as the one
+        through Tailscale: `--direct` on both (#40)
+  - [ ] A stream whose direct path stops working goes back to the first
+        connection instead of ending
+  - [ ] Without being asked, once the user has lived with `--direct` for a
+        while: it asks a public STUN server, and costs some seconds where
+        no path opens
 - [ ] A relay both sides connect out to when traversal fails: symmetric
       NAT, or a carrier's
 
@@ -513,6 +697,13 @@ it is in the way, or between steps.
 - [ ] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
       ([audit 0002](audits/0002-after-the-first-stream.md))
+- [x] The client on Windows ended in an access violation whenever its
+      window closed, since video is decoded on the graphics card: SDL
+      unloads the library of Direct3D 11 with its window, and the client
+      let go of the device after that. The renderer now keeps the library
+      loaded once it hands the device out. Seen on the laptop on
+      2026-12-23, in every run with a window; nothing of the stream was
+      lost to it (#37)
 - [ ] The renderer after a reset of the graphics device on Windows: its
       textures are gone and the next frame ends the session
 - [ ] A host that goes on after an `encode` that failed: the encoder opens
@@ -603,8 +794,14 @@ it is in the way, or between steps.
 - [ ] Stop the share from the desktop's own controls and see the stream
       end in order: the code is there, nobody has tried it
       ([ADR 0011](adr/0011-screen-capture-on-linux.md))
-- [ ] Opening the screen waits for the user's answer without looking at the
+- [x] Opening the screen waits for the user's answer without looking at the
       stop signal
+      ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
+- [ ] A test of `cast-session` fails now and then with every processor taken
+      twice over, 7 times in 120 runs:
+      `a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end`
+      in `tests/quic.rs`, whose host ends with "closed". It did before ADR
+      0051 too. Nobody has looked for the cause
 - [ ] An unused-dependency gate, and `tracing-subscriber` without its
       default features
 - [ ] CI actions pinned by commit instead of by tag

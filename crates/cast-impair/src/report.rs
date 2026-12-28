@@ -10,6 +10,9 @@ use crate::relay::Way;
 /// What a relay did with the datagrams of one way.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
+    /// Datagrams that reached the relay. Those of them that are counted
+    /// nowhere else are on their way, or could not be sent on.
+    pub taken: u64,
     /// Datagrams that crossed the link and were sent on.
     pub forwarded: u64,
     /// The bytes of those datagrams.
@@ -32,6 +35,7 @@ pub struct Totals {
 /// The counts of one way, kept while the relay runs.
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
+    taken: AtomicU64,
     forwarded: AtomicU64,
     forwarded_bytes: AtomicU64,
     lost: AtomicU64,
@@ -39,6 +43,10 @@ pub(crate) struct Counters {
 }
 
 impl Counters {
+    pub(crate) fn taken(&self) {
+        self.taken.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn forwarded(&self, bytes: usize) {
         self.forwarded.fetch_add(1, Ordering::Relaxed);
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
@@ -55,6 +63,7 @@ impl Counters {
 
     pub(crate) fn read(&self) -> Counts {
         Counts {
+            taken: self.taken.load(Ordering::Relaxed),
             forwarded: self.forwarded.load(Ordering::Relaxed),
             forwarded_bytes: self.forwarded_bytes.load(Ordering::Relaxed),
             lost: self.lost.load(Ordering::Relaxed),
@@ -67,6 +76,7 @@ impl Counts {
     /// What happened after `earlier`, counted up to these.
     fn since(&self, earlier: &Self) -> Self {
         Self {
+            taken: self.taken.saturating_sub(earlier.taken),
             forwarded: self.forwarded.saturating_sub(earlier.forwarded),
             forwarded_bytes: self.forwarded_bytes.saturating_sub(earlier.forwarded_bytes),
             lost: self.lost.saturating_sub(earlier.lost),
@@ -176,6 +186,7 @@ mod tests {
 
     fn counts(forwarded: u64, lost: u64, overflowed: u64) -> Counts {
         Counts {
+            taken: forwarded + lost + overflowed,
             forwarded,
             forwarded_bytes: forwarded * 1_000,
             lost,

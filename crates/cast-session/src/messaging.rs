@@ -1,6 +1,6 @@
 //! Puts protocol messages on a transport and takes them off it.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cast_proto::Message;
 use cast_transport::{
@@ -29,6 +29,10 @@ pub(crate) const CLIENT_RECEIVES: ReceiveLimits = ReceiveLimits {
     unreliable: MAX_UNRELIABLE_LEN,
     tailroom: cast_codec::BITSTREAM_PADDING,
 };
+
+/// How long a side waits to learn from the receiving half how a connection
+/// ended, once sending on it has failed.
+pub(crate) const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
 
 /// How a wait for a message ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -105,7 +109,13 @@ const fn delivery_of(message: &Message) -> Delivery {
         | Message::Pong { .. }
         // What a client decodes holds until it says otherwise: it must
         // arrive, and after what it said before.
-        | Message::DecodeRate { .. } => Delivery::Reliable,
+        | Message::DecodeRate { .. }
+        | Message::Control { .. }
+        // A button that is let go of has to come up, and the last place is
+        // where the pointer stays: all of it must arrive, in order.
+        | Message::Input(_)
+        // The last word of a host: the client waits for nothing after it.
+        | Message::Refused(_) => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
         Message::Video(_) => Delivery::Unreliable,
     }
@@ -115,7 +125,6 @@ const fn delivery_of(message: &Message) -> Delivery {
 mod tests {
     use std::sync::Arc;
     use std::thread;
-    use std::time::Duration;
 
     use super::*;
     use crate::testing::ScriptedPeer;

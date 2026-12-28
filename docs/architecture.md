@@ -18,8 +18,9 @@ the encoder. The client decodes it
 and shows it in a window: on a Windows machine on the graphics card the
 window draws with, where the card takes the stream, and in software
 otherwise. Where either side lacks a codec the
-other has, the stream is sent uncompressed. Real backends replace the rest
-one layer at a time.
+other has, the stream is sent uncompressed. A client that the host was told
+to let control it moves the pointer of a Linux desktop, clicks, scrolls and
+types from its window. Real backends replace the rest one layer at a time.
 
 ## Workspace layout
 
@@ -37,22 +38,22 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types exchanged between layers | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate |
+| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer on Windows, for an encoder on Linux |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, refusal |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux), in memory or onto the encoder's graphics card |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport | exists: loopback, QUIC with a congestion controller for video, and unreliable messages in datagrams rebuilt by parity |
-| `cast-input` | Input capture (client) and injection (host) | planned |
-| `cast-audio` | Audio capture, coding and playback | planned |
-| `cast-render` | Presentation of decoded frames | exists: null, SDL3 window |
-| `cast-session` | Assembles host and client pipelines | exists |
+| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
+| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
+| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists, joined to nothing yet: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
+| `cast-render` | Presentation of decoded frames, and what the user does in the window | exists: null, SDL3 window |
+| `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
 
 | App | Responsibility | Status |
 |---|---|---|
 | `cast-host` | Streams this machine's display | streams the screen on Linux, a test pattern anywhere |
-| `cast-client` | Displays a host's stream | shows it in a window |
+| `cast-client` | Displays a host's stream | shows it in a window or in full screen |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
 | `cast-signal` | Signaling and pairing service | planned |
 
@@ -100,10 +101,33 @@ A renderer stays on the thread that made it, because a window does. The
 client presents on the thread that calls `run`, which an app with a window
 makes its first, and attends to the renderer between frames. A second thread
 receives and decodes, and leaves each frame in a slot that holds only the
-newest: a renderer that falls behind is handed what is current. See
-[ADR 0010](adr/0010-client-threads.md).
+newest: a renderer that falls behind is handed what is current. A third one
+sends what the user does, in order, from a queue of 1,024 in which only
+places of the pointer that follow one another are merged. See
+[ADR 0010](adr/0010-client-threads.md),
+[ADR 0047](adr/0047-the-pointer-end-to-end.md) and
+[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 
-That thread takes every frame that has arrived before it decodes the next.
+A client that the host refuses ends its connection and then says why in its
+window, on the thread that calls `run`, until the user closes it.
+
+A host waits for clients on the thread that calls `serve`, and attends to
+each one on a thread of its own, from its greeting to its goodbye. One of
+them at a time is streamed to; the others are told why not. The host greets
+a client before it opens the screen for it, on one more thread, because a
+desktop may ask its user and nothing interrupts that. See
+[ADR 0051](adr/0051-a-host-that-says-why-not.md).
+
+A host streams on the thread of its client. A second one listens to the
+client all the time, so that what it says is taken as it arrives, however
+long the other waits for a frame or takes to encode one. It leaves what it
+heard in a queue of 64, which the thread that streams empties between two
+frames. What the user of the client does it does itself, at once, and it
+lets go of what they hold down when the client leaves, is lost or falls
+silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
+[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+
+The thread of a client that receives takes every frame that has arrived before it decodes the next.
 A frame that arrives before one it depends on waits for it instead of
 costing a keyframe; a keyframe waits for nothing. After a round trip and a
 half the client asks its host for a frame independent of the one awaited
@@ -137,6 +161,12 @@ says when that was. See
 [ADR 0032](adr/0032-the-display-in-the-measured-latency.md) and
 [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 
+The report drawn over the picture is drawn with each frame. The window is
+painted again without one when the system lost what it showed, and when the
+report has changed and no frame came for 100 ms; such a picture is not
+counted as a frame. See
+[ADR 0049](adr/0049-the-window-over-the-whole-display.md).
+
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
 into the window. The device is protected for it, so that the calls of the
@@ -146,15 +176,23 @@ the device. See
 [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 
 On Linux the host's capturer and its encoder share a card the same way,
-where the host is started with `--on-card`:
-the app hands the capturer the context of CUDA its hardware encodes with,
-which the encoder's backend makes when the host starts, and the capturer
-copies each picture the desktop lends on the card into
-memory of that context, on the thread of PipeWire. A host that streams to
-a client with an encoder that takes nothing on the card tells its source
-to keep to memory before the first frame. See
-[ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
-[ADR 0036](adr/0036-nvenc-by-its-own-interface.md).
+unless the host is started with `--through-memory`: the app hands the
+capturer the context of CUDA its hardware encodes with, which the encoder's
+backend makes when the host starts, and the capturer copies each picture the
+desktop lends on the card into memory of that context, on the thread of
+PipeWire. A host that streams to a client with an encoder that takes nothing
+on the card tells its source to keep to memory before the first frame. See
+[ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md),
+[ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
+[ADR 0056](adr/0056-on-the-card-without-being-asked.md).
+
+Sound has threads of its own in its layer, on both sides. PipeWire calls
+back on one of the capturer, which cuts what is played into frames of 10 ms
+that wait for the caller, 200 ms of them at most. On the client the player
+takes samples on the thread that feeds the sound card, straight from the
+buffer that the packets are put into: it decodes there, and waits for
+nothing but the moment another thread takes to put a packet in. See
+[ADR 0050](adr/0050-a-crate-for-sound.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -163,8 +201,19 @@ stop signal, which it looks at between two such calls; the programs raise it
 when they are interrupted, and the pipeline then closes its connection in an
 orderly way. See [ADR 0007](adr/0007-bounded-waits-and-stopping.md).
 
-The host treats its client as a stranger. Before every frame it takes what
-the client has sent: the end of the connection ends the stream, a request
+Every client proves an identity, as its host does, and the listener tells
+the program which, by a fingerprint. The session tells clients apart by it:
+one that connects again while it is streamed to, as after a crash, takes
+over from its own older connection, and from nobody else's. What a client
+may do is for the program to decide, by that: it hands the pipeline of a
+client that may control the machine what acts on its desktop, and the
+pipeline of any other turns such input away. The part of the desktop that is
+shown comes from the capture source. See
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
+[ADR 0047](adr/0047-the-pointer-end-to-end.md).
+
+The host treats its client as a stranger. Before every frame it serves what
+the client has said: the end of the connection ends the stream, a request
 for a keyframe or for what the clock reads, and a report of the frames it
 lacks, are served, how many frames the client decodes is taken at once and
 then no more often than every second, and anything else ends the session. Its connection accepts only what a client may send,
@@ -184,12 +233,20 @@ again always fits. See
 [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md) and
 [ADR 0040](adr/0040-parity-for-losses-in-bursts.md).
 
+The address a client is given may lead to its host by a long way. When both
+were told to, they tell each other over that first connection where the
+internet sees them, open a path between those addresses with the
+connectivity checks of ICE, and go on over it if it is the faster one. See
+[ADR 0043](adr/0043-a-direct-path.md).
+
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
 fifths of it, up to what the user of the host allows, and told how many
 frames a second it is really given: on a slower link the frames get
-smaller instead of fewer. NVENC changes its rate in the stream that runs,
-without a keyframe. Before encoding a frame the host still asks the
+smaller instead of fewer. The bitrate comes down at once and goes up one
+step at a time. NVENC changes its rate in the stream that runs, without a
+keyframe, and has the bits of four frames to run ahead by, the room it
+needs to keep to a rate. Before encoding a frame the host still asks the
 transport whether the connection is congested. If it is, the frame is held
 back until there is room, and left out when a newer one comes first. A
 frame is held back the same way until the client is due one, when the
@@ -197,8 +254,9 @@ client has said how many frames a second it decodes; the encoder is then
 told that many, so that each frame gets more of the bitrate. See
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0016](adr/0016-second-audit.md),
-[ADR 0027](adr/0027-rate-control.md) and
-[ADR 0035](adr/0035-a-client-says-what-it-decodes.md).
+[ADR 0027](adr/0027-rate-control.md),
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md) and
+[ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md).
 
 Once the screen stops changing, the host sends its last picture again every
 50 ms: while the encoder can make it finer, and once more after that, for a
@@ -222,16 +280,34 @@ and [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
 
 These gaps are deliberate and are closed by the step that first needs them.
 
-- **Security:** the host proves its identity but does not authenticate
-  clients, so it listens on the loopback address by default. Whoever reaches
-  it can watch the screen and hold its only place for as long as they like.
-  The private key of a host is readable by its owner alone on Linux; on
+- **Security:** host and client prove their identities to each other, and
+  the host serves a client whichever it proves, so it listens on the
+  loopback address by default. Whoever reaches it can watch the screen and
+  hold its only place for as long as they like. Eight that say nothing keep
+  the next one from being greeted, five seconds at a time.
+  The private key of a machine is readable by its owner alone on Linux; on
   Windows it has the protection of the directory it is kept in. See
-  [ADR 0005](adr/0005-host-identity.md) and
-  [ADR 0012](adr/0012-first-audit.md).
-- **Host:** serves one client at a time. One that connects meanwhile is
-  kept waiting, and gives up after five seconds without a greeting: it is
-  only served if the stream before it ends in that time.
+  [ADR 0005](adr/0005-host-identity.md),
+  [ADR 0012](adr/0012-first-audit.md) and
+  [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
+- **Control:** of a Linux desktop alone, whose portal hands out a socket for
+  libei, and with the pointer over the display that is shown. The pointer is
+  seen as late as the picture it is part of. The keys the client's system
+  keeps for itself reach the host in full screen alone, Ctrl+Alt+Delete
+  never does, and neither do keys that are not on the HID page of keyboards,
+  as play and pause. A key held through a gap in the connection of 1.5
+  seconds comes up. See
+  [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
+  [ADR 0047](adr/0047-the-pointer-end-to-end.md) and
+  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+- **Host:** streams to one client at a time, because two sessions of NVENC in
+  one process crash its driver now and then. Another client is told that the
+  host is busy and has to try again by itself, also for the five seconds it
+  takes to notice that the one before vanished. Two windows of one machine
+  take the stream from each other. Peers whose QUIC mappings differ are told
+  so by TLS, not in words for their users, and the window of a client that
+  loses its connection closes without a word. See
+  [ADR 0051](adr/0051-a-host-that-says-why-not.md).
 - **Flow:** the host asks its encoder for what the connection carries, in
   steps, which were made seldom while every change cost a keyframe; NVENC
   no longer needs one, and the steps and waits were not measured anew. On a
@@ -247,10 +323,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   a few lost packets for the path, not for a full queue; its limits were
   set on one path. On a queue it comes down at once to what came through
   it, and whether the connection is congested goes by the round trip of
-  the newest packet acknowledged, so a link that narrows under a stream
+  the newest packet acknowledged, until less is in flight than the path
+  holds without a queue, so a link that narrows under a stream
   costs it frames for a round trip or two, not seconds
   ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md),
-  [ADR 0041](adr/0041-a-start-judged-by-what-came-through.md)). A frame that loses a packet waits a round trip for its
+  [ADR 0041](adr/0041-a-start-judged-by-what-came-through.md),
+  [ADR 0052](adr/0052-a-queue-that-has-drained.md)). A frame that loses a packet waits a round trip for its
   retransmission, and the frames after it wait with it: the picture stands
   still meanwhile. Error correction is a step of M3. A frame that does not
   come before the frame asked for in its place costs a frame that NVENC
@@ -270,7 +348,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   their runs that the connection saw over the last second or two, and
   leaves one frame in a hundred short of what it lost. Such a frame is
   asked for again: it waits a round trip and a little more, and the frames
-  after it wait with it. A frame of fewer datagrams than a run has gets
+  after it wait with it. A frame held up on its way is asked for too, and what
+  of it was in flight is sent twice
+  ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)). A frame of fewer datagrams than a run has gets
   the parity of losses that fall apart, and waits when a run hits it: at 5
   in a row, those of 720p at 4 Mbit/s that take four, and most over a link
   of a few megabits a second. The length is an average: where short and
@@ -307,8 +387,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
-  keyframe, which frames it lacks, how many frames a second it decodes,
-  and ask what the clock of its host reads.
+  keyframe, which frames it lacks, how many frames a second it decodes and,
+  if it may, what its user does, and ask what the clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host until a refresh of the client's display begins to
   show it, where the system says when that was: on Windows, by the
@@ -348,8 +428,11 @@ These gaps are deliberate and are closed by the step that first needs them.
   take it as it is. Nothing captures to the card or encodes from it on
   Windows yet. See
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
-- **Window:** opens at a fixed size and has no full-screen mode. Where the
-  system does not say when the display refreshes, as on Linux, a frame
+- **Window:** in a window beside others, on Windows, a frame waits one to
+  two refreshes in the desktop's composition; whether full screen skips it
+  has not been looked at yet. On Wayland a window as large as its display
+  may open behind the bars of the desktop. See [ADR 0049](adr/0049-the-window-over-the-whole-display.md). Where
+  the system does not say when the display refreshes, as on Linux, a frame
   that waits for the display is shown at the first refresh after the one
   that shows the frame before: a stream as fast as its display may keep
   each frame a refresh behind another. Where it says, a frame is handed
@@ -364,14 +447,25 @@ These gaps are deliberate and are closed by the step that first needs them.
   desktop lends; elsewhere, or when the desktop lends none, once out of
   the memory PipeWire lends. A desktop that offers explicit
   synchronization is not asked for it: what the card reads is what its
-  implicit synchronization gives, which nobody has looked at on the real
-  screen yet. If the remembered answer is lost, the desktop asks its user
-  again when a client connects, and that client gives up after five
-  seconds. See [ADR 0011](adr/0011-screen-capture-on-linux.md) and
-  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md).
+  implicit synchronization gives. On KDE with an NVIDIA card nothing is
+  drawn late; other desktops were not looked at. If the remembered answer is
+  lost, the desktop asks its user again when a client connects, and that
+  client waits for the answer, and says so in its window. See
+  [ADR 0011](adr/0011-screen-capture-on-linux.md),
+  [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
+  [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
+- **Sound:** `cast-audio` captures, codes and plays it, and no stream
+  carries it yet. It is captured on Linux only. A host that listens keeps
+  its output awake, at periods of 5.3 ms. Nothing was tried on a sound card
+  or on Windows: what playing adds there is known from the source of SDL3.
+  Sound is held for a period of the player beyond what the network calls
+  for, 10 ms on most Windows machines, and three packets in ten seconds may
+  come too late for it. Opus is not told how many packets are lost. See
+  [ADR 0050](adr/0050-a-crate-for-sound.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
-  when there are none. A capturer that waits for the user's answer about
-  the screen does not look at the stop signal.
+  when there are none. A stop while the desktop asks its user for the screen
+  leaves the thread that waits for the answer behind, to end with the
+  process.
 
 ## Layer crate shape
 
@@ -389,6 +483,7 @@ crates/cast-render/src/
       mod.rs        The window.
       d3d11.rs      #[cfg(target_os = "windows")]: pictures on the card.
       no_gpu.rs     Elsewhere: no picture on the card to show.
+      ...           A file for each thing the window does.
 ```
 
 - Each layer has one hardware-free backend, so the whole pipeline is testable

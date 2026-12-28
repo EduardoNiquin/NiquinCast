@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
@@ -13,7 +14,7 @@ workspace = true
 
 [features]
 # The screen, through the desktop portal and PipeWire.
-pipewire = ["dep:ashpd", "dep:futures-util", "dep:libloading", "dep:pipewire", "dep:tokio", "dep:tracing"]
+pipewire = ["dep:ashpd", "dep:cast-core", "dep:futures-util", "dep:libloading", "dep:pipewire", "dep:tokio", "dep:tracing"]
 
 [dependencies]
 cast-frame.workspace = true
@@ -23,6 +24,7 @@ thiserror.workspace = true
 # nowhere else. Its library is the one the system provides.
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { workspace = true, optional = true }
+cast-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 # EGL, OpenGL and CUDA, which copy a screen on the graphics card, are those
 # of the card's driver, loaded when a capture starts: a host that lacks
@@ -31,6 +33,3 @@ libloading = { workspace = true, optional = true }
 pipewire = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-tempfile.workspace = true

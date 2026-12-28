@@ -1,0 +1,40 @@
+[package]
+name = "cast-audio"
+description = "Sound: capture, coding, the buffer that evens out the network, and playback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Opus, both ways.
+opus = ["dep:opusic-c"]
+# What the machine plays, through PipeWire.
+pipewire = ["dep:pipewire", "dep:tracing"]
+# The speakers, through SDL3: WASAPI on Windows, PipeWire on Linux.
+sdl3 = ["dep:sdl3", "dep:tracing"]
+
+[dependencies]
+cast-frame.workspace = true
+opusic-c = { workspace = true, optional = true }
+sdl3 = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing = { workspace = true, optional = true }
+
+# Where the libraries come from depends on the system. Windows has no place
+# for shared libraries, so both are built from source, with CMake, and
+# become part of the program. Elsewhere they are those the system provides.
+[target.'cfg(target_os = "windows")'.dependencies]
+opusic-c = { workspace = true, optional = true, features = ["bundled"] }
+sdl3 = { workspace = true, optional = true, features = ["build-from-source-static"] }
+
+# PipeWire is how a Linux desktop plays its sound, and it exists nowhere
+# else.
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { workspace = true, optional = true }

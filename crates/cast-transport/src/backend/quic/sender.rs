@@ -127,16 +127,12 @@ impl QuicSender {
                 limit: room.saturating_mul(usize::from(u16::MAX)),
             },
         )?;
-        let datagrams = self.encoder.fragments(self.next_message, message, shape);
+        let number = self.next_message;
+        let datagrams = self.encoder.fragments(number, message, shape);
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.keep(
-            self.next_message,
-            datagrams.clone(),
-            shape.data,
-            Instant::now(),
-        );
+        kept.keep(number, datagrams.clone(), shape.data);
         drop(kept);
-        self.next_message = self.next_message.wrapping_add(1);
+        self.next_message = number.wrapping_add(1);
         // What was sent again since the last message took room too.
         let repaired = usize::try_from(self.outgoing.take_repaired()).unwrap_or(usize::MAX);
         self.carried
@@ -144,7 +140,7 @@ impl QuicSender {
 
         let Self { link, outgoing, .. } = self;
         link.endpoint.runtime.block_on(async {
-            match while_acknowledging(link, outgoing.send(datagrams)).await? {
+            match while_acknowledging(link, outgoing.send(number, datagrams)).await? {
                 Ok(()) => Ok(()),
                 Err(_) => Err(link.failure().unwrap_or(TransportError::Closed)),
             }

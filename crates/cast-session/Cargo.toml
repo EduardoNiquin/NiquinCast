@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
@@ -16,6 +17,7 @@ cast-capture.workspace = true
 cast-codec.workspace = true
 cast-core.workspace = true
 cast-frame.workspace = true
+cast-input.workspace = true
 cast-proto.workspace = true
 cast-render.workspace = true
 cast-transport.workspace = true

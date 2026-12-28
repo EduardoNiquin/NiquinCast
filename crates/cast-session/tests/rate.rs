@@ -24,7 +24,7 @@ use cast_impair::{Conditions, Relay};
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_session::{ClientPipeline, HostPipeline, HostSummary, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, Identity, QuicListener};
-use cast_transport::{Connection, Delivery, Received};
+use cast_transport::{Connection, Delivery, Listener, Received};
 
 use crate::common::{Background, PATIENCE, Pauses, in_background};
 
@@ -117,14 +117,15 @@ impl Stream {
 
         let fingerprint = identity.fingerprint();
         let limits = ClientPipeline::RECEIVE_LIMITS;
-        let connection = quic::connect([relay.address()], fingerprint, limits).unwrap();
+        let own = Identity::generate().unwrap();
+        let connection = quic::connect([relay.address()], fingerprint, &own, limits).unwrap();
         let started = Instant::now();
         let client = in_background(move || arrivals(connection, started));
-        let connection = listener.accept(PATIENCE).expect("no client arrived");
+        let accepted = listener.accept(PATIENCE).expect("no client arrived");
         let stop = StopSignal::new();
         let host = in_background({
             let stop = stop.clone();
-            move || host(connection).run(&stop)
+            move || host(accepted.connection).run(&stop)
         });
         Self {
             started,
@@ -243,20 +244,18 @@ fn the_stream_takes_the_room_back_when_the_link_widens() {
     std::thread::sleep(narrow_until);
     stream.relay.set_rate(WIDE.bytes_per_second);
 
-    let (summary, arrived) = stream.after(Duration::from_millis(9_000));
+    let (summary, arrived) = stream.after(Duration::from_secs(13));
 
     let (_, narrow) = between(&arrived, Duration::from_millis(2_000), narrow_until);
-    let (frames, wide) = between(&arrived, Duration::from_millis(8_500), Duration::MAX);
+    let (frames, wide) = between(&arrived, Duration::from_millis(12_500), Duration::MAX);
     assert!(
         narrow * 2 <= LARGEST_FRAME,
         "a frame took {narrow} bytes while the link was narrow; {summary:?}"
     );
-    // Six seconds after, the stream takes half as much again as the narrow
-    // link carried at the most. It takes four times as much every three
-    // seconds and a half, from what it took while the link was narrow: on
-    // a machine with nothing else to do it is there in two seconds, and
-    // on one whose processors are all taken, where the connection found
-    // half the rate over the narrow link, in four or five.
+    // Ten seconds after, the stream takes half as much again as the narrow
+    // link carried at the most. It goes up a step a second, twice as much
+    // every four, from what it took while the link was narrow: from half
+    // of what the link carried, as measured, it is there in seven.
     assert!(
         wide * 2 >= 3 * narrowest_frame && wide > narrow && frames >= 15,
         "frames of {wide} bytes arrived after the link widened, {frames} of them, \

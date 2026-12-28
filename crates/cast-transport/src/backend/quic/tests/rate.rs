@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
+use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink, Totals};
 use super::{LOCALHOST, ROOMY, accept, connect, next};
 use crate::backend::quic::congestion::QUEUE_LIMIT;
 use crate::backend::quic::{Identity, QuicListener};
@@ -284,18 +284,24 @@ const QUIET: Duration = Duration::from_millis(100);
 /// What a source like a host's, of small frames, saw of a link once a queue
 /// on it had drained.
 struct AfterTheQueue {
+    /// The share of its frames that were sent.
+    sent_in_all: f64,
     /// The share of its frames that were sent in the last second.
     sent: f64,
-    /// Bytes a second the connection found the path to carry, at the end.
+    /// Bits a second the connection found the path to carry, at the end.
     capacity: Option<u64>,
     longest_pause: Duration,
+    /// What the link did from the start, which says whether a datagram got
+    /// lost in it.
+    relayed: Totals,
 }
 
 impl AfterTheQueue {
     /// Fills the queue of [`QUEUEING`], waits until it has drained and the
     /// connection says that nothing waits, and streams small frames for two
-    /// seconds.
-    fn run() -> Self {
+    /// seconds. If `answer_is_lost`, the link loses the first datagram that
+    /// comes back: the acknowledgement of the first frame.
+    fn run(answer_is_lost: bool) -> Self {
         let (mut host, mut client, link) = connected_through(QUEUEING);
         let reader = thread::spawn(move || while next(&mut client).is_some() {});
         let pauses = Pauses::watch();
@@ -320,6 +326,9 @@ impl AfterTheQueue {
             }
         }
 
+        if answer_is_lost {
+            link.lose_next_to_host();
+        }
         let started = Instant::now();
         let mut offered = Vec::new();
         let mut due = started;
@@ -337,19 +346,44 @@ impl AfterTheQueue {
         let capacity = host.sender.capacity();
         host.sender.close().unwrap();
         reader.join().unwrap();
+        assert!(link.has_lost_to_host(), "nothing came back to be lost");
+        let relayed = link.totals();
 
-        let last: Vec<bool> = offered
-            .iter()
-            .filter(|(at, _)| *at >= Duration::from_secs(1))
-            .map(|(_, sent)| *sent)
-            .collect();
-        let sent = last.iter().filter(|sent| **sent).count();
+        let sent_since = |since: Duration| {
+            let offered = || offered.iter().filter(|(at, _)| *at >= since);
+            count(offered().filter(|(_, sent)| *sent).count()) / count(offered().count())
+        };
         Self {
-            sent: count(sent) / count(last.len()),
+            sent_in_all: sent_since(Duration::ZERO),
+            sent: sent_since(Duration::from_secs(1)),
             capacity,
             longest_pause: pauses.longest(),
+            relayed,
         }
     }
+}
+
+/// Streams once the queue of a link has drained, until the share of its
+/// frames that `share` takes of a run is nine in ten, and fails otherwise.
+/// A run that the machine held up is made again, as by [`measure`].
+fn measure_after_the_queue(answer_is_lost: bool, share: impl Fn(&AfterTheQueue) -> f64) {
+    let mut failures = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let run = AfterTheQueue::run(answer_is_lost);
+        let Err(failure) = sent_at_least(share(&run), 0.9) else {
+            return;
+        };
+        let (capacity, pause) = (run.capacity, run.longest_pause);
+        failures.push(format!(
+            "{failure}, the path was found to carry {capacity:?} bits a second of messages, and \
+             the machine held the run up for {pause:?}; the relay did {:?}",
+            run.relayed
+        ));
+        if pause <= QUEUE_LIMIT {
+            break;
+        }
+    }
+    panic!("{}", failures.join("; then "));
 }
 
 #[test]
@@ -358,20 +392,14 @@ fn a_connection_whose_queue_drained_carries_every_frame_again_within_a_second() 
     // that met no queue are acknowledged, and a source that holds frames
     // back while the connection is congested sends few: it was one frame a
     // smoothed round trip, for seconds (ADR 0037).
-    let mut failures = Vec::new();
-    for _ in 0..ATTEMPTS {
-        let run = AfterTheQueue::run();
-        let Err(failure) = sent_at_least(run.sent, 0.9) else {
-            return;
-        };
-        let (capacity, pause) = (run.capacity, run.longest_pause);
-        failures.push(format!(
-            "{failure}, the path was found to carry {capacity:?} bytes a second, and the machine \
-             held the run up for {pause:?}"
-        ));
-        if pause <= QUEUE_LIMIT {
-            break;
-        }
-    }
-    panic!("{}", failures.join("; then "));
+    measure_after_the_queue(false, |run| run.sent);
+}
+
+#[test]
+fn a_queue_that_drained_holds_no_frame_back_although_the_first_answer_after_it_is_lost() {
+    // The round trip of the last packet of the queue stood until the first
+    // after it was acknowledged. With that acknowledgement lost, the source
+    // sent one frame in the time the queue had taken, and one more in the
+    // round trip after it (ADR 0052).
+    measure_after_the_queue(true, |run| run.sent_in_all);
 }

@@ -83,6 +83,17 @@ const SHORTEST_ROUND: Duration = Duration::from_millis(50);
 /// jittered, and say nothing of the path.
 const LEAST_QUEUED: u64 = 4 * 1_200;
 
+/// The bytes acknowledged together that say how long the path was busy have
+/// to be more than these: one packet. A peer acknowledges every second
+/// packet at once and lets one alone wait for a moment, which is not the
+/// path's doing.
+const LONE: u64 = 1_200;
+
+/// How long the path may at least take to carry what is still in flight for
+/// a queue on it to be taken as drained: little enough not to count as one
+/// although the rate be above what the path carries.
+const DRAINED: Duration = Duration::from_millis(25);
+
 /// What the controller believes the path carries, and what it learns in the
 /// round trip in progress.
 #[derive(Debug, Clone)]
@@ -100,7 +111,8 @@ struct Estimate {
     floor: Duration,
     /// The round trip of the packet sent last of those acknowledged, and
     /// when it was sent: what the path is like now, where the smoothed
-    /// round trip is what it was like over the last few.
+    /// round trip is what it was like over the last few. The shortest one
+    /// once the queue that packet met has drained.
     newest: Option<(Instant, Duration)>,
     /// The batch of acknowledgements in progress.
     batch: Batch,
@@ -117,6 +129,8 @@ struct Estimate {
 #[derive(Debug, Clone, Copy, Default)]
 struct Batch {
     bytes: u64,
+    /// When the packet sent first of them was sent, and its bytes.
+    oldest: Option<(Instant, u64)>,
     /// When the packet sent last of them was sent, and whether it met a
     /// queue on its way.
     newest: Option<(Instant, bool)>,
@@ -143,9 +157,10 @@ struct Round {
 /// nothing but carry it and those queued ahead of it. Its acknowledgement
 /// comes back as long after theirs as that took, so the bytes of such
 /// acknowledgements over the time since the ones before them are what the
-/// path carries. A path that stood idle while the sender held back gives no
-/// such time: the packet after it met no queue. Nor does a machine that held
-/// the acknowledgements up for longer than a round trip of the path.
+/// path carries. A path that stood idle while the sender held back was busy
+/// only from when the first packet after that came to it. A machine that
+/// held the acknowledgements up for longer than a round trip of the path
+/// gives no such time, and nor does a packet acknowledged alone.
 #[derive(Debug, Clone, Copy, Default)]
 struct Queued {
     bytes: u64,
@@ -186,6 +201,9 @@ impl Estimate {
         }
         let queued = sample.saturating_sub(self.floor) > QUEUE_LIMIT;
         self.batch.bytes = self.batch.bytes.saturating_add(bytes);
+        if self.batch.oldest.is_none_or(|(oldest, _)| sent < oldest) {
+            self.batch.oldest = Some((sent, bytes));
+        }
         if self.batch.newest.is_none_or(|(newest, _)| sent >= newest) {
             self.batch.newest = Some((sent, queued));
         }
@@ -194,7 +212,11 @@ impl Estimate {
     /// Takes note that the acknowledgements that came at `now` are all
     /// there.
     fn batch_ended(&mut self, now: Instant) {
-        let Batch { bytes, newest } = std::mem::take(&mut self.batch);
+        let Batch {
+            bytes,
+            oldest,
+            newest,
+        } = std::mem::take(&mut self.batch);
         // An acknowledgement of nothing tells nothing of the path.
         if bytes == 0 {
             return;
@@ -206,9 +228,45 @@ impl Estimate {
         // Acknowledgements that came more than a round trip of the path
         // after those before them waited for something else: a machine
         // that held the sender or its peer up, as Windows does (ADR 0024).
-        let busy = now.saturating_duration_since(last);
-        if queued && busy <= self.floor {
-            self.round.queued(bytes, busy);
+        let since_last = now.saturating_duration_since(last);
+        if !queued || bytes <= LONE || since_last > self.floor {
+            return;
+        }
+        // A path that had nothing left to carry when the first of these
+        // packets came to it stood idle until then. That one would have
+        // come back after the shortest round trip, and the path was busy
+        // with the others since.
+        match oldest.map(|(sent, bytes)| (sent + self.floor, bytes)) {
+            Some((back, first)) if back > last => self.round.queued(
+                bytes.saturating_sub(first),
+                now.saturating_duration_since(back),
+            ),
+            _ => self.round.queued(bytes, since_last),
+        }
+    }
+
+    /// Takes note that `bytes` are still in flight after the last
+    /// acknowledgements.
+    ///
+    /// The packets that made a queue are acknowledged once they have left
+    /// it, and a path holds what it carries in a round trip without a
+    /// queue. With less than that in flight the queue is gone, however long
+    /// the last packet acknowledged waited in it, and the next will meet
+    /// none. Waiting for its acknowledgement to say so would hold a stream
+    /// back for a round trip, and for as long as the queue once was if that
+    /// one acknowledgement is lost (ADR 0052).
+    fn still_in_flight(&mut self, bytes: u64) {
+        // Half a round trip, because the rate may be twice what the path
+        // carries. While it doubles it may be more.
+        let drained = if self.starting {
+            DRAINED
+        } else {
+            DRAINED.max(self.floor / 2)
+        };
+        if bytes <= carried_in(drained, self.rate)
+            && let Some((_, round_trip)) = &mut self.newest
+        {
+            *round_trip = self.floor;
         }
     }
 
@@ -310,7 +368,7 @@ impl Estimate {
     }
 
     /// The round trip of the packet sent last of those acknowledged, if any
-    /// was.
+    /// was, or the shortest once the queue it met has drained.
     fn newest(&self) -> Option<Duration> {
         self.newest.map(|(_, round_trip)| round_trip)
     }
@@ -348,11 +406,15 @@ impl Queued {
 /// The window that lets `rate` through a path whose shortest round trip is
 /// `round_trip`, for packets of `mtu` bytes.
 fn window(rate: u64, round_trip: Duration, mtu: u64) -> u64 {
-    let micros = u64::try_from(round_trip.as_micros()).unwrap_or(u64::MAX);
-    let carried = rate.saturating_mul(micros) / 1_000_000;
-    carried
+    carried_in(round_trip, rate)
         .saturating_mul(HEADROOM)
         .max(mtu.saturating_mul(LEAST_WINDOW_PACKETS))
+}
+
+/// The bytes that `rate` carries in `time`.
+fn carried_in(time: Duration, rate: u64) -> u64 {
+    let micros = u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+    rate.saturating_mul(micros) / 1_000_000
 }
 
 /// `bytes` over `time`, a second at a time.
@@ -407,8 +469,8 @@ impl RealTimeController {
     }
 
     /// The round trip of the packet sent last of those acknowledged: how
-    /// long the path takes now, queue included. None before the first
-    /// acknowledgement.
+    /// long the path takes now, queue included, or without it once it has
+    /// drained. None before the first acknowledgement.
     pub(super) fn newest_round_trip(&self) -> Option<Duration> {
         self.estimate.newest()
     }
@@ -448,6 +510,7 @@ impl Controller for RealTimeController {
         }
         self.runs.batch_ended(largest_packet_num_acked);
         self.estimate.batch_ended(now);
+        self.estimate.still_in_flight(in_flight);
         self.estimate.end_round_if_due(now);
     }
 
@@ -773,9 +836,9 @@ mod tests {
 
         // The last packets of a burst leave a queue at 250 kB a second, and
         // nothing follows them for the rest of the round trip.
-        for _ in 0..50 {
-            path.now += Duration::from_micros(4_800);
-            path.acknowledge(MTU, FAR + 100 * MS);
+        for _ in 0..25 {
+            path.now += Duration::from_micros(9_600);
+            path.acknowledge(2 * MTU, FAR + 100 * MS);
         }
         path.estimate.held_back();
         path.now += 200 * MS;
@@ -798,9 +861,9 @@ mod tests {
     /// The packets of 2 Mbit/s, one every 4.8 ms, that waited `waited` in
     /// a queue and are acknowledged as they leave it: what ends a round.
     fn through_a_queue(path: &mut Path, packets: u32, waited: Duration) {
-        for _ in 0..packets {
-            path.now += Duration::from_micros(4_800);
-            path.acknowledge(MTU, FAR + waited);
+        for _ in 0..packets / 2 {
+            path.now += Duration::from_micros(9_600);
+            path.acknowledge(2 * MTU, FAR + waited);
         }
         path.estimate.end_round_if_due(path.now);
     }
@@ -840,13 +903,50 @@ mod tests {
 
         // A queue, then half a second in which the sender held back and
         // the queue drained: the next packet met none. Then a queue again.
-        for _ in 0..50 {
-            path.now += Duration::from_micros(4_800);
-            path.acknowledge(MTU, FAR + 100 * MS);
+        for _ in 0..25 {
+            path.now += Duration::from_micros(9_600);
+            path.acknowledge(2 * MTU, FAR + 100 * MS);
         }
         path.now += 500 * MS;
         path.acknowledge(MTU, FAR);
         through_a_queue(&mut path, 50, 100 * MS);
+
+        assert_eq!(path.rate(), 250_000);
+    }
+
+    #[test]
+    fn a_path_was_busy_with_a_burst_only_from_when_the_burst_came_to_it() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        // 200 ms in which nothing came back, and then the first packets of
+        // a burst, acknowledged together: the last of them waited for the
+        // others to leave at 250 kB a second.
+        path.now += 200 * MS;
+        for place in (0..20_u32).rev() {
+            let waited = Duration::from_micros(4_800) * (19 - place);
+            let sent = path.now.checked_sub(FAR + waited).unwrap();
+            path.estimate
+                .acknowledged(MTU, sent, path.now, FAR + 100 * MS);
+        }
+        path.estimate.batch_ended(path.now);
+        through_a_queue(&mut path, 60, 100 * MS);
+
+        assert_eq!(path.rate(), 250_000);
+    }
+
+    #[test]
+    fn packets_acknowledged_alone_say_nothing_of_what_the_path_carries() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        // What sets a connection up is a few bytes at a time, each of which
+        // the peer answers when it is ready to.
+        for _ in 0..3 {
+            path.now += 150 * MS;
+            path.acknowledge(200, FAR + 200 * MS);
+        }
+        through_a_queue(&mut path, 100, 100 * MS);
 
         assert_eq!(path.rate(), 250_000);
     }
@@ -923,6 +1023,30 @@ mod tests {
         let sent = start + 100 * MS;
         path.estimate.acknowledged(MTU, sent, path.now, 600 * MS);
         assert_eq!(path.estimate.newest(), Some(FAR));
+    }
+
+    /// The newest round trip after a packet waited 330 ms in a queue, with
+    /// as much in flight as the rate carries in `in_flight`.
+    fn newest_after_a_queue(starting: bool, in_flight: Duration) -> Option<Duration> {
+        let mut path = Path::new(FAR);
+        path.estimate.starting = starting;
+        path.now += 600 * MS;
+        path.acknowledge(MTU, 600 * MS);
+        let bytes = carried_in(in_flight, path.rate());
+        path.estimate.still_in_flight(bytes);
+        path.estimate.newest()
+    }
+
+    #[test]
+    fn the_round_trip_of_a_queue_is_forgotten_once_less_is_in_flight_than_the_path_holds() {
+        assert_eq!(newest_after_a_queue(false, 136 * MS), Some(600 * MS));
+        assert_eq!(newest_after_a_queue(false, 134 * MS), Some(FAR));
+    }
+
+    #[test]
+    fn a_rate_that_is_still_a_guess_says_little_of_what_the_path_holds() {
+        assert_eq!(newest_after_a_queue(true, 26 * MS), Some(600 * MS));
+        assert_eq!(newest_after_a_queue(true, 24 * MS), Some(FAR));
     }
 
     #[test]

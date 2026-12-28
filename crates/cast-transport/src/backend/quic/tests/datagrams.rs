@@ -60,29 +60,28 @@ fn messages_that_lost_datagrams_arrive_whole() {
 fn a_message_that_lost_more_than_its_parity_is_asked_for_until_it_arrives() {
     let (mut host, mut client, link) = connected_through_a_lossy_link();
     // Three datagrams and one of parity, of which three are lost: the
-    // client asks for two, of which one is lost again, and then for more.
+    // client asks for two once the next message arrives, whose four are
+    // the places after them, of which one is lost again, and then for more.
     let message = pattern(3_000, 1);
-    link.lose(&[0, 1, 2, 5]);
-
-    host.sender
-        .send(Delivery::Unreliable, message.clone())
-        .unwrap();
-    // Only the first of the next is lost: the client knows then that the
-    // first one came short, and the second needs nothing.
-    thread::sleep(SETTLE);
     let next = pattern(3_000, 2);
-    host.sender
-        .send(Delivery::Unreliable, next.clone())
-        .unwrap();
-    host.sender.close().unwrap();
+    link.lose(&[0, 1, 2, 8]);
 
-    let received = receive_all(&mut client);
-    assert!(
-        received == [message, next],
-        "{} messages arrived, of {:?} bytes",
-        received.len(),
-        received.iter().map(Vec::len).collect::<Vec<_>>()
-    );
+    for sent in [&message, &next] {
+        host.sender
+            .send(Delivery::Unreliable, sent.clone())
+            .unwrap();
+    }
+
+    // Both are waited for before the host closes, and in any order. The
+    // second follows at once: should the parity of the first be lost too,
+    // as Windows loses a datagram of the relay now and then, the client
+    // hears of the first by the second, while the host still keeps it.
+    let mut received = [super::message(&mut client), super::message(&mut client)];
+    received.sort_unstable();
+    let mut sent = [message, next];
+    sent.sort_unstable();
+    assert!(received == sent, "a message was altered");
+    host.sender.close().unwrap();
 }
 
 #[test]
@@ -177,7 +176,7 @@ fn datagrams_per_message(host: &mut Connection, link: &SlowLink, duration: Durat
 /// up makes its acknowledgements late, and QUIC then takes a run of packets
 /// that were not lost for lost: such a run is made again (ADR 0024).
 fn sends_for_each_message<const PARTS: usize>(
-    expected: [RangeInclusive<f64>; PARTS],
+    expected: &[RangeInclusive<f64>; PARTS],
     run: impl Fn(&mut Connection, &SlowLink) -> [f64; PARTS],
     conditions: Conditions,
 ) {
@@ -218,14 +217,14 @@ fn settled(host: &mut Connection, link: &SlowLink) -> f64 {
 fn a_path_that_loses_in_runs_gets_parity_for_a_whole_run() {
     let in_fives = losing(Some(one_in_fifty_in_runs_of(5)));
     let run = |host: &mut Connection, link: &SlowLink| [settled(host, link)];
-    sends_for_each_message([A_RUN_COVERED], run, in_fives);
+    sends_for_each_message(&[A_RUN_COVERED], run, in_fives);
 }
 
 #[test]
 fn a_path_that_loses_packets_apart_gets_no_parity_for_runs() {
     let apart = losing(Some(one_in_fifty_in_runs_of(1)));
     let run = |host: &mut Connection, link: &SlowLink| [settled(host, link)];
-    sends_for_each_message([NO_RUN_COVERED], run, apart);
+    sends_for_each_message(&[NO_RUN_COVERED], run, apart);
 }
 
 #[test]
@@ -246,5 +245,5 @@ fn runs_of_losses_that_stop_stop_costing_parity_within_seconds() {
         link.lose(&places(1, 50));
         [in_runs, settled(host, link)]
     };
-    sends_for_each_message([A_RUN_COVERED, NO_RUN_COVERED], run, losing(None));
+    sends_for_each_message(&[A_RUN_COVERED, NO_RUN_COVERED], run, losing(None));
 }

@@ -3,9 +3,13 @@
 - Status: accepted; refined by 0012 (what the first audit found it had
   promised and not done), 0020 (room after every message, and a stream
   that holds a whole one), 0030 (what a peer can make a side hold of
-  messages in datagrams, and the stall of a sender of them) and 0035 (a
+  messages in datagrams, and the stall of a sender of them), 0035 (a
   client may say how many frames it decodes, which only ever makes its
-  host send less)
+  host send less), 0043 (what a client can make a host send while they
+  look for a direct path, and where to), 0044 (every client proves who
+  it is), 0045 (a thread listens to the client all the time), 0048 (what a
+  client holds down is let go of when it is gone) and 0051 (a busy host
+  says so, and what is logged of a client)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)

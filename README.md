@@ -17,18 +17,18 @@ both sides have, the stream is sent uncompressed.
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
 - The libraries of the native backends: SDL3 for the client's window and,
-  on Linux, PipeWire for capturing the screen, and FFmpeg for the client's
-  decoders.
+  on Linux, PipeWire for capturing the screen, FFmpeg for the client's
+  decoders, and Opus for sound.
   - Linux: the development packages of the distribution, and `clang`:
     `sudo dnf install SDL3-devel pipewire-devel libavcodec-free-devel
-    libavutil-free-devel clang` or
+    libavutil-free-devel opus-devel clang` or
     `sudo apt install libsdl3-dev libpipewire-0.3-dev libavcodec-dev
-    libavutil-dev clang`.
+    libavutil-dev libopus-dev clang`.
   - Windows: [CMake](https://cmake.org), the C++ build tools of Visual
     Studio, [LLVM](https://llvm.org) for its `libclang`, which reads
     FFmpeg's headers, and [vcpkg](https://vcpkg.io), with `VCPKG_ROOT` set
-    to where it is. The first build compiles SDL3, which takes a few
-    minutes. FFmpeg is built once, beforehand, which takes longer:
+    to where it is. The first build compiles SDL3 and Opus, which takes a
+    few minutes. FFmpeg is built once, beforehand, which takes longer:
     `vcpkg install "ffmpeg[core,avcodec]:x64-windows-static-md"`.
 - Nothing more for the host's encoder, nor for a screen that stays on the
   graphics card: the host loads `libnvidia-encode.so.1` and `libcuda.so.1`,
@@ -74,12 +74,26 @@ Connect a client, giving it the host's fingerprint:
 cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint>
 ```
 
+A client only watches, unless the host is started with its fingerprint, which
+the client says when it starts:
+
+```bash
+cargo run --release -p cast-host -- --allow-control <client fingerprint>
+```
+
+That client controls the host, on a Linux desktop: its user points, clicks,
+scrolls and types in the window as if they sat at the host. Keys are told by
+their place on the keyboard, so the layout that counts is the host's. The
+first time, the desktop asks its user for the pointer and the keyboard too,
+and remembers the answer. One that was asked for the pointer alone, by an
+earlier version, asks again.
+
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`
 when it stays on the graphics card, `place=Memory` when it comes through
 memory; a warning says why where the card could have been used and was not.
-The screen stays on the card only for a host started with `--on-card`: that
-way has not been looked at on a real screen yet.
+`--through-memory` takes it through memory in any case, for a card or a
+desktop that shows it wrong on the way over the card.
 The client says which codecs its system decodes, and with the first
 picture whether it decodes on the graphics card or on the processor. The stream uses the
 first of the host's that the client has. `--bitrate` sets the most megabits
@@ -97,7 +111,21 @@ it in the title of its window:
 NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8)
 ```
 
-`host` is the time from the capture of a frame until its host sent it, with
+The window takes the size of the stream when the first frame arrives, or the
+largest of its shape that the display has room for. With Ctrl, Alt and Shift
+held, three keys are the client's own, and no other key reaches the host:
+
+| Keys | |
+|---|---|
+| Ctrl+Alt+Shift+F | Full screen, or back to the window. `--full-screen` starts in it |
+| Ctrl+Alt+Shift+S | Shows that line over the picture, or hides it. `--report` starts with it |
+| Ctrl+Alt+Shift+Q | Closes the client |
+
+In full screen, a client that controls its host also takes the keys that its
+system keeps for itself, such as Alt+Tab, Alt+F4 and the Windows key, and
+sends them to the host: the way out is Ctrl+Alt+Shift+F.
+
+In that line, `host` is the time from the capture of a frame until its host sent it, with
 its capture and encoding. The time on the way is in two parts: `path`, what
 the way takes at its fastest, half the shortest round trip to the host; and
 `queue`, what the frame took beyond that, waiting behind other data, or
@@ -164,8 +192,21 @@ of showing them.
 
 To connect from another machine, start the host with
 `--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give
-the client the host's network address. The host does not authenticate clients
-yet, so do this only on a network you trust. `--help` lists the other options.
+the client the host's network address. The host logs the fingerprint of each
+client it serves, but serves any that reaches it, so do this only on a network
+you trust. `--help` lists the other options.
+
+A host streams to one client at a time. Another one says why there is no
+stream, in its window until you close it and in its log: the host is busy, it
+has no screen to show, or the two programs are of different versions, and
+which one to update. With `--no-window` it ends at once. A client that crashed can be
+started again at once: it takes its place back from its own old connection.
+
+If that address leads the long way round, as one of a VPN may, start both
+programs with `--direct`. They then look for a path between the public
+addresses of the two machines, through the routers of both and without
+opening a port in either, and use it if it is the faster one. Each asks a
+public STUN server for its own address. The client says which way it took.
 
 To try a stream over a link worse than the network, put `cast-link` between
 the two. It carries what they send each way at a chosen rate, delays it, and
@@ -207,3 +248,8 @@ Two things that look like problems and are not:
 - [Protocol](docs/protocol.md): the messages and how they travel over QUIC.
 - [Conventions](docs/conventions.md): code, testing, logging and Git standards.
 - [Decision records](docs/adr/): why things are the way they are.
+
+## License
+
+[MIT](LICENSE). The libraries it is built with have licences of their own;
+[deny.toml](deny.toml) lists those that are allowed.

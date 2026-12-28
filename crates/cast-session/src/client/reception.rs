@@ -1,19 +1,24 @@
 //! The half of a client that talks to the host.
 
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_codec::Decoder;
 use cast_frame::{Codec, Frame};
 use cast_proto::{Message, VideoPacket};
-use cast_transport::Connection;
+use cast_transport::{Connection, MessageReceiver};
 
 use super::Ready;
 use super::backlog::{Backlog, Waiting};
 use super::continuity::{Continuity, Standing, Wanted};
 use super::journey::{Arrival, InDecoder, Journey, Way};
+use super::notices::Greeted;
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
 use super::speed::{Speed, Word};
+use super::steering::Steering;
+use super::verdict::Verdict;
+use super::voice::Voice;
 use crate::clock::ClockSync;
 use crate::handshake::{self, Outcome};
 use crate::latest::Latest;
@@ -26,7 +31,7 @@ use crate::{SessionError, StopSignal};
 /// frame that answers it, can be late.
 const REQUEST_PATIENCE: Duration = Duration::from_millis(500);
 
-/// Receives the stream of a host and decodes it.
+/// Greets a host, receives its stream and decodes it.
 pub(super) struct Reception {
     connection: Connection,
     decoders: Vec<Box<dyn Decoder>>,
@@ -62,53 +67,109 @@ impl Reception {
 
     /// Greets the host and leaves every frame of its stream in `frames`,
     /// until the host closes the connection or `stop` is requested. What
-    /// it sees of the stream it counts in `meter`. Returns what became of
-    /// the frames that never reached `frames`.
+    /// it sees of the stream it counts in `meter`. Meanwhile the host is
+    /// told what `steering` holds. When the host greeted this client is noted
+    /// in `greeted`. Returns what became of the frames that
+    /// never reached `frames`.
     pub(super) fn run(
         mut self,
         frames: &Latest<Ready>,
         meter: &Meter,
+        steering: &Steering,
+        greeted: &Greeted,
         stop: &StopSignal,
     ) -> Result<Tally, SessionError> {
-        let shown: Vec<Codec> = self
-            .decoders
-            .iter()
-            .map(|decoder| decoder.codec())
-            .collect();
+        let shown = self.codecs();
         let limits = handshake::PROTOCOL_LIMITS;
-        let greeted = handshake::perform(&mut self.connection, &shown, limits, stop)?;
-        let (ending, tally) = match greeted {
+        let outcome = handshake::perform(&mut self.connection, &shown, limits, stop)?;
+        let mut decoder = match outcome {
             Outcome::Greeted(offered) => {
-                let mut decoder = self.decoder_for(&offered)?;
-                tracing::info!(codec = ?decoder.codec(), "client stream started");
-                self.receive(decoder.as_mut(), frames, meter, stop)?
+                let decoder = self.decoder_for(&offered)?;
+                greeted.at(Instant::now());
+                Some(decoder)
             }
-            Outcome::Stopped => (Ending::Stopped, Tally::default()),
+            Outcome::Stopped => None,
+        };
+        let Connection {
+            sender,
+            mut receiver,
+        } = self.connection;
+        let voice = Voice::new(sender);
+        let (ending, tally) = match &mut decoder {
+            Some(decoder) => {
+                // The host opens its screen only now that it knows its client,
+                // and may have to ask its user first.
+                tracing::info!(
+                    codec = ?decoder.codec(),
+                    "the host greeted this client; the picture comes once the host has its screen"
+                );
+                let mut receiving = Receiving {
+                    receiver: receiver.as_mut(),
+                    voice: &voice,
+                    verdict: Verdict::default(),
+                    steering,
+                };
+                thread::scope(|threads| {
+                    thread::Builder::new()
+                        .name("cast-steer".to_owned())
+                        .spawn_scoped(threads, || steering.tell(&voice))
+                        .map_err(SessionError::Thread)?;
+                    // The scope waits for that thread, however this ends.
+                    let _finished = Finished(steering);
+                    receiving.receive(decoder.as_mut(), frames, meter, stop)
+                })?
+            }
+            None => (Ending::Stopped, Tally::default()),
         };
         if ending == Ending::Stopped {
-            self.connection.sender.close()?;
+            voice.close()?;
         }
         Ok(tally)
+    }
+
+    /// The codecs this client shows.
+    fn codecs(&self) -> Vec<Codec> {
+        self.decoders
+            .iter()
+            .map(|decoder| decoder.codec())
+            .collect()
     }
 
     /// Takes the decoder of the stream from a host that sends `offered`,
     /// most wanted first: the one for the first of those codecs that this
     /// client has a decoder of.
     fn decoder_for(&mut self, offered: &[Codec]) -> Result<Box<dyn Decoder>, SessionError> {
-        let codecs = || self.decoders.iter().map(|decoder| decoder.codec());
-        let place_of = |wanted: &Codec| codecs().position(|codec| codec == *wanted);
-        let Some(place) = offered.iter().find_map(place_of) else {
-            return Err(SessionError::NoCommonCodec {
-                host: offered.to_vec(),
-                client: codecs().collect(),
-            });
-        };
-        let decoder = self.decoders.swap_remove(place);
+        let shown = self.codecs();
+        let codec = handshake::agree(offered, &shown)?;
+        let place = shown.iter().position(|shown| *shown == codec);
+        let decoder = self
+            .decoders
+            .swap_remove(place.expect("a codec both have is one of this client's"));
         // The others would hold what they need to decode for nothing.
         self.decoders.clear();
         Ok(decoder)
     }
+}
 
+/// Says that the host is to be told nothing more, once it is dropped.
+struct Finished<'a>(&'a Steering);
+
+impl Drop for Finished<'_> {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
+}
+
+/// A client that was greeted, and receives.
+struct Receiving<'a> {
+    receiver: &'a mut dyn MessageReceiver,
+    voice: &'a Voice,
+    /// How the connection ended, once the host can be told nothing more.
+    verdict: Verdict,
+    steering: &'a Steering,
+}
+
+impl Receiving<'_> {
     /// Leaves the frames that arrive in `frames`, decoded by `decoder`,
     /// until the stream ends. Meanwhile it asks the host what its clock
     /// reads, so that the frames can be told how old they are. Says how the
@@ -146,32 +207,23 @@ impl Reception {
         loop {
             // Looked at before every wait: a host whose frames never stop
             // waiting to be taken must not keep the pings from leaving. A
-            // host that has closed the connection answers nothing.
-            if !ended && clocks.due().is_some_and(|due| due <= Instant::now()) {
+            // host that has closed the connection answers nothing, and one
+            // that cannot be told anything is not asked.
+            if !ended
+                && !self.verdict.is_awaited()
+                && clocks.due().is_some_and(|due| due <= Instant::now())
+            {
                 let ping = clocks.ask(Instant::now());
-                messaging::send(self.connection.sender.as_mut(), &ping)?;
+                self.say(&ping)?;
             }
             if !ended && !backlog.is_full() {
-                // A frame that waits is decoded once nothing more has
-                // arrived. With none, the deadlines are that of the next
-                // ping and that of the frames that wait for one before
-                // them.
-                let deadline = if backlog.is_empty() {
-                    // Frames that have waited their time wait on for what
-                    // arrives, and no longer wake the client.
-                    let now = Instant::now();
-                    let reordered = reorder
-                        .deadline(clocks.round_trip())
-                        .filter(|deadline| *deadline > now);
-                    clocks.due().into_iter().chain(reordered).min()
-                } else {
-                    Some(Instant::now())
-                };
-                let receiver = self.connection.receiver.as_mut();
-                match messaging::recv(receiver, deadline, stop)? {
+                let deadline = self.wait_until(&backlog, &reorder, &clocks);
+                match messaging::recv(self.receiver, deadline, stop)? {
                     Incoming::Message(message, len, arrived_at) => {
                         let heard = Heard { len, arrived_at };
-                        if let Some(frame) = heard.take(message, &mut clocks, meter)? {
+                        if let Some(frame) =
+                            heard.take(message, &mut clocks, self.steering, meter)?
+                        {
                             let now = Instant::now();
                             note_a_mended_stream(&reorder, &frame, now, clocks.round_trip());
                             let in_order = reorder.arrive(frame, now);
@@ -186,6 +238,10 @@ impl Reception {
                         join(&mut backlog, &mut speed, given_up, &clocks);
                     }
                     Incoming::Stopped => return Ok((Ending::Stopped, tally(&stream))),
+                    // What arrived before the end is shown first.
+                    Incoming::TimedOut if backlog.is_empty() => {
+                        self.verdict.given_up(Instant::now())?;
+                    }
                     Incoming::TimedOut => {}
                 }
             } else if stop.is_requested() {
@@ -205,8 +261,10 @@ impl Reception {
                     "frames waited their time for one before them: one independent of it is asked for"
                 );
             }
-            // A host that has closed the connection sends nothing more.
-            if !ended {
+            // A host that has closed the connection, or that cannot be told
+            // anything, sends nothing it is asked for.
+            let hears = !ended && !self.verdict.is_awaited();
+            if hears {
                 self.tell_what_it_decodes(&mut speed, &mut backlog)?;
             }
             let (lost_before, skipped_before) = (stream.lost, stream.skipped);
@@ -238,8 +296,7 @@ impl Reception {
             if finished {
                 return Ok((Ending::ClosedByHost, tally(&stream)));
             }
-            // A host that has closed the connection sends nothing more.
-            if stuck && !ended {
+            if stuck && hears {
                 self.ask(&mut asked, wanted(&stream, &reorder))?;
             }
 
@@ -251,6 +308,33 @@ impl Reception {
             }
             frames.put(ready);
         }
+    }
+
+    /// Until when to wait for what the host sends next.
+    ///
+    /// A frame that waits in `backlog` is decoded once nothing more has
+    /// arrived. With none, the deadlines are that of the next ping, that of
+    /// the frames that wait for one before them, and that of a connection
+    /// that has yet to say how it ended.
+    fn wait_until(
+        &self,
+        backlog: &Backlog,
+        reorder: &Reorder,
+        clocks: &ClockSync,
+    ) -> Option<Instant> {
+        let now = Instant::now();
+        if !backlog.is_empty() {
+            return Some(now);
+        }
+        // Frames that have waited their time wait on for what arrives, and
+        // no longer wake the client.
+        let reordered = reorder
+            .deadline(clocks.round_trip())
+            .filter(|deadline| *deadline > now);
+        let verdict = self.verdict.deadline();
+        // A host that cannot be told anything is not asked either.
+        let next_ping = clocks.due().filter(|_| verdict.is_none());
+        [next_ping, reordered, verdict].into_iter().flatten().min()
     }
 
     /// Tells the host how many frames a second its decoder decodes, if
@@ -270,7 +354,7 @@ impl Reception {
             ?word,
             "the host is told how many frames the decoder decodes"
         );
-        messaging::send(self.connection.sender.as_mut(), &word.message())?;
+        self.say(&word.message())?;
         if matches!(word, Word::Fewer(_)) {
             backlog.catch_up_anew();
         }
@@ -290,8 +374,17 @@ impl Reception {
             Wanted::Keyframe => Message::KeyframeRequest,
         };
         tracing::debug!(?wanted, "the host is asked for a frame to go on from");
-        messaging::send(self.connection.sender.as_mut(), &request)?;
+        self.say(&request)?;
         *asked = Some(now);
+        Ok(())
+    }
+
+    /// Says `message` to the host. One that has ended the connection does
+    /// not hear it, which is no failure of the stream: how that ended is
+    /// for the receiving half to say.
+    fn say(&mut self, message: &Message) -> Result<(), SessionError> {
+        let outcome = self.voice.say(message);
+        self.verdict.sent(outcome, Instant::now())?;
         Ok(())
     }
 }
@@ -422,12 +515,15 @@ struct Heard {
 }
 
 impl Heard {
-    /// Takes in `message`: an answer to a ping is noted in `clocks`, and a
-    /// frame is returned. What arrives is counted in `meter`.
+    /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
+    /// this client controls its host in `steering`, and a frame is
+    /// returned. A refusal ends the session. What arrives is counted in
+    /// `meter`.
     fn take(
         self,
         message: Message,
         clocks: &mut ClockSync,
+        steering: &Steering,
         meter: &Meter,
     ) -> Result<Option<Delivered>, SessionError> {
         let packet = match message {
@@ -446,11 +542,18 @@ impl Heard {
                 }
                 return Ok(None);
             }
+            Message::Control { allowed } => {
+                tracing::info!(allowed, "whether this client controls its host");
+                steering.allow(allowed);
+                return Ok(None);
+            }
+            Message::Refused(refusal) => return Err(SessionError::Refused(refusal)),
             Message::Hello { .. }
             | Message::KeyframeRequest
             | Message::Missing { .. }
             | Message::Ping { .. }
-            | Message::DecodeRate { .. } => {
+            | Message::DecodeRate { .. }
+            | Message::Input(_) => {
                 return Err(SessionError::UnexpectedMessage(message.kind()));
             }
         };

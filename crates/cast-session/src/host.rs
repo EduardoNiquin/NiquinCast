@@ -4,7 +4,16 @@
 //! counts from the epoch of its capture source, and tells a client that
 //! asks what that clock reads. Once a second it says how the stream went:
 //! in the metrics and in a line of the log.
+//!
+//! A host runs on two threads. The one that calls [`HostPipeline::run`]
+//! streams, and serves what the client asks for between two frames. The
+//! other listens to the client all the time, and does what the user of a
+//! client that may control the host does: at once, whatever the first is
+//! doing.
 
+mod clock;
+mod control;
+mod hearing;
 mod pace;
 mod rate;
 mod recovery;
@@ -18,9 +27,13 @@ use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
 use cast_frame::{Codec, Frame};
+use cast_input::Injector;
 use cast_proto::{Message, VideoPacket};
-use cast_transport::{Connection, ReceiveLimits, TransportError};
+use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
 
+use self::clock::HostClock;
+use self::control::Control;
+use self::hearing::{Heard, Said};
 use self::pace::Pace;
 use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
@@ -28,12 +41,8 @@ use self::report::{Stages, Window};
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
 use crate::handshake::{self, Outcome};
-use crate::messaging::{self, Incoming};
-use crate::{SessionError, StopSignal};
-
-/// How long the host waits to learn how a connection ended, once sending on
-/// it has failed.
-const VERDICT_PATIENCE: Duration = Duration::from_secs(1);
+use crate::messaging::VERDICT_PATIENCE;
+use crate::{SessionError, StopSignal, farewell, messaging};
 
 /// How long the host sends nothing to a congested connection before it
 /// sends a frame anyway.
@@ -56,9 +65,19 @@ const KEYFRAME_SPACING: Duration = Duration::from_millis(250);
 
 /// Streams a capture source to one client.
 pub struct HostPipeline {
-    capturer: Box<dyn Capturer>,
-    encoders: Vec<Box<dyn Encoder>>,
+    stages: HostStages,
     connection: Connection,
+}
+
+/// What a host streams to one client, and through what.
+pub struct HostStages {
+    /// The source of the stream.
+    pub capturer: Box<dyn Capturer>,
+    /// The encoders the stream may use, most wanted first: the first whose
+    /// codec the client can show is the one.
+    pub encoders: Vec<Box<dyn Encoder>>,
+    /// What the client controls this machine through, if it may.
+    pub injector: Option<Box<dyn Injector>>,
 }
 
 /// What a finished [`HostPipeline`] did.
@@ -95,11 +114,26 @@ impl HostPipeline {
         encoders: Vec<Box<dyn Encoder>>,
         connection: Connection,
     ) -> Self {
-        Self {
+        let stages = HostStages {
             capturer,
             encoders,
-            connection,
-        }
+            injector: None,
+        };
+        Self { stages, connection }
+    }
+
+    /// Lets the client control this machine through `injector`: its user
+    /// moves the pointer over what they are shown of the desktop, clicks,
+    /// scrolls and types. What they hold down when the stream ends is let
+    /// go of.
+    ///
+    /// Only for a client that is known to be one that may
+    /// ([ADR 0012](https://github.com/EduardoNiquin/NiquinCast/blob/main/docs/adr/0012-first-audit.md)).
+    /// It does not control a source that shows no part of the desktop.
+    #[must_use]
+    pub fn controlled_through(mut self, injector: Box<dyn Injector>) -> Self {
+        self.stages.injector = Some(injector);
+        self
     }
 
     /// Streams on the calling thread until the capture source ends, `stop`
@@ -139,90 +173,205 @@ impl HostPipeline {
     /// the client can show none of this host's codecs, or when any stage
     /// fails. A client that vanishes surfaces as a transport error, and
     /// one that says anything after its greeting but a request for a
-    /// keyframe, a report of missing frames, a ping or a decode rate as an
-    /// unexpected message.
-    /// The client then sees the connection as lost. A client that takes no
-    /// data for long surfaces as a transport error too.
-    pub fn run(mut self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
+    /// keyframe, a report of missing frames, a ping, a decode rate or, if it
+    /// may control this machine, what its user did as an unexpected message.
+    /// A desktop that takes no more input ends the control and not the
+    /// stream.
+    /// The client then sees the connection as lost, unless it is one it was
+    /// told the reason of: another version of the protocol, no codec in
+    /// common, or a source that failed. A client that takes no data for long
+    /// surfaces as a transport error too.
+    pub fn run(self, stop: &StopSignal) -> Result<HostSummary, SessionError> {
         let started = Instant::now();
-        let mut tally = Tally::default();
-
-        let offered: Vec<Codec> = self
-            .encoders
-            .iter()
-            .map(|encoder| encoder.codec())
-            .collect();
-        let limits = handshake::PROTOCOL_LIMITS;
-        let greeted = handshake::perform(&mut self.connection, &offered, limits, stop)?;
-        let mut ending = match greeted {
-            Outcome::Greeted(shown) => {
-                let mut encoder = self.encoder_for(&shown)?;
-                // A source that puts its pictures on the graphics card
-                // keeps them in memory for an encoder that takes none
-                // there (ADR 0031).
-                if !encoder.takes_gpu_pictures() {
-                    self.capturer.keep_to_memory();
-                }
-                tracing::info!(codec = ?encoder.codec(), "host stream started");
-                self.stream(encoder.as_mut(), stop, &mut tally)?
+        let Self {
+            stages,
+            mut connection,
+        } = self;
+        let ended = greet_and_stream(stages, &mut connection, stop);
+        let (ending, tally) = match ended {
+            Ok(ended) => ended,
+            Err(error) => {
+                farewell::after(&error, connection, stop);
+                return Err(error);
             }
-            Outcome::Stopped => Ending::Finished,
         };
-        if ending == Ending::Finished
-            && let Err(failure) = self.connection.sender.close()
-        {
-            ending = self.after(failure)?;
+        Ok(summary(ending, &tally, started))
+    }
+}
+
+/// Greets the client at the other end of `connection`, and streams to it
+/// what `stages` give.
+fn greet_and_stream(
+    stages: HostStages,
+    connection: &mut Connection,
+    stop: &StopSignal,
+) -> Result<(Ending, Tally), SessionError> {
+    let offered: Vec<Codec> = stages.encoders.iter().map(|e| e.codec()).collect();
+    match handshake::perform(connection, &offered, handshake::PROTOCOL_LIMITS, stop)? {
+        Outcome::Greeted(shown) => {
+            let epoch = stages.capturer.epoch();
+            // Nobody else is served here who could take its place.
+            let never = StopSignal::new();
+            let until = Until {
+                stop,
+                replaced: &never,
+            };
+            stream(stages, connection, &shown, epoch, until)
         }
-
-        let summary = HostSummary {
-            frames_sent: tally.sent,
-            frames_repeated: tally.repeated,
-            frames_skipped: tally.skipped,
-            frames_recovering: tally.recoveries,
-            duration: started.elapsed(),
-        };
-        tracing::info!(
-            frames_sent = summary.frames_sent,
-            frames_repeated = summary.frames_repeated,
-            frames_skipped = summary.frames_skipped,
-            frames_recovering = summary.frames_recovering,
-            client_left = ending == Ending::ClientLeft,
-            "host stream finished"
-        );
-        metrics::count("host.frames_sent", summary.frames_sent);
-        metrics::count("host.frames_repeated", summary.frames_repeated);
-        metrics::count("host.frames_skipped", summary.frames_skipped);
-        metrics::count("host.frames_recovering", summary.frames_recovering);
-        metrics::duration("host.stream_duration", summary.duration);
-        Ok(summary)
+        Outcome::Stopped => {
+            connection.sender.close()?;
+            Ok((Ending::Finished, Tally::default()))
+        }
     }
+}
 
-    /// Takes the encoder of the stream to a client that shows `shown`: the
-    /// first of this host's, which come most wanted first, whose codec the
-    /// client shows.
-    fn encoder_for(&mut self, shown: &[Codec]) -> Result<Box<dyn Encoder>, SessionError> {
-        let codecs = || self.encoders.iter().map(|encoder| encoder.codec());
-        let Some(place) = codecs().position(|codec| shown.contains(&codec)) else {
-            return Err(SessionError::NoCommonCodec {
-                host: codecs().collect(),
-                client: shown.to_vec(),
-            });
-        };
-        let encoder = self.encoders.swap_remove(place);
-        // The others would hold what they need to encode for nothing.
-        self.encoders.clear();
-        Ok(encoder)
+/// What ends a stream before its source or its client does.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Until<'a> {
+    /// The host is to stop: its client is told in an orderly way.
+    pub(crate) stop: &'a StopSignal,
+    /// Another connection takes the place of this one. The client may not
+    /// be there any more, so nothing waits for it, and the connection is
+    /// left open for whoever is to part with it.
+    pub(crate) replaced: &'a StopSignal,
+}
+
+impl Until<'_> {
+    /// How the stream is to end now, if it is. A place that is wanted is
+    /// given up at once, even by a host that stops.
+    fn requested(&self) -> Option<Ending> {
+        if self.replaced.is_requested() {
+            Some(Ending::Replaced)
+        } else {
+            self.stop.is_requested().then_some(Ending::Finished)
+        }
     }
+}
 
+/// Streams what `stages` give to the client at the other end of
+/// `connection`, which has greeted and shows `shown`, and returns how the
+/// stream ended and what became of its frames. The stages are gone by then.
+///
+/// What the client is told of time counts from `since`, or from the epoch
+/// of the source if that is earlier: a client asks what the clock reads as
+/// soon as it was greeted, which may be before there is a source.
+///
+/// # Errors
+///
+/// Those of [`HostPipeline::run`], the greeting aside.
+pub(crate) fn stream(
+    stages: HostStages,
+    connection: &mut Connection,
+    shown: &[Codec],
+    since: Instant,
+    until: Until<'_>,
+) -> Result<(Ending, Tally), SessionError> {
+    let HostStages {
+        mut capturer,
+        encoders,
+        injector,
+    } = stages;
+    let mut encoder = encoder_for(encoders, shown)?;
+    let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector));
+    let controlled = control.is_some();
+    let clock = HostClock::of(capturer.epoch(), since);
+    let Connection { sender, receiver } = connection;
+
+    let mut tally = Tally::default();
+    let ending = hearing::while_listening_to(receiver.as_mut(), control, |said| {
+        let mut serving = Serving {
+            capturer: capturer.as_mut(),
+            sender: sender.as_mut(),
+            said,
+            clock,
+        };
+        if controlled && let Some(ending) = serving.tell_of_control(true)? {
+            return Ok(ending);
+        }
+        match serving.stream(encoder.as_mut(), until, &mut tally)? {
+            Ending::Finished => serving.close(),
+            ending @ (Ending::ClientLeft | Ending::Replaced) => Ok(ending),
+        }
+    })?;
+    Ok((ending, tally))
+}
+
+/// Sums up a stream that began at `started` and ended with `ending`, and
+/// says so.
+pub(crate) fn summary(ending: Ending, tally: &Tally, started: Instant) -> HostSummary {
+    let summary = HostSummary {
+        frames_sent: tally.sent,
+        frames_repeated: tally.repeated,
+        frames_skipped: tally.skipped,
+        frames_recovering: tally.recoveries,
+        duration: started.elapsed(),
+    };
+    tracing::info!(
+        frames_sent = summary.frames_sent,
+        frames_repeated = summary.frames_repeated,
+        frames_skipped = summary.frames_skipped,
+        frames_recovering = summary.frames_recovering,
+        ?ending,
+        "host stream finished"
+    );
+    metrics::count("host.frames_sent", summary.frames_sent);
+    metrics::count("host.frames_repeated", summary.frames_repeated);
+    metrics::count("host.frames_skipped", summary.frames_skipped);
+    metrics::count("host.frames_recovering", summary.frames_recovering);
+    metrics::duration("host.stream_duration", summary.duration);
+    summary
+}
+
+impl std::fmt::Debug for HostStages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostStages").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for HostPipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostPipeline").finish_non_exhaustive()
+    }
+}
+
+/// Takes the encoder of the stream to a client that shows `shown`: the
+/// first of `encoders`, which come most wanted first, whose codec the
+/// client shows. The others would hold what they need to encode for
+/// nothing.
+fn encoder_for(
+    mut encoders: Vec<Box<dyn Encoder>>,
+    shown: &[Codec],
+) -> Result<Box<dyn Encoder>, SessionError> {
+    let offered: Vec<Codec> = encoders.iter().map(|encoder| encoder.codec()).collect();
+    let codec = handshake::agree(&offered, shown)?;
+    let place = offered.iter().position(|offered| *offered == codec);
+    Ok(encoders.swap_remove(place.expect("a codec both have is one of this host's")))
+}
+
+/// A host that has greeted its client and streams to it.
+struct Serving<'a> {
+    capturer: &'a mut dyn Capturer,
+    sender: &'a mut dyn MessageSender,
+    said: &'a Said,
+    clock: HostClock,
+}
+
+impl Serving<'_> {
     /// Captures frames and sends them through `encoder` until the stream
     /// ends, and says how it ended.
     fn stream(
         &mut self,
         encoder: &mut dyn Encoder,
-        stop: &StopSignal,
+        until: Until<'_>,
         tally: &mut Tally,
     ) -> Result<Ending, SessionError> {
-        let clock = StreamClock::counting_from(self.capturer.epoch());
+        // A source that puts its pictures on the graphics card keeps them in
+        // memory for an encoder that takes none there (ADR 0031).
+        if !encoder.takes_gpu_pictures() {
+            self.capturer.keep_to_memory();
+        }
+        tracing::info!(codec = ?encoder.codec(), "host stream started");
+        let clock = self.clock.source;
         let mut window = Window::starting_at(Instant::now());
         let mut last_sent = Instant::now();
         let mut requests = Requests::default();
@@ -235,7 +384,7 @@ impl HostPipeline {
         // a screen that then stands still would otherwise be left showing
         // an older picture for as long as it does.
         let mut held: Option<Held> = None;
-        loop {
+        let ending = loop {
             // A source may have nothing new for long: a screen that does
             // not change. The wait is cut short so that the stop signal and
             // the client are looked at meanwhile, shorter still while a
@@ -253,10 +402,10 @@ impl HostPipeline {
             let taken = Instant::now();
             // Looked at after the wait, so that a frame captured while a
             // stop was requested is not sent.
-            if stop.is_requested() {
-                break;
+            if let Some(ending) = until.requested() {
+                break ending;
             }
-            if let Some(ending) = self.serve_client(taken, &clock, &mut requests, &mut pace)? {
+            if let Some(ending) = self.serve_client(&mut requests, &mut pace)? {
                 return Ok(ending);
             }
             window.client_most(pace.settle(taken));
@@ -277,7 +426,7 @@ impl HostPipeline {
                     still.changed();
                 }
                 Captured::TimedOut => {}
-                Captured::Ended => break,
+                Captured::Ended => break Ending::Finished,
             }
             held = held.or_else(|| again(&mut still, &requests, &clock));
             let Some(next) = held.take() else { continue };
@@ -309,10 +458,10 @@ impl HostPipeline {
             let message = Message::Video(VideoPacket {
                 sequence,
                 independent_from,
-                sent: clock.at(encoded_at),
-                frame: compressed,
+                sent: self.clock.told.at(encoded_at),
+                frame: self.clock.stamped(compressed),
             });
-            let bytes = match messaging::send(self.connection.sender.as_mut(), &message) {
+            let bytes = match messaging::send(self.sender, &message) {
                 Ok(bytes) => bytes,
                 Err(failure) => return self.after(failure),
             };
@@ -335,10 +484,10 @@ impl HostPipeline {
             if let Some(report) = window.frame(bytes, keyframe, stages, last_sent) {
                 report.publish();
             }
-        }
+        };
         // A frame that was still held when the stream ended never went.
         tally.skipped += u64::from(matches!(held, Some(Held::Captured(_))));
-        Ok(Ending::Finished)
+        Ok(ending)
     }
 
     /// Whether a frame may be encoded and sent at `now`: the client is due
@@ -350,7 +499,7 @@ impl HostPipeline {
     /// has to decode them as it does any frame.
     fn door_is_open(&mut self, pace: &Pace, last_sent: Instant, now: Instant) -> bool {
         let waited_for_long = now.saturating_duration_since(last_sent) >= SKIPPING_PATIENCE;
-        pace.allows(now) && (!self.connection.sender.is_congested() || waited_for_long)
+        pace.allows(now) && (!self.sender.is_congested() || waited_for_long)
     }
 
     /// Tells `encoder` what `rate` decides it should keep to now, by what
@@ -363,7 +512,7 @@ impl HostPipeline {
         window: &mut Window,
         client_most: Option<NonZeroU16>,
     ) {
-        let carried = self.connection.sender.capacity();
+        let carried = self.sender.capacity();
         if let Some(target) = rate.decide(Instant::now(), carried, client_most) {
             tracing::debug!(
                 bitrate = target.bitrate,
@@ -376,88 +525,60 @@ impl HostPipeline {
         window.asked(rate.asked(carried));
     }
 
-    /// Takes what the client says until `deadline` and serves it: a request
-    /// for a keyframe, and a report of missing frames, go to `requests`,
-    /// what it decodes to `pace`, and a ping is answered with what `clock`
-    /// reads. Returns how the stream ends, if that is what the client said.
+    /// Serves what the client has said by now: a request for a keyframe, and
+    /// a report of missing frames, go to `requests`, what it decodes to
+    /// `pace`, and a ping is answered with what the clock reads. Returns how
+    /// the stream ends, if that is what the client said.
+    ///
+    /// No more is served at once than may have waited, so that a client
+    /// that never stops talking does not keep the next frame from going.
     fn serve_client(
         &mut self,
-        deadline: Instant,
-        clock: &StreamClock,
         requests: &mut Requests,
         pace: &mut Pace,
     ) -> Result<Option<Ending>, SessionError> {
-        match self.hear_client(deadline)? {
-            Heard::Nothing => {}
-            Heard::Left => return Ok(Some(Ending::ClientLeft)),
-            Heard::KeyframeRequest => requests.keyframes.ask(),
-            Heard::Missing { since } => requests.recovery.ask(since),
-            Heard::DecodeRate { most, arrived } => pace.asked(most, arrived),
-            Heard::Ping { asked, arrived } => {
-                let pong = Message::Pong {
-                    asked,
-                    heard: clock.at(arrived),
-                    answered: clock.at(Instant::now()),
-                };
-                if let Err(failure) = messaging::send(self.connection.sender.as_mut(), &pong) {
-                    return self.after(failure).map(Some);
+        for _ in 0..hearing::MOST_WAITING {
+            match self.said.next()? {
+                None => break,
+                Some(Heard::Left) => return Ok(Some(Ending::ClientLeft)),
+                Some(Heard::KeyframeRequest) => requests.keyframes.ask(),
+                Some(Heard::Missing { since }) => requests.recovery.ask(since),
+                Some(Heard::DecodeRate { most, arrived }) => pace.asked(most, arrived),
+                Some(Heard::ControlEnded) => {
+                    if let Some(ending) = self.tell_of_control(false)? {
+                        return Ok(Some(ending));
+                    }
+                }
+                Some(Heard::Ping { asked, arrived }) => {
+                    let pong = Message::Pong {
+                        asked,
+                        heard: self.clock.told.at(arrived),
+                        answered: self.clock.told.at(Instant::now()),
+                    };
+                    if let Err(failure) = messaging::send(self.sender, &pong) {
+                        return self.after(failure).map(Some);
+                    }
                 }
             }
         }
         Ok(None)
     }
 
-    /// What the client says next, if it says anything until `deadline`.
-    ///
-    /// After its greeting a client may ask for a keyframe or for what the
-    /// clock reads, say which frames it lacks and how many frames it
-    /// decodes, and nothing else, so anything else it sends is an error.
-    /// Taking what it says off the connection is also what keeps a client
-    /// from making the host hold it.
-    fn hear_client(&mut self, deadline: Instant) -> Result<Heard, SessionError> {
-        // The wait is short and settles how the stream stands: no request
-        // to stop cuts it short.
-        let unstoppable = StopSignal::new();
-        let receiver = self.connection.receiver.as_mut();
-        match messaging::recv(receiver, Some(deadline), &unstoppable)? {
-            Incoming::Ended => Ok(Heard::Left),
-            Incoming::Message(Message::KeyframeRequest, ..) => Ok(Heard::KeyframeRequest),
-            Incoming::Message(Message::Missing { since }, ..) => Ok(Heard::Missing { since }),
-            Incoming::Message(Message::Ping { asked }, _, arrived) => {
-                Ok(Heard::Ping { asked, arrived })
-            }
-            Incoming::Message(Message::DecodeRate { most }, _, arrived) => {
-                Ok(Heard::DecodeRate { most, arrived })
-            }
-            Incoming::Message(message, ..) => Err(SessionError::UnexpectedMessage(message.kind())),
-            Incoming::TimedOut | Incoming::Stopped => Ok(Heard::Nothing),
+    /// Tells the client whether it may control this machine from now on.
+    /// Returns how the stream ended, if the client has left.
+    fn tell_of_control(&mut self, allowed: bool) -> Result<Option<Ending>, SessionError> {
+        match messaging::send(self.sender, &Message::Control { allowed }) {
+            Ok(_) => Ok(None),
+            Err(failure) => self.after(failure).map(Some),
         }
     }
 
-    /// Whether the client ends the connection before `deadline`.
-    fn client_left_by(&mut self, deadline: Instant) -> bool {
-        loop {
-            match self.hear_client(deadline) {
-                Ok(Heard::Left) => return true,
-                // Whatever it asks for, the stream is over. A client that
-                // goes on asking does not stretch the wait.
-                Ok(
-                    Heard::KeyframeRequest
-                    | Heard::Missing { .. }
-                    | Heard::Ping { .. }
-                    | Heard::DecodeRate { .. },
-                ) if Instant::now() < deadline => {}
-                Ok(
-                    Heard::KeyframeRequest
-                    | Heard::Missing { .. }
-                    | Heard::Ping { .. }
-                    | Heard::DecodeRate { .. }
-                    | Heard::Nothing,
-                )
-                | Err(_) => {
-                    return false;
-                }
-            }
+    /// Closes the connection in an orderly way, and says how the stream
+    /// ended: the client may have left first.
+    fn close(&mut self) -> Result<Ending, SessionError> {
+        match self.sender.close() {
+            Ok(()) => Ok(Ending::Finished),
+            Err(failure) => self.after(failure),
         }
     }
 
@@ -466,11 +587,11 @@ impl HostPipeline {
     /// A client that leaves ends the connection, and sending on it fails
     /// from then on. That is the end of the stream and not an error, and
     /// only the receiving half can tell it from a connection that was lost.
-    fn after(&mut self, failure: TransportError) -> Result<Ending, SessionError> {
+    fn after(&self, failure: TransportError) -> Result<Ending, SessionError> {
         // Only the end of a connection can be the client's leaving. Any
         // other failure is what it says, and is not worth a wait.
         let ended = matches!(failure, TransportError::Lost(_) | TransportError::Closed);
-        if ended && self.client_left_by(Instant::now() + VERDICT_PATIENCE) {
+        if ended && self.said.that_it_left_by(Instant::now() + VERDICT_PATIENCE) {
             return Ok(Ending::ClientLeft);
         }
         // Whatever else the receiving half has to say, the failure itself
@@ -479,49 +600,15 @@ impl HostPipeline {
     }
 }
 
-impl std::fmt::Debug for HostPipeline {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HostPipeline").finish_non_exhaustive()
-    }
-}
-
 /// How the stream of a host came to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ending {
+pub(crate) enum Ending {
     /// The source ended or a stop was requested: the host closes.
     Finished,
     /// The client closed the connection.
     ClientLeft,
-}
-
-/// What a client said after its greeting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Heard {
-    /// Nothing, in the time it was listened to.
-    Nothing,
-    /// That it leaves: it closed the connection.
-    Left,
-    /// That it cannot go on without a keyframe.
-    KeyframeRequest,
-    /// That it lacks the frames from `since` on.
-    Missing {
-        /// The first of them.
-        since: u64,
-    },
-    /// That it wants to know what the stream clock reads.
-    Ping {
-        /// What the client's own clock read when it asked.
-        asked: Duration,
-        /// When its question arrived.
-        arrived: Instant,
-    },
-    /// How many frames a second it is to be sent at the most.
-    DecodeRate {
-        /// That many, or as many as there are.
-        most: Option<NonZeroU16>,
-        /// When it said so.
-        arrived: Instant,
-    },
+    /// Another connection took the place of this one, which is still open.
+    Replaced,
 }
 
 /// What a client asked for, and what the frames sent answered of it.
@@ -651,7 +738,7 @@ enum Held {
 
 /// What became of the frames of a stream.
 #[derive(Debug, Default)]
-struct Tally {
+pub(crate) struct Tally {
     sent: u64,
     repeated: u64,
     skipped: u64,

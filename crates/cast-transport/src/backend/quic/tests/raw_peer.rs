@@ -12,8 +12,9 @@ use quinn::{SendStream, TransportConfig, VarInt};
 use tokio::runtime::Runtime;
 
 use super::ROOMY;
+use crate::Fingerprint;
 use crate::backend::quic::link::RELIABLE_STREAM;
-use crate::backend::quic::{Fingerprint, SERVER_NAME, tls};
+use crate::backend::quic::{Identity, SERVER_NAME, tls};
 
 pub(super) struct RawPeer {
     runtime: Runtime,
@@ -31,7 +32,8 @@ impl RawPeer {
         transport: Arc<TransportConfig>,
     ) -> Self {
         // The limits only shape how QUIC runs, which `transport` replaces.
-        let (mut config, _refused) = tls::client(host, ROOMY).unwrap();
+        let identity = Identity::generate().unwrap();
+        let (mut config, _refused) = tls::client(host, &identity, ROOMY, false).unwrap();
         config.transport_config(transport);
 
         // With a thread of its own, so that what the peer does keeps

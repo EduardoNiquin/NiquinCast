@@ -1,0 +1,66 @@
+//! Input: moves the pointer of this machine and presses its keys for
+//! whoever controls it.
+
+pub mod backend;
+
+use cast_frame::{Switch, Wheel};
+
+/// A place on the desktop, in the units in which the desktop arranges its
+/// displays: a display of twice the scale has half as many of them as
+/// pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    /// From the left edge of the desktop.
+    pub x: f32,
+    /// From the top edge of the desktop.
+    pub y: f32,
+}
+
+/// One thing the hand of a machine's user could do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Action {
+    /// Moves the pointer there.
+    MoveTo(Point),
+    /// Turns the wheel, over what the pointer points at.
+    Scroll(Wheel),
+    /// Presses a button or a key, which stays down until it is let go of.
+    Press(Switch),
+    /// Lets go of a button or a key that was pressed.
+    Release(Switch),
+}
+
+/// What acts on a machine as the hand of its user would.
+pub trait Injector: Send {
+    /// Does `action`, after those before it, and does not wait for the
+    /// desktop to have done so. Says whether it was done.
+    ///
+    /// An action is left out, which is no error, when the machine has no
+    /// such button or key, and while the desktop accepts no input, as when
+    /// its displays change: done later, it would come as a surprise. The
+    /// release of what was pressed is never lost: it is made up for once
+    /// the desktop accepts input again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InputError::Ended`] once the desktop no longer lets this
+    /// program act, at every later call too. The desktop then lets go by
+    /// itself of what was pressed.
+    fn inject(&mut self, action: Action) -> Result<bool, InputError>;
+}
+
+/// Reasons why input can fail.
+#[derive(Debug, thiserror::Error)]
+pub enum InputError {
+    /// This build has no way of acting on this system.
+    #[error("this build cannot move the pointer or press the keys of this system")]
+    Unavailable,
+    /// The user did not allow the pointer and the keyboard to be used.
+    #[error("the pointer and the keyboard were not both handed over: their user said no")]
+    Refused,
+    /// The desktop no longer lets the pointer and the keyboard be used.
+    #[error("the desktop no longer lets the pointer and the keyboard be used")]
+    Ended,
+    /// The input backend reported a failure.
+    #[error("the input backend failed")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
