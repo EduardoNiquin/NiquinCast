@@ -185,10 +185,10 @@ Then:
       ([ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md)) (#48)
   - [x] Tried by hand from the laptop by the user, on 2026-12-28, and all of
         it works: clicks, a double click, dragging a window, the wheel, and
-        typing with accents, `ñ` and AltGr
+        typing with accents, `ñ` and AltGr. In full screen Alt+Tab and the
+        Windows key act on the host
   - [ ] Tried by hand too: a touchpad, back and forward, a key held while
-        the connection is cut, and whether Alt+Tab, Alt+F4 and the Windows
-        key act on the host in full screen
+        the connection is cut, and Alt+F4 in full screen
   - [ ] Keys that are not on the HID page of keyboards, as play and pause
 - [ ] The host's pointer drawn by the client, so that it follows the hand
       at once instead of coming with the picture
