@@ -33,10 +33,10 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       # What the native backends link against. On Windows the build
-      # compiles SDL3 itself, and FFmpeg is built from source by vcpkg.
+      # compiles SDL3 and Opus itself, and FFmpeg is built from source by vcpkg.
       - name: Install the native libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libpipewire-0.3-dev libsdl3-dev
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libopus-dev libpipewire-0.3-dev libsdl3-dev
       - name: Build FFmpeg
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-ffmpeg
@@ -78,7 +78,7 @@ jobs:
           key: release
       - name: Install the native libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libpipewire-0.3-dev libsdl3-dev
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libopus-dev libpipewire-0.3-dev libsdl3-dev
       - name: Build FFmpeg
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-ffmpeg

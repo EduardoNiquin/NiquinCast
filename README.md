@@ -17,18 +17,18 @@ both sides have, the stream is sent uncompressed.
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
 - The libraries of the native backends: SDL3 for the client's window and,
-  on Linux, PipeWire for capturing the screen, and FFmpeg for the client's
-  decoders.
+  on Linux, PipeWire for capturing the screen, FFmpeg for the client's
+  decoders, and Opus for sound.
   - Linux: the development packages of the distribution, and `clang`:
     `sudo dnf install SDL3-devel pipewire-devel libavcodec-free-devel
-    libavutil-free-devel clang` or
+    libavutil-free-devel opus-devel clang` or
     `sudo apt install libsdl3-dev libpipewire-0.3-dev libavcodec-dev
-    libavutil-dev clang`.
+    libavutil-dev libopus-dev clang`.
   - Windows: [CMake](https://cmake.org), the C++ build tools of Visual
     Studio, [LLVM](https://llvm.org) for its `libclang`, which reads
     FFmpeg's headers, and [vcpkg](https://vcpkg.io), with `VCPKG_ROOT` set
-    to where it is. The first build compiles SDL3, which takes a few
-    minutes. FFmpeg is built once, beforehand, which takes longer:
+    to where it is. The first build compiles SDL3 and Opus, which takes a
+    few minutes. FFmpeg is built once, beforehand, which takes longer:
     `vcpkg install "ffmpeg[core,avcodec]:x64-windows-static-md"`.
 - Nothing more for the host's encoder, nor for a screen that stays on the
   graphics card: the host loads `libnvidia-encode.so.1` and `libcuda.so.1`,
