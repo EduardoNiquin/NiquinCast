@@ -173,9 +173,9 @@ and that thread tells the client at once, without a frame. The thread of the
 client that receives leaves it in a slot of the newest, from which the one
 that presents hands it to the renderer. While the client moves the pointer,
 the system of the client draws it, with the shape it has on the host, where
-the hand is; the host does not tell it those places. It knows them by what
-its listening thread was asked for in the last second. A pointer that
-something else moves, or that a client only watches, is drawn over the
+the hand is. The host does not tell the client those places: it knows them
+from what its listening thread was asked for in the last second. A pointer
+that something else moves, or that a client only watches, is drawn over the
 picture, with the next frame or after 20 ms without one. See
 [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
 
