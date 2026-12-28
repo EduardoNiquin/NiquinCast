@@ -294,7 +294,13 @@ mod tests {
     /// card in these tests.
     fn on_the_card(millis: u64) -> Frame {
         let device = cast_frame::GpuDevice::new(0x1000, Arc::new(()));
-        let picture = cast_frame::GpuPicture::new(device, 0xA000, 64, Box::new(()));
+        let picture = cast_frame::GpuPicture::new(
+            device,
+            cast_frame::GpuLayout::Rgbx,
+            0xA000,
+            64,
+            Box::new(()),
+        );
         Frame::from_gpu(Size::new(1, 1), picture, Duration::from_millis(millis)).unwrap()
     }
 

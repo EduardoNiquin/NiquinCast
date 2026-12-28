@@ -249,9 +249,9 @@ pub enum FrameBuffer {
     /// A picture in three planes in system memory: what a video codec
     /// decodes to.
     Yuv420(Yuv420Buffer),
-    /// A picture held on the graphics card: on Windows what a video codec
-    /// decodes to there, for a renderer that draws with the same card; on
-    /// Linux a screen copied there, for an encoder that encodes on it.
+    /// A picture held on the graphics card: what a video codec decodes to
+    /// there, for a renderer that draws with the same card, or, on Linux, a
+    /// screen copied there, for an encoder that encodes on it.
     Gpu(GpuPicture),
 }
 

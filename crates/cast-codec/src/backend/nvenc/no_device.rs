@@ -8,6 +8,9 @@ use cast_frame::{GpuDevice, GpuPicture};
 
 use super::session::CardResource;
 
+/// The type of device NVENC would be opened on: none.
+pub(super) const DEVICE_TYPE: u32 = 0;
+
 /// The graphics card NVENC encodes on. None is ever made on this system:
 /// [`open`](Self::open) fails.
 #[derive(Debug, Clone)]
@@ -20,9 +23,6 @@ pub(crate) struct Device {
     reason = "the same functions as the device of Linux, which needs what it is given"
 )]
 impl Device {
-    /// The type of device NVENC would be opened on: none.
-    pub(super) const TYPE: u32 = 0;
-
     /// Fails: NVENC encodes on no device of this system yet.
     pub(crate) const fn open() -> Result<Self, DeviceError> {
         Err(DeviceError)
@@ -47,11 +47,11 @@ impl Device {
     pub(super) const fn current(&self) -> Current {
         Current
     }
+}
 
-    /// Nothing: no picture on the card is taken on this system.
-    pub(super) const fn resource_of(_picture: &GpuPicture) -> Option<CardResource> {
-        None
-    }
+/// Nothing: no picture on the card is taken on this system.
+pub(super) const fn resource_of(_picture: &GpuPicture) -> Option<CardResource> {
+    None
 }
 
 /// What keeps the device current on a thread: nothing, as there is none.

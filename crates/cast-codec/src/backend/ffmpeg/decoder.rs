@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Frame, GpuDevice, Size};
 
-use super::{CODECS, ffi, micros};
+use super::{ffi, micros};
 use crate::{CodecError, Decoder};
 
 /// Decodes a video codec with FFmpeg.
@@ -20,18 +20,9 @@ pub(in crate::backend) struct FfmpegDecoder {
 }
 
 impl FfmpegDecoder {
-    /// A decoder of every codec this FFmpeg decodes, most wanted first,
-    /// each on `device` where it is given one.
-    pub(in crate::backend) fn every(device: Option<&GpuDevice>) -> Vec<Self> {
-        CODECS
-            .iter()
-            .filter_map(|&codec| Self::of(codec, device))
-            .collect()
-    }
-
     /// A decoder of `codec`, if FFmpeg has one: on `device` if it can be
     /// opened there, and on the processor otherwise.
-    fn of(codec: Codec, device: Option<&GpuDevice>) -> Option<Self> {
+    pub(in crate::backend) fn of(codec: Codec, device: Option<&GpuDevice>) -> Option<Self> {
         let stream = match codec {
             Codec::Hevc => ffi::Stream::Hevc,
             Codec::H264 => ffi::Stream::H264,

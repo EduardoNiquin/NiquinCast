@@ -6,12 +6,7 @@ mod ffi;
 
 use std::time::Duration;
 
-use cast_frame::Codec;
-
 pub(super) use self::decoder::FfmpegDecoder;
-
-/// The video codecs this backend decodes, most wanted first.
-const CODECS: [Codec; 2] = [Codec::Hevc, Codec::H264];
 
 /// A timestamp as FFmpeg counts it. One too far off to count cannot occur
 /// in practice (292,000 years); it saturates rather than fail.
