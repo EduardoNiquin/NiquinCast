@@ -712,7 +712,7 @@ fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32), r
 
 /// Why a session did not do what it was asked.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SessionError {
+pub(in crate::backend) enum SessionError {
     /// NVENC's library could not be loaded.
     #[error("NVENC could not be loaded")]
     Load(#[source] super::library::LoadError),

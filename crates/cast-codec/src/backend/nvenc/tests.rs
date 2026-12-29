@@ -208,8 +208,8 @@ fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
     let device = device();
 
     assert!(NvencEncoder::of(Codec::Raw, target(1_000_000), device.clone()).is_none());
-    assert_eq!(usable(&device), CODECS);
     for codec in CODECS {
+        try_out(&device, codec).unwrap();
         let encoder = NvencEncoder::of(codec, target(1_000_000), device.clone()).unwrap();
         assert_eq!(encoder.codec(), codec);
         assert!(Encoder::takes_gpu_pictures(&encoder));
@@ -626,14 +626,14 @@ fn closeness(decoded: &Frame, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 
 #[cfg(feature = "ffmpeg")]
 fn decoders() -> Vec<Box<dyn crate::Decoder>> {
     let found = CODECS.into_iter().filter_map(|codec| {
-        let decoder = super::super::ffmpeg::FfmpegDecoder::of(codec, None)?;
+        let decoder = super::super::ffmpeg::FfmpegDecoder::of(codec, None).ok()?;
         Some(Box::new(decoder) as Box<dyn crate::Decoder>)
     });
     #[cfg(all(target_os = "linux", feature = "nvdec"))]
     let found = {
         let card = super::super::nvdec::Card::open(None).expect("needs an NVIDIA card");
         let on_the_card = CODECS.into_iter().filter_map(move |codec| {
-            let decoder = card.decoder(codec)?;
+            let decoder = card.decoder(codec).ok()?;
             Some(Box::new(decoder) as Box<dyn crate::Decoder>)
         });
         found.chain(on_the_card)
@@ -844,7 +844,7 @@ fn a_picture_on_the_card_comes_back_as_good_as_the_same_picture_in_memory() {
 fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
     let _alone = alone();
     let device = device();
-    for codec in usable(&device) {
+    for codec in CODECS {
         let mut encoder = NvencEncoder::of(codec, target(8_000_000), device.clone()).unwrap();
 
         let made: Vec<EncodedFrame> = (0..6)

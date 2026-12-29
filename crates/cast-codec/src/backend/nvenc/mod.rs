@@ -62,23 +62,18 @@ const TRIAL_TARGET: Target = Target {
     frame_rate: NonZeroU32::new(60).unwrap(),
 };
 
-/// The codecs the card of `device` encodes, most wanted first, found by
-/// opening a session of each.
-pub(crate) fn usable(device: &Device) -> Vec<Codec> {
-    let usable = |codec: &Codec| {
-        let Target {
-            bitrate,
-            frame_rate,
-        } = TRIAL_TARGET;
-        match Session::open(device, *codec, TRIAL, frame_rate, bitrate.get()) {
-            Ok(_) => Some(*codec),
-            Err(failure) => {
-                tracing::info!(?codec, %failure, "the card encodes no stream of a codec");
-                None
-            }
-        }
-    };
-    CODECS.iter().filter_map(usable).collect()
+/// Finds out whether the card of `device` encodes `codec`, by opening a
+/// session of it.
+pub(super) fn try_out(device: &Device, codec: Codec) -> Result<(), SessionError> {
+    let Target {
+        bitrate,
+        frame_rate,
+    } = TRIAL_TARGET;
+    Session::open(device, codec, TRIAL, frame_rate, bitrate.get())
+        .map(drop)
+        .inspect_err(|failure| {
+            tracing::info!(?codec, %failure, "the card encodes no stream of a codec");
+        })
 }
 
 /// Encodes on an NVIDIA card.

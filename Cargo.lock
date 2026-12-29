@@ -281,6 +281,7 @@ dependencies = [
 name = "cast-codec"
 version = "0.1.0"
 dependencies = [
+ "cast-core",
  "cast-frame",
  "ffmpeg-sys-next",
  "libloading",

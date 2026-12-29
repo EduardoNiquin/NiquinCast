@@ -20,13 +20,16 @@ pub(in crate::backend) struct FfmpegDecoder {
 }
 
 impl FfmpegDecoder {
-    /// A decoder of `codec`, if FFmpeg has one: on `device` if it can be
-    /// opened there, and on the processor otherwise.
-    pub(in crate::backend) fn of(codec: Codec, device: Option<&GpuDevice>) -> Option<Self> {
+    /// A decoder of `codec`, on `device` if it can be opened there, and on
+    /// the processor otherwise. Fails when this build of FFmpeg has none.
+    pub(in crate::backend) fn of(
+        codec: Codec,
+        device: Option<&GpuDevice>,
+    ) -> Result<Self, NoDecoder> {
         let stream = match codec {
             Codec::Hevc => ffi::Stream::Hevc,
             Codec::H264 => ffi::Stream::H264,
-            Codec::Raw => return None,
+            Codec::Raw => return Err(NoDecoder::NotACodec),
         };
         let opened = match device {
             Some(device) => ffi::Decoder::open(stream, Some(device)).or_else(|failure| {
@@ -35,18 +38,11 @@ impl FfmpegDecoder {
             }),
             None => ffi::Decoder::open(stream, None),
         };
-        match opened {
-            Ok(decoder) => Some(Self {
-                codec,
-                decoder,
-                place: Place::default(),
-            }),
-            Err(failure) => {
-                // A build of FFmpeg without a decoder is nothing to report.
-                tracing::debug!(?codec, %failure, "this FFmpeg does not decode a codec");
-                None
-            }
-        }
+        Ok(Self {
+            codec,
+            decoder: opened?,
+            place: Place::default(),
+        })
     }
 }
 
@@ -119,6 +115,15 @@ fn frame_of(picture: &ffi::Decoded<'_>, size: Size, pts: Duration) -> Result<Fra
         plane.rows().for_each(|row| data.extend_from_slice(row));
     }
     Ok(Frame::from_yuv420(size, data, pts)?)
+}
+
+/// Why FFmpeg has no decoder.
+#[derive(Debug, thiserror::Error)]
+pub(in crate::backend) enum NoDecoder {
+    #[error("raw pixels are no codec of FFmpeg's")]
+    NotACodec,
+    #[error("this FFmpeg does not decode it")]
+    Refused(#[from] ffi::Error),
 }
 
 /// Why no picture came of a frame.
