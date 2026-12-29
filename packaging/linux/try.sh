@@ -8,6 +8,7 @@ dnf install --assumeyes "$1"
 rpm --verify niquincast
 cast-host check
 cast-client check
+niquincast --version
 # Installed, and left to the user to turn on.
 test -f /usr/lib/systemd/user/app-niquincast.service
 test -z "$(find /etc/systemd/user -name 'app-niquincast*')"

@@ -1,0 +1,82 @@
+name: Release
+
+# A tag `v<version>` makes a release with the installers and their checksums
+# (ADR 0074). It is the owner who makes the tag:
+#   git tag v0.2.0 && git push origin v0.2.0
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  # One that has begun to publish is not cut off.
+  cancel-in-progress: false
+
+# What the job that publishes needs beyond this, it alone has. It runs nothing
+# of the repository or of others but GitHub's own tools.
+permissions:
+  contents: read
+
+# Actions are pinned to a commit, as in ci.yml.
+
+jobs:
+  tag:
+    name: the tag is that of the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # With main, to look for the commit there.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare the tag with the version of the workspace
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          # The window takes no other form for a version, nor does Windows.
+          if ! grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' <<< "$version"; then
+            echo "::error::the version of the workspace, '$version', is not three numbers"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME and the version of the workspace $version"
+            exit 1
+          fi
+          # What is on main has passed every gate.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the commit of the tag is not on main"
+            exit 1
+          fi
+
+  package:
+    needs: tag
+    uses: ./.github/workflows/package.yml
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # To make a release, and nothing else.
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: niquincast-installer-*
+          path: installers
+          merge-multiple: true
+      - name: Make the release
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          installers=(niquincast-*.rpm NiquinCast-*.msi)
+          if [ "${#installers[@]}" != 2 ]; then
+            echo "::error::there should be two installers: ${installers[*]}"
+            exit 1
+          fi
+          sha256sum "${installers[@]}" | tee SHA256SUMS
+          # It is seen once all of its files are there.
+          gh release create "$GITHUB_REF_NAME" "${installers[@]}" SHA256SUMS \
+            --verify-tag --title "NiquinCast ${GITHUB_REF_NAME#v}" --generate-notes
