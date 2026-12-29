@@ -6,11 +6,15 @@
 //! its exit code says why. A host outlives the interface that started it, so
 //! the two speak through the [desk]: files that only the user of
 //! this machine can read. See ADR 0069.
+//!
+//! A host can also be started when its user [logs in](login), without anybody
+//! at the machine. See ADR 0075.
 
 mod backend;
 pub mod check;
 pub mod desk;
 pub mod firewall;
+pub mod login;
 mod order;
 mod program;
 

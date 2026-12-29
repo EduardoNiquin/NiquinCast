@@ -9,7 +9,7 @@ rpm --verify niquincast
 cast-host check
 cast-client check
 # Installed, and left to the user to turn on.
-test -f /usr/lib/systemd/user/niquincast-host.service
-test -z "$(find /etc/systemd/user -name 'niquincast*')"
+test -f /usr/lib/systemd/user/app-niquincast.service
+test -z "$(find /etc/systemd/user -name 'app-niquincast*')"
 dnf remove --assumeyes niquincast
 test ! -e /usr/bin/niquincast

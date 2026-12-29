@@ -1,7 +1,12 @@
 # A host that starts with the desktop of its user. Installed, and left to them
-# to turn on: `systemctl --user enable --now niquincast-host`. Without it a
-# host runs from when "Allow access" is pressed in the window until the end of
-# the session.
+# to turn on, in the window or by
+# `systemctl --user enable --now app-niquincast`. Without it a host runs from
+# when "Allow access" is pressed in the window until the end of the session.
+#
+# Its name is of the form that systemd has for the units of programs, by which
+# the desktop's portal takes a host that this starts for the same program as one
+# that the window starts, and remembers for both what the user agreed to
+# (ADR 0075).
 [Unit]
 Description=NiquinCast host: shows this computer to those that are paired with it
 Documentation=https://github.com/EduardoNiquin/NiquinCast
@@ -10,9 +15,8 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-# As the window starts it, but for the settings that were made there: those
-# are changed here with `systemctl --user edit niquincast-host`.
-ExecStart=/usr/bin/cast-host --listen 0.0.0.0:47800
+# Puts a host in its own place, with the settings that were made in the window.
+ExecStart=/usr/bin/niquincast --allow-access
 # One that crashed is started again, and not one that says what is wrong and
 # ends: its user has to do something about that, and may have said no to the
 # desktop, which would ask them again and again.
