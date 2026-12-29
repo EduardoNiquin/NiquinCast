@@ -43,7 +43,7 @@ impl fmt::Display for StepResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:>7}  {:<5} {:>7} ms",
+            "{:>7}  {:<13} {:>7} ms",
             self.status.label(),
             self.name,
             self.duration_ms
@@ -147,12 +147,12 @@ mod tests {
         step.note = Some("stopped after 5 s".to_owned());
         assert_eq!(
             step.to_string(),
-            " FAILED  step        1 ms  stopped after 5 s  see step.log"
+            " FAILED  step                1 ms  stopped after 5 s  see step.log"
         );
 
         step.status = Status::Passed;
         step.note = None;
-        assert_eq!(step.to_string(), "     ok  step        1 ms");
+        assert_eq!(step.to_string(), "     ok  step                1 ms");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::{architecture, cargo, process};
 
 /// How much memory tests may take, with the build before them. One that
 /// allocated without end took the whole machine down twice.
-const MEMORY_LIMIT: u64 = 8 << 30;
+pub(crate) const MEMORY_LIMIT: u64 = 8 << 30;
 
 /// Every gate, cheapest first.
 pub(crate) fn all() -> Vec<Step> {
@@ -23,7 +23,7 @@ pub(crate) fn all() -> Vec<Step> {
 pub(crate) fn fmt() -> Step {
     Step {
         name: "fmt",
-        time_limit: minutes(2),
+        time_limit: Duration::from_mins(2),
         memory_limit: None,
         need: None,
         action: cargo_with(&["fmt", "--all", "--check"]),
@@ -33,7 +33,7 @@ pub(crate) fn fmt() -> Step {
 pub(crate) fn arch() -> Step {
     Step {
         name: "arch",
-        time_limit: minutes(2),
+        time_limit: Duration::from_mins(2),
         memory_limit: None,
         need: None,
         action: Action::Check(architecture::check),
@@ -43,7 +43,7 @@ pub(crate) fn arch() -> Step {
 pub(crate) fn lint() -> Step {
     Step {
         name: "lint",
-        time_limit: minutes(20),
+        time_limit: Duration::from_mins(20),
         memory_limit: None,
         need: None,
         action: cargo_with(&[
@@ -67,7 +67,7 @@ pub(crate) fn lint() -> Step {
 pub(crate) fn bare() -> Step {
     Step {
         name: "bare",
-        time_limit: minutes(10),
+        time_limit: Duration::from_mins(10),
         memory_limit: None,
         need: None,
         action: Action::Run(Box::new(|root| {
@@ -84,7 +84,7 @@ pub(crate) fn bare() -> Step {
 pub(crate) fn test() -> Step {
     Step {
         name: "test",
-        time_limit: minutes(20),
+        time_limit: Duration::from_mins(20),
         memory_limit: Some(MEMORY_LIMIT),
         need: None,
         action: cargo_with(&[
@@ -102,7 +102,7 @@ pub(crate) fn test() -> Step {
 pub(crate) fn doc() -> Step {
     Step {
         name: "doc",
-        time_limit: minutes(10),
+        time_limit: Duration::from_mins(10),
         memory_limit: None,
         need: None,
         action: Action::Run(Box::new(|root| {
@@ -121,7 +121,7 @@ pub(crate) fn deny() -> Step {
     Step {
         name: "deny",
         // It fetches the advisories.
-        time_limit: minutes(5),
+        time_limit: Duration::from_mins(5),
         memory_limit: None,
         need: Some(Need {
             is_met: |root| {
@@ -141,8 +141,4 @@ fn cargo_with(args: &'static [&'static str]) -> Action {
         command.args(args);
         Ok(command)
     }))
-}
-
-const fn minutes(minutes: u64) -> Duration {
-    Duration::from_secs(60 * minutes)
 }

@@ -46,6 +46,9 @@ pub(crate) type MakeCommand = Box<dyn Fn(&Path) -> anyhow::Result<Command>>;
 pub(crate) enum Action {
     /// A program that must exit successfully.
     Run(MakeCommand),
+    /// The same, for tests that may not exist on this system: when none runs
+    /// the step has not checked anything, and is not passed.
+    Tests(MakeCommand),
     /// A check implemented in this crate, returning one line per problem.
     Check(fn(&Path) -> anyhow::Result<Vec<String>>),
 }
@@ -63,6 +66,7 @@ impl fmt::Debug for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Run(_) => "Run",
+            Self::Tests(_) => "Tests",
             Self::Check(_) => "Check",
         })
     }
@@ -156,6 +160,16 @@ struct Outcome {
     note: Option<String>,
 }
 
+impl Outcome {
+    fn with_note(mut self, note: String) -> Self {
+        self.note = Some(match self.note {
+            Some(others) => format!("{note}; {others}"),
+            None => note,
+        });
+        self
+    }
+}
+
 impl From<Status> for Outcome {
     fn from(status: Status) -> Self {
         Self { status, note: None }
@@ -175,6 +189,18 @@ impl Step {
         }
         match &self.action {
             Action::Run(command) => self.run_program(command(root)?, log),
+            Action::Tests(command) => {
+                let outcome = self.run_program(command(root)?, log)?;
+                let output = std::fs::read(log).context("could not read the log file")?;
+                let tests = libtest::tests_run(&String::from_utf8_lossy(&output));
+                Ok(match (outcome.status, tests) {
+                    (Status::Passed, 0) => Outcome {
+                        status: Status::Skipped,
+                        note: Some("none of its tests exists on this system".to_owned()),
+                    },
+                    _ => outcome.with_note(format!("tests run: {tests}")),
+                })
+            }
             Action::Check(check) => {
                 let problems = check(root)?;
                 std::fs::write(log, problems.join("\n")).context("could not write the log file")?;
@@ -357,6 +383,33 @@ mod tests {
             "{note}"
         );
         assert!(log_in(root.path(), "limited").contains("the end"));
+    }
+
+    #[test]
+    fn tests_of_which_none_ran_have_not_passed() {
+        let root = tempfile::tempdir().unwrap();
+        let tests = |name: &'static str, command: fn() -> Command| Step {
+            action: Action::Tests(Box::new(move |_| Ok(command()))),
+            ..step(name, command)
+        };
+        let steps = [
+            tests("some", child_that_ends),
+            tests("none", || {
+                let mut command = child_that_ends();
+                command.args(["--skip", "process::tests::the_part_of_a_child"]);
+                command
+            }),
+        ];
+
+        let everything = run(root.path(), &steps, Unmet::Skip).unwrap();
+
+        assert!(everything.passed());
+        let report = report_in(root.path());
+        assert_eq!(report["steps"][0]["status"], "passed");
+        assert_eq!(report["steps"][0]["note"], "tests run: 1");
+        assert_eq!(report["steps"][1]["status"], "skipped");
+        let by_name = run(root.path(), &steps[1..], Unmet::Fail).unwrap();
+        assert!(!by_name.passed());
     }
 
     #[test]

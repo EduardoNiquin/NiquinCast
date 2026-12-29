@@ -43,6 +43,20 @@ pub(crate) fn going_on(output: &str) -> Option<String> {
     })
 }
 
+/// How many tests ran, in all of the programs that `output` tells of.
+pub(crate) fn tests_run(output: &str) -> u32 {
+    // `test result: ok. 3 passed; 1 failed; 0 ignored; ...`
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix("test result: "))
+        .flat_map(|result| result.split([';', '.']))
+        .filter_map(|count| {
+            let (count, what) = count.trim().split_once(' ')?;
+            matches!(what, "passed" | "failed").then(|| count.parse::<u32>().ok())?
+        })
+        .sum()
+}
+
 /// Whether `output` says that a program was killed, as the kernel does to one
 /// that goes past a limit on memory.
 pub(crate) fn tells_of_a_kill(output: &str) -> bool {
@@ -102,6 +116,19 @@ test quick ... ok
 
         assert!(!going_on.contains("waits"), "{going_on}");
         assert!(going_on.contains("`Doc-tests first`"), "{going_on}");
+    }
+
+    #[test]
+    fn the_tests_that_ran_are_counted_over_all_programs() {
+        let output = "\
+running 4 tests
+test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 9 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.00s
+";
+
+        assert_eq!(tests_run(output), 14);
+        assert_eq!(tests_run("   Compiling first v0.1.0\n"), 0);
     }
 
     #[test]

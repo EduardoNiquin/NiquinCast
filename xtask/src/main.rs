@@ -14,6 +14,7 @@ mod architecture;
 mod backend;
 mod cargo;
 mod gates;
+mod hardware;
 mod libtest;
 mod pipeline;
 mod process;
@@ -35,7 +36,7 @@ struct Cli {
     command: Command,
 }
 
-#[derive(Debug, Clone, Copy, Subcommand)]
+#[derive(Debug, Subcommand)]
 enum Command {
     /// Run every gate, exactly as continuous integration does.
     Ci,
@@ -53,10 +54,19 @@ enum Command {
     Doc,
     /// Audit dependencies: licenses, advisories and sources.
     Deny,
+    /// Run the tests that need more than a processor, which no gate does.
+    ///
+    /// Without a name, every group runs that leaves the person at the
+    /// machine alone and whose needs are met.
+    Hardware {
+        /// The groups to run, whatever they do.
+        #[arg(value_parser = hardware::group_names())]
+        groups: Vec<String>,
+    },
 }
 
 impl Command {
-    fn steps(self) -> Vec<Step> {
+    fn steps(&self) -> Vec<Step> {
         match self {
             Self::Ci => gates::all(),
             Self::Fmt => vec![gates::fmt()],
@@ -66,14 +76,17 @@ impl Command {
             Self::Test => vec![gates::test()],
             Self::Doc => vec![gates::doc()],
             Self::Deny => vec![gates::deny()],
+            Self::Hardware { groups } => hardware::steps(groups),
         }
     }
 
-    /// A full run tolerates a gate that lacks what it needs, such as a tool
-    /// that is not installed; one requested by name must actually run.
-    fn unmet(self) -> Unmet {
+    /// A run of everything tolerates a step that lacks what it needs, such
+    /// as a tool that is not installed; one requested by name must actually
+    /// run.
+    fn unmet(&self) -> Unmet {
         match self {
             Self::Ci => Unmet::Skip,
+            Self::Hardware { groups } if groups.is_empty() => Unmet::Skip,
             _ => Unmet::Fail,
         }
     }

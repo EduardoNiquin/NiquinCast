@@ -3,7 +3,8 @@
 //! Every workspace package has a role, given by its directory and name, and a
 //! role decides which other packages it may depend on. Development
 //! dependencies are exempt: they never reach a shipped binary. What the
-//! dependencies cannot show is checked in the sources themselves.
+//! dependencies cannot show is checked in the sources themselves, and so is
+//! that every test left out of the gates has a place to be run from.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -101,6 +102,7 @@ struct Dependency {
 pub(crate) fn check(root: &Path) -> anyhow::Result<Vec<String>> {
     let mut problems = violations(&workspace(root)?);
     problems.extend(crate::sources::check(root, &ASSEMBLER_CRATES)?);
+    problems.extend(crate::hardware::check(root)?);
     Ok(problems)
 }
 
