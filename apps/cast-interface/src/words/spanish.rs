@@ -153,7 +153,8 @@ pub(super) const WORDS: Words = Words {
     connection: "Conexión",
     server: "Servidor que encuentra tus equipos (opcional)",
     server_note: "Con uno, los equipos ya emparejados se encuentran desde cualquier red. Escribe \
-                  la línea que muestra cast-signal al arrancar, la misma en los dos. Además, \
+                  la línea que muestra cast-signal al arrancar. Quien entre con un código a partir \
+                  de entonces la recibe de este equipo; en los demás, escribe la misma. Además, \
                   preguntan su dirección a un servidor público.",
     wrong_server: "Esa no es la línea completa del servidor, así que todavía no cuenta. Es como \
                    find.example:443/ y otras 64 letras y cifras.",

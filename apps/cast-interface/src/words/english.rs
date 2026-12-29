@@ -153,8 +153,9 @@ pub(super) const WORDS: Words = Words {
     connection: "Connection",
     server: "Server that finds your computers (optional)",
     server_note: "With one, computers that are paired find each other from any network. Write the \
-                  line that cast-signal shows when it starts, the same one on both. They also ask \
-                  a public server for their address.",
+                  line that cast-signal shows when it starts. Whoever is let in with a code from \
+                  then on gets it from this computer; on the others, write the same one. They \
+                  also ask a public server for their address.",
     wrong_server: "That is not the whole line of the server, so it does not count yet. It looks \
                    like find.example:443/ and 64 more letters and digits.",
     direct: "Look for a direct path",
