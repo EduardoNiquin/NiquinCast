@@ -246,8 +246,8 @@ fn a_host_knows_whether_it_may_be_controlled_and_whether_anybody_comes_in() {
     assert!(!guests.is_nobody().unwrap());
     assert!(!guests.may_be_controlled().unwrap());
 
-    // Asked before the client has come: the host has to be ready then.
-    guests.invite(Rights::Control, None, LASTING).unwrap();
+    let code = guests.invite(Rights::Control, None, LASTING).unwrap();
+    pair(&guests, 1, &code, Instant::now()).unwrap();
     assert!(guests.may_be_controlled().unwrap());
 
     let named = Guests::new(fingerprint(0xF0), known(), vec![fingerprint(2)]);

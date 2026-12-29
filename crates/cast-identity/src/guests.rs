@@ -130,16 +130,14 @@ impl Guests {
         }
     }
 
-    /// Whether anybody may control the host, or is invited to.
+    /// Whether any client that may come in may control the host.
     ///
     /// # Errors
     ///
     /// Returns a [`StoreError`] when the file of the clients cannot be read.
     pub fn may_be_controlled(&self) -> Result<bool, StoreError> {
-        let invited = self.invitation().as_ref().map(Invitation::may);
-        Ok(!self.named.is_empty()
-            || invited == Some(Rights::Control)
-            || self.known.all()?.iter().any(|c| c.may == Rights::Control))
+        let known = self.known.all()?;
+        Ok(!self.named.is_empty() || known.iter().any(|client| client.may == Rights::Control))
     }
 
     /// Whether nobody at all may come in, and nobody is invited.

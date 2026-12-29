@@ -10,6 +10,9 @@ const APPLICATION_NAME: &str = "NiquinCast";
 /// the identity of this machine.
 const IDENTITY_DIRECTORY: &str = "identity";
 
+/// The same, for the lists of the machines this one was paired with.
+const PAIRED_DIRECTORY: &str = "paired";
+
 /// The user's home directory is unknown, so the application has no place for
 /// its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -49,6 +52,16 @@ pub fn data_dir() -> Result<PathBuf, NoHomeDirectory> {
 /// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
 pub fn identity_dir() -> Result<PathBuf, NoHomeDirectory> {
     Ok(data_dir()?.join(IDENTITY_DIRECTORY))
+}
+
+/// Directory for the lists of the machines this one was paired with: the
+/// clients it knows as a host, and the hosts it knows as a client.
+///
+/// # Errors
+///
+/// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
+pub fn paired_dir() -> Result<PathBuf, NoHomeDirectory> {
+    Ok(data_dir()?.join(PAIRED_DIRECTORY))
 }
 
 fn project_dirs() -> Result<ProjectDirs, NoHomeDirectory> {

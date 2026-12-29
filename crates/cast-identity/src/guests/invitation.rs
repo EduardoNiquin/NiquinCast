@@ -46,11 +46,6 @@ impl Invitation {
         &self.code
     }
 
-    /// What the client that is invited may do.
-    pub(super) fn may(&self) -> Rights {
-        self.may
-    }
-
     /// Whether its time has run out by `now`.
     pub(super) fn is_over(&self, now: Instant) -> bool {
         now >= self.until

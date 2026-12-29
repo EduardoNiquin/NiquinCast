@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use std::convert::Infallible;
 
 use spake2::rand_core::{TryCryptoRng, TryRng};
@@ -16,7 +18,10 @@ fn parties(client: u8, host: u8) -> Parties {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
 }
 
 /// Draws the same byte for ever.

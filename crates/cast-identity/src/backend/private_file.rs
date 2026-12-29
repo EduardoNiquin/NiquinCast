@@ -41,7 +41,7 @@ fn create(path: &Path) -> io::Result<File> {
 
 /// The name a file has while it is written.
 fn unfinished(path: &Path) -> PathBuf {
-    let mut extension = path.extension().map(OsStr::to_owned).unwrap_or_default();
+    let mut extension = path.extension().map_or_default(OsStr::to_owned);
     if !extension.is_empty() {
         extension.push(".");
     }
