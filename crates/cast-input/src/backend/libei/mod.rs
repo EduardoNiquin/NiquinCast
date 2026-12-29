@@ -17,11 +17,13 @@
 mod codes;
 mod desk;
 mod device;
+mod offer;
 mod portal;
 
 use std::path::Path;
 
 use self::desk::Desk;
+pub(super) use self::offer::offered;
 use self::portal::Allowed;
 use crate::{Action, Injector, InputError};
 

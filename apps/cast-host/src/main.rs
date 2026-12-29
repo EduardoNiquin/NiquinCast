@@ -4,6 +4,8 @@
 //! for a codec the client can show, and sent uncompressed otherwise. What
 //! this machine plays goes with it, where it can be captured.
 
+mod check;
+
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -27,7 +29,7 @@ use cast_input::{Gamepads, Injector};
 use cast_session::{HostPipeline, HostSound, HostStages, OpenError, StageFactory, StopSignal};
 use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{Direct, Identity, QuicListener};
-use clap::{Args, Parser};
+use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 /// File, inside the application's data directory, in which the screen is
 /// remembered that the user of this machine agreed to share.
@@ -343,8 +345,14 @@ impl StageFactory for Stages {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    app::run(env!("CARGO_PKG_NAME"), || stream(&cli))
+    let asked = check::beside(Cli::command()).get_matches();
+    app::run(env!("CARGO_PKG_NAME"), || {
+        if asked.subcommand_matches(check::NAME).is_some() {
+            check::report();
+            return Ok(());
+        }
+        stream(&Cli::from_arg_matches(&asked)?)
+    })
 }
 
 /// Serves clients until the process is asked to stop.
@@ -410,13 +418,24 @@ fn stream(cli: &Cli) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-
     use super::*;
 
     #[test]
     fn the_command_line_is_well_formed() {
-        Cli::command().debug_assert();
+        check::beside(Cli::command()).debug_assert();
+    }
+
+    #[test]
+    fn a_machine_is_checked_without_anything_else_on_the_command_line() {
+        let parse = |arguments: &[&str]| {
+            let program = [&["cast-host"], arguments].concat();
+            check::beside(Cli::command()).try_get_matches_from(program)
+        };
+
+        let asked = parse(&["check"]).unwrap();
+
+        assert!(asked.subcommand_matches(check::NAME).is_some());
+        assert!(parse(&["check", "--direct"]).is_err());
     }
 
     #[test]

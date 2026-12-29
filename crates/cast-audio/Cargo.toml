@@ -24,6 +24,7 @@ sdl3 = ["dep:sdl3", "dep:tracing"]
 wasapi = ["dep:tracing", "dep:windows"]
 
 [dependencies]
+cast-core.workspace = true
 cast-frame.workspace = true
 opusic-c = { workspace = true, optional = true }
 sdl3 = { workspace = true, optional = true }

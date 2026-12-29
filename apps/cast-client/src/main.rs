@@ -10,6 +10,8 @@
 //! display, and show over the picture how the stream is doing. What the host
 //! plays is heard beside it, where this machine has an output.
 
+mod check;
+
 use std::net::ToSocketAddrs;
 use std::process::ExitCode;
 
@@ -27,7 +29,7 @@ use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, ClientSound, StopSignal};
 use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{self, Direct, Identity};
-use clap::{Args, Parser};
+use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 /// What the title bar of the window says.
 const WINDOW_TITLE: &str = "NiquinCast";
@@ -110,8 +112,14 @@ impl WindowOptions {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    app::run(env!("CARGO_PKG_NAME"), || watch(&cli))
+    let asked = check::beside(Cli::command()).get_matches();
+    app::run(env!("CARGO_PKG_NAME"), || {
+        if asked.subcommand_matches(check::NAME).is_some() {
+            check::report();
+            return Ok(());
+        }
+        watch(&Cli::from_arg_matches(&asked)?)
+    })
 }
 
 /// Presents the host's stream until the host ends it, the window is closed
@@ -187,13 +195,24 @@ fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-
     use super::*;
 
     #[test]
     fn the_command_line_is_well_formed() {
-        Cli::command().debug_assert();
+        check::beside(Cli::command()).debug_assert();
+    }
+
+    #[test]
+    fn a_machine_is_checked_without_anything_else_on_the_command_line() {
+        let parse = |arguments: &[&str]| {
+            let program = [&["cast-client"], arguments].concat();
+            check::beside(Cli::command()).try_get_matches_from(program)
+        };
+
+        let asked = parse(&["check"]).unwrap();
+
+        assert!(asked.subcommand_matches(check::NAME).is_some());
+        assert!(parse(&["check", "--direct"]).is_err());
     }
 
     #[test]

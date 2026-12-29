@@ -16,9 +16,10 @@ workspace = true
 # The screen of Windows, through the duplication of DXGI.
 dxgi = ["dep:tracing", "dep:windows"]
 # The screen, through the desktop portal and PipeWire.
-pipewire = ["dep:ashpd", "dep:cast-core", "dep:futures-util", "dep:libloading", "dep:pipewire", "dep:tokio", "dep:tracing"]
+pipewire = ["dep:ashpd", "dep:futures-util", "dep:libloading", "dep:pipewire", "dep:tokio", "dep:tracing"]
 
 [dependencies]
+cast-core.workspace = true
 cast-frame.workspace = true
 thiserror.workspace = true
 
@@ -26,7 +27,6 @@ thiserror.workspace = true
 # nowhere else. Its library is the one the system provides.
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { workspace = true, optional = true }
-cast-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 # EGL, OpenGL and CUDA, which copy a screen on the graphics card, are those
 # of the card's driver, loaded when a capture starts: a host that lacks
