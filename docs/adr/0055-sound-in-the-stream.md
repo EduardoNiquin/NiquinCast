@@ -1,6 +1,7 @@
 # 0055. Sound in the stream
 
-- Status: accepted
+- Status: accepted; refined by 0063 (a source that comes back by itself, on
+  Windows)
 - Date: 2026-12-28
 - Refines: 0002 (a third thread of a host), 0004 (a third way of sending),
   0030 (what a datagram may carry), 0037 (how much QUIC holds of what is to

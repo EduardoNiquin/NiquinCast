@@ -1,9 +1,10 @@
-//! Cuts what PipeWire gives, in blocks of any length, into frames, says
-//! when each was captured, and leaves out silence.
+//! Cuts what a system gives, in blocks of any length, into frames, says when
+//! each was captured, and leaves out silence.
 
 use std::time::Duration;
 
-use crate::sound::{FRAME_LEN, FRAME_TIME, SAMPLE_RATE, Sound, Stereo, peak};
+use super::lasting;
+use crate::sound::{FRAME_LEN, FRAME_TIME, Sound, Stereo, peak};
 
 /// Frames of silence that are given before no more are: 300 ms. Opus takes
 /// half of that to fall quiet itself, and whoever plays the sound has to
@@ -24,7 +25,7 @@ const FOLLOWED: u32 = 64;
 
 /// Turns blocks of samples into frames.
 #[derive(Debug, Default)]
-pub(super) struct Cutter {
+pub(crate) struct Cutter {
     /// Samples that do not fill a frame yet.
     begun: Vec<Stereo>,
     /// When the first of them was captured.
@@ -36,7 +37,7 @@ pub(super) struct Cutter {
 impl Cutter {
     /// Takes `block`, whose last sample was captured at `end`, and gives
     /// each frame that is full to `give`.
-    pub(super) fn cut(&mut self, block: &[Stereo], end: Duration, mut give: impl FnMut(Sound)) {
+    pub(crate) fn cut(&mut self, block: &[Stereo], end: Duration, mut give: impl FnMut(Sound)) {
         let measured = end.saturating_sub(lasting(self.begun.len() + block.len()));
         let mut pts = match self.pts {
             Some(expected) if expected.abs_diff(measured) <= A_GAP => {
@@ -73,12 +74,6 @@ impl Cutter {
         self.begun.drain(..self.begun.len() - rest.len());
         self.pts = Some(pts);
     }
-}
-
-/// How long `samples` last.
-fn lasting(samples: usize) -> Duration {
-    let samples = u32::try_from(samples).unwrap_or(u32::MAX);
-    Duration::from_secs(samples.into()) / SAMPLE_RATE
 }
 
 #[cfg(test)]

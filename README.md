@@ -12,8 +12,8 @@ encoder for Media Foundation. The client decodes the stream and shows it in
 a window. On Windows, and on Linux with an NVIDIA card and its own driver, it
 decodes on the graphics card where the card takes the stream, and in software
 elsewhere. Without a card that encodes on the host, or a codec both sides
-have, the stream is sent uncompressed. What a Linux host plays is heard at
-the client, in time with the picture.
+have, the stream is sent uncompressed. What the host plays is heard at the
+client, in time with the picture.
 
 ## Requirements
 
@@ -101,9 +101,12 @@ for an administrator and the lock screen; the host says so once in its log.
 
 The client hears what the host plays, whichever output that goes to. The host
 goes on playing it too. Mute its output to hear it at the client alone: what
-is captured is the sound before the volume of the output. A host that cannot
-capture sound, as on Windows, and a client without an output go on without it
-and say so. `--no-sound` turns it off, on either side. Give it to one of them
+is captured is the sound before the volume of the output. Some Windows
+machines, those with Intel's Smart Sound driver among them, are said to
+capture silence then. A Windows host needs version 1703 of Windows 10 or later
+for its sound. A host that cannot capture sound and a client without an output
+go on without it and say so; a Windows host tries again until it can.
+`--no-sound` turns it off, on either side. Give it to one of them
 when both run on one machine: the client would play into what the host
 captures, again and again.
 

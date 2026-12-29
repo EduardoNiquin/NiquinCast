@@ -145,10 +145,9 @@ says when it starts that there are none.
   report the same of Win+L; it was not looked at.
 - What turns less than a notch is passed on as it is. A program that knows
   only whole notches may leave it out, as with any touchpad.
-- Motion is never asked for until the host finds out that a program holds the
-  pointer, which takes a source that says what becomes of the pointer. The one
-  of Windows does not yet (ADR 0057). A game that holds the pointer gets
-  places until then.
+- Motion is asked for once the host finds out that a program holds the
+  pointer, by what the capture says of the pointer (ADR 0062). A game that
+  holds it gets places until then.
 - The classic console of Windows stops a program whose window is clicked in, until a
   key is pressed there. A client that clicks into the host's own window stops
   the stream; Escape in that window goes on with it.
@@ -164,9 +163,7 @@ says when it starts that there are none.
 
 On the laptop, with `cast-host.exe` of the `package` job of CI, and a client on
 another machine that reaches it. On one machine alone the client would show its
-own window in itself. The client says its fingerprint when it starts. Until the
-host says what its pointer looks like, the client shows none over the picture:
-look at the laptop to see where it is.
+own window in itself. The client says its fingerprint when it starts.
 
 1. `cast-host.exe --listen 0.0.0.0:47800 --allow-control <fingerprint>`, not as
    an administrator, with UDP port 47800 let through its firewall. Nobody is

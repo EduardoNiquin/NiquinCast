@@ -128,9 +128,8 @@ has moved it (ADR 0059). What Windows says of one that is not seen:
 ## Trying it
 
 On a Windows laptop with a build of the `package` job of CI, unlocked. A
-client that may control the host needs `SendInput` (ADR 0061). Without it,
-the client only watches, and the pointer of the host is drawn in its window
-while somebody moves it at the host. `CAST_LOG=debug` has the host log each
+client may control the host (ADR 0061), or only watch: then the pointer of the
+host is drawn in its window while somebody moves it at the host. `CAST_LOG=debug` has the host log each
 change of looks, with its `kind`, size and hot spot.
 
 Start `cast-host.exe`, and a client on another machine.
