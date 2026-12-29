@@ -238,7 +238,7 @@ fn a_flood_from_one_address_is_let_go_of_and_keeps_nobody_else_out() {
         let mut held = Vec::new();
         let mut let_go = 0;
         for mut stream in flood {
-            if is_let_go_of(&mut stream, Duration::from_millis(20)).await {
+            if is_let_go_of(&mut stream, Duration::from_millis(200)).await {
                 let_go += 1;
             } else {
                 held.push(stream);

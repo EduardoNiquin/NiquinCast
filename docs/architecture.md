@@ -26,7 +26,11 @@ types from its window. On a Linux host it also turns the view of games, and
 plugs its gamepads into the host, where games have them rumble. Real backends replace the rest
 one layer at a time.
 
-A third program, `niquincast`, is the window in which a user does all this
+The two find each other at an address, or through `cast-signal`, a small server
+that their user runs on the internet: it carries a few words between them that
+it cannot read, and they connect directly. The stream never passes through it.
+
+Another program, `niquincast`, is the window in which a user does all this
 without a command line. It starts the other two and has no part in a stream.
 
 ## Workspace layout
@@ -35,6 +39,7 @@ without a command line. It starts the other two and has no part in a stream.
 crates/   Libraries, one responsibility each.
 apps/     Thin binaries that assemble libraries. No logic of their own.
 xtask/    Workspace automation (quality gates).
+packaging/ What an installed program needs beside it.
 docs/     Architecture, conventions, decision records (adr/) and audits (audits/).
 ```
 
@@ -44,17 +49,18 @@ Crates are created when their first real code is written.
 
 | Crate | Responsibility | Status |
 |---|---|---|
-| `cast-core` | Logging, metrics, paths, program start-up, the troubles that a program tells another by its exit code, and the form in which a layer says what a machine can do, shared by everything | exists |
-| `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, and what a client may do | exists |
+| `cast-core` | Logging, metrics, paths, program start-up, whom a server takes for one and the same, the troubles that a program tells another by its exit code, and the form in which a layer says what a machine can do, shared by everything | exists |
+| `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, what a client may do, and how an identity is proved over TLS | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides, with the first connection kept for when it stops working |
+| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides, with the first connection kept for when it stops working, or without a first one through a pipe that somebody else carries |
+| `cast-rendezvous` | How two machines that share no address find each other through a server: its messages, the server, and the sides of a host and a client | exists |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux); `SendInput` (Windows) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
-| `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, and pairs the two | exists |
+| `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, pairs the two, and has them find each other | exists |
 | `cast-local` | The programs of one machine: how one starts another and learns how it ended, and the desk where a host that runs is seen and asked for something | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |
@@ -65,7 +71,7 @@ Crates are created when their first real code is written.
 | `cast-client` | Displays a host's stream | shows it in a window or in full screen |
 | `cast-interface` | The window of `niquincast`: the computers that are known, whether others may come in to this one, and the settings, in English and Spanish | exists |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
-| `cast-signal` | Signaling service | planned |
+| `cast-signal` | The server through which hosts and clients find each other. Runs on Linux, with `packaging/signal/` | exists |
 
 ## Dependency rules
 
@@ -155,6 +161,15 @@ second, and starts hosts and clients as programs of their own: a driver that
 crashes takes only those along, and a host goes on when the interface is
 closed. They say by their exit code what went wrong. Pairing alone is done in
 the interface, on a thread. See [ADR 0069](adr/0069-an-interface.md).
+
+A host that is found through a server has a runtime of its own for the
+connection to it, which is made again whenever it is lost. Each client that the
+server announces is met on a thread, four at once, which opens the path to it
+and leaves it with the listener: from there on it is a client like any other.
+Neither the thread that calls `serve` nor a stream has to do with the server.
+The server itself has a task for each connection, and one lock around who is
+there and who asks for whom, under which nothing waits. See
+[ADR 0070](adr/0070-found-through-a-server.md).
 
 A host streams on the thread of its client. A second one listens to the
 client all the time, so that what it says is taken as it arrives, however
@@ -496,6 +511,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   path opens. Until the first connection has shown
   what it carries, the frames that go by it are small or few. See
   [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
+- **Found through a server:** the two have to be paired first, at an address.
+  A connection that began so has no other way, and ends when its path dies. Where
+  no path opens there is no stream: there is no relay. Two machines behind one
+  router may not find each other so. A network that lets its users out through a
+  web proxy alone keeps them from the server. Who knows the fingerprint of a
+  host, and has eight addresses, can keep its clients from being heard while
+  they go on. It was not tried over the internet yet. See
+  [ADR 0070](adr/0070-found-through-a-server.md).
 - **Flow:** the host asks its encoder for what the connection carries, in
   steps, which were made seldom while every change cost a keyframe; NVENC
   no longer needs one, and the steps and waits were not measured anew. On a

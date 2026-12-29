@@ -730,8 +730,9 @@ tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md),
 [ADR 0030](adr/0030-video-on-datagrams.md),
 [ADR 0044](adr/0044-a-client-proves-who-it-is.md),
-[ADR 0055](adr/0055-sound-in-the-stream.md) and
-[ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
+[ADR 0055](adr/0055-sound-in-the-stream.md),
+[ADR 0065](adr/0065-a-direct-path-that-may-fail.md) and
+[ADR 0070](adr/0070-found-through-a-server.md).
 
 The connection uses TLS 1.3 with the ALPN name `niquincast/6`, where the
 number is the version of this mapping. A side that looks for a
@@ -1018,9 +1019,75 @@ acknowledged; if the way fails before, it does so on way 0. The connection
 is lost when no way is left. If way 0 is, the connection goes on by the
 direct path for as long as that works.
 
+### An introduction
+
+Two machines that share no address have no first connection to open a direct
+path with. They say the same through a pipe that somebody else carries between
+them ([ADR 0070](adr/0070-found-through-a-server.md)), such as the
+[signaling](#signaling) service. The pipe is a stream of bytes each way, and
+nobody trusts whoever carries it:
+
+1. The two speak TLS 1.3 through the pipe, with the ALPN name
+   `niquincast/6+introduced`, whose number is that of this mapping. The client
+   opens it. Each proves its identity, as on any connection. The client goes on
+   with the host it expects and no other, and the host with a client it knows
+   and no other.
+2. Inside, they say the words of [a direct path](#a-direct-path), in the same
+   order. Any path that is answered is taken, since there is none to compare
+   it with.
+3. The client opens a QUIC connection over it with the ALPN name
+   `niquincast/6`, on which both prove the same identities again.
+
+That connection has one way, and is lost when its path is. The pipe is not
+needed any more.
+
+## Signaling
+
+Version: **1**. Implemented by `cast-rendezvous`, whose tests pin what follows.
+See [ADR 0070](adr/0070-found-through-a-server.md).
+
+A host and a client connect to a server over TCP, on port 443 unless its user
+chose another, and speak TLS 1.3 with the ALPN name `niquincast-signal/1`, where
+the number is the version of what is said. The server proves an identity whose
+fingerprint its user gave to both. They prove theirs to the server.
+
+Each side then sends messages: the length of what follows as a `u16`, at most
+1,029, a byte that says what it is, and its fields.
+
+| Kind | Message | Fields | From | Meaning |
+|---|---|---|---|---|
+| `0x01` | Here | | Host | It is there to be asked for. The first it says |
+| `0x02` | Beat | | Host, server | The host is there still. The server answers each with one |
+| `0x03` | Ask | host, 32 bytes | Client | It asks for the host with this fingerprint. The first it says |
+| `0x04` | Asked | visit `u32`, client, 32 bytes | Server | To a host: the client with this fingerprint asks for it |
+| `0x05` | Answer | visit `u32` | Host, server | The host knows the client, and the pipe is open. Passed on to the client |
+| `0x06` | Words | visit `u32`, 1 to 1,024 bytes | All | The next bytes in the pipe. Passed on to its other end |
+| `0x07` | Over | visit `u32` | Host, server | The pipe is closed |
+| `0x08` | Not there | | Server | To a client: the host is not there, or does not know it |
+
+- A *visit* is a client that asks for a host. The server numbers those of each
+  host. A client has one, which is number 0 to it.
+- A host that does not know the client says nothing to the server either. A
+  client that was not answered three seconds after it asked is told *not there*,
+  whatever the reason, and never sooner.
+- An answer may come for a visit that is over by then. It is ignored, and so are
+  words.
+- A pipe carries 16 KiB each way, and ends 40 seconds after the client asked. The
+  server closes it with *over* to the host, and to the client by ending its
+  connection.
+- A host sends a beat every 10 seconds. It and the server give each other up after
+  30 seconds without a word.
+- A host that connects again takes the place of its older connection, which the
+  server ends.
+- The server ends the connection of whoever says anything else, and lets go of
+  connections beyond its limits before the handshake, without a word.
+
+What goes through the pipe of a visit is [an introduction](#an-introduction).
+
 ## Changing the protocol
 
 Any change to the message layouts, to the connection flow or to what a
 codec's payload may hold requires bumping `PROTOCOL_VERSION`, updating this
 document and updating the tests in `cast-proto` and `cast-session`. Any change to the QUIC mapping requires
 bumping the number in its ALPN name instead, with the tests of the backend.
+Signaling has a number of its own, in its ALPN name too.

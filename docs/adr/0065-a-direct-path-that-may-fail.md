@@ -1,6 +1,7 @@
 # 0065. A direct path that may fail
 
-- Status: accepted
+- Status: accepted; refined by 0070 (a connection that has a path and no first
+  connection)
 - Date: 2026-12-28
 - Refines: 0004 (a connection of more than one way, and a sender that says
   it was interrupted), 0008 (a client may have a host look for a path
