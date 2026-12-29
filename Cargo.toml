@@ -78,6 +78,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 windows = { version = "0.101", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_System_Performance"] }
 windows-sys = "0.101"
 
+[workspace.lints.cargo]
+# Cargo sees by itself which crates the compiler never looked into. It says
+# so of what is built for the system at hand, and not of what only tests use.
+unused_dependencies = "deny"
+
 [workspace.lints.rust]
 # `deny`, not `forbid`: FFI modules opt in with an explicit `#[allow(unsafe_code)]`.
 unsafe_code = "deny"
