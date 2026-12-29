@@ -862,30 +862,37 @@ stream or closed with code 1. Any other end means the connection was lost.
 With the ALPN name `niquincast/7+direct`, and only then, the client opens a
 bidirectional stream before anything else, and the two sides tell each
 other on it where the internet sees them
-([ADR 0043](adr/0043-a-direct-path.md)). It carries words of seven bytes:
+([ADR 0043](adr/0043-a-direct-path.md)). It carries words of 13 bytes:
 
 | Field | Type | Meaning |
 |---|---|---|
 | kind | `u8` | `0x00` stay, `0x01` at |
-| address | 4 bytes | For *at*, an IPv4 address in network order; otherwise zero |
-| port | `u16` | For *at*, its UDP port; otherwise zero |
+| kept address | 4 bytes | For *at*, the IPv4 address of the kept end, in network order; otherwise zero |
+| kept port | `u16` | For *at*, its UDP port; otherwise zero |
+| new address | 4 bytes | The same of the new end |
+| new port | `u16` | |
 
-1. The client says at which address the internet sees a socket it has just
-   opened. The host answers with the address of a socket of its own, the
-   same one each time, or with *stay* if it does not know it.
-2. Both send STUN binding requests (RFC 8489, no attributes) from those
-   sockets to the address the other named, every 50 ms, and answer each
+Each side has two ends, which are sockets of its own: one that it keeps for
+the whole search, and one that is new in each attempt.
+
+1. The client says at which addresses the internet sees its two ends. The
+   host answers with those of its own, or with *stay* if it does not know
+   them. The end that this host keeps is on port 47810.
+2. The kept end of each side goes with the new one of the other. Both sides
+   send STUN binding requests (RFC 8489, no attributes) from each of their
+   ends to the address of the one it goes with, every 50 ms, and answer each
    other's with a success response that has `XOR-MAPPED-ADDRESS`.
-3. If none of the client's is answered in a second it opens another socket
-   and starts again at 1, up to four times.
+3. If none of the client's is answered in a second, both sides open another
+   end in place of the new one and start again at 1, up to four times.
 4. If one is, and the path is the faster one, the client opens a second
    QUIC connection over it, with the ALPN name `niquincast/7`, on which it
    proves the identity it proved on the first. The host closes one that
-   proves another.
+   proves another. The other end of each side is closed.
 5. Otherwise the client says *stay*, and there is no direct path for now.
 
-A host takes no address of a private network, and accepts on that socket
-nothing but one connection from the address the client named last.
+A host takes no address of a private network, and accepts on either of its
+ends nothing but one connection from the address that goes with it, of those
+the client named last.
 
 The first message waits for the end of that. From then on the client may
 begin a search again, on another bidirectional stream, whenever there is no

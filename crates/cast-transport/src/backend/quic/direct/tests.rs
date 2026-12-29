@@ -1,9 +1,12 @@
+mod network;
+
 use std::net::UdpSocket;
 use std::num::NonZeroU32;
 use std::thread;
 
 use cast_impair::{Conditions, Relay};
 
+use self::network::{Internet, Side};
 use super::stun::{Message, is_stun};
 use super::*;
 use crate::backend::quic::{Identity, QuicListener, connect, connect_directly, tls};
@@ -14,7 +17,7 @@ const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOC
 
 /// Where nobody answers: the port that throws away what it is sent, which
 /// nothing listens on here.
-const NOBODY: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9);
+pub(in super::super) const NOBODY: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9);
 
 const LIMITS: ReceiveLimits = ReceiveLimits {
     reliable: 256 * 1024,
@@ -148,7 +151,7 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
     // As in a network that takes the first session to an address one way
     // and those after it another: the host sends its first checks to where
     // the client is not, and does not hear those of the client.
-    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY])], 0);
+    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY; 2])], 0);
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
@@ -156,8 +159,27 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
 }
 
 #[test]
+fn a_path_opens_whichever_side_has_a_network_that_learns() {
+    let networks = [
+        Internet::default(),
+        Internet::learning_in_front_of(Side::Client),
+        Internet::learning_in_front_of(Side::Host),
+    ];
+    for (internet, whose) in networks
+        .iter()
+        .zip(["nobody's", "the client's", "the host's"])
+    {
+        let direct = |side| Direct::within_this_machine(vec![internet.server_for(side)], 0);
+
+        let mut pair = Pair::connected(Some(direct(Side::Host)), Some(&direct(Side::Client)));
+
+        assert!(!pair.talks_by_the_slow_way(), "{whose} network learns");
+    }
+}
+
+#[test]
 fn the_first_connection_goes_on_where_no_path_opens() {
-    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY; ATTEMPTS])], 0);
+    let mistaken = Direct::within_this_machine(vec![stun_server_that_says(|_| NOBODY)], 0);
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
@@ -275,7 +297,11 @@ fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
 
 #[test]
 fn a_word_reads_back_as_it_was_written() {
-    for word in [Word::Stay, Word::At(NOBODY)] {
+    let addresses = Addresses {
+        kept: NOBODY,
+        new: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 47_810),
+    };
+    for word in [Word::Stay, Word::At(addresses)] {
         assert_eq!(Word::read(word.write()), Some(word));
     }
     assert_eq!(Word::read([2; WORD_LEN]), None);

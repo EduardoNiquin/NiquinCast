@@ -45,7 +45,7 @@ impl RawPeer {
         peer.runtime.block_on(async {
             let (mut talk, _) = peer.connection.open_bi().await.unwrap();
             // Not a word of that talk: the host waits for no other.
-            talk.write_all(&[0xFF; 7]).await.unwrap();
+            talk.write_all(&[0xFF; 13]).await.unwrap();
         });
         peer
     }

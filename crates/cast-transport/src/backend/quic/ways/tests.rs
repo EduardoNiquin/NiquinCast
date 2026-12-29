@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use cast_impair::{Conditions, Relay, Way};
 
 use crate::backend::quic::direct::Direct;
-use crate::backend::quic::direct::tests::stun_server_that_says;
+use crate::backend::quic::direct::tests::{NOBODY, stun_server_that_says};
 use crate::backend::quic::{Identity, QuicListener, connect_directly};
 use crate::testing::{PATIENCE, bounded};
 use crate::{
@@ -89,15 +89,18 @@ impl Machines {
     fn connected_by(first: Conditions, path: Conditions) -> Self {
         let port = port_of_its_own();
         let path = Relay::start(LOCALHOST, port, path).unwrap();
-        let seen_at = |address: SocketAddr| {
-            let SocketAddr::V4(address) = address else {
-                unreachable!("the relay is on IPv4");
-            };
-            vec![stun_server_that_says(move |_: SocketAddrV4| address)]
+        let (SocketAddr::V4(to_host), SocketAddr::V4(to_client)) =
+            (path.address(), path.address_of_the_client().unwrap())
+        else {
+            unreachable!("the relay is on IPv4");
         };
-        let of_the_host = Direct::within_this_machine(seen_at(path.address()), port.port());
-        let of_the_client =
-            Direct::within_this_machine(seen_at(path.address_of_the_client().unwrap()), 0);
+        // The link leads to the end that the host keeps, and to no other.
+        let kept = port.port();
+        let of_the_host =
+            stun_server_that_says(move |end| if end.port() == kept { to_host } else { NOBODY });
+        let of_the_host = Direct::within_this_machine(vec![of_the_host], kept);
+        let of_the_client = stun_server_that_says(move |_| to_client);
+        let of_the_client = Direct::within_this_machine(vec![of_the_client], 0);
 
         let identity = Identity::generate().unwrap();
         let mut listener =

@@ -435,7 +435,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   connection is not made again when it is lost: from then on the stream
   ends with its path. Two ways that share what broke, as the network at
   home, fail together, and the stream with them. A path that loses nearly
-  everything but not all of it is kept. Until the first connection has shown
+  everything but not all of it is kept. Where a network that has to learn of
+  a session before it takes it the short way is in front of both sides, no
+  path opens. Until the first connection has shown
   what it carries, the frames that go by it are small or few. See
   [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
 - **Flow:** the host asks its encoder for what the connection carries, in

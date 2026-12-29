@@ -47,15 +47,14 @@ fn link(delay: Duration) -> Conditions {
     }
 }
 
-/// A STUN server that tells whoever asks that the internet sees them at
-/// `seen_at`.
-fn stun_server(seen_at: SocketAddr) -> String {
+/// Where nobody answers: the port that throws away what it is sent, which
+/// nothing listens on here.
+const NOBODY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 9);
+
+/// A STUN server that tells whoever asks that the internet sees them at what
+/// `says` makes of their address.
+fn stun_server(says: impl Fn(SocketAddr) -> SocketAddr + Send + 'static) -> String {
     const MAGIC: u32 = 0x2112_A442;
-    let SocketAddr::V4(seen_at) = seen_at else {
-        unreachable!("every address here is of IPv4");
-    };
-    let port = seen_at.port() ^ u16::try_from(MAGIC >> 16).unwrap();
-    let address = u32::from(*seen_at.ip()) ^ MAGIC;
     let socket = UdpSocket::bind(LOCALHOST).unwrap();
     let server = socket.local_addr().unwrap();
     // It ends with the tests: nothing waits for it.
@@ -66,6 +65,11 @@ fn stun_server(seen_at: SocketAddr) -> String {
             let Ok((_, from)) = socket.recv_from(&mut request) else {
                 continue;
             };
+            let SocketAddr::V4(seen_at) = says(from) else {
+                unreachable!("every address here is of IPv4");
+            };
+            let port = seen_at.port() ^ u16::try_from(MAGIC >> 16).unwrap();
+            let address = u32::from(*seen_at.ip()) ^ MAGIC;
             // A success, 12 bytes long, to the request with this cookie and
             // number: XOR-MAPPED-ADDRESS, 8 bytes long, of IPv4.
             let mut answer = vec![0x01, 0x01, 0, 12];
@@ -83,12 +87,20 @@ fn stun_server(seen_at: SocketAddr) -> String {
 /// between the two. The long one lasts until the last of what is returned
 /// is dropped.
 fn connected() -> (Connection, Connection, Relay, Relay) {
-    // The port of the host's end of every direct path, which is free.
-    let port = UdpSocket::bind(LOCALHOST).unwrap().local_addr().unwrap();
-    let path = Relay::start(LOCALHOST, port, link(Duration::from_millis(3))).unwrap();
-    let of_the_host = Direct::within_this_machine(vec![stun_server(path.address())], port.port());
-    let seen_at = path.address_of_the_client().unwrap();
-    let of_the_client = Direct::within_this_machine(vec![stun_server(seen_at)], 0);
+    // The port of the end that the host keeps, which is free. The short link
+    // leads to that one, and to no other.
+    let kept = UdpSocket::bind(LOCALHOST).unwrap().local_addr().unwrap();
+    let path = Relay::start(LOCALHOST, kept, link(Duration::from_millis(3))).unwrap();
+    let (to_host, to_client) = (path.address(), path.address_of_the_client().unwrap());
+    let of_the_host = stun_server(move |end| {
+        if end.port() == kept.port() {
+            to_host
+        } else {
+            NOBODY
+        }
+    });
+    let of_the_host = Direct::within_this_machine(vec![of_the_host], kept.port());
+    let of_the_client = Direct::within_this_machine(vec![stun_server(move |_| to_client)], 0);
 
     let identity = Identity::generate().unwrap();
     let limits = HostPipeline::RECEIVE_LIMITS;

@@ -4,7 +4,8 @@
 - Date: 2026-12-28
 - Refines: 0004 (a connection of more than one way, and a sender that says
   it was interrupted), 0008 (a client may have a host look for a path
-  again), 0043 (the first connection stays, and a path is looked for again),
+  again), 0043 (the first connection stays, a path is looked for again, and
+  each side has two ends while it is),
   0044 (one client proves the same identity on every connection of its
   stream) and 0055 (by which way prompt messages go)
 
@@ -23,7 +24,38 @@ choice hard is that nobody says that a path died. It falls silent, and so
 does a peer whose machine is busy, or a network at home that stops for
 half a second.
 
+And there are paths that never opened. With the client on a network that
+sends the first session to an address and port the long way, and those after
+it the short one, the path opened at the second attempt. With the host on
+that same network, on 2026-12-29, it did not open in three searches of four
+attempts each. The host kept its port and the client took a new one each
+time. So a network in front of the client saw the same destination again, and
+one in front of the host a new one: every attempt was a first session.
+
 ## Decision
+
+**Each side has two ends while a path is looked for**
+
+- One it keeps for the whole search, and one that is new in each attempt. The
+  kept end of each goes with the new one of the other, both at once.
+- A network that learns has to see a destination again, in a session that is
+  new: the port of the other side has to stay, and that of its own side has
+  to change. The new end of the client and the kept one of the host do that
+  for a network in front of the client, as before. The kept end of the client
+  and the new one of the host do it for one in front of the host.
+- The path that is answered first, and faster than the first connection, is
+  the one. QUIC takes over that socket, and the other is closed. The host
+  waits for QUIC on both, and accepts on either nobody but the client, from
+  the address that goes with it.
+- A search that finds none takes as long as before. It sends twice as many
+  checks, to two addresses that the client named, and asks the STUN server
+  for each new end.
+- With such a network in front of both sides none of it helps: the new end of
+  each is then a new destination for the other's network.
+- That the network in front of the host is what kept the path from opening is
+  what fits, and was not measured. A network that behaves so was made up for
+  the tests: behind it no path opened with the host's one port, and one does
+  with two ends, whichever side it is in front of.
 
 **The first connection stays open**
 
@@ -96,9 +128,9 @@ half a second.
   it waits twice as long, up to five minutes. A path that lasted a minute has
   it begin with a second again, and one that did not does not: a path that
   dies over and over costs a still picture each time.
-- A search costs the host one question to its STUN server and the client up
-  to four, one for each socket it tries, and each up to about a hundred
-  packets of 20 bytes to the other, within five seconds. After the
+- A search costs each side up to five questions to its STUN server, one for
+  each end, and up to about two hundred packets of 20 bytes to the other,
+  within five seconds. After the
   first ten minutes without a path that is one search every five minutes.
 - It goes on where the first search found none too: what stood in the way may
   be gone later.
@@ -119,8 +151,8 @@ half a second.
   the first connection, which is what they could do before by breaking
   neither: they gain nothing but a longer way.
 - A client can have its host send checks to an address, as it could before,
-  and now as long as it stays connected: 20 small packets a second at the
-  most, to an address that is not of a private network. The host begins no
+  and now as long as it stays connected: 40 small packets a second at the
+  most, to addresses that are not of a private network. The host begins no
   search within a second of the one before.
 
 ## Measured

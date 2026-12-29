@@ -860,6 +860,11 @@ Then:
         ([ADR 0065](adr/0065-a-direct-path-that-may-fail.md))
   - [ ] That tried by hand between two machines, with the port of the path
         blocked in the middle of a stream
+  - [x] A direct path opens whichever of the two is on a network that takes
+        the first session to an address the long way: it did only for the
+        client
+        ([ADR 0065](adr/0065-a-direct-path-that-may-fail.md))
+  - [ ] That tried between two machines, with the host on such a network
   - [ ] The first connection made again when it is lost while the stream
         goes by the direct path: until then nothing is left to go back to
   - [ ] Without being asked, once the user has lived with `--direct` for a
