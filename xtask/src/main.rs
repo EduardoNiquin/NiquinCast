@@ -1,4 +1,5 @@
-//! Workspace automation: one entry point for every quality gate.
+//! Workspace automation: one entry point for every quality gate, and for the
+//! installers.
 //!
 //! Run it as `cargo xtask <command>`. Each gate writes its full output to
 //! `target/xtask/<gate>.log` and the run is summarized in
@@ -16,6 +17,8 @@ mod cargo;
 mod gates;
 mod hardware;
 mod libtest;
+mod licences;
+mod package;
 mod pipeline;
 mod process;
 mod report;
@@ -28,7 +31,7 @@ use clap::{Parser, Subcommand};
 
 use crate::pipeline::{Step, Unmet};
 
-/// Runs the NiquinCast quality gates.
+/// Runs the NiquinCast quality gates, and makes its installers.
 #[derive(Debug, Parser)]
 #[command(about)]
 struct Cli {
@@ -63,11 +66,16 @@ enum Command {
         #[arg(value_parser = hardware::group_names())]
         groups: Vec<String>,
     },
+    /// Build the programs, and the installer of this system from them.
+    ///
+    /// It is left in `target/package`. Nothing is installed.
+    Package,
 }
 
 impl Command {
-    fn steps(&self) -> Vec<Step> {
-        match self {
+    /// What it checks. None if it does something else.
+    fn steps(&self) -> Option<Vec<Step>> {
+        let steps = match self {
             Self::Ci => gates::all(),
             Self::Fmt => vec![gates::fmt()],
             Self::Arch => vec![gates::arch()],
@@ -77,7 +85,9 @@ impl Command {
             Self::Doc => vec![gates::doc()],
             Self::Deny => vec![gates::deny()],
             Self::Hardware { groups } => hardware::steps(groups),
-        }
+            Self::Package => return None,
+        };
+        Some(steps)
     }
 
     /// A run of everything tolerates a step that lacks what it needs, such
@@ -95,15 +105,25 @@ impl Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    let command = cli.command;
-    match pipeline::run(&workspace_root(), &command.steps(), command.unmet()) {
-        Ok(report) if report.passed() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::FAILURE,
+    match run(&cli.command) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("xtask: {error:#}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Does what was asked for. Returns whether it came out well.
+fn run(command: &Command) -> anyhow::Result<bool> {
+    let root = workspace_root();
+    if let Some(steps) = command.steps() {
+        return Ok(pipeline::run(&root, &steps, command.unmet())?.passed());
+    }
+    let installer = package::make(&root)?;
+    println!("{}", installer.display());
+    Ok(true)
 }
 
 fn workspace_root() -> PathBuf {

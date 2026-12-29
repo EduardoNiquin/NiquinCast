@@ -1,0 +1,68 @@
+<!-- The installer for Windows, an MSI that WiX makes. `cargo xtask package`
+     builds the programs, says where they and the version are, and runs `wix`
+     with this.
+
+     It installs for the user who opens it alone, without an administrator, and
+     always in the same directory: the firewall knows a program by its path.
+     It has no pages of its own. What Windows shows is a bar, in the user's
+     language. Nothing is said to the firewall. See ADR 0071. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- By the UpgradeCode an installer knows the earlier versions. It must
+       never change. -->
+  <Package Name="NiquinCast"
+           Manufacturer="NiquinCast"
+           Version="$(Version)"
+           UpgradeCode="7c3f5d0e-5b0a-4f0c-9d43-2a1f6e8b7c95"
+           Scope="perUser">
+    <!-- The earlier version is taken away before this one is put in its
+         place. One of the same version counts as earlier, so that a build can
+         be tried over another. What the programs keep is in another directory,
+         `%LOCALAPPDATA%\NiquinCast`, of which no installer knows. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of NiquinCast is installed. Uninstall it first to go back to this one." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="niquincast.ico" SourceFile="$(Workspace)\packaging\icon\niquincast.ico" />
+    <!-- In the list of installed programs. -->
+    <Property Id="ARPPRODUCTICON" Value="niquincast.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/EduardoNiquin/NiquinCast" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsOfTheUser" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="NiquinCast">
+          <!-- One component, because nobody installs a part of it. -->
+          <Component Id="NiquinCast" Guid="b1e0a6c2-84d7-4c57-a3f9-6d5e2f7081ab">
+            <File Source="$(Programs)\niquincast.exe" />
+            <File Source="$(Programs)\cast-host.exe" />
+            <File Source="$(Programs)\cast-client.exe" />
+            <!-- Microsoft's, which Windows does not bring. -->
+            <File Source="$(Runtime)" />
+            <File Source="$(Workspace)\LICENSE" Name="LICENSE.txt" />
+            <File Source="$(Licences)" />
+            <Shortcut Id="Menu"
+                      Name="NiquinCast"
+                      Directory="ProgramMenuFolder"
+                      Target="[INSTALLFOLDER]niquincast.exe"
+                      WorkingDirectory="INSTALLFOLDER"
+                      Icon="niquincast.ico" />
+            <!-- How Windows Installer tells that it is installed: what is in
+                 the directories of a user has to be known by a value in the
+                 registry of that user. -->
+            <RegistryValue Root="HKCU"
+                           Key="Software\NiquinCast"
+                           Name="Installed"
+                           Type="integer"
+                           Value="1"
+                           KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Everything">
+      <ComponentRef Id="NiquinCast" />
+    </Feature>
+  </Package>
+</Wix>

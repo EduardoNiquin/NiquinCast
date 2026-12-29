@@ -1,0 +1,23 @@
+# A host that starts with the desktop of its user. Installed, and left to them
+# to turn on: `systemctl --user enable --now niquincast-host`. Without it a
+# host runs from when "Allow access" is pressed in the window until the end of
+# the session.
+[Unit]
+Description=NiquinCast host: shows this computer to those that are paired with it
+Documentation=https://github.com/EduardoNiquin/NiquinCast
+# It captures a desktop, so it begins and ends with one.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# As the window starts it, but for the settings that were made there: those
+# are changed here with `systemctl --user edit niquincast-host`.
+ExecStart=/usr/bin/cast-host --listen 0.0.0.0:47800
+# One that crashed is started again, and not one that says what is wrong and
+# ends: its user has to do something about that, and may have said no to the
+# desktop, which would ask them again and again.
+Restart=on-abnormal
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
