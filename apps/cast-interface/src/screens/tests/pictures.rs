@@ -124,6 +124,14 @@ fn of_this_computer() -> Vec<Sight> {
             let later = window.machine.now.get() + Duration::from_secs(9);
             window.machine.now.set(later);
         }),
+        ("this-computer-restart", some_clients(), |window| {
+            window.turn_to(Page::ThisComputer);
+            let mut order = crate::settings::Settings::default().host_order();
+            order.sound = false;
+            window
+                .machine
+                .host_says(|status| status.order = Some(order));
+        }),
         ("this-computer-letting-in", some_clients(), |window| {
             window.turn_to(Page::ThisComputer);
             window.press(window.words.let_in);
@@ -153,6 +161,14 @@ fn of_the_settings() -> Vec<Sight> {
     vec![
         ("settings", Pretended::default(), |window| {
             window.turn_to(Page::Settings);
+        }),
+        ("settings-restart", runs_a_host(), |window| {
+            window.turn_to(Page::Settings);
+            let order = crate::settings::Settings::default().host_order();
+            window
+                .machine
+                .host_says(|status| status.order = Some(order));
+            window.press(window.words.sound);
         }),
         ("settings-details", Pretended::default(), |window| {
             window.turn_to(Page::Settings);

@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_identity::{Fingerprint, Guests, Rights};
+use cast_local::HostOrder;
 use cast_local::desk::{Attended, Desk};
 use cast_rendezvous::Presence;
 use cast_session::{Place, StopSignal};
@@ -36,10 +37,11 @@ struct Host {
 }
 
 impl Reachable {
-    /// Takes the desk of the hosts of this machine and attends to it. A host
-    /// without one, because another has it or its files cannot be used,
+    /// Takes the desk of the hosts of this machine for this one, which runs by
+    /// `order`, and attends to it. A host without one, because another has it or its files cannot be used,
     /// streams all the same.
     pub(crate) fn begin(
+        order: HostOrder,
         guests: &Arc<Guests>,
         place: &Arc<Place>,
         controls: &Arc<Controls>,
@@ -53,7 +55,7 @@ impl Reachable {
             listens: AtomicBool::new(false),
         });
         let over = StopSignal::new();
-        let desk = taken().map(Arc::new);
+        let desk = taken(order).map(Arc::new);
         let attending = desk.as_ref().and_then(|desk| {
             let desk = Arc::clone(desk);
             let guests = Arc::clone(guests);
@@ -101,9 +103,9 @@ impl Drop for Reachable {
 }
 
 /// The desk, unless there is none for this host.
-fn taken() -> Option<Desk> {
+fn taken(order: HostOrder) -> Option<Desk> {
     let directory = paths::desk_dir().ok()?;
-    match Desk::taken_in(&directory) {
+    match Desk::taken_in(&directory, order) {
         Ok(Some(desk)) => Some(desk),
         Ok(None) => {
             tracing::warn!("another host runs, and it is the one that the interface shows");

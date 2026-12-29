@@ -31,6 +31,7 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{Codec, GpuDevice, Size};
 use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights};
+use cast_local::HostOrder;
 use cast_rendezvous::{Presence, ServerAddress};
 use cast_session::{
     HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory, StopSignal,
@@ -115,6 +116,19 @@ struct Cli {
     encoding: Encoding,
 }
 
+impl Cli {
+    /// What the interface would order for a host to run like this one.
+    fn order(&self) -> HostOrder {
+        HostOrder {
+            listen: self.listen,
+            direct: self.direct,
+            server: self.signal.as_ref().map(ToString::to_string),
+            sound: !self.no_sound,
+            megabits: self.encoding.bitrate,
+        }
+    }
+}
+
 /// How this machine's hardware encodes a stream.
 #[derive(Debug, Args)]
 struct Encoding {
@@ -132,12 +146,22 @@ struct Encoding {
     bitrate: NonZeroU32,
 }
 
-/// Reads a number of megabits per second, as bits per second.
+impl Encoding {
+    /// The same in bits per second, as the encoders take it.
+    fn bits(&self) -> NonZeroU32 {
+        self.bitrate.saturating_mul(BITS_IN_ONE)
+    }
+}
+
+/// The bits in a megabit.
+const BITS_IN_ONE: NonZeroU32 = NonZeroU32::new(1_000_000).unwrap();
+
+/// Reads a number of megabits per second, of which the bits can be counted.
 fn megabits(text: &str) -> Result<NonZeroU32, String> {
-    const BITS_IN_ONE: NonZeroU32 = NonZeroU32::new(1_000_000).unwrap();
     let megabits: NonZeroU32 = text.parse().map_err(|_| "not a number above zero")?;
     megabits
         .checked_mul(BITS_IN_ONE)
+        .map(|_| megabits)
         .ok_or_else(|| "more than any encoder takes".to_owned())
 }
 
@@ -324,9 +348,9 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     let stop = StopSignal::new();
     // From here on, so that the interface sees a host that waits for its user
     // to answer the desktop.
-    let desk = Reachable::begin(&guests, &place, &controls, &stop);
+    let desk = Reachable::begin(cli.order(), &guests, &place, &controls, &stop);
     let target = Target {
-        bitrate: cli.encoding.bitrate,
+        bitrate: cli.encoding.bits(),
         frame_rate: source.frame_rate(),
     };
     let encoders = Encoders::found_for(target, cli.encoding.long_term_references);
@@ -414,8 +438,6 @@ fn found_through(
 
 #[cfg(test)]
 mod tests {
-    use cast_local::HostOrder;
-
     use super::*;
 
     #[test]
@@ -439,17 +461,21 @@ mod tests {
 
         let cli = parse(&plain);
         assert_eq!(cli.listen, plain.listen);
-        assert_eq!(cli.encoding.bitrate.get(), 35_000_000);
+        assert_eq!(cli.encoding.bits().get(), 35_000_000);
         assert!(!cli.direct && !cli.no_sound && cli.signal.is_none());
 
         let server = format!("find.example:443/{}", "ab".repeat(32));
-        let cli = parse(&HostOrder {
+        assert_eq!(cli.order(), plain);
+
+        let other = HostOrder {
             listen: "[2001:db8::1]:5000".parse().unwrap(),
             direct: true,
             server: Some(server.clone()),
             sound: false,
             ..plain
-        });
+        };
+        let cli = parse(&other);
+        assert_eq!(cli.order(), other);
         assert!(cli.listen.is_ipv6() && cli.direct && cli.no_sound);
         assert_eq!(cli.signal.unwrap().to_string(), server);
     }

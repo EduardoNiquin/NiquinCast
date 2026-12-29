@@ -31,6 +31,8 @@ pub(crate) struct ThisComputer {
     program: Option<Box<dyn Running>>,
     /// Whether the host was asked to end.
     is_stopping: bool,
+    /// Whether it is to be started again once it has.
+    is_restarting: bool,
     /// What went wrong last.
     pub(crate) trouble: Option<Trouble>,
     /// The code to be asked for, while the user fills in for whom.
@@ -126,6 +128,7 @@ impl ThisComputer {
             clients: machine.clients(),
             program: None,
             is_stopping: false,
+            is_restarting: false,
             trouble: None,
             inviting: None,
             shown: None,
@@ -180,6 +183,20 @@ impl ThisComputer {
         }
     }
 
+    /// Whether a host lets others in that runs by other settings than
+    /// `settings`.
+    pub(crate) fn runs_otherwise(&self, settings: &Settings) -> bool {
+        let status = self.status.as_ref().ok().and_then(Option::as_ref);
+        let order = status.and_then(|status| status.order.as_ref());
+        !self.is_stopping && order.is_some_and(|order| *order != settings.host_order())
+    }
+
+    /// Whether somebody is connected, whom a stop would cut off.
+    pub(crate) fn has_somebody(&self) -> bool {
+        let status = self.status.as_ref().ok().and_then(Option::as_ref);
+        status.is_some_and(|status| status.client.is_some())
+    }
+
     fn is_long_without_server(&self, machine: &dyn Machine) -> bool {
         let since = self.without_server_since;
         let since = since.and_then(|since| machine.now().duration_since(since).ok());
@@ -217,6 +234,12 @@ impl ThisComputer {
             Ok(_) => self.is_stopping = true,
             Err(trouble) => self.trouble = Some(trouble),
         }
+    }
+
+    /// Has the host start again, by the settings that count by then.
+    pub(crate) fn restart(&mut self, machine: &dyn Machine) {
+        self.stop(machine);
+        self.is_restarting = self.is_stopping;
     }
 
     /// Lets the user say whom they want to let in.
@@ -269,8 +292,9 @@ impl ThisComputer {
         }
     }
 
-    /// Looks what has become of everything.
-    pub(crate) fn refresh(&mut self, machine: &dyn Machine) {
+    /// Looks what has become of everything. A host that is to start again does
+    /// so by `settings`.
+    pub(crate) fn refresh(&mut self, machine: &dyn Machine, settings: &Settings) {
         // The clients after the host: who came in by a code that is gone is
         // in the list by then.
         self.status = machine.host();
@@ -285,6 +309,9 @@ impl ThisComputer {
             self.is_stopping = false;
             self.inviting = None;
             self.shown = None;
+            if std::mem::take(&mut self.is_restarting) {
+                self.start(machine, settings);
+            }
         }
         let status = self.status.as_ref().ok().and_then(Option::as_ref);
         let is_without = status.is_some_and(|status| status.is_findable == Some(false));

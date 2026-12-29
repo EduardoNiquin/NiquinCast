@@ -13,6 +13,8 @@ use cast_core::app;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Guests, Rights, private};
 
+use crate::HostOrder;
+
 use super::{
     ASK_EXTENSION, Answer, Ask, AskId, DeskError, Invitation, LOCK, STATUS, Served, Status, about,
 };
@@ -64,26 +66,30 @@ struct Pending {
 }
 
 impl Desk {
-    /// Takes the desk in `directory`, or nothing if another host has it.
-    /// What somebody asked of a host before is not asked of this one.
+    /// Takes the desk in `directory` for a host that runs by `order`, or
+    /// nothing if another host has it. What somebody asked of a host before is not asked of this one.
     ///
     /// # Errors
     ///
     /// Returns a [`DeskError`] when there can be no desk there.
-    pub fn taken_in(directory: &Path) -> Result<Option<Self>, DeskError> {
+    pub fn taken_in(directory: &Path, order: HostOrder) -> Result<Option<Self>, DeskError> {
         private::make_dir(directory).map_err(about(directory))?;
         let Some(lock) = lock(&directory.join(LOCK))? else {
             return Ok(None);
         };
+        let said = Status {
+            order: Some(order),
+            ..Status::default()
+        };
         let desk = Self {
             directory: directory.to_owned(),
-            said: Mutex::default(),
+            said: Mutex::new(said.clone()),
             lock,
         };
         for (_, path) in desk.asks()? {
             remove(&path);
         }
-        desk.write(&Status::default())?;
+        desk.write(&said)?;
         Ok(Some(desk))
     }
 

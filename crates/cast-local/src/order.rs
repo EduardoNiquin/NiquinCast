@@ -7,11 +7,13 @@
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 
+use serde::{Deserialize, Serialize};
+
 /// The UDP port a host listens on unless it is told otherwise.
 pub const PORT: u16 = 47800;
 
-/// How a host is to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How a host is to run, or runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostOrder {
     /// Where it listens.
     pub listen: SocketAddr,

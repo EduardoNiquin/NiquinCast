@@ -301,6 +301,26 @@ fn what_a_computer_can_do_is_said_plainly_and_in_the_words_of_the_programs_when_
 }
 
 #[test]
+fn settings_that_change_while_others_may_come_in_count_with_a_button() {
+    let machine = runs_a_host();
+    let order = crate::settings::Settings::default().host_order();
+    machine.host_says(|status| status.order = Some(order));
+    let mut window = Window::of(machine);
+    window.turn_to(Page::Settings);
+    assert!(window.says("Changes count from the next time"));
+
+    window.press("Send and play sound");
+    window.turn_to(Page::ThisComputer);
+    window.press("Start it again with these");
+    window.machine.host_ends(Ok(()));
+    window.settle();
+
+    let orders = window.machine.host_orders.borrow();
+    assert_eq!(orders.len(), 1);
+    assert!(!orders[0].sound);
+}
+
+#[test]
 fn everything_is_reached_with_the_keyboard_alone() {
     let mut window = Window::of(knows_a_desk());
 

@@ -59,7 +59,8 @@ impl Model {
     /// other programs.
     pub(crate) fn refresh(&mut self, machine: &dyn Machine) {
         self.computers.refresh(machine);
-        self.this_computer.refresh(machine);
+        self.this_computer
+            .refresh(machine, self.preferences.settings());
         self.preferences.refresh();
     }
 }

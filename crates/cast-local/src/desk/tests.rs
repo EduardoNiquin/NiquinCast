@@ -14,6 +14,16 @@ fn fingerprint(number: u8) -> Fingerprint {
     Fingerprint::from([number; 32])
 }
 
+fn order() -> HostOrder {
+    HostOrder {
+        listen: "192.0.2.1:5000".parse().unwrap(),
+        direct: true,
+        server: Some("find.example".to_owned()),
+        sound: false,
+        megabits: std::num::NonZeroU32::MIN,
+    }
+}
+
 /// A host that does nothing but remember what it was asked for.
 #[derive(Default)]
 struct Pretended {
@@ -68,7 +78,7 @@ impl Scene {
         let known = KnownClients::in_directory(&directory.path().join("paired"));
         let guests = Arc::new(Guests::new(fingerprint(0), known, Vec::new()));
         let host = Arc::new(Pretended::default());
-        let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+        let desk = Desk::taken_in(directory.path(), order()).unwrap().unwrap();
         let attending = thread::spawn({
             let (guests, host) = (Arc::clone(&guests), Arc::clone(&host));
             move || {
@@ -128,8 +138,12 @@ fn nobody_is_at_a_desk_without_a_host_and_somebody_is_as_soon_as_there_is_one() 
     let visitor = Visitor::of(directory.path());
     assert_eq!(visitor.look().unwrap(), None);
 
-    let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
-    assert_eq!(visitor.look().unwrap(), Some(Status::default()));
+    let desk = Desk::taken_in(directory.path(), order()).unwrap().unwrap();
+    let starting = Status {
+        order: Some(order()),
+        ..Status::default()
+    };
+    assert_eq!(visitor.look().unwrap(), Some(starting));
     let address = "192.0.2.1:47800".parse().unwrap();
     desk.listens_on(address);
     assert_eq!(visitor.look().unwrap().unwrap().address, Some(address));
@@ -152,7 +166,7 @@ fn a_host_that_crashed_is_not_taken_for_one_that_runs() {
 #[test]
 fn a_desk_is_free_once_its_host_has_left_whoever_still_has_the_lock_open() {
     let directory = tempfile::tempdir().unwrap();
-    let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+    let desk = Desk::taken_in(directory.path(), order()).unwrap().unwrap();
     // As a program has it that is being started at this moment.
     let copy = desk.lock.try_clone().unwrap();
 
@@ -165,16 +179,16 @@ fn a_desk_is_free_once_its_host_has_left_whoever_still_has_the_lock_open() {
 #[test]
 fn a_desk_is_for_one_host() {
     let directory = tempfile::tempdir().unwrap();
-    let first = Desk::taken_in(directory.path()).unwrap().unwrap();
+    let first = Desk::taken_in(directory.path(), order()).unwrap().unwrap();
     first.listens_on("192.0.2.1:1".parse().unwrap());
 
-    assert!(Desk::taken_in(directory.path()).unwrap().is_none());
+    assert!(Desk::taken_in(directory.path(), order()).unwrap().is_none());
 
     // The second one took nothing from it.
     let said = Visitor::of(directory.path()).look().unwrap().unwrap();
     assert!(said.address.is_some());
     drop(first);
-    assert!(Desk::taken_in(directory.path()).unwrap().is_some());
+    assert!(Desk::taken_in(directory.path(), order()).unwrap().is_some());
 }
 
 #[test]
@@ -183,7 +197,7 @@ fn what_was_asked_of_a_host_that_is_gone_is_not_asked_of_the_next_one() {
     let visitor = Visitor::of(directory.path());
     visitor.ask(&Ask::Stop).unwrap();
 
-    let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+    let desk = Desk::taken_in(directory.path(), order()).unwrap().unwrap();
 
     assert_eq!(desk.asks().unwrap(), []);
 }

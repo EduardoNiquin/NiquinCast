@@ -28,7 +28,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
             }
             State::Off => off(ui, this, settings, scene),
             State::Starting => starting(ui, this, scene),
-            State::On(on) => show_on(ui, this, &on, scene),
+            State::On(on) => show_on(ui, this, &on, settings, scene),
             State::Stopping => {
                 ui.label(words.stopping);
             }
@@ -92,7 +92,7 @@ fn starting(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
 }
 
 /// Others may come in.
-fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
+fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, settings: &Settings, scene: &Scene<'_>) {
     let words = scene.words;
     ui.horizontal(|ui| {
         dot(ui, colours(ui).open, true);
@@ -122,6 +122,7 @@ fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
         }
         show_trouble(ui, this, words);
         show_address(ui, on, words);
+        offer_to_restart(ui, this, settings, scene);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if main_button(ui, words.let_in).clicked() {
@@ -132,6 +133,29 @@ fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
             }
         });
     }
+}
+
+/// Says that the host runs by other settings than `settings`, if it does, and
+/// has it start again if the user wants that. Says whether it does.
+pub(super) fn offer_to_restart(
+    ui: &mut Ui,
+    this: &mut ThisComputer,
+    settings: &Settings,
+    scene: &Scene<'_>,
+) -> bool {
+    if !this.runs_otherwise(settings) {
+        return false;
+    }
+    let words = scene.words;
+    ui.add_space(4.0);
+    ui.label(words.other_settings);
+    if this.has_somebody() {
+        note(ui, words.cuts_off);
+    }
+    if ui.button(words.restart).clicked() {
+        this.restart(scene.machine);
+    }
+    true
 }
 
 /// What the other computer is told to connect to.

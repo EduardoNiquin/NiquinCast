@@ -24,6 +24,8 @@ use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Rights};
 use serde::{Deserialize, Serialize};
 
+use crate::HostOrder;
+
 pub use self::host::{Attended, Desk};
 pub use self::visitor::Visitor;
 
@@ -39,6 +41,8 @@ const ASK_EXTENSION: &str = "ask";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
+    /// How it was told to run.
+    pub order: Option<HostOrder>,
     /// Where it listens, once it does. Until then it is starting, and may
     /// wait for its user to answer the desktop.
     pub address: Option<SocketAddr>,

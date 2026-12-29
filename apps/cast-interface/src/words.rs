@@ -76,6 +76,10 @@ pub(crate) struct Words {
     pub(crate) on_note: &'static str,
     pub(crate) stop: &'static str,
     pub(crate) stopping: &'static str,
+    /// The host runs by other settings than those that count now.
+    pub(crate) other_settings: &'static str,
+    pub(crate) cuts_off: &'static str,
+    pub(crate) restart: &'static str,
     pub(crate) own_address: &'static str,
     pub(crate) copy: &'static str,
     pub(crate) only_here: &'static str,

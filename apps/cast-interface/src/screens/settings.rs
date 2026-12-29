@@ -6,15 +6,22 @@ use eframe::egui::{RichText, Ui};
 
 use super::Scene;
 use super::parts::{card, colours, field, long_field, note, title, wrong};
+use super::this_computer::offer_to_restart;
 use crate::look::strong;
+use crate::model::Model;
 use crate::model::preferences::{Check, Preferences};
 use crate::words::Words;
 
 const ADDRESS_WIDTH: f32 = 220.0;
 const NUMBER_WIDTH: f32 = 80.0;
 
-pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>) {
+pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     let words = scene.words;
+    let Model {
+        preferences,
+        this_computer,
+        ..
+    } = model;
     if let Some(trouble) = preferences.trouble {
         wrong(ui, (words.trouble)(trouble));
     }
@@ -53,9 +60,16 @@ pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>
         note(ui, &(words.log_is_in)(scene.logs));
     });
     preferences.changed(scene.machine);
-    note(ui, words.from_the_next_time);
+    if !offer_to_restart(ui, this_computer, preferences.settings(), scene) {
+        note(ui, words.from_the_next_time);
+    }
     ui.add_space(12.0);
+    what_it_can_do(ui, preferences, scene);
+}
 
+/// What this computer can do, once the user wants to know.
+fn what_it_can_do(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>) {
+    let words = scene.words;
     card(ui, |ui| {
         title(ui, words.what_it_can_do);
         note(ui, words.what_it_can_do_note);
