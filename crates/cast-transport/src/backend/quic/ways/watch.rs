@@ -8,16 +8,15 @@
 //! while it brings beat after beat, and the path nothing at all, it is the
 //! path. Where neither brings anything there is nothing to go on by either.
 //!
-//! After such a silence of both the path is given as long again. QUIC, which
-//! has filled the path with what nobody acknowledged, sends nothing by it but
-//! a probe now and then, and waits twice as long for each: the path is silent
-//! for up to as long as it was cut after it works again.
+//! After such a silence of both the path may stay silent for longer than the
+//! network was. QUIC has filled it with what nobody acknowledged, and sends
+//! nothing by it but a probe now and then, twice as long after each. It is
+//! given up then as any other: the first connection, which was all but idle,
+//! goes on at once, and another path is found as soon.
 //!
 //! A path that loses much still brings something, and any packet counts.
 
 use std::time::{Duration, Instant};
-
-use super::beat::BEAT_INTERVAL;
 
 /// How many beats the first connection has to bring that the path did not,
 /// with nothing else heard over the path meanwhile, for the path to be dead:
@@ -28,10 +27,6 @@ pub(super) const MISSED: u32 = 5;
 /// together, on the way or on this machine, which may have yet to look at
 /// what the path brought in that time.
 const TOGETHER: Duration = Duration::from_millis(20);
-
-/// A silence of the first connection longer than this is one of both ways:
-/// more than its beats vary by.
-const SILENCE: Duration = Duration::from_millis(150);
 
 /// What has been heard by each way since a direct path was taken.
 #[derive(Debug, Default)]
@@ -47,9 +42,6 @@ pub(super) struct Watch {
     /// anything, and when the last that counts did.
     missed: u32,
     counted: Option<Instant>,
-    /// The beats the path may miss beyond [`MISSED`], because both ways were
-    /// silent, until it brings something.
-    excused: u32,
 }
 
 impl Watch {
@@ -62,22 +54,15 @@ impl Watch {
     /// at `now`, when the path had brought `packets` in all. Returns whether
     /// the path is dead.
     pub(super) fn first_brought(&mut self, beat: u32, packets: u64, now: Instant) -> bool {
-        let since = self.counted.map_or(Duration::MAX, |counted| {
-            now.saturating_duration_since(counted)
-        });
         if packets == self.packets {
-            if since >= TOGETHER {
+            let apart = |counted: Instant| now.saturating_duration_since(counted) >= TOGETHER;
+            if self.counted.is_none_or(apart) {
                 self.missed += 1;
                 self.counted = Some(now);
-            }
-            if self.by_first.is_some() && since > SILENCE {
-                let beats = since.as_millis() / BEAT_INTERVAL.as_millis();
-                self.excused += u32::try_from(beats).unwrap_or(u32::MAX);
             }
         } else {
             self.packets = packets;
             self.missed = 0;
-            self.excused = 0;
             self.counted = Some(now);
             // The path is the shorter way: what it brought since the beat
             // before this one came was sent after that one was.
@@ -90,12 +75,13 @@ impl Watch {
             (Some(first), Some(path)) => first.saturating_sub(path),
             _ => self.missed,
         };
-        self.missed >= MISSED.saturating_add(self.excused) && ahead >= MISSED
+        self.missed >= MISSED && ahead >= MISSED
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::beat::BEAT_INTERVAL;
     use super::*;
 
     /// A direct path and a first connection that takes `longer`, watched
@@ -215,44 +201,6 @@ mod tests {
             let now = start + beat * BEAT_INTERVAL;
             assert!(!watch.first_brought(beat, u64::from(beat / 3), now));
         }
-    }
-
-    /// When a path is taken for dead that brings nothing after the 50th beat,
-    /// counted from the moment the first connection, silent since then too,
-    /// brings beats again a second later.
-    fn dead_after_a_second_of_silence(path_brings_again: Option<Duration>) -> Option<Duration> {
-        let mut watch = Watch::default();
-        let start = Instant::now();
-        for beat in 0..50 {
-            assert!(!watch.first_brought(beat, u64::from(beat) + 1, start + beat * BEAT_INTERVAL));
-        }
-        let again = start + 50 * BEAT_INTERVAL + Duration::from_secs(1);
-        (0..100).find_map(|beat| {
-            let after = beat * BEAT_INTERVAL;
-            let brings = path_brings_again.is_some_and(|from| after >= from);
-            let packets = 50 + if brings { u64::from(beat) } else { 0 };
-            watch
-                .first_brought(70 + beat, packets, again + after)
-                .then_some(after)
-        })
-    }
-
-    #[test]
-    fn a_path_that_is_silent_for_as_long_again_as_both_were_is_not_dead() {
-        let brings_again = Duration::from_millis(950);
-
-        assert_eq!(dead_after_a_second_of_silence(Some(brings_again)), None);
-    }
-
-    #[test]
-    fn a_path_that_does_not_come_back_with_the_first_connection_is_dead_after_that() {
-        let dead = dead_after_a_second_of_silence(None).expect("it was never taken for dead");
-
-        let expected = Duration::from_secs(1) + MISSED * BEAT_INTERVAL;
-        assert!(
-            dead >= Duration::from_secs(1) && dead <= expected + BEAT_INTERVAL,
-            "{dead:?}"
-        );
     }
 
     #[test]

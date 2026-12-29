@@ -47,7 +47,6 @@ pub(super) use self::search::Search;
 use self::sender::WaysSender;
 use self::unconfirmed::Unconfirmed;
 use self::watch::Watch;
-use super::assembly::MALFORMED;
 use super::config::RECEIVE_QUEUE_CAPACITY;
 use super::datagrams::Datagrams;
 use super::direct::Found;
@@ -58,6 +57,7 @@ use super::outgoing::Outgoing;
 use super::receiver::QuicReceiver;
 use crate::{Connection, ReceiveLimits, TransportError};
 
+const NO_BEAT: Violation = "the peer sent a malformed beat";
 const SKIPPED: Violation = "the peer left out a reliable message";
 
 /// The number of the first way. Direct paths count from 1.
@@ -345,7 +345,7 @@ impl Ways {
     /// Returns the violation of a peer whose beat is none, or says that it
     /// took what it was never sent.
     pub(super) fn heard(&self, number: u32, bytes: &[u8]) -> Result<(), Violation> {
-        let beat = Beat::read(bytes).ok_or(MALFORMED)?;
+        let beat = Beat::read(bytes).ok_or(NO_BEAT)?;
         let mut state = self.state();
         let confirmed = state.unconfirmed.confirm(beat.taken)?;
         let gone = state.path_that_is_gone(number, beat);

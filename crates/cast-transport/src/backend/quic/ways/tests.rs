@@ -308,8 +308,10 @@ fn a_connection_that_loses_one_path_after_another_loses_no_reliable_message() {
 }
 
 #[test]
-fn everything_that_stops_for_a_second_moves_nothing() {
-    let mut machines = count_while(Machines::connected(), |machines| {
+fn a_connection_whose_every_way_stops_for_a_second_goes_on_as_before() {
+    // Whether the path is given up depends on which of the two QUIC tries
+    // first. Either way it is by a path that the messages go afterwards.
+    count_while(Machines::connected(), |machines| {
         for relay in [&machines.first, &machines.path] {
             cut(relay);
         }
@@ -317,10 +319,9 @@ fn everything_that_stops_for_a_second_moves_nothing() {
         for relay in [&machines.first, &machines.path] {
             mend(relay);
         }
-        thread::sleep(Duration::from_secs(1));
-    });
 
-    assert!(!machines.host.sender.was_interrupted());
+        assert!(machines.go_by_the_path(), "no path was taken again");
+    });
 }
 
 #[test]

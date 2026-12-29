@@ -219,6 +219,37 @@ fn the_socket_of_a_direct_path_is_for_one_client_only() {
 }
 
 #[test]
+fn a_path_over_which_another_identity_is_proved_is_not_taken() {
+    let identity = Identity::generate().unwrap();
+    let mut listener =
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest()).unwrap();
+    let address = listener.local_address();
+    let (asks, another) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+    let config = |who, direct| {
+        let config = tls::client(identity.fingerprint(), who, LIMITS, direct);
+        config.unwrap().0
+    };
+    let endpoint = Endpoint::open(LOCALHOST, None).unwrap();
+    let first = endpoint.runtime.block_on(async {
+        let connecting = endpoint
+            .quic
+            .connect_with(config(&asks, true), address, SERVER_NAME);
+        connecting.unwrap().await.unwrap()
+    });
+
+    // The client has proved who it is before the host can refuse it.
+    let found = to_the_host(&first, &honest(), config(&another, false)).expect("no path was found");
+
+    let refused = endpoint
+        .runtime
+        .block_on(async { timeout(PATIENCE, found.connection.closed()).await });
+    assert!(refused.is_ok(), "another client goes on with the stream");
+    // The one that asked is served all the same.
+    let accepted = listener.accept(PATIENCE).expect("the client is gone");
+    assert_eq!(accepted.client, asks.fingerprint());
+}
+
+#[test]
 fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
     let identity = Identity::generate().unwrap();
     let mut listener =
