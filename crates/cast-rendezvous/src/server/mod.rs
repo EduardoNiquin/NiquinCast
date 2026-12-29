@@ -34,6 +34,7 @@ use self::relays::Relays;
 pub use self::relays::{LedgerError, Relaying};
 use crate::line::Line;
 use crate::message::{ALPN, Message};
+use crate::relay::frames::OverTcp;
 
 /// How long somebody may take to prove who they are, and then to say what
 /// they came for. A machine 300 ms away needs one second for each.
@@ -235,7 +236,7 @@ impl Service {
     /// until they are done.
     async fn attend_to<S>(&self, mut line: Line<S>, who: Fingerprint, origin: Origin)
     where
-        S: AsyncRead + AsyncWrite + Unpin,
+        S: AsyncRead + AsyncWrite + OverTcp + Unpin,
     {
         match timeout(FIRST_STEPS, line.next()).await {
             Ok(Ok(Message::Here)) if self.takes(who) => {

@@ -46,12 +46,17 @@ async fn once(
         _ => return None,
     }
     let (stream, arrived) = line.into_parts();
-    frames::limit_the_wait(stream.get_ref().0, pass.rate());
     let incoming = ends.incoming.clone();
-    let ended = frames::exchange(stream, arrived, &mut ends.outgoing, |datagram| {
-        *heard_at = Instant::now();
-        let _ = incoming.try_send(datagram);
-    });
+    let ended = frames::exchange(
+        stream,
+        pass.rate(),
+        arrived,
+        &mut ends.outgoing,
+        |datagram| {
+            *heard_at = Instant::now();
+            let _ = incoming.try_send(datagram);
+        },
+    );
     match ended.await {
         Ending::Done => Some(Ended::Done),
         Ending::Closed => Some(Ended::Closed),

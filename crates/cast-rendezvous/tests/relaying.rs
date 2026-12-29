@@ -7,9 +7,11 @@
 )]
 
 use std::collections::HashSet;
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,7 @@ use cast_rendezvous::{
     FindError, Met, Presence, RelayError, Relayed, Relaying, Server, ServerAddress, ServerError,
     find,
 };
+use socket2::{Domain, Socket, Type};
 
 /// Longer than anything a test waits for: one that waits it out has failed.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -167,19 +170,30 @@ fn is_over(end: &Relayed) -> bool {
 /// A way to the server at `to` by TCP alone: at the same port nothing answers
 /// by UDP. It is never closed, as nothing of a test is there for long.
 fn by_tcp_alone(to: SocketAddr) -> SocketAddr {
+    by_tcp_that_may_stop(to, &Arc::default())
+}
+
+/// The same, where nothing arrives for as long as it `is_stopped`, and little
+/// waits on the way.
+fn by_tcp_that_may_stop(to: SocketAddr, is_stopped: &Arc<AtomicBool>) -> SocketAddr {
     let listener = TcpListener::bind((LOCALHOST, 0)).unwrap();
     let address = listener.local_addr().unwrap();
+    let is_stopped = Arc::clone(is_stopped);
     thread::spawn(move || {
         for from in listener.incoming() {
-            let (Ok(from), Ok(to)) = (from, TcpStream::connect(to)) else {
+            let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+            socket.set_recv_buffer_size(16 * 1024).unwrap();
+            let (Ok(from), Ok(())) = (from, socket.connect(&to.into())) else {
                 continue;
             };
-            for (mut from, mut to) in [
+            let to = TcpStream::from(socket);
+            for (from, to) in [
                 (from.try_clone().unwrap(), to.try_clone().unwrap()),
                 (to, from),
             ] {
+                let is_stopped = Arc::clone(&is_stopped);
                 thread::spawn(move || {
-                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = carry(&from, &to, &is_stopped);
                     let _ = to.shutdown(std::net::Shutdown::Both);
                     let _ = from.shutdown(std::net::Shutdown::Both);
                 });
@@ -187,6 +201,22 @@ fn by_tcp_alone(to: SocketAddr) -> SocketAddr {
         }
     });
     address
+}
+
+/// Writes to `to` what comes `from` there until that ends, but nothing while it
+/// `is_stopped`.
+fn carry(mut from: &TcpStream, mut to: &TcpStream, is_stopped: &AtomicBool) -> io::Result<()> {
+    let mut chunk = [0; 8 * 1024];
+    loop {
+        let read = from.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(());
+        }
+        while is_stopped.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        to.write_all(&chunk[..read])?;
+    }
 }
 
 #[test]
@@ -221,6 +251,58 @@ fn where_udp_does_not_get_through_it_goes_by_tcp_whoever_the_other_is() {
         .map(|_| of_the_host.incoming.blocking_recv().unwrap())
         .collect();
     assert_eq!(came, sent);
+}
+
+#[test]
+fn what_could_not_leave_by_tcp_for_a_while_is_left_out_and_does_not_come_late() {
+    const RATE: f64 = 2_500_000.0;
+    let setting = Setting::new();
+    let server = setting.serve(0, setting.relaying());
+    let at = server.local_address();
+    let host = setting.attend(at);
+    let is_stopped = Arc::default();
+    let mut client = relay(setting.find(by_tcp_that_may_stop(at, &is_stopped)));
+    let of_the_host = host.relays.recv_timeout(PATIENCE).unwrap();
+    // Says for `time`, at nearly the rate, how long after `began_at` it is.
+    let began_at = Instant::now();
+    let says_for = |time: Duration| {
+        let (since, mut sent) = (Instant::now(), 0.0);
+        while since.elapsed() < time {
+            if sent < since.elapsed().as_secs_f64() * RATE * 0.9 {
+                let mut datagram = vec![0; 1_200];
+                let now = u64::try_from(began_at.elapsed().as_millis()).unwrap();
+                datagram[..8].copy_from_slice(&now.to_le_bytes());
+                let _ = of_the_host.outgoing.try_send(datagram.into());
+                sent += 1_228.0;
+            } else {
+                thread::sleep(Duration::from_micros(200));
+            }
+        }
+    };
+    let listening = thread::spawn(move || {
+        let mut late = 0;
+        while let Some(datagram) = client.incoming.blocking_recv() {
+            let said = u64::from_le_bytes(datagram[..8].try_into().unwrap());
+            let age = began_at
+                .elapsed()
+                .saturating_sub(Duration::from_millis(said));
+            late += usize::from(age > Duration::from_millis(500)) * datagram.len();
+        }
+        late
+    });
+
+    // It has found its pace by then, and the system what room it gives.
+    says_for(Duration::from_secs(1));
+    is_stopped.store(true, Ordering::Relaxed);
+    says_for(Duration::from_secs(2));
+    is_stopped.store(false, Ordering::Relaxed);
+    says_for(Duration::from_millis(500));
+
+    drop(of_the_host);
+    let late = listening.join().unwrap();
+    // Of the five megabytes that were said meanwhile, as much as the server lets
+    // the system have.
+    assert!((1..1_500_000).contains(&late), "{late}");
 }
 
 #[test]

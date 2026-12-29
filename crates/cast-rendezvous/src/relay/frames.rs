@@ -16,6 +16,8 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use crate::backend::hold_back_no_more_than;
+
 /// The largest datagram that is passed on. QUIC sends none of more than 1,200
 /// bytes here.
 pub(crate) const MOST_DATAGRAM: usize = 1_500;
@@ -37,6 +39,10 @@ const HELD_BY_THE_SYSTEM: Duration = Duration::from_millis(200);
 
 /// The least the system is asked to hold, in bytes, whatever the rate.
 const LEAST_HELD: usize = 32 * 1024;
+
+/// What the system may hold back of what it was given, in bytes: little more than
+/// is written at once. What waits before can still be left out.
+const HELD_BACK: u32 = 16 * 1024;
 
 /// How a stream of datagrams ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,26 +75,59 @@ impl Source for mpsc::Receiver<Bytes> {
     }
 }
 
+/// A stream that a TCP connection may be under.
+pub(crate) trait OverTcp {
+    /// That connection, if it is there.
+    fn connection(&self) -> Option<&TcpStream>;
+}
+
+impl OverTcp for tokio_rustls::client::TlsStream<TcpStream> {
+    fn connection(&self) -> Option<&TcpStream> {
+        Some(self.get_ref().0)
+    }
+}
+
+impl OverTcp for tokio_rustls::server::TlsStream<TcpStream> {
+    fn connection(&self) -> Option<&TcpStream> {
+        Some(self.get_ref().0)
+    }
+}
+
+#[cfg(test)]
+impl OverTcp for tokio::io::DuplexStream {
+    fn connection(&self) -> Option<&TcpStream> {
+        None
+    }
+}
+
 /// Has the system keep little of what is sent on `stream` and has not arrived,
 /// for a stream of datagrams at `rate` bits a second.
-pub(crate) fn limit_the_wait(stream: &TcpStream, rate: u64) {
+fn limit_the_wait(stream: &TcpStream, rate: u64) {
     let bytes = u128::from(rate) / 8 * HELD_BY_THE_SYSTEM.as_millis() / 1_000;
     let bytes = usize::try_from(bytes).unwrap_or(usize::MAX).max(LEAST_HELD);
+    let socket = SockRef::from(stream);
+    let limited = socket
+        .set_send_buffer_size(bytes)
+        .and_then(|()| hold_back_no_more_than(HELD_BACK, &socket));
     // Without it what is late arrives late.
-    if let Err(error) = SockRef::from(stream).set_send_buffer_size(bytes) {
+    if let Err(error) = limited {
         tracing::debug!(%error, "the system refused to limit what waits in a connection");
     }
 }
 
-/// Sends what `source` gives over `stream`, and hands what comes by it to
-/// `came`, until either ends. What has `arrived` already was read from it
-/// before.
+/// Sends what `source` gives over `stream`, which is some `rate` bits a second,
+/// and hands what comes by it to `came`, until either ends. What has `arrived`
+/// already was read from it before.
 pub(crate) async fn exchange(
-    stream: impl AsyncRead + AsyncWrite,
+    stream: impl AsyncRead + AsyncWrite + OverTcp,
+    rate: u64,
     arrived: Vec<u8>,
     source: &mut impl Source,
     came: impl FnMut(Bytes),
 ) -> Ending {
+    if let Some(connection) = stream.connection() {
+        limit_the_wait(connection, rate);
+    }
     // Each on its own: a side that waits for the other to read must go on
     // reading, or both wait.
     let (read, write) = split(stream);
@@ -246,7 +285,7 @@ mod tests {
                 let came = |_| {
                     heard.fetch_add(1, Ordering::Relaxed);
                 };
-                exchange(stream, Vec::new(), &mut source, came).await
+                exchange(stream, 1_000_000, Vec::new(), &mut source, came).await
             };
             let heard_all = async {
                 while heard

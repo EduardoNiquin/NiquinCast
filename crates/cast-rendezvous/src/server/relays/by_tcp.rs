@@ -14,7 +14,7 @@ use super::pairs::{End, ToEnd};
 use crate::line::Line;
 use crate::message::Message;
 use crate::relay::SEALED_LEN;
-use crate::relay::frames::{self, Ending, Source};
+use crate::relay::frames::{self, Ending, OverTcp, Source};
 
 /// Datagrams that wait for a connection to take them. Beyond them the next is
 /// lost.
@@ -37,7 +37,7 @@ pub(in super::super) async fn attend<S>(
     sealed: &[u8; SEALED_LEN],
     relays: &Relays,
 ) where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + OverTcp + Unpin,
 {
     let (enter, queue) = mpsc::channel(QUEUE);
     let holder = relays.holder_of(sealed);
@@ -61,9 +61,15 @@ pub(in super::super) async fn attend<S>(
         return;
     }
     let (stream, arrived) = line.into_parts();
-    let ended = frames::exchange(stream, arrived, &mut waiting, |datagram| {
-        relays.pass_on(entry, &datagram);
-    });
+    let ended = frames::exchange(
+        stream,
+        u64::from(relays.kilobits) * 1_000,
+        arrived,
+        &mut waiting,
+        |datagram| {
+            relays.pass_on(entry, &datagram);
+        },
+    );
     match ended.await {
         Ending::Closed => relays.leave(entry),
         Ending::Done | Ending::Broken => relays.state().pairs.broke(entry),
