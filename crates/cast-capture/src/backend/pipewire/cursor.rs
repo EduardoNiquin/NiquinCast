@@ -5,7 +5,7 @@
 //! What a desktop writes there is read as bytes, with every length checked:
 //! the types PipeWire has for it lead wherever they say.
 
-use cast_frame::{Place, PointerNews, PointerShape, Size};
+use cast_frame::{PointerNews, PointerShape, Size};
 use pipewire::spa;
 use pipewire::spa::buffer::meta::Metadata;
 use pipewire::spa::param::ParamType;
@@ -14,6 +14,7 @@ use pipewire::spa::pod::{ChoiceValue, Object, Property, Value};
 use pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Id, SpaTypes};
 
 use super::picture::{self, Unusable};
+use crate::backend::pointer::{Told, is_blank};
 
 /// Bytes of what is said of the pointer (`spa_meta_cursor`), and of what is
 /// said of its picture after that (`spa_meta_bitmap`).
@@ -76,10 +77,7 @@ pub(super) struct Cursor {
     /// How it looks when it is to be seen. None for one that is blank, or
     /// that nothing was said of yet.
     shape: Option<PointerShape>,
-    /// What was last made known of its look and, while it is to be seen, of
-    /// its place.
-    look: Option<PointerNews>,
-    place: Option<Place>,
+    told: Told,
 }
 
 impl Cursor {
@@ -108,22 +106,9 @@ impl Cursor {
             }
         }
 
-        let seen = self.shape.as_ref().filter(|_| described.is_there);
-        let is_seen = seen.is_some();
-        let look = seen.map_or(PointerNews::Unseen, |shape| {
-            PointerNews::Looks(shape.clone())
-        });
-        let look = (self.look.as_ref() != Some(&look)).then_some(look);
-        if let Some(look) = &look {
-            self.look = Some(look.clone());
-        }
-
-        let (x, y) = described.position;
-        let place = Place::nearest(x.into(), y.into(), size).filter(|_| is_seen);
-        let is_new = place != self.place;
-        self.place = place;
-        let place = place.filter(|_| is_new).map(PointerNews::At);
-        look.into_iter().chain(place).collect()
+        let shape = self.shape.as_ref().filter(|_| described.is_there);
+        self.told
+            .news(shape.map(|shape| (shape, described.position)), size)
     }
 }
 
@@ -167,12 +152,7 @@ impl Described {
         }
         self.pixels(said)
             .map_or(Bitmap::Unreadable, |(size, pixels)| {
-                if pixels
-                    .as_chunks::<PIXEL>()
-                    .0
-                    .iter()
-                    .all(|pixel| pixel[3] == 0)
-                {
+                if is_blank(&pixels) {
                     return Bitmap::New(None);
                 }
                 let inside = |at: i32, side: u32| u32::try_from(at).unwrap_or(0).min(side - 1);
@@ -239,6 +219,8 @@ fn straight([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
 
 #[cfg(test)]
 mod tests {
+    use cast_frame::Place;
+
     use super::*;
 
     const PICTURE: Size = Size::new(200, 100);

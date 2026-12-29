@@ -1,6 +1,6 @@
 # 0057. The screen of Windows
 
-- Status: accepted
+- Status: accepted; refined by 0062 (the pointer beside the picture)
 - Date: 2026-12-28
 - Refines: 0011 (screen capture, on Windows), 0017 (a picture on the card of
   Windows, made by a capturer), 0031 (a screen that stays on the card, there)

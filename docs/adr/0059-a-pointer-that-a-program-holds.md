@@ -1,6 +1,7 @@
 # 0059. A pointer that a program holds: motion instead of places
 
-- Status: accepted
+- Status: accepted; refined by 0062 (which pointer is not to be seen on
+  Windows)
 - Date: 2026-12-28
 - Refines: 0046 (the devices that are asked of the desktop), 0047 (what is
   merged on its way to the host), 0048 (what the mouse does in the window)
