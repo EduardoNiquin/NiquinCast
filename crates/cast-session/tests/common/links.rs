@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use cast_identity::{Fingerprint, Identity};
-use cast_impair::{Conditions, Relay, Way};
+use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 use cast_session::{ClientPipeline, HostPipeline};
 use cast_transport::Connection;
 use cast_transport::backend::quic::{Direct, QuicListener, connect_directly};
@@ -76,9 +76,9 @@ impl Links {
         identity: &Identity,
         is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
     ) -> (QuicListener, Self) {
-        // The port of the end that the host keeps, which is free. The short
+        // The port of the end that the host keeps. The short
         // link leads to that one, and to no other.
-        let kept = UdpSocket::bind(LOCALHOST).unwrap().local_addr().unwrap();
+        let kept = port_of_its_own().unwrap();
         let path = Relay::start(LOCALHOST, kept, link(Duration::from_millis(3))).unwrap();
         let (to_host, to_client) = (path.address(), path.address_of_the_client().unwrap());
         let of_the_host = stun_server(move |end| {

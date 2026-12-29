@@ -15,9 +15,11 @@
 
 mod conditions;
 mod lane;
+mod port;
 mod relay;
 mod report;
 
 pub use conditions::{Conditions, Jitter, Link, Loss};
+pub use port::port_of_its_own;
 pub use relay::{Dial, Relay, RelayError, Way};
 pub use report::{Counts, Totals};

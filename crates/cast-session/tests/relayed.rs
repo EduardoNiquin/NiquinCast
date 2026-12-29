@@ -8,14 +8,14 @@
 
 mod common;
 
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_identity::{Fingerprint, Identity};
-use cast_impair::{Conditions, Relay, Way};
+use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 use cast_proto::Refusal;
 use cast_rendezvous::{FindError, Presence, Relaying, Server, ServerAddress};
 use cast_session::{ClientPipeline, HostPipeline, SearchError, SessionError, be_found, find};
@@ -62,8 +62,8 @@ impl Setting {
         let serving = serve(&home, LOCALHOST, &server, host.fingerprint());
         let at = serving.local_address();
 
-        // The port of the end that the host keeps, which is free.
-        let kept = UdpSocket::bind(LOCALHOST).unwrap().local_addr().unwrap();
+        // The port of the end that the host keeps.
+        let kept = port_of_its_own().unwrap();
         let conditions = Conditions {
             bytes_per_second: NonZeroU32::new(12_500_000).unwrap(),
             delay: Duration::from_millis(1),

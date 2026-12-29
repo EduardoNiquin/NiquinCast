@@ -3,12 +3,12 @@ mod meddler;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cast_identity::Identity;
-use cast_impair::{Conditions, Relay, Way};
+use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 
 use tokio::sync::mpsc;
 
@@ -49,20 +49,6 @@ fn link(delay: Duration) -> Conditions {
         delay,
         queue_bytes: 1024 * 1024,
         loss: None,
-    }
-}
-
-/// A port for the host's end of every direct path of one test: free, and none
-/// that a system gives to a socket that asks for any, as those of the tests
-/// that run beside this one do.
-fn port_of_its_own() -> SocketAddr {
-    static NEXT: AtomicU16 = AtomicU16::new(21_000);
-    loop {
-        let port = NEXT.fetch_add(1, Ordering::Relaxed);
-        let address = SocketAddr::new(LOCALHOST.ip(), port);
-        if UdpSocket::bind(address).is_ok() {
-            return address;
-        }
     }
 }
 
@@ -112,7 +98,7 @@ impl Machines {
     }
 
     fn connected_by(first: Conditions, path: Conditions) -> Self {
-        let port = port_of_its_own();
+        let port = port_of_its_own().unwrap();
         let between = UdpSocket::bind(LOCALHOST).unwrap();
         let beside_the_host = between.local_addr().unwrap();
         let path = Relay::start(LOCALHOST, beside_the_host, path).unwrap();

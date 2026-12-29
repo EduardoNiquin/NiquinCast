@@ -1,4 +1,3 @@
-use std::net::UdpSocket;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,7 +5,7 @@ use std::thread;
 use std::time::Instant;
 
 use bytes::Bytes;
-use cast_impair::{Conditions, Way};
+use cast_impair::{Conditions, Way, port_of_its_own};
 use quinn::AsyncUdpSocket;
 use quinn::udp::Transmit;
 use tokio::io::DuplexStream;
@@ -168,7 +167,7 @@ impl Pair {
     /// Two that find a direct path which takes `delay` each way, and the
     /// link it goes by.
     fn beside_a_path(delay: Duration) -> (Self, cast_impair::Relay) {
-        let kept = UdpSocket::bind(LOCALHOST).unwrap().local_addr().unwrap();
+        let kept = port_of_its_own().unwrap();
         let conditions = Conditions {
             bytes_per_second: NonZeroU32::new(12_500_000).unwrap(),
             delay,
