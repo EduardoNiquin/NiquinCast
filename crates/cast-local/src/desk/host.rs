@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use cast_core::app;
+use cast_core::going::Going;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Guests, Rights, private};
 
@@ -42,8 +43,8 @@ pub trait Attended: Send + Sync {
     /// The client it streams to, and what that one may do.
     fn client(&self) -> Option<(Fingerprint, Rights)>;
 
-    /// Whether that stream goes through a server.
-    fn is_relayed(&self) -> bool;
+    /// How that stream gets to it.
+    fn going(&self) -> Option<Going>;
 
     /// Whether it is connected to the server through which clients are to
     /// find it, if they are.
@@ -151,7 +152,7 @@ impl Desk {
 
     /// Says who finds the host, whom it streams to and which code it shows.
     fn show(&self, guests: &Guests, host: &dyn Attended) {
-        let is_relayed = host.is_relayed();
+        let going = host.going();
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
         let (is_findable, has_icon) = (host.is_findable(), host.has_icon());
@@ -160,7 +161,7 @@ impl Desk {
             status.is_findable = is_findable;
             status.has_icon = has_icon;
             status.client = client;
-            status.is_relayed = is_relayed;
+            status.going = steady(status.going, going);
             let shown = status.invitation.take();
             status.invitation = invited.map(|invited| {
                 let code = invited.code.to_string();
@@ -255,6 +256,24 @@ impl Drop for Desk {
             tracing::warn!(%error, "this host may seem to run for a moment longer");
         }
     }
+}
+
+/// What is said of a stream that goes like `now`, where `said` was said last:
+/// the same for as long as a person would call it so. What it takes there and
+/// back is never twice the same, and each change is written to a file.
+fn steady(said: Option<Going>, now: Option<Going>) -> Option<Going> {
+    const NOTHING: Duration = Duration::from_millis(3);
+    said.filter(|said| {
+        now.is_some_and(|now| {
+            let is_near = said.round_trip.abs_diff(now.round_trip) <= NOTHING + said.round_trip / 5;
+            let but_for_that = Going {
+                round_trip: said.round_trip,
+                ..now
+            };
+            is_near && but_for_that == *said
+        })
+    })
+    .or(now)
 }
 
 fn invite(guests: &Guests, may: Rights, name: Option<String>) -> Result<(), Trouble> {

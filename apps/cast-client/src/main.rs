@@ -60,12 +60,13 @@ struct Cli {
     #[command(flatten)]
     which: HostOptions,
 
-    /// Look for a shorter way to the host than the address given, between
-    /// the public addresses of both machines and through their routers. A
-    /// public STUN server is asked for the one of this machine. The host
-    /// has to be started with `--direct` too.
+    /// Look for no shorter way to the host than the address given. By default,
+    /// if that takes more than 10 ms there and back, the two look for one
+    /// between the public addresses of both machines and through their
+    /// routers, for which a public STUN server is asked for the one of this
+    /// machine.
     #[arg(long)]
-    direct: bool,
+    no_direct: bool,
 
     /// Find the host through this server, from any network, if it does not
     /// answer at its address within a second: what `cast-signal` prints when
@@ -226,7 +227,7 @@ fn connect(
     identity: &Identity,
 ) -> anyhow::Result<Connection> {
     let limits = ClientPipeline::RECEIVE_LIMITS;
-    let is_direct = cli.direct;
+    let is_direct = !cli.no_direct;
     let straight = move |addresses: Vec<SocketAddr>, identity: &Identity| {
         if is_direct {
             quic::connect_directly(addresses, expected, identity, limits, &Direct::default())
@@ -327,14 +328,14 @@ mod tests {
         let asked = parse(&["check"]).unwrap();
 
         assert!(asked.subcommand_matches(check::NAME).is_some());
-        assert!(parse(&["check", "--direct"]).is_err());
+        assert!(parse(&["check", "--no-direct"]).is_err());
     }
 
     #[test]
     fn what_the_interface_orders_is_what_this_program_does() {
         let plain = ClientOrder {
             address: "--forget:1".to_owned(),
-            direct: false,
+            direct: true,
             server: None,
             sound: true,
             vsync: true,
@@ -347,7 +348,7 @@ mod tests {
 
         let cli = parse(&plain);
         assert_eq!(cli.host.as_deref(), Some("--forget:1"));
-        assert!(cli.no_explaining && cli.plays_sound() && !cli.direct);
+        assert!(cli.no_explaining && cli.plays_sound() && !cli.no_direct);
         assert!(cli.signal.is_none());
         assert_eq!(
             cli.window.opening(Language::English).pacing,
@@ -357,14 +358,14 @@ mod tests {
 
         let server = format!("find.example:443/{}", "ab".repeat(32));
         let cli = parse(&ClientOrder {
-            direct: true,
+            direct: false,
             server: Some(server.clone()),
             sound: false,
             vsync: false,
             full_screen: true,
             ..plain
         });
-        assert!(cli.direct && !cli.plays_sound());
+        assert!(cli.no_direct && !cli.plays_sound());
         assert_eq!(cli.signal.unwrap().to_string(), server);
         assert_eq!(
             cli.window.opening(Language::English).pacing,
@@ -382,7 +383,7 @@ mod tests {
         };
 
         assert_eq!(parse(&[]).unwrap().signal.unwrap().to_string(), server);
-        assert!(parse(&["--direct"]).is_ok());
+        assert!(parse(&["--no-direct"]).is_ok());
         assert!(parse(&["--pair", "1234-5678"]).is_err());
     }
 

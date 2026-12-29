@@ -137,8 +137,9 @@ pub(super) const WORDS: Words = Words {
     wrong_server: "Esa no es la línea completa del servidor, así que todavía no cuenta. Es como \
                    find.example:443/ y otras 64 letras y cifras.",
     direct: "Buscar un camino directo",
-    direct_note: "Por si la dirección da un rodeo, como en una VPN. Actívalo en los dos equipos. \
-                  Pregunta a un servidor público qué dirección tiene este.",
+    direct_note: "Por si la conexión da un rodeo, como en una VPN. Hace falta en los dos equipos, y \
+                  solo se busca con los que están lejos: entonces este pregunta a un servidor \
+                  público qué dirección tiene, y se la dice al otro.",
     listen: "Dirección en la que escucha este equipo",
     listen_note: "0.0.0.0 es la red entera; 127.0.0.1, solo este equipo.",
     wrong_listen: "Eso no es una dirección de este equipo. Se sigue usando la anterior.",

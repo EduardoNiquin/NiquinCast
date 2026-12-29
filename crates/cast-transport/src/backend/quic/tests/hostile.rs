@@ -32,7 +32,7 @@ fn host_and_raw_peer() -> (Connection, RawPeer) {
 }
 
 /// A host that looks for direct paths, and a raw peer that said it would
-/// and found none.
+/// and asks for none.
 fn host_with_ways_and_raw_peer() -> (Connection, RawPeer) {
     let identity = Identity::generate().unwrap();
     let nowhere = Direct::within_this_machine(Vec::new(), 0);
@@ -40,7 +40,7 @@ fn host_with_ways_and_raw_peer() -> (Connection, RawPeer) {
         QuicListener::bind_with_direct_paths(LOCALHOST, &identity, ROOMY, nowhere, |_| true)
             .unwrap();
 
-    let peer = RawPeer::connect_and_find_no_path(
+    let peer = RawPeer::connect_and_ask_for_no_path(
         listener.local_address(),
         identity.fingerprint(),
         transport(ROOMY),

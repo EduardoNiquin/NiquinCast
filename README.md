@@ -391,12 +391,14 @@ tells the user itself, by the exit code
 ([ADR 0069](docs/adr/0069-an-interface.md)). A client that crashed can be
 started again at once: it takes its place back from its own old connection.
 
-If that address leads the long way round, as one of a VPN may, start both
-programs with `--direct`. They then look for a path between the public
-addresses of the two machines, through the routers of both and without
-opening a port in either, and use it if it is the faster one. Each asks a
-public STUN server for its own address. The client says which way it took.
-When that path stops working, the picture stands still for a moment and goes
+If that address leads the long way round, as one of a VPN may, the two look for
+a path between the public addresses of both machines, through the routers of
+both and without opening a port in either, and go over to it if it is the faster
+one. Each asks a public STUN server for its own address then. They do so only
+when the way by the address takes 10 ms there and back or more, so in one house
+nobody is asked. The title of the window says which way the stream goes. `--no-direct`, or the switch in *Settings*,
+turns that off, at one machine for both; the other says so where a path might
+have helped. When that path stops working, the picture stands still for a moment and goes
 on by the address you gave; the two look for a direct path again and take it
 once there is one.
 
@@ -413,8 +415,8 @@ cast-client --signal signal.example:443/<fingerprint of the server> 192.0.2.7:47
 The address is the one that the host was paired at. If it does not answer there
 within a second, the client looks for it through the server as well, and goes by
 whichever is there first: so the same command works at home and away. Through the
-server the two connect through their routers, without an open port in either, as
-with `--direct`. The server carries what they need for that and cannot read it, sees
+server the two connect through their routers, without an open port in either,
+whatever `--no-direct` says. The server carries what they need for that and cannot read it, sees
 nothing of the stream, and is not needed once it has begun. Where the routers let
 nothing through, the client says so.
 

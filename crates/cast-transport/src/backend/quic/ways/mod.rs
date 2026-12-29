@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use cast_core::going::By;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, watch as signal};
 use tokio::time::{MissedTickBehavior, interval};
@@ -77,9 +78,9 @@ pub(super) enum First {
 /// What all that send, receive and watch over a connection share.
 #[derive(Debug)]
 pub(super) struct Ways {
-    /// Whether the first way goes through a relay.
-    begins_by_a_relay: bool,
-    /// Says whether messages do now.
+    /// What the first way is.
+    begins_by: By,
+    /// Says by which one messages go now.
     route: Route,
     limits: ReceiveLimits,
     stall_timeout: Duration,
@@ -160,38 +161,26 @@ struct Owner {
 }
 
 /// Wraps the first connection to a peer, on `endpoint`, in the two halves of
-/// a [`Connection`] that may move to a direct path and back. It begins on
-/// the one `found` already, if there is one, and others are found by
-/// `search`. Returns with it what ends it from outside.
+/// a [`Connection`] that may move to a direct path and back, which `search`
+/// finds. Returns with it what ends it from outside.
 pub(super) fn establish(
     endpoint: &Arc<Endpoint>,
     first: First,
-    found: Option<Found>,
     search: Search,
     limits: ReceiveLimits,
     stall_timeout: Duration,
 ) -> (Connection, Box<dyn HangUp>) {
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     let runtime = endpoint.runtime.handle();
-    let (first, relayed) = match first {
-        First::Given(first) => (first, false),
-        First::Relayed(first) => (first, true),
+    let (first, by) = match first {
+        First::Given(first) => (first, By::Address),
+        First::Relayed(first) => (first, By::Server),
     };
-    let ways = Ways::beginning_with(
-        first.clone(),
-        relayed,
-        runtime,
-        events,
-        limits,
-        stall_timeout,
-    );
-    let begins_on_a_path = found.is_some_and(|found| ways.adopt(found));
+    let ways = Ways::beginning_with(first.clone(), by, runtime, events, limits, stall_timeout);
     endpoint.runtime.spawn(beat(Arc::clone(&ways)));
-    endpoint
-        .runtime
-        .spawn(search.run(Arc::clone(&ways), first, begins_on_a_path));
+    endpoint.runtime.spawn(search.run(Arc::clone(&ways), first));
 
-    if relayed {
+    if by == By::Server {
         tracing::info!(
             "the connection goes through the server, until a direct path to the other machine opens"
         );
@@ -223,20 +212,20 @@ impl HangUp for WaysHangUp {
 
 // What the ways themselves do.
 impl Ways {
-    /// Those of a connection that has only the `first`, `relayed` or not,
-    /// which `runtime` drives. What comes is left with `events`.
+    /// Those of a connection that has only the `first`, which goes `by` that
+    /// way and which `runtime` drives. What comes is left with `events`.
     fn beginning_with(
         first: quinn::Connection,
-        relayed: bool,
+        by: By,
         runtime: &Handle,
         events: mpsc::Sender<Event>,
         limits: ReceiveLimits,
         stall_timeout: Duration,
     ) -> Arc<Self> {
-        let route = Route::default();
-        route.set_relayed(relayed);
+        let route = Route::by(by);
+        route.takes(first.rtt());
         let ways = Arc::new(Self {
-            begins_by_a_relay: relayed,
+            begins_by: by,
             route,
             limits,
             stall_timeout,
@@ -311,7 +300,8 @@ impl Ways {
         }
         let before = state.direct.replace(Arc::new(way));
         state.watch = Watch::default();
-        self.route.set_relayed(false);
+        self.route.turns_to(By::DirectPath);
+        self.route.takes(round_trip);
         drop(state);
         self.tell();
         // A peer that found another path does without the one before it,
@@ -346,7 +336,7 @@ impl Ways {
             .as_ref()
             .is_some_and(|first| !first.is_read_out());
         if works {
-            self.route.set_relayed(self.begins_by_a_relay);
+            self.route.turns_to(self.begins_by);
         } else {
             state.end(Err(why.to_owned()));
         }
@@ -358,7 +348,7 @@ impl Ways {
             tracing::warn!(
                 number,
                 why,
-                relayed = self.begins_by_a_relay,
+                by = ?self.begins_by,
                 "the direct path stopped working: the connection goes on by the first way"
             );
         }
@@ -659,6 +649,9 @@ async fn beat(ways: Arc<Ways>) {
             taken: state.taken,
             over: state.over,
         };
+        if let Some(way) = state.current() {
+            ways.route.takes(way.line.connection.rtt());
+        }
         let datagram = Bytes::from(beat.datagram());
         for way in state.ways() {
             way.beat(datagram.clone());

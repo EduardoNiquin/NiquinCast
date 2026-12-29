@@ -44,7 +44,7 @@ impl HostOrder {
             format!("--listen={}", self.listen),
             format!("--bitrate={}", self.megabits),
         ];
-        arguments.extend(self.direct.then(|| "--direct".to_owned()));
+        arguments.extend((!self.direct).then(|| "--no-direct".to_owned()));
         arguments.extend(self.server.as_deref().map(found_through));
         arguments.extend((!self.sound).then(|| "--no-sound".to_owned()));
         arguments.extend(self.keep_awake.then(|| "--keep-awake".to_owned()));
@@ -82,7 +82,7 @@ impl ClientOrder {
     pub fn arguments(&self) -> Vec<String> {
         // Whoever gives the order tells the user why there is no stream.
         let mut arguments = vec!["--no-explaining".to_owned()];
-        arguments.extend(self.direct.then(|| "--direct".to_owned()));
+        arguments.extend((!self.direct).then(|| "--no-direct".to_owned()));
         arguments.extend(self.server.as_deref().map(found_through));
         arguments.extend((!self.sound).then(|| "--no-sound".to_owned()));
         arguments.extend((!self.vsync).then(|| "--no-vsync".to_owned()));

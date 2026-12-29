@@ -8,14 +8,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cast_core::going::{By, Going};
 use tokio::sync::oneshot;
 
 use super::super::direct::{self, Direct, Found, Offer};
 use super::{State, Ways};
 
-/// How long a client waits before it looks for a path again: after a path
-/// that lasted, and then twice as long after every search that found none,
-/// up to [`LONGEST_WAIT`]. What stood between the two may be gone at once,
+/// How long a client waits before it looks for a path again, once it has
+/// looked at the very beginning: after a path that lasted, and then twice as
+/// long after every search that found none, up to [`LONGEST_WAIT`]. What stood between the two may be gone at once,
 /// as when a router forgot them, or never.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_mins(5);
@@ -40,12 +41,11 @@ pub(in super::super) enum Search {
 
 impl Search {
     /// Looks for a path for `ways`, whose first connection is `first`,
-    /// whenever they have none, until either has ended. They begin on one if
-    /// `found` says so.
-    pub(super) async fn run(self, ways: Arc<Ways>, first: quinn::Connection, found: bool) {
+    /// whenever they have none, until either has ended.
+    pub(super) async fn run(self, ways: Arc<Ways>, first: quinn::Connection) {
         let looking = async {
             match self {
-                Self::Client(direct, config) => look(&ways, &first, direct, *config, found).await,
+                Self::Client(direct, config) => look(&ways, &first, direct, *config).await,
                 Self::Host(offer) => help(&ways, &first, &offer).await,
             }
         };
@@ -58,21 +58,23 @@ impl Search {
     }
 }
 
-/// The client's side.
+/// The client's side. Where the two are near each other anyway it does not
+/// look, and asks nobody for its address, until that changes.
 async fn look(
     ways: &Arc<Ways>,
     first: &quinn::Connection,
     direct: Direct,
     config: quinn::ClientConfig,
-    found: bool,
 ) {
-    let (mut waits, longer) = if ways.begins_by_a_relay {
-        // Nobody has looked yet, and the stream goes on meanwhile.
-        (Waits::from_now(), WORTH_A_RELAY)
+    let is_relayed = ways.begins_by == By::Server;
+    let longer = if is_relayed {
+        WORTH_A_RELAY
     } else {
-        (Waits::default(), Duration::ZERO)
+        Duration::ZERO
     };
-    let mut found_at = found.then(Instant::now);
+    // At once: the stream goes on meanwhile.
+    let mut waits = Waits::from_now();
+    let mut found_at: Option<Instant> = None;
     loop {
         ways.until(|state: &mut State| state.direct.is_none().then_some(()))
             .await;
@@ -80,6 +82,9 @@ async fn look(
             waits = Waits::default();
         }
         tokio::time::sleep(waits.next_wait()).await;
+        if !is_relayed && !is_far(first.rtt()) {
+            continue;
+        }
 
         let (first, direct, config) = (first.clone(), direct.clone(), config.clone());
         let search = move || direct::to_the_host(&first, longer, &direct, config);
@@ -89,6 +94,12 @@ async fn look(
             found_at = Some(Instant::now());
         }
     }
+}
+
+/// Whether two that take `round_trip` from one to the other and back may have
+/// a shorter way that somebody would notice.
+fn is_far(round_trip: Duration) -> bool {
+    round_trip >= Going::FAR
 }
 
 /// The host's side. A client is helped no more often than it has any reason
@@ -156,7 +167,13 @@ mod tests {
     }
 
     #[test]
-    fn a_client_that_begins_by_a_relay_looks_at_once() {
+    fn two_in_one_house_look_for_no_path_and_two_in_different_towns_do() {
+        assert!(!is_far(Duration::from_millis(4)));
+        assert!(is_far(Duration::from_millis(25)));
+    }
+
+    #[test]
+    fn a_client_looks_at_once_when_the_connection_begins() {
         let mut waits = Waits::from_now();
 
         let seconds: Vec<u64> = (0..4).map(|_| waits.next_wait().as_secs()).collect();

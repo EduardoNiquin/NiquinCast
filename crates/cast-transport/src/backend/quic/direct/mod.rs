@@ -25,7 +25,7 @@ use std::time::Duration;
 use cast_identity::Fingerprint;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use quinn::crypto::rustls::HandshakeData;
-use quinn::{RecvStream, SendStream, VarInt};
+use quinn::{RecvStream, SendStream};
 use tokio::runtime::Runtime;
 use tokio::time::timeout;
 
@@ -323,21 +323,6 @@ async fn checked(path: &mut Path, host: SocketAddrV4, given: Duration) -> Option
     least
 }
 
-/// The host's side of the first search, before anything else is said: waits
-/// for the client at the other end of `first` to ask, and then does as
-/// [`help_the_client`].
-///
-/// Returns `None` when the client stays with `first`. Blocks, and must not
-/// be called inside an async runtime.
-pub(super) fn to_the_client(first: &quinn::Connection, offer: &Offer) -> Option<Found> {
-    // One search at a time, for as long as the connection lasts.
-    first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
-    let runtime = Endpoint::runtime().ok()?;
-    let asked = runtime.block_on(async { timeout(WORD_TIMEOUT, first.accept_bi()).await });
-    give_back(runtime);
-    help_the_client(first, asked.ok()?.ok()?, offer)
-}
-
 /// Helps the client at the other end of `first`, which asked on `streams`,
 /// to open a direct path, if the `offer` is for it, and accepts its
 /// connection over that if it proves the identity it proved on `first`.
@@ -405,17 +390,6 @@ pub(super) fn accept(
         .runtime
         .block_on(timeout(WORD_TIMEOUT, talk.hear()));
     None
-}
-
-/// Tells the client at the other end of `first`, which looks for a direct
-/// path, that this host does not help it to one.
-pub(super) async fn decline(first: &quinn::Connection) {
-    first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
-    let asked = timeout(WORD_TIMEOUT, first.accept_bi()).await;
-    first.set_max_concurrent_bi_streams(VarInt::from_u32(0));
-    if let Ok(Ok((send, receive))) = asked {
-        Talk::over(send, receive).say(Word::Stay).await;
-    }
 }
 
 /// Ends `runtime` without waiting for what it still does: the name of a

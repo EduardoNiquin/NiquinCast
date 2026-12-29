@@ -5,6 +5,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cast_identity::{Guests, KnownClients};
 
+use cast_core::going::By;
+
 use super::*;
 
 /// Longer than anything here takes: a test that waits it out has failed.
@@ -30,7 +32,7 @@ fn order() -> HostOrder {
 #[derive(Default)]
 struct Pretended {
     client: Mutex<Option<(Fingerprint, Rights)>>,
-    is_relayed: AtomicBool,
+    going: Mutex<Option<Going>>,
     is_findable: Mutex<Option<bool>>,
     has_icon: Mutex<Option<bool>>,
     /// Whether its desktop says no.
@@ -46,8 +48,8 @@ impl Attended for Pretended {
         *self.client.lock().unwrap()
     }
 
-    fn is_relayed(&self) -> bool {
-        self.is_relayed.load(Ordering::SeqCst)
+    fn going(&self) -> Option<Going> {
+        *self.going.lock().unwrap()
     }
 
     fn is_findable(&self) -> Option<bool> {
@@ -299,12 +301,35 @@ fn a_host_says_whom_it_streams_to() {
         may: Rights::Watch,
     };
     assert_eq!(served, Some(expected));
-    scene.host.is_relayed.store(true, Ordering::SeqCst);
-    scene.says(|status| status.is_relayed);
-    scene.host.is_relayed.store(false, Ordering::SeqCst);
-    scene.says(|status| !status.is_relayed);
     *scene.host.client.lock().unwrap() = None;
     scene.says(|status| status.client.is_none());
+}
+
+#[test]
+fn a_host_says_how_its_stream_goes_and_anew_when_that_has_changed_for_a_person() {
+    let going = |by, millis| Going {
+        by,
+        round_trip: Duration::from_millis(millis),
+        is_path_declined: false,
+    };
+    let scene = Scene::begun();
+    let goes = |now| *scene.host.going.lock().unwrap() = Some(now);
+    goes(going(By::Server, 150));
+    scene.says(|status| status.going == Some(going(By::Server, 150)));
+
+    goes(going(By::Server, 158));
+    thread::sleep(Duration::from_millis(400));
+    let unchanged = scene.says(|_| true).going;
+    assert_eq!(unchanged, Some(going(By::Server, 150)));
+
+    for changed in [
+        going(By::Server, 90),
+        going(By::DirectPath, 90),
+        going(By::DirectPath, 8),
+    ] {
+        goes(changed);
+        scene.says(|status| status.going == Some(changed));
+    }
 }
 
 #[test]

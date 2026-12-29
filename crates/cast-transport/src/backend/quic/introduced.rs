@@ -10,6 +10,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use cast_core::going::By;
 use cast_identity::{Fingerprint, Identity, tls as proofs};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, split};
@@ -23,7 +24,7 @@ use super::link::{self, Aside, Endpoint, setup_error};
 use super::tls::{self, INTRODUCED_ALPN};
 use super::waiting_room::{Client, WaitingRoom};
 use super::{SERVER_NAME, refusal_of, relayed};
-use crate::{Connection, Introduced, ReceiveLimits, TransportError};
+use crate::{Connection, Introduced, ReceiveLimits, Route, TransportError};
 
 /// Connects to a host that is given the other end of what this side was
 /// `introduced` with, and has an [`Introducer`] take it, to accept from it
@@ -93,6 +94,7 @@ pub fn connect_introduced(
         connection,
         limits,
         STALL_TIMEOUT,
+        Route::by(By::DirectPath),
     ))
 }
 
@@ -248,6 +250,7 @@ fn meet(
         connection,
         endpoint: Some(Aside::keeping(endpoint)),
         moves: None,
+        route: Route::by(By::DirectPath),
     })
 }
 

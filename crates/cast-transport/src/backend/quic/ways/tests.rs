@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use cast_core::going::By;
 use cast_identity::Identity;
 use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 
@@ -671,15 +672,8 @@ struct RawClient {
 impl RawClient {
     /// The client, and what its host makes of it.
     fn connected() -> (Self, Connection) {
-        let (client, mut listener) = Self::waiting();
-        let host = listener.accept(PATIENCE).expect("no client arrived");
-        (client, host.connection)
-    }
-
-    /// The client, and the host that has yet to accept it.
-    fn waiting() -> (Self, QuicListener) {
         let identity = Identity::generate().unwrap();
-        let listener =
+        let mut listener =
             QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
                 .unwrap();
         let address = listener.local_address();
@@ -695,6 +689,7 @@ impl RawClient {
                 .connect_with(config(true), address, SERVER_NAME);
             connecting.unwrap().await.unwrap()
         });
+        let host = listener.accept(PATIENCE).expect("no client arrived");
         let path = direct::to_the_host(&first, Duration::ZERO, &honest(), config(false))
             .expect("no path opened");
         let client = Self {
@@ -702,7 +697,7 @@ impl RawClient {
             path,
             endpoint,
         };
-        (client, listener)
+        (client, host.connection)
     }
 }
 
@@ -742,14 +737,11 @@ fn a_peer_that_is_gone_by_the_path_is_gone_although_the_first_way_works() {
 }
 
 #[test]
-fn a_client_that_closes_its_path_and_leaves_before_it_is_accepted_is_gone() {
+fn a_client_that_closes_its_path_and_leaves_is_gone() {
     // What went wrong depended on which of two threads was first.
     for _ in 0..10 {
-        let (client, mut listener) = RawClient::waiting();
+        let (client, host) = RawClient::connected();
         client.path.connection.close(CLOSE_MOVED, b"");
-        thread::sleep(Duration::from_millis(30));
-        let host = listener.accept(PATIENCE).expect("no client arrived");
-        thread::sleep(Duration::from_millis(20));
 
         client.first.close(quinn::VarInt::from_u32(0), b"");
 
@@ -757,7 +749,7 @@ fn a_client_that_closes_its_path_and_leaves_before_it_is_accepted_is_gone() {
             mut sender,
             mut receiver,
             ..
-        } = host.connection;
+        } = host;
         let lost = receiver.recv(PATIENCE);
         assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
         let sent = bounded(move || sender.send(Delivery::Unreliable, vec![1]));
@@ -767,13 +759,13 @@ fn a_client_that_closes_its_path_and_leaves_before_it_is_accepted_is_gone() {
 
 #[test]
 fn a_path_that_ended_before_it_was_taken_is_given_up() {
-    let (client, _listener) = RawClient::waiting();
+    let (client, _host) = RawClient::connected();
     let ended = client.path.connection.clone();
     ended.close(CLOSE_MOVED, b"");
     let (events, _received) = mpsc::channel(1);
     let ways = Ways::beginning_with(
         client.first.clone(),
-        false,
+        By::Address,
         client.endpoint.runtime.handle(),
         events,
         LIMITS,
@@ -810,7 +802,7 @@ fn a_path_that_ended_before_it_was_taken_is_given_up() {
 
 #[test]
 fn a_path_that_nobody_waits_for_any_more_is_let_go_of_wherever_that_is() {
-    let (client, _listener) = RawClient::waiting();
+    let (client, _host) = RawClient::connected();
     let RawClient { path, endpoint, .. } = client;
     let connection = path.connection.clone();
 

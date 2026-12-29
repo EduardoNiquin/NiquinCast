@@ -21,6 +21,8 @@ pub(crate) const WORDS: Words = Words {
         },
         sound: "sonido",
         relayed: "por el servidor",
+        direct_path: "por un camino directo",
+        no_path: "el otro equipo tiene desactivado el camino directo",
     },
     host: Host {
         nobody: "Se puede entrar en este equipo. No hay nadie conectado.",

@@ -955,7 +955,7 @@ Then:
         ([ADR 0043](adr/0043-a-direct-path.md), #40)
   - [x] Until there is a signaling service, host and client hand each other
         their addresses over a connection they already have, such as the one
-        through Tailscale: `--direct` on both (#40)
+        through Tailscale (#40)
   - [x] A stream whose direct path stops working goes back to the first
         connection instead of ending, and takes a direct path again once
         one opens
@@ -977,9 +977,13 @@ Then:
         and has to be tried between the two machines
   - [ ] The first connection made again when it is lost while the stream
         goes by the direct path: until then nothing is left to go back to
-  - [ ] Without being asked, once the user has lived with `--direct` for a
-        while: it asks a public STUN server, and costs some seconds where
-        no path opens
+  - [x] Without being asked, unless it is turned off at either machine; the
+        stream begins at once and goes over when a path is there, and where
+        one side has it off the other says so
+        ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] That tried between the two machines without any option: the first
+        picture as soon as without a path, and the title and the interface of
+        both saying *by a direct path* some seconds later
 - [x] A relay both sides connect out to when traversal fails: symmetric
       NAT, or a carrier's. `cast-signal --relay` passes the stream on, which it
       cannot read, by UDP or by TCP. A connection begins there and goes over to
@@ -988,8 +992,7 @@ Then:
   - [ ] Tried by hand over the internet: from a mobile network, from one that lets
         out nothing but TCP 443, the server started again in the middle, and
         what the traffic of an hour comes to beside what the provider counts
-  - [ ] The interface shows that a stream goes through the server, for which the
-        desk of a host has `is_relayed`
+  - [ ] The interface shows that a stream goes through the server
   - [ ] By TCP a packet that is lost costs a round trip in which nothing arrives:
         whether BBR on the server makes that better, measured over the internet
   - [ ] A side that began by UDP goes over to TCP when a network stops UDP in the

@@ -136,8 +136,9 @@ pub(super) const WORDS: Words = Words {
     wrong_server: "That is not the whole line of the server, so it does not count yet. It looks \
                    like find.example:443/ and 64 more letters and digits.",
     direct: "Look for a direct path",
-    direct_note: "In case the address leads the long way round, as in a VPN. Turn it on at both \
-                  computers. It asks a public server for the address of this one.",
+    direct_note: "In case the connection goes the long way round, as in a VPN. Both computers have \
+                  to have it on, and it is only looked for with those that are far: this one then \
+                  asks a public server for its address, and tells it to the other.",
     listen: "Address that this computer listens on",
     listen_note: "0.0.0.0 is the whole network; 127.0.0.1 is this computer alone.",
     wrong_listen: "That is not an address of this computer. The one before is still used.",

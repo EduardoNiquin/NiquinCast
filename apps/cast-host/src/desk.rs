@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use cast_core::going::Going;
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_identity::{Fingerprint, Guests, Rights};
@@ -146,8 +147,8 @@ impl Attended for Host {
         self.place.holder()
     }
 
-    fn is_relayed(&self) -> bool {
-        self.place.is_relayed()
+    fn going(&self) -> Option<Going> {
+        self.place.going()
     }
 
     fn is_findable(&self) -> Option<bool> {

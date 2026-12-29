@@ -8,10 +8,10 @@ use cast_core::origin::Origin;
 use tokio::sync::Notify;
 
 use super::config::WAITING_FROM_ONE_ADDRESS;
-use super::direct::Found;
 use super::line::CLOSE_ABORTED;
 use super::link::Aside;
 use super::ways::Search;
+use crate::Route;
 
 /// What a client is told when the listener it waited for is gone.
 const NOBODY_LISTENS: &[u8] = b"the host stopped listening";
@@ -26,14 +26,14 @@ pub(super) struct Client {
     /// What it takes for the connection to go on by direct paths, if both
     /// ends look for them.
     pub(super) moves: Option<Moves>,
+    /// By which way it goes, if it does not move.
+    pub(super) route: Route,
 }
 
 /// How the connection to a client moves to direct paths.
 #[derive(Debug)]
 pub(super) struct Moves {
     pub(super) search: Search,
-    /// The path that was found already, if one was.
-    pub(super) found: Option<Found>,
     /// Whether it begins by a relay.
     pub(super) relayed: bool,
 }
@@ -44,6 +44,7 @@ impl From<quinn::Connection> for Client {
             connection,
             endpoint: None,
             moves: None,
+            route: Route::default(),
         }
     }
 }

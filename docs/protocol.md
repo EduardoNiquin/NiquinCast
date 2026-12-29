@@ -934,8 +934,7 @@ stream or closed with code 1. Any other end means the connection was lost.
 ### A direct path
 
 With the ALPN name `niquincast/6+direct`, and only then, the client opens a
-bidirectional stream before anything else, and the two sides tell each
-other on it where the internet sees them
+bidirectional stream, and the two sides tell each other on it where the internet sees them
 ([ADR 0043](adr/0043-a-direct-path.md)). It carries words of 13 bytes:
 
 | Field | Type | Meaning |
@@ -966,14 +965,19 @@ the whole search, and one that is new in each attempt.
    proves another, or whose client it no longer knows. The other end of each side is closed.
 5. Otherwise the client says *stay*, and there is no direct path for now.
 
+Either side names `niquincast/6+direct` unless its user turned the direct path
+off, and so each knows whether the other did
+([ADR 0080](adr/0080-less-to-do-by-hand.md)).
+
 A host takes no address of a private network, and accepts on either of its
 ends nothing but one connection from the address that goes with it, of those
 the client named last.
 
-The first message waits for the end of that. From then on the client may
-begin a search again, on another bidirectional stream, whenever there is no
-direct path; one such stream may be open at a time. This client waits a
-second after a path stopped working, and twice as long after every search
+Messages go by the first connection from the start, and wait for none of that.
+The client may begin a search whenever there is no direct path, each on a
+bidirectional stream of its own; one such stream may be open at a time. This
+client begins with the first one at once, and with none while the first
+connection takes less than 10 ms there and back. It waits a second after a path stopped working, and twice as long after every search
 that finds none, up to five minutes; a path that lasted a minute has it
 begin with a second again. This host begins no more than one search a
 second.

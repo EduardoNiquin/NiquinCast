@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cast_core::allowance::DATAGRAM_HEADERS;
+use cast_core::going::By;
 use cast_identity::{Fingerprint, Identity};
 use quinn::VarInt;
 use tokio::time::timeout;
@@ -24,7 +25,7 @@ use super::link::{self, Aside, Endpoint};
 use super::waiting_room::{Client, Moves};
 use super::ways::{self, First, Search};
 use super::{SERVER_NAME, refusal_of, tls};
-use crate::{Connection, ReceiveLimits, Relay, TransportError};
+use crate::{Connection, ReceiveLimits, Relay, Route, TransportError};
 
 /// Where QUIC takes the peer to be. It asks for an address, and there is none
 /// here: this one is for documentation, and so nobody's.
@@ -69,13 +70,13 @@ pub(super) fn connect(
             connection,
             limits,
             STALL_TIMEOUT,
+            Route::by(By::Server),
         ));
     }
     let over_a_path = tls::client(Some(host), identity, limits, false)?.0;
     let (connection, _) = ways::establish(
         &endpoint,
         First::Relayed(connection),
-        None,
         Search::Client(direct.clone(), Box::new(over_a_path)),
         limits,
         STALL_TIMEOUT,
@@ -132,9 +133,9 @@ pub(super) fn accept(
         endpoint: Some(Aside::keeping(endpoint)),
         moves: Some(Moves {
             search: Search::Host(Arc::clone(offer)),
-            found: None,
             relayed: true,
         }),
+        route: Route::by(By::Server),
     })
 }
 

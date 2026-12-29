@@ -21,6 +21,8 @@ pub(crate) const WORDS: Words = Words {
         },
         sound: "sound",
         relayed: "through the server",
+        direct_path: "by a direct path",
+        no_path: "the other computer has direct paths turned off",
     },
     host: Host {
         nobody: "This computer can be reached. Nobody is connected.",

@@ -5,17 +5,18 @@
 //! sender does choose, message by message, is a [`Delivery`] class.
 
 pub mod backend;
+mod route;
 #[cfg(test)]
 mod testing;
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use cast_identity::Fingerprint;
 use tokio::sync::mpsc;
+
+pub use self::route::Route;
 
 /// How hard the transport tries to deliver a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,25 +194,6 @@ pub struct Connection {
 impl fmt::Debug for Connection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Connection").finish_non_exhaustive()
-    }
-}
-
-/// By which way a connection goes, which may change while it lasts.
-///
-/// Its clones say the same, also once the connection has ended.
-#[derive(Debug, Clone, Default)]
-pub struct Route(Arc<AtomicBool>);
-
-impl Route {
-    /// Whether it goes through a [`Relay`] now: a server of the user's, whose
-    /// traffic it takes.
-    #[must_use]
-    pub fn is_relayed(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn set_relayed(&self, relayed: bool) {
-        self.0.store(relayed, Ordering::Relaxed);
     }
 }
 

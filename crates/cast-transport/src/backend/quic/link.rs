@@ -21,6 +21,10 @@ use super::sender::QuicSender;
 use super::socket::{Buffers, Drops, Sizes, Socket};
 use crate::{Connection, ReceiveLimits, Route, TransportError};
 
+/// How often it is told what a connection takes there and back: for a person
+/// to read.
+const MEASURE_INTERVAL: Duration = Duration::from_millis(500);
+
 /// A UDP socket speaking QUIC, with the runtime that drives it.
 #[derive(Debug)]
 pub(super) struct Endpoint {
@@ -194,13 +198,17 @@ impl Drop for Link {
 
 /// Wraps an established QUIC connection in the two halves of a
 /// [`Connection`] that accepts messages within `limits` and gives up on a
-/// peer that stalls for `stall_timeout`.
+/// peer that stalls for `stall_timeout`. It goes by the way that `route` says,
+/// for as long as it lasts.
 pub(super) fn establish(
     endpoint: &Arc<Endpoint>,
     connection: quinn::Connection,
     limits: ReceiveLimits,
     stall_timeout: Duration,
+    route: Route,
 ) -> Connection {
+    let round_trips = measure(connection.clone(), route.clone());
+    endpoint.runtime.spawn(round_trips);
     let line = Line::of(connection, stall_timeout);
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     let (datagrams, outgoing) = speak(
@@ -217,7 +225,21 @@ pub(super) fn establish(
     Connection {
         sender: Box::new(QuicSender::new(Arc::clone(&shared), datagrams, outgoing)),
         receiver: Box::new(QuicReceiver::new(shared, Arc::clone(endpoint), queue)),
-        route: Route::default(),
+        route,
+    }
+}
+
+/// Tells `route` what `connection` takes there and back, until it ends.
+async fn measure(connection: quinn::Connection, route: Route) {
+    let measuring = async {
+        loop {
+            route.takes(connection.rtt());
+            tokio::time::sleep(MEASURE_INTERVAL).await;
+        }
+    };
+    tokio::select! {
+        () = measuring => {}
+        _ = connection.closed() => {}
     }
 }
 

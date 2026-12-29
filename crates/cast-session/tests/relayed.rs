@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cast_core::going::By;
 use cast_identity::{Fingerprint, Identity};
 use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 use cast_proto::Refusal;
@@ -239,7 +240,13 @@ fn where_no_path_opens_the_stream_goes_by_the_server_and_its_user_is_told() {
 
     assert!(watching.goes_on_within(PATIENCE), "nothing is shown");
     assert!(watching.route.is_relayed());
-    assert!(setting.host_serves.place.is_relayed());
+    assert!(
+        setting
+            .host_serves
+            .place
+            .going()
+            .is_some_and(|going| going.by == By::Server)
+    );
     let is_told = |caption: &String| caption.ends_with("through the server");
     assert!(eventually(|| {
         watching.captions.lock().unwrap().iter().any(is_told)
@@ -258,7 +265,9 @@ fn a_stream_goes_over_to_a_path_when_one_opens_and_back_when_it_dies() {
         setting.open_the_path();
         assert!(watching.goes_by_the_server(false), "no path was taken");
         let place = &setting.host_serves.place;
-        assert!(eventually(|| !place.is_relayed()));
+        assert!(eventually(|| !place
+            .going()
+            .is_some_and(|going| going.by == By::Server)));
         let before = setting.path.totals().to_client.forwarded_bytes;
         assert!(watching.goes_on_within(A_MOMENT));
         let after = setting.path.totals().to_client.forwarded_bytes;
@@ -267,7 +276,9 @@ fn a_stream_goes_over_to_a_path_when_one_opens_and_back_when_it_dies() {
         setting.shut_the_path();
         assert!(watching.goes_on_within(A_MOMENT), "it stood still");
         assert!(watching.goes_by_the_server(true));
-        assert!(eventually(|| place.is_relayed()));
+        assert!(eventually(|| place
+            .going()
+            .is_some_and(|going| going.by == By::Server)));
     }
 
     setting.host_serves.stopped();

@@ -34,7 +34,7 @@ pub(crate) struct Preferences {
 pub(crate) struct Draft {
     pub(crate) listen: String,
     pub(crate) megabits: String,
-    pub(crate) direct: bool,
+    pub(crate) direct_path: bool,
     /// Empty if there is none.
     pub(crate) server: String,
     pub(crate) sound: bool,
@@ -59,7 +59,7 @@ impl Draft {
         Self {
             listen: settings.listen.to_string(),
             megabits: settings.megabits.to_string(),
-            direct: settings.direct,
+            direct_path: settings.direct_path,
             server: settings
                 .server
                 .as_ref()
@@ -78,7 +78,7 @@ impl Draft {
         Settings {
             listen: address::to_listen_on(&self.listen).unwrap_or(before.listen),
             megabits: megabits(&self.megabits).unwrap_or(before.megabits),
-            direct: self.direct,
+            direct_path: self.direct_path,
             server: server(&self.server).unwrap_or_else(|_| before.server.clone()),
             sound: self.sound,
             vsync: self.vsync,

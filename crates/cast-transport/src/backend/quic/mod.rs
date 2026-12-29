@@ -83,7 +83,6 @@ mod tests;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
 
 use cast_identity::tls::RefusedIdentity;
 use cast_identity::{Fingerprint, Identity};
@@ -93,7 +92,7 @@ pub use self::introduced::{Introducer, connect_introduced};
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
 use self::ways::{First, Search};
-use crate::{Connection, ReceiveLimits, TransportError};
+use crate::{Connection, ReceiveLimits, Route, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
 /// carries no meaning.
@@ -150,19 +149,22 @@ pub fn meet(
             return Err(TransportError::Connect(reason));
         };
         let timeout = config::STALL_TIMEOUT;
-        let connection = link::establish(&endpoint, connection, limits, timeout);
+        let route = Route::default();
+        let connection = link::establish(&endpoint, connection, limits, timeout, route);
         Ok((connection, proved))
     })
 }
 
-/// Like [`connect`], and then looks for a `direct` path to the host, which
-/// is used if the host helps to find it and it is the faster of the two, for
-/// as long as it works. While there is none it is looked for again, less and
-/// less often.
+/// Like [`connect`], and has the connection look for a `direct` path to the
+/// host, which it goes over to if the host helps to find it and it is the
+/// faster of the two, for as long as it works. While there is none it is
+/// looked for again, less and less often.
 ///
-/// Looking takes a moment: where there is no such path, some seconds. The
-/// host helps if it was told to, with
-/// [`QuicListener::bind_with_direct_paths`].
+/// Nobody waits for that: the connection is there at once, by the address.
+/// Where that takes less than [`Going::FAR`](cast_core::going::Going::FAR)
+/// there and back, no path is looked for. The host helps if it was told to,
+/// with [`QuicListener::bind_with_direct_paths`]; if it was not, the
+/// [`Route`] says so.
 ///
 /// # Errors
 ///
@@ -239,27 +241,28 @@ fn connect_to(
     let (endpoint, connection) =
         reach(address, config).map_err(|error| refusal_of(&refused, host).unwrap_or(error))?;
 
+    let route = Route::default();
     if let Some(direct) = direct {
         if direct::is_wanted_by_both(&connection) {
             let over_it = tls::client(Some(host), identity, limits, false)?.0;
-            let found = direct::to_the_host(&connection, Duration::ZERO, direct, over_it.clone());
             let (connection, _) = ways::establish(
                 &endpoint,
                 First::Given(connection),
-                found,
                 Search::Client(direct.clone(), Box::new(over_it)),
                 limits,
                 config::STALL_TIMEOUT,
             );
             return Ok(connection);
         }
-        tracing::info!("the host does not look for direct paths");
+        tracing::info!("the host was told not to look for direct paths");
+        route.is_declined();
     }
     Ok(link::establish(
         &endpoint,
         connection,
         limits,
         config::STALL_TIMEOUT,
+        route,
     ))
 }
 

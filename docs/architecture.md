@@ -416,11 +416,13 @@ picture never waits for the sound; the sound waits for a picture that is so
 late that it would be noticed. See
 [ADR 0055](adr/0055-sound-in-the-stream.md).
 
-The address a client is given may lead to its host by a long way. When both
-were told to, they tell each other over that first connection where the
-internet sees them, open a path between those addresses with the
+The address a client is given may lead to its host by a long way. The stream
+begins there at once. If it takes 10 ms there and back or more, and neither of
+the two has that turned off, they tell each other over that first connection
+where the internet sees them, open a path between those addresses with the
 connectivity checks of ICE, and go on over it if it is the faster one. See
-[ADR 0043](adr/0043-a-direct-path.md).
+[ADR 0043](adr/0043-a-direct-path.md) and
+[ADR 0080](adr/0080-less-to-do-by-hand.md).
 
 The first connection stays open beside the path. Both sides say twenty times
 a second over each that it works; when the first goes on saying so and

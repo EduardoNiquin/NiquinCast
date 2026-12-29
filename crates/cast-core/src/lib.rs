@@ -9,6 +9,7 @@ pub mod answers;
 pub mod app;
 pub mod console;
 pub mod displays;
+pub mod going;
 pub mod logging;
 pub mod metrics;
 pub mod origin;

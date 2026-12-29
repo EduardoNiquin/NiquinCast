@@ -63,12 +63,13 @@ struct Cli {
     #[arg(long, default_value = "127.0.0.1:47800")]
     listen: SocketAddr,
 
-    /// Help the clients that ask for it to find a shorter way to this
-    /// machine than the address they were given, between the public
-    /// addresses of both and through their routers. A public STUN server
-    /// is asked for the one of this machine.
+    /// Help no client to a shorter way to this machine than the address it was
+    /// given. By default those that are paired with this host and take more
+    /// than 10 ms there and back get help: the two look for a way between the
+    /// public addresses of both and through their routers, for which a public
+    /// STUN server is asked for the one of this machine.
     #[arg(long)]
-    direct: bool,
+    no_direct: bool,
 
     /// Have the clients that are paired with this host find it through this
     /// server, from any network: what `cast-signal` prints when it starts, as
@@ -136,7 +137,7 @@ impl Cli {
     fn order(&self) -> HostOrder {
         HostOrder {
             listen: self.listen,
-            direct: self.direct,
+            direct: !self.no_direct,
             server: self.signal.as_ref().map(ToString::to_string),
             sound: !self.no_sound,
             megabits: self.encoding.bitrate,
@@ -403,15 +404,15 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     controls.open_for(Need::of(&cli.guests, &guests, &source)?)?;
 
     let limits = HostPipeline::RECEIVE_LIMITS;
-    let mut listener = if cli.direct {
+    let mut listener = if cli.no_direct {
+        QuicListener::bind(cli.listen, &identity, limits)
+    } else {
         let is_known = {
             let guests = Arc::clone(&guests);
             move |client| guests.admits(client).is_some()
         };
         let direct = Direct::default();
         QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, direct, is_known)
-    } else {
-        QuicListener::bind(cli.listen, &identity, limits)
     }
     .with_context(|| format!("could not listen on {}", cli.listen))?;
 
@@ -487,7 +488,7 @@ mod tests {
     fn what_the_interface_orders_is_what_this_program_does() {
         let plain = HostOrder {
             listen: "192.0.2.1:5000".parse().unwrap(),
-            direct: false,
+            direct: true,
             server: None,
             sound: true,
             megabits: NonZeroU32::new(35).unwrap(),
@@ -502,14 +503,14 @@ mod tests {
         let cli = parse(&plain);
         assert_eq!(cli.listen, plain.listen);
         assert_eq!(cli.encoding.bits().get(), 35_000_000);
-        assert!(!cli.direct && !cli.no_sound && !cli.keep_awake && cli.signal.is_none());
+        assert!(!cli.no_direct && !cli.no_sound && !cli.keep_awake && cli.signal.is_none());
 
         let server = format!("find.example:443/{}", "ab".repeat(32));
         assert_eq!(cli.order(), plain);
 
         let other = HostOrder {
             listen: "[2001:db8::1]:5000".parse().unwrap(),
-            direct: true,
+            direct: false,
             server: Some(server.clone()),
             sound: false,
             keep_awake: true,
@@ -518,7 +519,7 @@ mod tests {
         };
         let cli = parse(&other);
         assert_eq!(cli.order(), other);
-        assert!(cli.listen.is_ipv6() && cli.direct && cli.no_sound && cli.keep_awake);
+        assert!(cli.listen.is_ipv6() && cli.no_direct && cli.no_sound && cli.keep_awake);
         assert_eq!(cli.signal.unwrap().to_string(), server);
     }
 
@@ -532,7 +533,7 @@ mod tests {
     #[test]
     fn a_host_is_found_through_a_server_beside_all_else_it_does() {
         let server = format!("find.example:443/{}", "ab".repeat(32));
-        let arguments = ["cast-host", "--direct", "--signal", &server];
+        let arguments = ["cast-host", "--no-direct", "--signal", &server];
 
         let cli = Cli::try_parse_from(arguments).unwrap();
 
@@ -552,8 +553,8 @@ mod tests {
 
             assert!(asked.subcommand_matches(name).is_some());
             assert!(parse(&[name, "--json"]).is_ok());
-            assert!(parse(&[name, "--direct"]).is_err());
-            assert!(parse(&["--direct", name]).is_err());
+            assert!(parse(&[name, "--no-direct"]).is_err());
+            assert!(parse(&["--no-direct", name]).is_err());
         }
     }
 

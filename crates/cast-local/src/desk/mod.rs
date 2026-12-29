@@ -23,6 +23,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use cast_core::going::Going;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Rights};
 use serde::{Deserialize, Serialize};
@@ -57,11 +58,10 @@ pub struct Status {
     pub has_icon: Option<bool>,
     /// The client it streams to.
     pub client: Option<Served>,
-    /// Whether that stream goes through the server which introduced the two,
-    /// at the cost of whoever runs it, because they have found no way of
-    /// their own.
-    #[serde(default)]
-    pub is_relayed: bool,
+    /// How that stream gets to it. What it takes there and back is about
+    /// that much: it is said anew when it has changed for somebody who reads
+    /// it.
+    pub going: Option<Going>,
     /// The code it shows.
     pub invitation: Option<Invitation>,
     /// What came of the last thing it was asked for.

@@ -22,8 +22,10 @@ const MEGABITS: NonZeroU32 = NonZeroU32::new(20).unwrap();
 pub(crate) struct Settings {
     /// Where this computer listens while others may come in.
     pub(crate) listen: SocketAddr,
-    /// Whether both sides look for a shorter way to each other.
-    pub(crate) direct: bool,
+    /// Whether this computer looks for a shorter way to others that are far.
+    /// It was once kept as `direct` and off unless somebody turned it on, which
+    /// is no longer what a file with that says.
+    pub(crate) direct_path: bool,
     /// The server through which computers find each other that are not on one
     /// network, if there is one.
     #[serde(with = "as_written")]
@@ -50,7 +52,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             listen: (Ipv4Addr::UNSPECIFIED, PORT).into(),
-            direct: false,
+            direct_path: true,
             server: None,
             sound: true,
             vsync: true,
@@ -77,7 +79,7 @@ impl Settings {
     pub(crate) fn host_order(&self) -> HostOrder {
         HostOrder {
             listen: self.listen,
-            direct: self.direct,
+            direct: self.direct_path,
             server: self.server.as_ref().map(ToString::to_string),
             sound: self.sound,
             megabits: self.megabits,
@@ -90,7 +92,7 @@ impl Settings {
     pub(crate) fn client_order(&self, address: &str, full_screen: bool) -> ClientOrder {
         ClientOrder {
             address: address.to_owned(),
-            direct: self.direct,
+            direct: self.direct_path,
             server: self.server.as_ref().map(ToString::to_string),
             sound: self.sound,
             vsync: self.vsync,
@@ -130,7 +132,7 @@ mod tests {
     fn settings_are_read_as_they_were_written() {
         let settings = Settings {
             listen: "192.0.2.1:5000".parse().unwrap(),
-            direct: true,
+            direct_path: false,
             server: Some(crate::testing::SERVER.parse().unwrap()),
             sound: false,
             vsync: false,
@@ -154,6 +156,19 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn who_never_turned_the_direct_path_on_has_it_now_and_who_turns_it_off_does_not() {
+        let before = Settings::read(br#"{"direct": false}"#).unwrap();
+        assert!(before.host_order().direct && before.client_order("desk:1", false).direct);
+
+        let off = Settings {
+            direct_path: false,
+            ..before
+        };
+        let read = Settings::read(&off.written().unwrap()).unwrap();
+        assert!(!read.host_order().direct && !read.client_order("desk:1", false).direct);
     }
 
     #[test]

@@ -1,0 +1,67 @@
+# 0080. Less to do by hand
+
+- Status: accepted
+- Date: 2026-12-29
+- Refines: 0043 and 0065 (a direct path is looked for unless somebody turned
+  that off, once the stream has begun)
+
+## Context
+
+What two machines need from their users was all there, and some of it had to be
+known. The direct path took a stream from 150 ms to 20, and only if both had
+been told `--direct`. Who forgot one of the two got 150, and nothing that said
+why.
+
+## Decision
+
+**A direct path is looked for unless somebody turned that off**
+
+It was off for two reasons: it asks a public STUN server, and it cost some
+seconds before the first picture where no path opened. Neither is as it was:
+
+- **The stream begins at once**, by the first connection, and goes over when a
+  path is there. The search is the one of 0065 for a path that died, begun
+  without a wait. A path that is never found costs nothing that is seen.
+- **Nobody is asked anything where it is of no use.** A client whose first
+  connection takes less than 10 ms there and back looks for no path: the two
+  are in one house, or as good as, and less than a frame is to be gained. So in
+  a network at home no server hears of either.
+- **A host asks only when a client it knows has asked it** (0064). A stranger
+  cannot have it look for anything.
+
+What remains: with a computer far away, each side asks a STUN server for its
+public address, and tells it to the other. The server learns that this address
+runs something that uses STUN, as with a call in a browser. The other side is
+paired, and has mostly that address already. That is little beside 130 ms on
+every motion of the hand, and it is said where the switch is.
+
+**It is turned off at either machine**, for both: in *Settings*, or by
+`--no-direct`, which takes the place of `--direct`. A host that has it off does
+not name `niquincast/6+direct`, as before, and asks nobody. Nothing new is said
+between the two, and either may be the older version.
+
+A file of settings from before says `"direct": false` for everybody who never
+touched the switch. The setting has another name now, so that they have it on.
+Who had turned it off again after trying it has to do so once more: the file
+does not tell the two apart.
+
+**Through a server a path is looked for all the same** (0070, 0072). Whoever
+turns the direct path off there would have no stream, or one that costs
+traffic for good, and the addresses go to the server of the user.
+
+**The side that has it on says when the other has it off**
+
+The names in the handshake say so to both. It is worth a word only where a path
+would have helped: the stream goes by the address, and takes 10 ms or more. The
+client then says it in the title of its window.
+
+## Alternatives
+
+- **On in the interface and off on the command line.** The two would be tried
+  against each other with one side off, which is what went wrong.
+- **To ask the user the first time.** The question is about addresses and
+  routers, and whoever does not know the answer is whom this is for.
+- **To wait for the path before the first picture**, as before. It saves the
+  move, which costs a keyframe, and takes up to five seconds.
+- **To look for a path always.** In one house it finds one no better than what
+  there is, and a server hears of every stream.

@@ -42,7 +42,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
             wrong(ui, words.wrong_server);
         }
         ui.add_space(4.0);
-        ui.checkbox(&mut draft.direct, words.direct);
+        ui.checkbox(&mut draft.direct_path, words.direct);
         note(ui, words.direct_note);
         ui.add_space(4.0);
         field(ui, words.listen, &mut draft.listen, ADDRESS_WIDTH);
