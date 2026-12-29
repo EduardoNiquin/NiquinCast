@@ -6,7 +6,9 @@ mod computers;
 mod parts;
 mod settings;
 mod this_computer;
+mod unattended;
 
+use cast_updates::Version;
 use eframe::egui::{
     Align, Button, CentralPanel, Frame, Layout, Margin, Panel, RichText, ScrollArea, Ui,
 };
@@ -45,6 +47,10 @@ pub(crate) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
                 if page_button(ui, scene.words, page, model.page == page) {
                     model.page = page;
                 }
+            }
+            if let Some(version) = model.newer_version() {
+                let at_the_bottom = Layout::bottom_up(Align::Min);
+                ui.with_layout(at_the_bottom, |ui| newer_version(ui, scene.words, version));
             }
         });
     let page = Frame::new().fill(colours.back);
@@ -92,6 +98,12 @@ fn page_button(ui: &mut Ui, words: &Words, page: Page, is_seen: bool) -> bool {
     let button = Button::selectable(is_seen, text).fill(fill);
     let across = Layout::top_down_justified(Align::Min);
     ui.with_layout(across, |ui| ui.add(button).clicked()).inner
+}
+
+/// That there is a newer `version`, and where. From the bottom up.
+fn newer_version(ui: &mut Ui, words: &Words, version: Version) {
+    ui.hyperlink_to(words.see_newer_version, version.page());
+    ui.label((words.newer_version)(version));
 }
 
 #[cfg(test)]

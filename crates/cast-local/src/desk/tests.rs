@@ -21,6 +21,7 @@ fn order() -> HostOrder {
         server: Some("find.example".to_owned()),
         sound: false,
         megabits: std::num::NonZeroU32::MIN,
+        keep_awake: true,
     }
 }
 
@@ -332,4 +333,15 @@ fn a_code_never_reaches_a_log() {
     };
 
     assert!(!format!("{shown:?}").contains("1234"));
+}
+
+#[test]
+fn a_host_of_an_earlier_version_that_still_runs_is_understood() {
+    // What it says of its order has less in it.
+    let earlier = r#"{"order":{"listen":"192.0.2.1:5000","direct":false,"server":null,
+        "sound":true,"megabits":20},"address":"192.0.2.1:5000"}"#;
+
+    let status: Status = serde_json::from_str(earlier).unwrap();
+
+    assert!(!status.order.unwrap().keep_awake);
 }

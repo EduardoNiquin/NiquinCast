@@ -12,6 +12,7 @@ use cast_local::desk::{Attended, Desk};
 use cast_rendezvous::Presence;
 use cast_session::{Place, StopSignal};
 
+use crate::awake::Awake;
 use crate::controls::Controls;
 use crate::sign::Sign;
 use crate::trouble;
@@ -94,6 +95,13 @@ impl Reachable {
         Sign::of(&host, guests, move |has_icon| {
             *told.has_icon.lock().unwrap_or_else(PoisonError::into_inner) = Some(has_icon);
         })
+    }
+
+    /// Keeps this machine awake while a client is connected, and also while
+    /// none is if it `is_to_stay` so, for as long as what is returned lives.
+    pub(crate) fn keep_awake(&self, is_to_stay: bool) -> Awake {
+        let host: Arc<dyn Attended> = Arc::<Host>::clone(&self.host);
+        Awake::of(&host, is_to_stay)
     }
 
     /// Says that the host listens on `address` from now on.

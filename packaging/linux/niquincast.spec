@@ -58,7 +58,7 @@ This package has both sides, and the window from which they are used.
 install -Dpm 0755 -t %{buildroot}%{_bindir} "%{programs}/niquincast" "%{programs}/cast-host" "%{programs}/cast-client"
 install -Dpm 0644 -t %{buildroot}%{_datadir}/applications "%{workspace}/packaging/linux/niquincast.desktop"
 install -Dpm 0644 -t %{buildroot}%{_datadir}/icons/hicolor/scalable/apps "%{workspace}/packaging/icon/niquincast.svg"
-install -Dpm 0644 -t %{buildroot}%{_userunitdir} "%{workspace}/packaging/linux/niquincast-host.service"
+install -Dpm 0644 -t %{buildroot}%{_userunitdir} "%{workspace}/packaging/linux/app-niquincast.service"
 install -Dpm 0644 -t %{buildroot}%{_udevrulesdir} "%{workspace}/packaging/linux/60-niquincast-uinput.rules"
 install -Dpm 0644 -t %{buildroot}%{_defaultlicensedir}/%{name} "%{workspace}/LICENSE" "%{licences}"
 
@@ -66,13 +66,13 @@ install -Dpm 0644 -t %{buildroot}%{_defaultlicensedir}/%{name} "%{workspace}/LIC
 desktop-file-validate %{buildroot}%{_datadir}/applications/niquincast.desktop
 
 %post
-%systemd_user_post niquincast-host.service
+%systemd_user_post app-niquincast.service
 
 %preun
-%systemd_user_preun niquincast-host.service
+%systemd_user_preun app-niquincast.service
 
 %postun
-%systemd_user_postun niquincast-host.service
+%systemd_user_postun app-niquincast.service
 
 %posttrans
 # Gives the user who sits here the right over /dev/uinput now, and not only
@@ -87,5 +87,5 @@ udevadm trigger /dev/uinput >/dev/null 2>&1 || :
 %{_bindir}/cast-client
 %{_datadir}/applications/niquincast.desktop
 %{_datadir}/icons/hicolor/scalable/apps/niquincast.svg
-%{_userunitdir}/niquincast-host.service
+%{_userunitdir}/app-niquincast.service
 %{_udevrulesdir}/60-niquincast-uinput.rules

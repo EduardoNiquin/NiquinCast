@@ -1,15 +1,12 @@
 //! Every page, drawn for a person to look at.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::*;
 use crate::look::Colours;
 use crate::model::computers::Form;
 use crate::testing::canvas;
 
-/// High enough for all of a page that would have to be scrolled.
-const HIGH: f32 = 1_520.0;
 /// As narrow as the window gets.
 const NARROW: Vec2 = Vec2::new(crate::LEAST_SIZE[0], HIGH);
 
@@ -19,6 +16,7 @@ type Sight = (&'static str, Pretended, fn(&mut Window));
 fn sights() -> Vec<Sight> {
     let mut sights = of_the_computers();
     sights.extend(of_this_computer());
+    sights.extend(of_nobody());
     sights.extend(of_the_settings());
     sights
 }
@@ -35,6 +33,7 @@ fn of_the_computers() -> Vec<Sight> {
     };
     vec![
         ("computers-none", Pretended::default(), |_| {}),
+        ("computers-new-version", knows_a_newer_version(), |_| {}),
         ("computers", some_computers(), |window| {
             let settings = crate::settings::Settings::default();
             let machine = Rc::clone(&window.machine);
@@ -166,8 +165,48 @@ fn of_this_computer() -> Vec<Sight> {
     ]
 }
 
+/// What this computer does while nobody is at it.
+fn of_nobody() -> Vec<Sight> {
+    fn turned_to_with(window: &mut Window, is_on: bool, obstacle: Option<Obstacle>) {
+        window.machine.at_login.set(AtLogin { is_on, obstacle });
+        window.turn_to(Page::ThisComputer);
+        window.settle();
+    }
+    vec![
+        ("this-computer-at-login", Pretended::default(), |window| {
+            turned_to_with(window, true, None);
+            let draft = &mut window.harness.state_mut().preferences.draft;
+            draft.keep_awake = true;
+        }),
+        ("this-computer-refused", Pretended::default(), |window| {
+            turned_to_with(window, false, None);
+            window.settle();
+            window.machine.keeps_login_as_it_is();
+            window.press(window.words.at_login);
+        }),
+        ("this-computer-no-systemd", Pretended::default(), |window| {
+            turned_to_with(window, false, Some(Obstacle::NoSystemd));
+        }),
+        ("this-computer-not-installed", Pretended::default(), |w| {
+            turned_to_with(w, false, Some(Obstacle::NotInstalled));
+        }),
+        ("this-computer-silent-desktop", Pretended::default(), |w| {
+            turned_to_with(w, true, Some(Obstacle::SilentDesktop));
+        }),
+        ("this-computer-forbidden", Pretended::default(), |window| {
+            turned_to_with(window, false, Some(Obstacle::Forbidden));
+        }),
+        ("this-computer-turned-off", Pretended::default(), |window| {
+            turned_to_with(window, false, Some(Obstacle::TurnedOff));
+        }),
+    ]
+}
+
 fn of_the_settings() -> Vec<Sight> {
     vec![
+        ("settings-new-version", knows_a_newer_version(), |window| {
+            window.turn_to(Page::Settings);
+        }),
         ("settings", Pretended::default(), |window| {
             window.turn_to(Page::Settings);
         }),
@@ -225,6 +264,8 @@ fn draw_every_page(language: Language, theme: Theme) {
         let mut size = SIZE;
         if name.starts_with("settings") {
             size.y = HIGH;
+        } else if name.starts_with("this-computer") {
+            size.y = HIGH / 1.6;
         }
         let mut window = Window::drawn(machine, language, theme, size, SCALE);
         act(&mut window);

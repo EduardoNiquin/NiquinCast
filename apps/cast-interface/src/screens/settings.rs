@@ -2,6 +2,7 @@
 
 use cast_core::ability::Ability;
 use cast_core::trouble::Trouble;
+use cast_updates::Version;
 use eframe::egui::{RichText, Ui};
 
 use super::Scene;
@@ -58,6 +59,12 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
             wrong(ui, words.wrong_megabits);
         }
         note(ui, &(words.log_is_in)(scene.logs));
+    });
+    card(ui, |ui| {
+        title(ui, words.version);
+        ui.label((words.own_version)(Version::that_runs()));
+        ui.checkbox(&mut draft.look_for_updates, words.look_for_updates);
+        note(ui, words.look_for_updates_note);
     });
     preferences.changed(scene.machine);
     if !offer_to_restart(ui, this_computer, preferences.settings(), scene) {
