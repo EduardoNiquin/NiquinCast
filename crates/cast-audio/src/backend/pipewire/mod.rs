@@ -10,15 +10,13 @@
 //! PipeWire calls back on a thread of this capturer that runs its loop.
 //! There the samples are cut into frames, which wait for `next_sound`.
 
-mod cutter;
-mod queue;
 mod stream;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use self::queue::Queue;
 use self::stream::Following;
+use super::capture::Queue;
 use crate::{AudioError, Heard, SoundCapturer};
 
 /// Hears what goes to the default output of the session.

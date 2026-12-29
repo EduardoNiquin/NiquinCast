@@ -2,13 +2,14 @@
 //! that DXGI offers.
 //!
 //! It shows the primary display. No user is asked, and nothing on the
-//! screen says that it is captured. The pointer is left out where the
-//! graphics card draws it over the desktop, as it does unless a program
-//! gives it a shape or an effect that the card does not draw (ADR 0057).
+//! screen says that it is captured. The pointer comes beside the picture
+//! where the graphics card draws it over the desktop, as it does unless a
+//! program gives it a shape or an effect that the card does not draw: it is
+//! part of the picture then (ADR 0062).
 //!
 //! Windows hands out a picture when the screen changes, not at a fixed
-//! rate: a screen that stands still gives nothing, and capturing it times
-//! out. So does a display whose picture Windows keeps to itself, as while
+//! rate: a screen that stands still gives nothing but news of the pointer,
+//! and capturing it times out. So does a display whose picture Windows keeps to itself, as while
 //! the desktop is locked: it is asked for again until it is back.
 //!
 //! # Threads
@@ -32,12 +33,16 @@
 mod dating;
 mod follow;
 mod pace;
+mod pointer;
+mod shape;
 mod turn;
 
 #[cfg(target_os = "windows")]
 mod capturer;
 #[cfg(target_os = "windows")]
 mod card;
+#[cfg(target_os = "windows")]
+mod cursor;
 #[cfg(target_os = "windows")]
 mod desktop;
 #[cfg(target_os = "windows")]

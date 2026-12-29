@@ -251,6 +251,7 @@ dependencies = [
  "sdl3",
  "thiserror",
  "tracing",
+ "windows",
 ]
 
 [[package]]

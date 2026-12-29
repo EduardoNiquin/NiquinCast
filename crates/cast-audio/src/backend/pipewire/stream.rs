@@ -17,9 +17,8 @@ use pipewire::spa::pod::{Object, Pod, Value};
 use pipewire::spa::utils::{Direction, SpaTypes};
 use pipewire::stream::{Stream, StreamFlags, StreamListener, StreamRc, StreamState};
 
-use super::cutter::Cutter;
-use super::queue::Queue;
 use crate::AudioError;
+use crate::backend::capture::{Cutter, Queue};
 use crate::sound::{SAMPLE_RATE, Stereo};
 
 /// How often this program would like to be called: every 256 samples, 5.3

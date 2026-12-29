@@ -597,7 +597,9 @@ gamepad, and any that come after its control has ended.
 
 What a host whose pointer is no part of its picture says of it. A host whose
 pointer is drawn into the picture sends none of these, and a client that has
-been sent none takes the pointer to be there.
+been sent none takes the pointer to be there. A host that has sent some, and
+whose pointer is drawn into the picture for a while, sends a shape of which
+nothing is opaque, and its places.
 
 **Pointer unseen**, there is none to be seen over the picture, because a
 program has hidden it or because it is somewhere else, has no body.

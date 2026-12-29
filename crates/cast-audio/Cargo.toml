@@ -19,6 +19,9 @@ opus = ["dep:opusic-c"]
 pipewire = ["dep:pipewire", "dep:tracing"]
 # The speakers, through SDL3: WASAPI on Windows, PipeWire on Linux.
 sdl3 = ["dep:sdl3", "dep:tracing"]
+# What the machine plays, through the loopback of WASAPI, on Windows.
+# Elsewhere it builds nothing.
+wasapi = ["dep:tracing", "dep:windows"]
 
 [dependencies]
 cast-frame.workspace = true
@@ -33,6 +36,18 @@ tracing = { workspace = true, optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 opusic-c = { workspace = true, optional = true, features = ["bundled"] }
 sdl3 = { workspace = true, optional = true, features = ["build-from-source-static"] }
+# WASAPI, through which Windows lends what an output plays.
+windows = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
 
 # PipeWire is how a Linux desktop plays its sound, and it exists nowhere
 # else.

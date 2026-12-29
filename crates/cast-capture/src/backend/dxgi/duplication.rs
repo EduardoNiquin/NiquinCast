@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use cast_frame::{Frame, Size};
+use cast_frame::{Frame, PointerNews, Size};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
@@ -15,10 +15,12 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::Interface;
 
+use super::cursor;
 use super::dating::{self, Counter};
 use super::failed::{CallFailed, failed};
-use super::follow::{Failure, Screen};
+use super::follow::{Failure, Screen, Shown};
 use super::picture::Pictures;
+use super::pointer::{self, Pointer};
 use super::turn::Turn;
 use crate::Region;
 
@@ -48,6 +50,7 @@ pub(super) struct Duplicated {
     borrowed: bool,
     /// What copies the pictures, once the first one has shown their size.
     pictures: Option<Pictures>,
+    pointer: Pointer,
 }
 
 impl Duplicated {
@@ -60,6 +63,7 @@ impl Duplicated {
             turn: turn_for(description.Rotation),
             borrowed: false,
             pictures: None,
+            pointer: Pointer::new(),
         }
     }
 
@@ -75,10 +79,13 @@ impl Duplicated {
             .map_err(failed("IDXGIOutputDuplication::ReleaseFrame"))
     }
 
-    /// Borrows the next picture, if one comes within `timeout`, with when
-    /// the screen showed it by the performance counter.
+    /// Borrows the next picture, if one comes within `timeout` or the
+    /// pointer changes, with what Windows says about both.
     #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
-    fn borrow(&mut self, timeout: Duration) -> Result<Option<(ID3D11Texture2D, i64)>, CallFailed> {
+    fn borrow(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<(ID3D11Texture2D, DXGI_OUTDUPL_FRAME_INFO)>, CallFailed> {
         const CALL: &str = "IDXGIOutputDuplication::AcquireNextFrame";
         // Rounded up: a wait of less than a millisecond is not none.
         let millis = timeout.as_nanos().div_ceil(1_000_000);
@@ -106,16 +113,32 @@ impl Duplicated {
         let picture = picture
             .cast()
             .map_err(failed("IDXGIResource::QueryInterface(ID3D11Texture2D)"))?;
-        Ok(Some((picture, about.LastPresentTime)))
+        Ok(Some((picture, about)))
     }
-}
 
-impl Screen for Duplicated {
-    fn next(&mut self, timeout: Duration) -> Result<Option<Frame>, Failure> {
-        self.give_back()?;
-        let Some((picture, presented)) = self.borrow(timeout)? else {
-            return Ok(None);
-        };
+    /// What is new of the pointer, by what Windows says `about` a picture
+    /// lent in `size`.
+    fn news_of_the_pointer(
+        &mut self,
+        about: &DXGI_OUTDUPL_FRAME_INFO,
+        size: Size,
+    ) -> Vec<PointerNews> {
+        let update = cursor::update(&self.source.duplication, about);
+        let region = self.source.region;
+        self.pointer.follow(update, self.turn.upright(size), || {
+            pointer::within(region?, cursor::points_at()?)
+        })
+    }
+
+    /// A frame of `picture`, lent in `size`, if it is a new one. Windows
+    /// says that the screen showed it at `presented`, by the performance
+    /// counter.
+    fn frame_of(
+        &mut self,
+        picture: &ID3D11Texture2D,
+        size: Size,
+        presented: i64,
+    ) -> Result<Option<Frame>, Failure> {
         let counter = counter()?;
         let now = self.source.epoch.elapsed();
         let first = self.pictures.is_none();
@@ -123,7 +146,6 @@ impl Screen for Duplicated {
             return Ok(None);
         };
 
-        let size = size_of(&picture);
         let pictures = match &mut self.pictures {
             Some(pictures) if pictures.size() == size => pictures,
             changed => {
@@ -133,7 +155,20 @@ impl Screen for Duplicated {
                 changed.insert(Pictures::new(device, size, self.turn, *on_card))
             }
         };
-        pictures.copy(&picture, pts).map(Some)
+        pictures.copy(picture, pts).map(Some)
+    }
+}
+
+impl Screen for Duplicated {
+    fn next(&mut self, timeout: Duration) -> Result<Shown, Failure> {
+        self.give_back()?;
+        let Some((picture, about)) = self.borrow(timeout)? else {
+            return Ok(Shown::default());
+        };
+        let size = size_of(&picture);
+        let pointer = self.news_of_the_pointer(&about, size);
+        let frame = self.frame_of(&picture, size, about.LastPresentTime)?;
+        Ok(Shown { frame, pointer })
     }
 
     fn region(&self) -> Option<Region> {
