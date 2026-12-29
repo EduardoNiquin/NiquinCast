@@ -32,7 +32,7 @@ pub struct Desk {
     directory: PathBuf,
     said: Mutex<Status>,
     /// Locked for as long as this is there.
-    _lock: File,
+    pub(super) lock: File,
 }
 
 /// What a host does for whoever comes to its desk.
@@ -74,7 +74,7 @@ impl Desk {
         let desk = Self {
             directory: directory.to_owned(),
             said: Mutex::default(),
-            _lock: lock,
+            lock,
         };
         for (_, path) in desk.asks()? {
             remove(&path);
@@ -227,6 +227,11 @@ impl Drop for Desk {
     fn drop(&mut self) {
         // It may have a code in it.
         remove(&self.directory.join(STATUS));
+        // Closing the file is not enough: a program that is being started at
+        // this moment has it open too, until it runs.
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(%error, "this host may seem to run for a moment longer");
+        }
     }
 }
 

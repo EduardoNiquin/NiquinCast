@@ -4,7 +4,7 @@
 //! ([`Program`]), and says on their command lines what its user wants
 //! ([`HostOrder`], [`ClientOrder`]). A client ends when its stream does, and
 //! its exit code says why. A host outlives the interface that started it, so
-//! the two speak through the [desk](self::desk): files that only the user of
+//! the two speak through the [desk]: files that only the user of
 //! this machine can read. See ADR 0069.
 
 mod backend;

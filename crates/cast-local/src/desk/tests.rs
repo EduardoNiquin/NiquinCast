@@ -145,6 +145,19 @@ fn a_host_that_crashed_is_not_taken_for_one_that_runs() {
 }
 
 #[test]
+fn a_desk_is_free_once_its_host_has_left_whoever_still_has_the_lock_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+    // As a program has it that is being started at this moment.
+    let copy = desk.lock.try_clone().unwrap();
+
+    drop(desk);
+
+    assert_eq!(Visitor::of(directory.path()).look().unwrap(), None);
+    drop(copy);
+}
+
+#[test]
 fn a_desk_is_for_one_host() {
     let directory = tempfile::tempdir().unwrap();
     let first = Desk::taken_in(directory.path()).unwrap().unwrap();

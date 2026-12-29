@@ -83,7 +83,8 @@ impl Visitor {
         // Together with whoever else looks, and only for this moment: a host
         // that wants the desk meanwhile tries again.
         match file.try_lock_shared() {
-            Ok(()) => Ok(false),
+            // Let go of by name, for programs that this one starts meanwhile.
+            Ok(()) => file.unlock().map(|()| false).map_err(about(path)),
             Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(error)) => Err(about(path)(error)),
         }
