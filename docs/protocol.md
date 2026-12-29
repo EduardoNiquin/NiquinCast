@@ -254,7 +254,8 @@ its client asks, in the next frame it sends, and no more often than every
 A client that says it lacks the frames from a number on is sent, in the
 next frame, one independent of them, where the encoder can leave them out
 of what it refers to: it can while it still refers to a frame before them,
-about the last 16 frames it made since its last keyframe. Otherwise the
+about the last 16 frames it made since its last keyframe, or fewer in H.264
+of a picture larger than 1080p. Otherwise the
 answer is a keyframe, at the spacing of keyframes. Several reports before a
 frame are answered together, by the earliest number they say; a keyframe
 answers them too. While the screen stands still, the host sends the last

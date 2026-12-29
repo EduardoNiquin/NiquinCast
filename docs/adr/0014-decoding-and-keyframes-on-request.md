@@ -6,7 +6,8 @@
   0026 (a frame that arrives out of order waits), 0033 (a keyframe
   asked for while frames wait on for the one before them), 0036 (a
   frame independent of the missing ones asked for in place of a
-  keyframe) and 0060 (NVIDIA cards on Linux, without FFmpeg)
+  keyframe), 0060 (NVIDIA cards on Linux, without FFmpeg) and 0066 (a
+  keyframe that fails goes to another decoder)
 - Date: 2026-12-16
 - Refines: 0003 (wire format), 0009 (native backends), 0010 (client
   threads), 0013 (hardware encoding)

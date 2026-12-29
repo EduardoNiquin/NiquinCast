@@ -16,6 +16,7 @@ pub mod synthetic;
 use std::num::NonZeroU32;
 use std::path::Path;
 
+use cast_core::ability::{Ability, Way};
 use cast_frame::GpuDevice;
 
 use crate::{CaptureError, Capturer};
@@ -64,5 +65,32 @@ pub fn screen(
     {
         let _ = (memory, device);
         Err(CaptureError::Unavailable)
+    }
+}
+
+/// Whether the screen of this machine can be captured, and through what.
+///
+/// Nobody is asked anything. So where a system asks its user before it shows
+/// the screen, this says what the desktop offers, and not that its user will
+/// agree. Elsewhere the capture is started, and ended at once.
+#[must_use]
+pub fn screen_ability() -> Ability {
+    let ways: Vec<Way> = vec![
+        #[cfg(all(feature = "pipewire", target_os = "linux"))]
+        Way::tried(
+            "PipeWire",
+            "the desktop offers its screens, once its user agrees",
+            pipewire::offered(),
+        ),
+        #[cfg(all(feature = "dxgi", target_os = "windows"))]
+        Way::tried(
+            "DXGI",
+            "the primary display was captured",
+            dxgi::DxgiCapturer::open(None),
+        ),
+    ];
+    Ability {
+        what: "capture the screen".to_owned(),
+        ways,
     }
 }

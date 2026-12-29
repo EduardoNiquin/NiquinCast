@@ -14,13 +14,14 @@ workspace = true
 
 [features]
 # The pointer and the keyboard, through the desktop portal and the protocol of libei.
-libei = ["dep:ashpd", "dep:cast-core", "dep:reis", "dep:rustix", "dep:tokio", "dep:tracing"]
+libei = ["dep:ashpd", "dep:reis", "dep:rustix", "dep:tokio", "dep:tracing"]
 # The pointer and the keyboard of Windows, through SendInput.
 sendinput = ["dep:tracing", "dep:windows"]
 # Gamepads, through the kernel's uinput.
 uinput = ["dep:evdev", "dep:rustix", "dep:tracing"]
 
 [dependencies]
+cast-core.workspace = true
 cast-frame.workspace = true
 thiserror.workspace = true
 
@@ -29,7 +30,6 @@ thiserror.workspace = true
 # the protocol of libei itself.
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { workspace = true, optional = true }
-cast-core = { workspace = true, optional = true }
 evdev = { workspace = true, optional = true }
 reis = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }

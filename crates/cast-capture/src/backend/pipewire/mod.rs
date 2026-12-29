@@ -23,6 +23,7 @@ mod cursor;
 #[cfg(test)]
 mod desktop;
 mod frames;
+mod offer;
 mod picture;
 mod portal;
 mod stream;
@@ -34,6 +35,7 @@ use std::time::{Duration, Instant};
 use cast_frame::GpuDevice;
 
 use self::frames::Frames;
+pub(super) use self::offer::offered;
 use self::portal::Shared;
 use self::stream::Following;
 use crate::{CaptureError, Captured, Capturer, Region};
