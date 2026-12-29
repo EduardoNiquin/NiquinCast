@@ -38,6 +38,7 @@ mod no_swap_chain;
 mod notice;
 mod pacing;
 mod pads;
+mod planes;
 mod pointer;
 mod report;
 mod reset;
@@ -312,13 +313,17 @@ impl Sdl3Renderer {
         self.canvas
             .set_logical_size(size.width, size.height, SDL_LOGICAL_PRESENTATION_LETTERBOX)
             .map_err(backend)?;
+        let made = match layout {
+            Layout::Yuv420 => planes::texture_size(size),
+            Layout::Bgrx | Layout::Nv12 => size,
+        };
         let texture = self
             .canvas
             .create_texture(
                 layout.texture_format(),
                 layout.access(),
-                size.width,
-                size.height,
+                made.width,
+                made.height,
             )
             .map_err(backend)?;
         Ok(Picture {
@@ -375,7 +380,11 @@ impl Sdl3Renderer {
         self.canvas.clear();
         if let Some(picture) = &self.picture {
             self.canvas
-                .copy(&picture.texture, None, None)
+                .copy(
+                    &picture.texture,
+                    planes::shown_of(&picture.texture, picture.size),
+                    None,
+                )
                 .map_err(backend)?;
             if let Some((shape, place)) = self.pointer.drawn() {
                 self.drawn_pointer
@@ -424,22 +433,8 @@ impl Sdl3Renderer {
                 .texture
                 .update(None, pixels.data(), pixels.stride())
                 .map_err(backend)?,
-            // Each plane holds its rows one after the other, so a row is
-            // as long as the plane is wide.
             FrameBuffer::Yuv420(planes) => {
-                let chroma = columns(planes.chroma_size());
-                picture
-                    .texture
-                    .update_yuv(
-                        None,
-                        planes.luma(),
-                        columns(frame.size()),
-                        planes.chroma_blue(),
-                        chroma,
-                        planes.chroma_red(),
-                        chroma,
-                    )
-                    .map_err(backend)?;
+                planes::fill(&mut picture.texture, planes, frame.size())?;
             }
             FrameBuffer::Gpu(on_card) => {
                 gpu::copy(on_card, frame.size(), &picture.texture, &mut picture.link)?;
