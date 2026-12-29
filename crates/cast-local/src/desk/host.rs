@@ -70,7 +70,8 @@ struct Pending {
 
 impl Desk {
     /// Takes the desk in `directory` for a host that runs by `order`, or
-    /// nothing if another host has it. What somebody asked of a host before is not asked of this one.
+    /// nothing if another host has it. What somebody asked of a host before is
+    /// not asked of this one.
     ///
     /// # Errors
     ///

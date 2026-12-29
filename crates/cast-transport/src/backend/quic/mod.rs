@@ -107,7 +107,8 @@ const SERVER_NAME: &str = "niquincast";
 ///
 /// Returns [`TransportError::Connect`] when the host cannot be reached at
 /// any of the addresses, with what went wrong at each,
-/// [`TransportError::AnotherHost`] when another one is there, and [`TransportError::Setup`] when no local socket can be opened.
+/// [`TransportError::AnotherHost`] when another one is there, and
+/// [`TransportError::Setup`] when no local socket can be opened.
 pub fn connect(
     addresses: impl IntoIterator<Item = SocketAddr>,
     host: Fingerprint,

@@ -11,9 +11,9 @@
 const UDP: &str = "17";
 
 /// Whether `rules` keep others from sending packets of UDP to `program` on
-/// every network that this machine is on, whose kinds are `profiles`. On one of several it
-/// is not blocked for good: Windows takes the networks that virtual machines
-/// make up for public ones.
+/// every network that this machine is on, whose kinds are `profiles`. On one of
+/// several it is not blocked for good: Windows takes the networks that virtual
+/// machines make up for public ones.
 pub(super) fn block(rules: &[String], program: &str, profiles: &[&str]) -> bool {
     let is_blocked_on = |profile: &&str| rules.iter().any(|rule| blocks(rule, program, profile));
     !profiles.is_empty() && profiles.iter().all(is_blocked_on)

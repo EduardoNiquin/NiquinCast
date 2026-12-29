@@ -41,8 +41,8 @@ struct Host {
 
 impl Reachable {
     /// Takes the desk of the hosts of this machine for this one, which runs by
-    /// `order`, and attends to it. A host without one, because another has it or its files cannot be used,
-    /// streams all the same.
+    /// `order`, and attends to it. A host without one, because another has it
+    /// or its files cannot be used, streams all the same.
     pub(crate) fn begin(
         order: HostOrder,
         guests: &Arc<Guests>,
