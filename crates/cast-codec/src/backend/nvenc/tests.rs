@@ -555,13 +555,13 @@ fn a_lost_frame_and_those_after_it_are_left_out_of_what_the_next_one_refers_to()
 #[ignore = "needs an NVIDIA card"]
 fn a_frame_is_left_out_only_while_one_before_it_is_still_referred_to() {
     let _alone = alone();
-    let references = usize::try_from(REFERENCES).unwrap();
     for codec in CODECS {
         let mut encoder = encoder(codec, 4_000_000);
         stream(&mut encoder, 0..40, typing);
+        let references = encoder.session.as_ref().unwrap().references;
 
         // Known, but the oldest of those it refers to: nothing before it.
-        let oldest = 40 - u32::try_from(references).unwrap();
+        let oldest = 40 - references;
         assert!(!encoder.forget(pts_of(oldest)), "{codec:?}");
         // Older than any it refers to, or never made.
         assert!(!encoder.forget(pts_of(3)), "{codec:?}");
@@ -677,6 +677,29 @@ fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
                     "frame {index} of {name} in {codec:?} came back {closeness:.1} dB close"
                 );
             }
+        }
+    }
+}
+
+/// 1440p with 16 pictures kept is of level 6, which `OpenH264` refuses
+/// before it looks at a picture (ADR 0066).
+#[cfg(feature = "ffmpeg")]
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_stream_of_a_large_picture_is_decoded_by_whatever_decodes_its_codec() {
+    let _alone = alone();
+    for size in [Size::new(2560, 1440), Size::new(3840, 2160)] {
+        for mut decoder in decoders() {
+            let codec = decoder.codec();
+            let mut encoder = encoder(codec, 20_000_000);
+
+            let decoded = (0..3)
+                .map(|index| encoder.encode(&frame(size, index, moving)).unwrap())
+                .filter_map(|frame| decoder.decode(frame).unwrap())
+                .count();
+
+            // One is still held by a decoder that is a frame late.
+            assert!(decoded >= 2, "{decoded} pictures of {size:?} in {codec:?}");
         }
     }
 }

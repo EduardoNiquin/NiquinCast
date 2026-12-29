@@ -18,6 +18,7 @@ mod library;
 #[cfg(not(target_os = "linux"))]
 mod no_device;
 mod parameter_sets;
+mod references;
 mod session;
 
 use std::collections::VecDeque;
@@ -31,7 +32,7 @@ pub(crate) use self::card::Device;
 use self::cuda as card;
 #[cfg(not(target_os = "linux"))]
 use self::no_device as card;
-use self::session::{FLOOR, Input, Pixels, REFERENCES, Session, SessionError, Shape};
+use self::session::{FLOOR, Input, Pixels, Session, SessionError, Shape};
 use crate::{CodecError, Encoder, Target};
 
 /// Keeps the tests that open sessions of NVENC from doing so side by side:
@@ -211,6 +212,7 @@ impl Encoder for NvencEncoder {
             .into_iter()
             .try_for_each(|stamp| session.forget(stamp))
             .and_then(|()| session.encode(&pixels, keyframe));
+        let references = session.references;
         let encoded = match encoded {
             Ok(encoded) => encoded,
             Err(cause) => {
@@ -223,7 +225,7 @@ impl Encoder for NvencEncoder {
         if encoded.keyframe {
             self.recent.clear();
         }
-        if self.recent.len() >= usize::try_from(REFERENCES).unwrap_or(usize::MAX) {
+        if self.recent.len() >= usize::try_from(references).unwrap_or(usize::MAX) {
             self.recent.pop_front();
         }
         self.recent.push_back(Made {
