@@ -96,6 +96,11 @@ pub trait Decoder: Send {
     /// The format of the frames this decoder takes.
     fn codec(&self) -> Codec;
 
+    /// Lets go of the stream so far: the next frame is the first of another
+    /// one, and no picture of the one before comes any more. A decoder that
+    /// keeps nothing between two frames has nothing to do.
+    fn begin_anew(&mut self) {}
+
     /// Decodes `frame` and returns the picture that is ready.
     ///
     /// That is the picture of this frame, with the time it is shown at.

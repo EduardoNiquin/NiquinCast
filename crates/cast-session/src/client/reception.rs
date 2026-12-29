@@ -95,7 +95,9 @@ impl Reception<'_> {
         let decoder = match outcome {
             Outcome::Greeted(offered) => {
                 let decoder = decoder_for(self.decoders, &offered, &shown)?;
-                greeted.at(Instant::now(), decoder.codec());
+                // It may hold a picture of the stream before.
+                decoder.begin_anew();
+                greeted.at(Instant::now(), decoder.codec(), offered);
                 Some(decoder)
             }
             Outcome::Stopped => None,

@@ -102,6 +102,14 @@ impl Decoder {
         Ok(decoder)
     }
 
+    /// Lets go of what the decoder holds of its stream: the pictures that
+    /// later ones refer to, and any that it has yet to give out.
+    pub(crate) fn forget_the_stream(&mut self) {
+        // SAFETY: the context is open. The picture that was lent last is no
+        // longer borrowed.
+        unsafe { av::avcodec_flush_buffers(self.context.0.as_ptr()) };
+    }
+
     /// Gives the decoder the encoded frame that `memory` holds from `start`
     /// to its end, shown `pts_micros` into the stream, and lends the
     /// picture that is ready. A decoder may be a frame late: then there is

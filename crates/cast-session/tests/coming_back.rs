@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use cast_codec::backend::raw::RawDecoder;
 use cast_codec::{CodecError, Decoder};
 use cast_core::trouble::Trouble;
-use cast_frame::{Codec, EncodedFrame, Frame};
+use cast_frame::{Codec, EncodedFrame, Frame, Size};
 use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, NoConnection, SessionError, StopSignal};
@@ -382,17 +382,74 @@ fn a_client_whose_decoder_gives_up_on_a_codec_asks_its_host_for_another() {
 }
 
 #[test]
-fn a_client_without_another_video_codec_ends_with_the_one_it_has() {
-    let decoders: Vec<Box<dyn Decoder>> = vec![Box::new(GivenUp), Box::new(RawDecoder)];
+fn a_client_that_shares_no_other_video_codec_ends_with_the_one_it_has() {
+    let other = Noting {
+        codec: Codec::H264,
+        decoded: Arc::default(),
+    };
+    let alone: Vec<Box<dyn Decoder>> = vec![Box::new(GivenUp), Box::new(RawDecoder)];
+    let with_another: Vec<Box<dyn Decoder>> =
+        vec![Box::new(GivenUp), Box::new(other), Box::new(RawDecoder)];
+    // Uncompressed pixels are no way out, whichever side lacks the other.
+    for (decoders, sends) in [
+        (alone, [Codec::Hevc, Codec::H264, Codec::Raw].as_slice()),
+        (with_another, &[Codec::Hevc, Codec::Raw]),
+    ] {
+        let watched = Watched::default();
+        let (client, mut host, way) = client_with(decoders, watched.window());
+        greet_with(&mut host, sends);
+
+        show_in(&mut host, Codec::Hevc);
+
+        assert!(eventually(|| !watched.notices().is_empty()));
+        watched.closed.store(true, Ordering::Relaxed);
+        let ended = client.finished();
+        assert!(matches!(ended, Err(SessionError::Codec(_))), "{ended:?}");
+        assert_eq!(way.attempts(), 0);
+    }
+}
+
+/// A decoder that is a frame late: it gives the picture before.
+#[derive(Default)]
+struct FrameLate(Option<Frame>);
+
+impl Decoder for FrameLate {
+    fn codec(&self) -> Codec {
+        Codec::H264
+    }
+
+    fn begin_anew(&mut self) {
+        self.0 = None;
+    }
+
+    fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
+        let picture = Frame::from_yuv420(Size::new(2, 2), vec![0; 6], frame.pts)?;
+        Ok(self.0.replace(picture))
+    }
+}
+
+#[test]
+fn a_client_that_is_back_shows_no_picture_of_the_stream_before() {
     let watched = Watched::default();
-    let (client, mut host, way) = client_with(decoders, watched.window());
-    greet_with(&mut host, &[Codec::Hevc, Codec::Raw]);
+    let (client, mut host, way) =
+        client_with(vec![Box::new(FrameLate::default())], watched.window());
+    greet_with(&mut host, &[Codec::H264]);
+    show_in(&mut host, Codec::H264);
+    let (second, _) = video_frame(Codec::H264, 1, false, Duration::ZERO, Instant::now());
+    let sender = &mut host.sender;
+    sender.send(Delivery::Unreliable, second).unwrap();
+    // The first one, and the decoder still has the second.
+    assert!(has_shown(&watched, 1));
 
-    show_in(&mut host, Codec::Hevc);
+    drop(host);
+    assert!(eventually(|| watched.events().contains(&again())));
+    let shown = watched.events();
+    let mut host = way.leads_to_a_host();
+    greet_with(&mut host, &[Codec::H264]);
+    show_in(&mut host, Codec::H264);
+    host.sender.close().unwrap();
 
-    assert!(eventually(|| !watched.notices().is_empty()));
-    watched.closed.store(true, Ordering::Relaxed);
-    let ended = client.finished();
-    assert!(matches!(ended, Err(SessionError::Codec(_))), "{ended:?}");
-    assert_eq!(way.attempts(), 0);
+    // The notice stays until there is a picture of this stream.
+    client.finished().unwrap();
+    assert_eq!(watched.events(), [&shown[..], &[Event::Gone]].concat());
 }

@@ -62,6 +62,10 @@ impl Decoder for FfmpegDecoder {
         self.codec
     }
 
+    fn begin_anew(&mut self) {
+        self.decoder.forget_the_stream();
+    }
+
     /// The bitstream is handed to FFmpeg in the memory it came in, which
     /// FFmpeg frees when it is done with it.
     fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {

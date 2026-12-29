@@ -194,8 +194,8 @@ impl ClientPipeline {
     /// one that did not get [back](Self::coming_back_by) to its host.
     ///
     /// One that can get back also goes on when no decoder takes the codec of
-    /// the stream, if it has one of another video codec: it leaves, and greets
-    /// its host again without the first.
+    /// the stream, if it has one of another video codec that the host sends: it
+    /// leaves, and greets its host again without the first.
     ///
     /// # Errors
     ///
@@ -404,14 +404,15 @@ impl Client {
     }
 
     /// Whether this client does without the codec of the stream that ended
-    /// with `error`, since it decodes another one: it goes back to its host
-    /// without the first. No decoder takes what a host streams in it, for its
+    /// with `error`, since it decodes another one that its host sends: it goes
+    /// back without the first. No decoder takes what a host streams in it, for its
     /// size or because the card gave up.
     fn does_without(&mut self, error: &SessionError, greeted: &Greeted) -> bool {
-        let (SessionError::Codec(_), Some(failed)) = (error, greeted.codec()) else {
+        let (SessionError::Codec(_), Some((failed, sends))) = (error, greeted.codecs()) else {
             return false;
         };
-        let is_left = |codec| codec != failed && codec != Codec::Raw;
+        // No network this is for carries uncompressed pixels.
+        let is_left = |codec| codec != failed && codec != Codec::Raw && sends.contains(&codec);
         if !self.decoders.iter().any(|each| is_left(each.codec())) {
             return false;
         }

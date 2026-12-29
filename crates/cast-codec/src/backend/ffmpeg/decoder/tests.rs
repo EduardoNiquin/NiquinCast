@@ -62,6 +62,31 @@ fn pictures_come_in_order_and_at_most_a_frame_late() {
 }
 
 #[test]
+fn no_picture_of_the_stream_before_comes_after_another_has_begun() {
+    for mut decoder in every(None) {
+        let codec = decoder.codec();
+        let stream = testdata::stream(codec).unwrap();
+        for frame in &stream {
+            decoder.decode(frame.clone()).unwrap();
+        }
+
+        decoder.begin_anew();
+        let later = |frame: &EncodedFrame| EncodedFrame {
+            pts: frame.pts + Duration::from_secs(10),
+            ..frame.clone()
+        };
+        let made: Vec<Duration> = stream
+            .iter()
+            .filter_map(|frame| decoder.decode(later(frame)).unwrap())
+            .map(|picture| picture.pts())
+            .collect();
+
+        assert!(made.len() >= 2, "{codec:?}: {made:?}");
+        assert_eq!(made[0], Duration::from_secs(10), "{codec:?}");
+    }
+}
+
+#[test]
 fn a_frame_of_another_codec_is_refused() {
     let mut decoder = decoder(Codec::H264).unwrap();
     let frame = EncodedFrame {

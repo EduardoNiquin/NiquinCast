@@ -137,6 +137,10 @@ impl Decoder for NvdecDecoder {
         self.codec
     }
 
+    fn begin_anew(&mut self) {
+        self.stream = None;
+    }
+
     fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
         if frame.codec != self.codec {
             return Err(CodecError::AnotherCodec {

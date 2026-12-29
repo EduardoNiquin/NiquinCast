@@ -20,26 +20,27 @@ use crate::{SessionError, StopSignal};
 /// sooner, and a notice that flashes would only startle.
 const UNREMARKABLE: Duration = Duration::from_secs(1);
 
-/// When the host greeted this client, once it has, and for a stream of which
-/// codec.
+/// When the host greeted this client, once it has, for a stream of which
+/// codec, and which codecs it sends.
 #[derive(Debug, Default)]
-pub(super) struct Greeted(OnceLock<(Instant, Codec)>);
+pub(super) struct Greeted(OnceLock<(Instant, Codec, Vec<Codec>)>);
 
 impl Greeted {
     /// Takes note that the host greeted this client at `now`, for a stream of
-    /// `codec`.
-    pub(super) fn at(&self, now: Instant, codec: Codec) {
+    /// `codec`, which is one of those that it `sends`.
+    pub(super) fn at(&self, now: Instant, codec: Codec, sends: Vec<Codec>) {
         // It greets once.
-        let _ = self.0.set((now, codec));
+        let _ = self.0.set((now, codec, sends));
     }
 
     pub(super) fn since(&self) -> Option<Instant> {
-        self.0.get().map(|&(at, _)| at)
+        self.0.get().map(|&(at, ..)| at)
     }
 
-    /// The codec of the stream.
-    pub(super) fn codec(&self) -> Option<Codec> {
-        self.0.get().map(|&(_, codec)| codec)
+    /// The codec of the stream, and those that the host sends.
+    pub(super) fn codecs(&self) -> Option<(Codec, &[Codec])> {
+        let (_, codec, sends) = self.0.get()?;
+        Some((*codec, sends))
     }
 
     /// Whether the first picture has taken so long by `now` that the user
