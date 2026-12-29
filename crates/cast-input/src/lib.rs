@@ -9,13 +9,14 @@ use cast_frame::{Motion, Switch, Wheel};
 pub use self::gamepads::{Gamepads, OnRumble};
 
 /// A place on the desktop, in the units in which the desktop arranges its
-/// displays: a display of twice the scale has half as many of them as
-/// pixels.
+/// displays. On Linux a display of twice the scale has half as many of them
+/// as pixels; on Windows they are its pixels, whatever its scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
-    /// From the left edge of the desktop.
+    /// From the left edge of the desktop, or on Windows of its primary
+    /// display.
     pub x: f32,
-    /// From the top edge of the desktop.
+    /// From the top edge, likewise.
     pub y: f32,
 }
 
@@ -25,8 +26,10 @@ pub enum Action {
     /// Moves the pointer there.
     MoveTo(Point),
     /// Moves the pointer by so many units of the desktop, or tells a program
-    /// that holds it how far the hand has gone. The desktop makes nothing
-    /// more of it when the hand is fast.
+    /// that holds it how far the hand has gone. A Linux desktop makes nothing
+    /// more of it when the hand is fast. Windows moves the pointer as its
+    /// user has set it for a mouse, and tells a program that reads the mouse
+    /// itself how far it went.
     MoveBy(Motion),
     /// Turns the wheel, over what the pointer points at.
     Scroll(Wheel),
@@ -43,9 +46,9 @@ pub trait Injector: Send {
     ///
     /// An action is left out, which is no error, when the machine has no
     /// such button or key, and while the desktop accepts no input, as when
-    /// its displays change: done later, it would come as a surprise. The
-    /// release of what was pressed is never lost: it is made up for once
-    /// the desktop accepts input again.
+    /// its displays change or it shows what no program may touch: done
+    /// later, it would come as a surprise. The release of what was pressed
+    /// is never lost: it is made up for once the desktop accepts input again.
     ///
     /// # Errors
     ///
