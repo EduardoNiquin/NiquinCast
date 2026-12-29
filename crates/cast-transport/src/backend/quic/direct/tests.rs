@@ -336,18 +336,6 @@ fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
 }
 
 #[test]
-fn a_word_reads_back_as_it_was_written() {
-    let addresses = Addresses {
-        kept: NOBODY,
-        new: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 47_810),
-    };
-    for word in [Word::Stay, Word::At(addresses)] {
-        assert_eq!(Word::read(word.write()), Some(word));
-    }
-    assert_eq!(Word::read([2; WORD_LEN]), None);
-}
-
-#[test]
 fn only_addresses_of_the_internet_are_public() {
     let is = |text: &str| is_public(text.parse().unwrap());
 

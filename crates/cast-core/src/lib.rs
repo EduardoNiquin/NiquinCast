@@ -9,4 +9,5 @@ pub mod app;
 pub mod console;
 pub mod logging;
 pub mod metrics;
+pub mod origin;
 pub mod paths;

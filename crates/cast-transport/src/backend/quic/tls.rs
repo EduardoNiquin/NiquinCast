@@ -21,6 +21,10 @@ pub(super) const ALPN: &[u8] = b"niquincast/6";
 /// its peer before the first message. It is spoken when both ends name it.
 pub(super) const DIRECT_ALPN: &[u8] = b"niquincast/6+direct";
 
+/// What the two sides speak inside a pipe that somebody else carries between
+/// them, to open a direct path for a connection of [`ALPN`].
+pub(super) const INTRODUCED_ALPN: &[u8] = b"niquincast/6+introduced";
+
 /// The names an end offers or takes, the one it wants most first.
 const fn protocols(direct: bool) -> &'static [&'static [u8]] {
     if direct {
