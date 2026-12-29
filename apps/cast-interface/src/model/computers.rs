@@ -6,10 +6,11 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::Watched;
+use cast_rendezvous::ServerAddress;
 
 use super::this_computer::ThisComputer;
 use super::{address, name_in};
-use crate::machine::{Machine, Running};
+use crate::machine::{Machine, Paired, Running};
 use crate::settings::Settings;
 
 /// The computers that this one was paired with, and what goes on with each.
@@ -19,6 +20,9 @@ pub(crate) struct Computers {
     streams: BTreeMap<String, Box<dyn Running>>,
     /// Why the last client of an address ended, or what else went wrong.
     troubles: BTreeMap<String, Trouble>,
+    /// The server that the computer added last is found through, until
+    /// somebody takes it.
+    handed_over: Option<ServerAddress>,
     pub(crate) form: Form,
 }
 
@@ -50,7 +54,7 @@ pub(crate) struct Adding {
 struct Pairing {
     /// The address in full.
     address: String,
-    outcome: Receiver<Result<(), Trouble>>,
+    outcome: Receiver<Paired>,
 }
 
 /// What is wrong with a computer that is to be added.
@@ -111,6 +115,7 @@ impl Computers {
             known: machine.hosts(),
             streams: BTreeMap::new(),
             troubles: BTreeMap::new(),
+            handed_over: None,
             form: Form::None,
         }
     }
@@ -272,6 +277,11 @@ impl Computers {
         self.known = machine.hosts();
     }
 
+    /// The server that a computer handed over when it was added, once.
+    pub(crate) fn take_server(&mut self) -> Option<ServerAddress> {
+        self.handed_over.take()
+    }
+
     fn look_after_the_pairing(&mut self, machine: &dyn Machine) {
         let Form::Adding(adding) = &mut self.form else {
             return;
@@ -285,7 +295,8 @@ impl Computers {
             Err(TryRecvError::Disconnected) => Err(Trouble::Other),
         };
         match outcome {
-            Ok(()) => {
+            Ok(server) => {
+                self.handed_over = server;
                 let address = address.clone();
                 let named = named(machine, &address, adding);
                 self.settled(machine, address, named);

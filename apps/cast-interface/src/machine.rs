@@ -14,6 +14,7 @@ use cast_identity::{Code, Fingerprint, KnownClient, KnownHost};
 use cast_local::desk::{Ask, AskId, Status};
 use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder, Program, Watched};
+use cast_rendezvous::ServerAddress;
 use cast_updates::{Known, Version};
 
 pub(crate) use self::this::{HOST, ThisMachine};
@@ -31,8 +32,9 @@ pub(crate) trait Machine {
     fn rename_host(&self, address: &str, name: Option<String>) -> Result<(), Trouble>;
     /// Forgets the host at `address`.
     fn forget_host(&self, address: &str) -> Result<(), Trouble>;
-    /// Pairs with the host at `address`, in the background.
-    fn pair(&self, address: &str, code: &Code) -> Receiver<Result<(), Trouble>>;
+    /// Pairs with the host at `address`, in the background. The server through
+    /// which that host is found, if there is one, is what is returned.
+    fn pair(&self, address: &str, code: &Code) -> Receiver<Paired>;
     /// Knows the one that proves `fingerprint` as the host at `address` from
     /// now on, which it was paired with as a client.
     fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble>;
@@ -94,6 +96,9 @@ pub(crate) trait Machine {
     /// What its clock reads.
     fn now(&self) -> SystemTime;
 }
+
+/// What came of a pairing: the server of the host, if it has one.
+pub(crate) type Paired = Result<Option<ServerAddress>, Trouble>;
 
 /// The newest version, or none if there is none.
 pub(crate) type Newest = Result<Option<Version>, Trouble>;

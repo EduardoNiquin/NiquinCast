@@ -76,6 +76,8 @@ pub(crate) struct Words {
     pub(crate) wrong_address: &'static str,
     pub(crate) wrong_code: &'static str,
     pub(crate) save: &'static str,
+    /// The computer that was added has handed over its server.
+    pub(crate) new_server: &'static str,
     /// What the other computer may do at this one.
     pub(crate) may_here: &'static str,
     pub(crate) may_nothing: &'static str,

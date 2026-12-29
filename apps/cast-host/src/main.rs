@@ -376,7 +376,8 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this host")?;
     let named = cli.guests.allow_control.clone();
-    let guests = Arc::new(Guests::new(identity.fingerprint(), known, named));
+    let guests = Guests::new(identity.fingerprint(), known, named);
+    let guests = Arc::new(guests.told_of(cli.signal.as_ref().map(ToString::to_string)));
     let source = Source::chosen_by(cli)?;
     let place = Arc::new(Place::default());
     let controls = Arc::new(Controls::of(&source));

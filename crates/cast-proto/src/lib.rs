@@ -132,6 +132,7 @@ impl Message {
             Self::Refused(_) => "refusal",
             Self::Pairing(Pairing::Share(_)) => "pairing share",
             Self::Pairing(Pairing::Proof(_)) => "pairing proof",
+            Self::Pairing(Pairing::FoundThrough(_)) => "server of the host",
             Self::HostPointer(HostPointer::Unseen) => "pointer unseen",
             Self::HostPointer(HostPointer::Looks { .. }) => "pointer look",
             Self::HostPointer(HostPointer::LooksNew { .. }) => "pointer shape",
@@ -230,6 +231,9 @@ pub enum ProtoError {
     /// The reason of a refusal is not part of this protocol version.
     #[error("unknown reason for a refusal {0:#04x}")]
     UnknownRefusal(u8),
+    /// What is said to be a server is no text, or longer than any.
+    #[error("the address of the server is none")]
+    NoServer,
     /// The number of a shape is beyond [`HostPointer::SHAPES`].
     #[error("no shape of a pointer has the number {0}")]
     NoSuchShape(u8),

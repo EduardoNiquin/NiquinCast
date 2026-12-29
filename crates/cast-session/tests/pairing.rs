@@ -51,7 +51,18 @@ impl Host {
     }
 
     fn serving_only(named: Vec<Fingerprint>) -> Self {
-        let door = Door::of(client(HOST), named);
+        Self::behind(Door::of(client(HOST), named))
+    }
+
+    /// One that knows nobody and is found through `server`.
+    fn told_of(server: Option<String>) -> Self {
+        let mut door = Door::of(client(HOST), Vec::new());
+        let guests = Arc::into_inner(door.guests).unwrap();
+        door.guests = Arc::new(guests.told_of(server));
+        Self::behind(door)
+    }
+
+    fn behind(door: Door) -> Self {
         let factory = Factory::of_a_test_pattern();
         let (listener, address) = listen(ROOMY);
         let serving = ServingHost::behind(&door, listener, &factory);
@@ -77,7 +88,7 @@ impl Host {
             client: client(number),
             host: client(HOST),
         };
-        pair(self.address.connect(client(number)), &parties, code)
+        pair(self.address.connect(client(number)), &parties, code).map(drop)
     }
 
     /// Whether client `number` is streamed to, or why not.
@@ -197,10 +208,33 @@ fn a_client_remembers_the_host_it_was_paired_with_and_no_other() {
     );
     assert_eq!(known.all().unwrap(), []);
 
-    let host_met = pair_with("desk:1", &code, &own, &known, meet).unwrap();
-    assert_eq!(host_met, client(HOST));
+    let paired = pair_with("desk:1", &code, &own, &known, meet).unwrap();
+    assert_eq!((paired.fingerprint, paired.server), (client(HOST), None));
     assert_eq!(known.at("desk:1").unwrap(), Some(client(HOST)));
     host.serving.stopped();
+}
+
+#[test]
+fn a_client_that_is_paired_is_told_of_the_server_of_its_host_and_nobody_else_is() {
+    let server = format!("find.example:443/{}", "5d".repeat(32));
+    let own = Identity::generate().unwrap();
+    for (said, understood) in [(&server[..], Some(&server)), ("find.example", None)] {
+        let host = Host::told_of(Some(said.to_owned()));
+        let code = host.invite(Rights::Watch);
+        let directory = tempfile::tempdir().unwrap();
+        let known = KnownHosts::in_directory(directory.path());
+        let meet = || Ok((host.address.connect(own.fingerprint()), client(HOST)));
+
+        let wrong = pair_with("desk:1", &another_than(&code), &own, &known, meet);
+        assert!(wrong.is_err());
+        let paired = pair_with("desk:1", &code, &own, &known, meet).unwrap();
+
+        let told = paired.server.map(|server| server.to_string());
+        assert_eq!(told.as_ref(), understood);
+        // The two know each other, whatever came of that.
+        assert_eq!(known.at("desk:1").unwrap(), Some(client(HOST)));
+        host.serving.stopped();
+    }
 }
 
 #[test]
@@ -306,7 +340,7 @@ fn somebody_between_the_two_who_passes_everything_on_gets_nowhere() {
         client: client(NEW),
         host: client(BETWEEN),
     };
-    let outcome = pair(from_the_client, &parties, &code);
+    let outcome = pair(from_the_client, &parties, &code).map(drop);
 
     assert!(is_refused(&outcome, Refusal::WrongCode), "{outcome:?}");
     // Two greetings, two shares, a proof and a refusal.

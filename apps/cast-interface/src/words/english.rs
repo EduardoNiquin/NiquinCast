@@ -49,6 +49,8 @@ pub(super) const WORDS: Words = Words {
     wrong_address: "That is not an address. It mostly looks like 192.0.2.10.",
     wrong_code: "A code has eight digits.",
     save: "Save",
+    new_server: "This computer uses the server of the one that you added now, so that they find \
+                 each other from other networks. It is in “Settings”.",
     may_here: "What it may do at this computer",
     may_nothing: "Nothing",
     may_here_note: "The two know each other, so it needs no code. To see this one from there, choose \

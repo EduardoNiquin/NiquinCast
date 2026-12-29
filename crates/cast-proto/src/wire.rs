@@ -221,6 +221,9 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
             let proof = pairing::decode_proof(&mut reader)?;
             reader.finished(Message::Pairing(proof))
         }
+        pairing::TAG_FOUND_THROUGH => {
+            pairing::decode_found_through(&mut reader).map(Message::Pairing)
+        }
         tag if host_pointer::TAGS.contains(&tag) => {
             let pointer = host_pointer::decode(tag, &mut reader)?;
             reader.finished(Message::HostPointer(pointer))

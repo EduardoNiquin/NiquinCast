@@ -41,7 +41,7 @@ provides:
 | Pad, Pad gone, Rumble | Reliable | Each holds until the next one |
 | Pointer unseen, look, shape, place, following, held | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
-| Pairing share, pairing proof | Reliable | Each step waits for the one before it |
+| Pairing share, pairing proof, server of the host | Reliable | Each step waits for the one before it |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -90,6 +90,7 @@ it receives a larger one:
 | `0x25` | Pointer held |
 | `0x30` | Pairing share |
 | `0x31` | Pairing proof |
+| `0x32` | Server of the host |
 
 Any other tag is an error.
 
@@ -264,14 +265,21 @@ gave them the same code, and that nobody is between them
 |---|---|
 | Pairing share | 33 bytes: the letter `A` from the client or `B` from the host, and a point |
 | Pairing proof | 32 bytes |
+| Server of the host | The rest of the message: text in UTF-8, of 512 bytes at the most |
 
 1. The client sends its share after its Hello, which lists no codec.
 2. The host answers with its own, or with [Refused](#refusing-a-client).
 3. The client sends its proof.
 4. If that is right, the host remembers the client and sends its own proof. If
    it is not, it sends Refused, with *wrong code*.
-5. If the proof of the host is right, the client remembers the host. It then
-   closes the connection, and makes another one to be streamed to.
+5. Right after its proof, the host says through which server it is found from
+   other networks, as `name:port/fingerprint`, or with nothing in the message if
+   it is found through none ([ADR 0080](adr/0080-less-to-do-by-hand.md)). It is
+   said to nobody who has not shown that they have the code.
+6. If the proof of the host is right, the client remembers the host. It then
+   reads what comes after it, closes the connection, and makes another one to be
+   streamed to. The two are paired whether that is a server, nonsense, or never
+   comes.
 
 Each side waits for the next step for at most 5 seconds. Anything else in the
 place of a step is an error and ends the connection, and so is a share that is

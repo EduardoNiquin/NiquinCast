@@ -1,8 +1,9 @@
 # 0070. Found through a server
 
 - Status: accepted; refined by 0072 (the server passes a stream on where its user
-  wants that, and what is said to it has version 2) and 0073 (the address is
-  tried first, and the server beside it a second later)
+  wants that, and what is said to it has version 2), 0073 (the address is
+  tried first, and the server beside it a second later) and 0080 (a host
+  hands its server over when it is paired)
 - Date: 2026-12-29
 - Refines: 0005 and 0044 (the same identities are proved to a server, and to
   each other through it), 0008 (what a stranger on the internet can have of a

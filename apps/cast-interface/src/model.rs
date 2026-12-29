@@ -88,6 +88,12 @@ impl Model {
     /// other programs.
     pub(crate) fn refresh(&mut self, machine: &dyn Machine) {
         self.computers.refresh(machine);
+        if let Some(server) = self.computers.take_server() {
+            self.preferences.take_server(&server, machine);
+        }
+        if self.page == Page::Settings {
+            self.preferences.has_a_new_server = false;
+        }
         self.this_computer
             .refresh(machine, self.preferences.settings());
         let is_seen = self.page == Page::ThisComputer;

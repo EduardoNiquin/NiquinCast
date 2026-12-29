@@ -20,7 +20,7 @@ use cast_session::ClientPipeline;
 use cast_transport::backend::quic;
 use cast_updates::Known;
 
-use super::{Checked, Machine, Newest, Running};
+use super::{Checked, Machine, Newest, Paired, Running};
 use crate::settings::Settings;
 
 /// The program that shows another computer.
@@ -79,7 +79,7 @@ impl Machine for ThisMachine {
         self.known_hosts().forget(address).map(drop).map_err(files)
     }
 
-    fn pair(&self, address: &str, code: &Code) -> Receiver<Result<(), Trouble>> {
+    fn pair(&self, address: &str, code: &Code) -> Receiver<Paired> {
         let (address, code) = (address.to_owned(), code.clone());
         let (identity, known) = (self.identity.clone(), self.known_hosts());
         in_the_background("cast-pair", move || {
@@ -92,7 +92,7 @@ impl Machine for ThisMachine {
             cast_session::pair_with(&address, &code, &identity, &known, || {
                 quic::meet(addresses, &identity, ClientPipeline::RECEIVE_LIMITS)
             })
-            .map(drop)
+            .map(|host| host.server)
             .map_err(|error| told(&error, Trouble::from(&error)))
         })
     }

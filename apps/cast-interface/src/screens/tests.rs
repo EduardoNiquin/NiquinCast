@@ -143,7 +143,7 @@ fn who_knows_no_computer_is_told_how_to_add_one_and_can() {
     window.type_in("Name (optional)", "Desk");
     window.press_key(Key::Enter);
     assert!(window.says("Talking to the other computer"));
-    window.machine.pairing_ends(Ok(()));
+    window.machine.pairing_ends(Ok(None));
     window.settle();
 
     assert!(window.says("Desk"));
@@ -201,6 +201,39 @@ fn a_computer_that_was_let_in_is_seen_from_here_once_the_user_says_where_it_is()
     assert!(window.says("192.0.2.23:47800"));
     window.turn_to(Page::ThisComputer);
     assert!(!window.says("See it from here"));
+}
+
+#[test]
+fn the_server_of_a_computer_that_is_added_is_used_here_unless_there_is_one() {
+    let adds_a_computer = |window: &mut Window| {
+        window.press("Add a computer");
+        window.type_in("Address", "192.0.2.1");
+        window.type_in("Code", "4821-7730");
+        window.press("Add");
+        let server = SERVER.parse().unwrap();
+        window.machine.pairing_ends(Ok(Some(server)));
+        window.settle();
+    };
+    let server_of = |window: &Window| window.machine.settings().unwrap().server;
+    let news = "uses the server of the one that you added";
+
+    let mut window = Window::of(Pretended::default());
+    adds_a_computer(&mut window);
+    assert_eq!(server_of(&window).unwrap().to_string(), SERVER);
+    assert!(window.says(news));
+    window.turn_to(Page::Settings);
+    window.settle();
+    window.turn_to(Page::Computers);
+    assert!(!window.says(news));
+
+    let mut window = Window::of(Pretended::default());
+    let own = SERVER.replace("find", "own");
+    window.harness.state_mut().preferences.draft.server = own.clone();
+    window.turn_to(Page::Settings);
+    window.turn_to(Page::Computers);
+    adds_a_computer(&mut window);
+    assert_eq!(server_of(&window).unwrap().to_string(), own);
+    assert!(!window.says(news));
 }
 
 /// A stream that goes `by` that way, 150 ms there and back, to somebody who

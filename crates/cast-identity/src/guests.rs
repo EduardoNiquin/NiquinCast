@@ -30,6 +30,8 @@ pub struct Guests {
     known: KnownClients,
     /// Those that may control the host although they are not in the file.
     named: Vec<Fingerprint>,
+    /// The server through which the host is found from other networks.
+    server: Option<String>,
     invitation: Mutex<Option<Invitation>>,
     /// How many invitations there were, by which each is told from others.
     invitations: AtomicU64,
@@ -101,10 +103,25 @@ impl Guests {
             host,
             known,
             named,
+            server: None,
             invitation: Mutex::default(),
             invitations: AtomicU64::new(0),
             is_unreadable: AtomicBool::new(false),
         }
+    }
+
+    /// The same guests of a host that is found from other networks through
+    /// `server`, if through any: whoever is paired with it is told.
+    #[must_use]
+    pub fn told_of(mut self, server: Option<String>) -> Self {
+        self.server = server;
+        self
+    }
+
+    /// The server that whoever is paired is told of.
+    #[must_use]
+    pub fn server(&self) -> Option<&str> {
+        self.server.as_deref()
     }
 
     /// What `client` may do, or none if it may not come in.

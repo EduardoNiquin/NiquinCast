@@ -30,6 +30,7 @@ enum Done {
 
 pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     let settings = model.preferences.settings().clone();
+    let has_a_new_server = model.preferences.has_a_new_server;
     let Model {
         computers,
         this_computer,
@@ -57,6 +58,9 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
             }
         });
         return;
+    }
+    if has_a_new_server {
+        card(ui, |ui| ui.label(scene.words.new_server));
     }
     for entry in &entries {
         ui.push_id(&entry.address, |ui| {

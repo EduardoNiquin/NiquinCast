@@ -109,6 +109,15 @@ fn of_the_computers() -> Vec<Sight> {
             window.press(window.words.add);
             window.machine.pairing_ends(Err(Trouble::WrongCode));
         }),
+        ("computers-with-a-new-server", some_computers(), |window| {
+            window.press(window.words.add_a_computer);
+            window.type_in(window.words.address, "192.0.2.40");
+            window.type_in(window.words.code, "4821-7731");
+            window.press(window.words.add);
+            let server = SERVER.parse().unwrap();
+            window.machine.pairing_ends(Ok(Some(server)));
+            window.settle();
+        }),
         ("computers-changing", some_computers(), |window| {
             let computers = &mut window.harness.state_mut().computers;
             let entries = computers.entries().unwrap();

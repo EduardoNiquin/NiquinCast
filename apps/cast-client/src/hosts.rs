@@ -69,7 +69,14 @@ impl HostOptions {
             quic::meet(addresses.iter().copied(), own, limits)
         })
         .with_context(|| format!("no pairing with `{name}`"))?;
-        Ok(Some(host))
+        if let Some(server) = host.server {
+            tracing::info!(
+                %server,
+                "the host is found through a server: `--signal` with it finds the host from other \
+                 networks"
+            );
+        }
+        Ok(Some(host.fingerprint))
     }
 }
 

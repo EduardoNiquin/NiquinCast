@@ -4,7 +4,8 @@
 - Date: 2026-12-29
 - Refines: 0043 and 0065 (a direct path is looked for unless somebody turned
   that off, once the stream has begun), 0069 (the interface says how a stream
-  goes), 0064 (who was paired in one direction needs no code for the other) and
+  goes), 0064 (who was paired in one direction needs no code for the other, and
+  is told of the server), 0070 (its address is typed at one machine alone) and
   0072 (what the desk of a host says of a relay)
 
 ## Context
@@ -99,6 +100,28 @@ is sent for it, and there is no message:
 
 On the command line there is nothing new: `--allow-control` and `--fingerprint`
 take the fingerprints that both programs print.
+
+**The server is handed over with the pairing**
+
+The line of a server has a name, a port and 64 digits, and had to be carried to
+every machine. Now a host that was told of a server tells it to whoever pairs
+with it, in one more message after its proof (`Server of the host`, protocol
+19). It goes to nobody else, over a connection whose other end has just shown
+that it has the code.
+
+- **The interface takes it if it has none**, and says so on the page of the
+  computers until its user has been in *Settings*, where it is to be seen and
+  taken out. One that the user has named stays: two servers are not merged, and
+  nobody else's word goes before theirs.
+- The command line keeps no settings. The client says the server in its log,
+  with the option that takes it.
+- What this trusts: a host that was let choose where its clients ask for it. A
+  server learns which identities ask for which, and when (0070). It cannot
+  play a host, whose identity is pinned. Whoever pairs with a machine to see it
+  trusts it with more than that.
+- Only the host tells. A client that has a server and pairs with a host that has
+  none could tell as well, but a host that is found through a server because
+  somebody was let in to watch is a step that its user should take.
 
 ## Alternatives
 

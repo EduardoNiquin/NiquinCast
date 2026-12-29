@@ -922,8 +922,10 @@ Then:
         `cast-local`, and troubles of their own for a server that is not there,
         a host that is not, and no way between the two
         ([ADR 0073](adr/0073-an-interface-in-use.md))
-  - [ ] The address of the server handed over with the pairing, so that it is
-        entered at the host alone
+  - [x] The address of the server handed over with the pairing, so that it is
+        entered at the host alone ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] The same from a client that has a server to a host that has none, once
+        the user of the host has said yes
   - [ ] Two machines behind one router find each other so: their addresses
         inside, taken only from a peer that the same router is in front of
   - [ ] A server behind a web server that has port 443: the PROXY protocol, which

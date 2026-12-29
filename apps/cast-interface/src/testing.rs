@@ -26,7 +26,7 @@ use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder, Watched};
 use cast_updates::{Known, Version};
 
-use crate::machine::{Checked, Machine, Newest, Running};
+use crate::machine::{Checked, Machine, Newest, Paired, Running};
 use crate::settings::Settings;
 
 /// The code that its host shows.
@@ -205,7 +205,7 @@ impl Pretended {
     }
 
     /// Has the pairing that is under way come to `outcome`.
-    pub(crate) fn pairing_ends(&self, outcome: Result<(), Trouble>) {
+    pub(crate) fn pairing_ends(&self, outcome: Paired) {
         let Pairing {
             address,
             outcome: sender,
@@ -319,7 +319,7 @@ fn ask_id(number: usize) -> AskId {
 /// A pairing that a test has yet to end.
 struct Pairing {
     address: String,
-    outcome: Sender<Result<(), Trouble>>,
+    outcome: Sender<Paired>,
 }
 
 struct Started {
@@ -360,7 +360,7 @@ impl Machine for Pretended {
         Ok(())
     }
 
-    fn pair(&self, address: &str, _code: &Code) -> Receiver<Result<(), Trouble>> {
+    fn pair(&self, address: &str, _code: &Code) -> Receiver<Paired> {
         let (sender, receiver) = mpsc::channel();
         *self.pairing.borrow_mut() = Some(Pairing {
             address: address.to_owned(),
