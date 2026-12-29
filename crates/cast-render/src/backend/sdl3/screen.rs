@@ -29,8 +29,8 @@ pub(super) struct Screen {
     /// Frames presented and not yet known to be shown, oldest first: the
     /// renderer's count and the system's number.
     followed: VecDeque<(u64, u32)>,
-    /// The newest frame known to have reached the screen.
-    shown: Option<Shown>,
+    /// The newest frame known to have reached the screen, and when it did.
+    shown: Option<(u64, Instant)>,
     /// When the display refreshes, as far as the system says.
     refreshes: Option<Refreshes>,
     /// Whether the system numbered the last frame presented.
@@ -67,7 +67,7 @@ impl Screen {
                 continue;
             }
             if let Some(at) = at {
-                self.shown = Some(Shown { frame, at });
+                self.shown = Some((frame, at));
                 self.unmatched = 0;
             }
         }
@@ -81,7 +81,11 @@ impl Screen {
     /// What is known of when the frames reached the screen.
     pub(super) fn on_screen(&self) -> OnScreen {
         if self.numbered && self.unmatched <= UNTOLD_AFTER {
-            OnScreen::Told(self.shown)
+            OnScreen::Told(self.shown.map(|(frame, at)| Shown {
+                frame,
+                at,
+                every: self.refreshes.map(Refreshes::every),
+            }))
         } else {
             OnScreen::Untold
         }
@@ -115,6 +119,7 @@ mod tests {
         let shown = Shown {
             frame: 1,
             at: start + 5 * MS,
+            every: None,
         };
         assert_eq!(screen.on_screen(), OnScreen::Told(Some(shown)));
     }
@@ -135,9 +140,11 @@ mod tests {
         assert_eq!(screen.on_screen(), OnScreen::Told(None));
 
         screen.shown(24, Some(start + REFRESH));
+        screen.refreshing(Refreshes::new(start, REFRESH));
         let shown = Shown {
             frame: 3,
             at: start + REFRESH,
+            every: Some(REFRESH),
         };
         assert_eq!(screen.on_screen(), OnScreen::Told(Some(shown)));
     }

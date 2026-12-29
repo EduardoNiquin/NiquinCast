@@ -18,6 +18,7 @@ pub(crate) const WORDS: Words = Words {
             decode: "decode",
             show: "show",
             screen: "screen",
+            desktop: "desktop",
         },
         sound: "sound",
         relayed: "through the server",

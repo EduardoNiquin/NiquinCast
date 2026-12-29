@@ -84,6 +84,7 @@ impl Desktop {
             on_the_way.push_back(Shown {
                 frame: presented,
                 at,
+                every: Some(REFRESH),
             });
             passed.push(Passed {
                 frame: presented,
@@ -228,7 +229,14 @@ fn a_frame_is_handed_over_at_most_a_refresh_ahead() {
         let handed = handover.unwrap() + 40 * MS;
         handovers.handed_over(frame, handed);
         let at = refreshes.first_after(handed).unwrap();
-        handovers.reached(Shown { frame, at }, refreshes);
+        handovers.reached(
+            Shown {
+                frame,
+                at,
+                every: None,
+            },
+            refreshes,
+        );
     }
 
     handovers.next(start + 10 * REFRESH + MS, refreshes);

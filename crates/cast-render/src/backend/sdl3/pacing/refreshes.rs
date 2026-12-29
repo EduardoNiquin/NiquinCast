@@ -30,7 +30,7 @@ impl Refreshes {
     }
 
     /// How long a refresh lasts.
-    pub(super) const fn every(self) -> Duration {
+    pub(crate) const fn every(self) -> Duration {
         self.every
     }
 

@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use cast_render::{OnScreen, Shown};
+use cast_render::OnScreen;
 
 use super::journey::{Journey, Stages};
 
@@ -69,18 +69,15 @@ impl Awaiting {
                 }
             }
             OnScreen::Told(None) => {}
-            OnScreen::Told(Some(Shown { frame: shown, at })) => {
+            OnScreen::Told(Some(shown)) => {
                 while let Some(frame) = self.frames.pop_front() {
-                    if frame.count > shown {
+                    if frame.count > shown.frame {
                         self.frames.push_front(frame);
                         break;
                     }
-                    let screen = (frame.count == shown).then_some(at);
-                    let stages = screen.and_then(|screen| {
-                        frame
-                            .journey
-                            .and_then(|journey| journey.shown_at(frame.at, Some(screen)))
-                    });
+                    let journey = frame.journey.filter(|_| frame.count == shown.frame);
+                    let stages =
+                        journey.and_then(|journey| journey.shown_at(frame.at, Some(shown)));
                     measured(stages);
                 }
             }
@@ -99,6 +96,8 @@ impl Awaiting {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    use cast_render::Shown;
 
     use super::*;
     use crate::client::journey::{Arrival, Way};
@@ -157,6 +156,7 @@ mod tests {
         let shown = Shown {
             frame: 1,
             at: start + 12 * MS,
+            every: None,
         };
         let measured = learned(&mut awaiting, OnScreen::Told(Some(shown)));
 
@@ -179,6 +179,7 @@ mod tests {
         let shown = Shown {
             frame: 2,
             at: start + 20 * MS,
+            every: None,
         };
         let measured = learned(&mut awaiting, OnScreen::Told(Some(shown)));
 

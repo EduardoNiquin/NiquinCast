@@ -2,7 +2,7 @@
 
 pub mod backend;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, Input, PadSlot, PointerNews, Rumble};
 
@@ -157,6 +157,8 @@ pub struct Shown {
     pub frame: u64,
     /// When the refresh of the display that began to show it came.
     pub at: Instant,
+    /// How long a refresh of the display lasts, if the system says.
+    pub every: Option<Duration>,
 }
 
 /// What became of a surface.
