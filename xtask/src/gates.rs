@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::architecture::layers_with_features;
 use crate::pipeline::{Action, Need, Step};
 use crate::{architecture, cargo, process};
 
@@ -16,7 +17,7 @@ const MEMORY_LIMIT: u64 = 8 << 30;
 
 /// Every gate, cheapest first.
 pub(crate) fn all() -> Vec<Step> {
-    vec![fmt(), arch(), lint(), test(), doc(), deny()]
+    vec![fmt(), arch(), lint(), bare(), test(), doc(), deny()]
 }
 
 pub(crate) fn fmt() -> Step {
@@ -55,6 +56,28 @@ pub(crate) fn lint() -> Step {
             "-D",
             "warnings",
         ]),
+    }
+}
+
+/// The layers as they are when no app has chosen a backend of theirs. The
+/// rest of the workspace has nothing to leave out, and an app would turn the
+/// features on again.
+///
+/// With what `lint` has checked by then, this is five small crates.
+pub(crate) fn bare() -> Step {
+    Step {
+        name: "bare",
+        time_limit: minutes(10),
+        memory_limit: None,
+        need: None,
+        action: Action::Run(Box::new(|root| {
+            let mut command = cargo::command(root);
+            command
+                .args(["clippy", "--all-targets", "--no-default-features"])
+                .args(cargo::packages(&layers_with_features(root)?))
+                .args(["--locked", "--", "-D", "warnings"]);
+            Ok(command)
+        })),
     }
 }
 

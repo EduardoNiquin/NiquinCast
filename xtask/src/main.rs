@@ -45,6 +45,8 @@ enum Command {
     Arch,
     /// Run Clippy with warnings denied.
     Lint,
+    /// Run Clippy on each layer without its features.
+    Bare,
     /// Run every test in the workspace.
     Test,
     /// Build the documentation with warnings denied.
@@ -60,6 +62,7 @@ impl Command {
             Self::Fmt => vec![gates::fmt()],
             Self::Arch => vec![gates::arch()],
             Self::Lint => vec![gates::lint()],
+            Self::Bare => vec![gates::bare()],
             Self::Test => vec![gates::test()],
             Self::Doc => vec![gates::doc()],
             Self::Deny => vec![gates::deny()],

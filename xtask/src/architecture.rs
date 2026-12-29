@@ -99,6 +99,26 @@ struct Dependency {
 
 /// Returns one line per broken rule in the workspace at `root`.
 pub(crate) fn check(root: &Path) -> anyhow::Result<Vec<String>> {
+    let mut problems = violations(&workspace(root)?);
+    problems.extend(crate::sources::check(root, &ASSEMBLER_CRATES)?);
+    Ok(problems)
+}
+
+/// The names of the layers that have features, which are their backends.
+pub(crate) fn layers_with_features(root: &Path) -> anyhow::Result<Vec<String>> {
+    Ok(names_of_layers_with_features(workspace(root)?))
+}
+
+fn names_of_layers_with_features(packages: Vec<Package>) -> Vec<String> {
+    packages
+        .into_iter()
+        .filter(|package| package.role == Role::Layer && !package.features.is_empty())
+        .map(|package| package.name)
+        .collect()
+}
+
+/// Every package of the workspace at `root`.
+fn workspace(root: &Path) -> anyhow::Result<Vec<Package>> {
     let output = process::answer(crate::cargo::command(root).args([
         "metadata",
         "--no-deps",
@@ -116,9 +136,7 @@ pub(crate) fn check(root: &Path) -> anyhow::Result<Vec<String>> {
 
     let metadata: Metadata =
         serde_json::from_slice(&output.stdout).context("could not parse `cargo metadata`")?;
-    let mut problems = violations(&packages(root, metadata)?);
-    problems.extend(crate::sources::check(root, &ASSEMBLER_CRATES)?);
-    Ok(problems)
+    packages(root, metadata)
 }
 
 fn violations(packages: &[Package]) -> Vec<String> {
@@ -344,7 +362,7 @@ mod tests {
         package
     }
 
-    fn workspace(extra: Package) -> Vec<Package> {
+    fn workspace_with(extra: Package) -> Vec<Package> {
         vec![
             package("cast-core", Role::Foundation, &[]),
             package("cast-frame", Role::Foundation, &["cast-core"]),
@@ -367,14 +385,14 @@ mod tests {
 
     #[test]
     fn a_workspace_that_follows_the_rules_has_no_violations() {
-        let packages = workspace(package("cast-client", Role::App, &["cast-session"]));
+        let packages = workspace_with(package("cast-client", Role::App, &["cast-session"]));
 
         assert_eq!(violations(&packages), Vec::<String>::new());
     }
 
     #[test]
     fn dependencies_outside_the_workspace_are_ignored() {
-        let packages = workspace(package(
+        let packages = workspace_with(package(
             "cast-render",
             Role::Layer,
             &["thiserror", "tracing"],
@@ -385,7 +403,7 @@ mod tests {
 
     #[test]
     fn only_binaries_may_use_untyped_errors() {
-        let mut packages = workspace(package("cast-client", Role::App, &["anyhow"]));
+        let mut packages = workspace_with(package("cast-client", Role::App, &["anyhow"]));
         packages[6] = package("xtask", Role::Tool, &["anyhow"]);
         assert_eq!(violations(&packages), Vec::<String>::new());
 
@@ -398,7 +416,7 @@ mod tests {
 
     #[test]
     fn a_layer_must_not_depend_on_another_layer() {
-        let packages = workspace(package("cast-render", Role::Layer, &["cast-codec"]));
+        let packages = workspace_with(package("cast-render", Role::Layer, &["cast-codec"]));
 
         assert_eq!(
             violations(&packages),
@@ -408,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_layer_must_not_depend_on_the_assembler() {
-        let packages = workspace(package("cast-render", Role::Layer, &["cast-session"]));
+        let packages = workspace_with(package("cast-render", Role::Layer, &["cast-session"]));
 
         assert_eq!(violations(&packages).len(), 1);
     }
@@ -416,7 +434,7 @@ mod tests {
     #[test]
     fn only_apps_turn_on_the_backends_of_a_layer() {
         let client = package("cast-client", Role::App, &["cast-codec", "cast-session"]);
-        let mut packages = workspace(with_feature(client, "cast-codec", "ffmpeg"));
+        let mut packages = workspace_with(with_feature(client, "cast-codec", "ffmpeg"));
         assert_eq!(violations(&packages), Vec::<String>::new());
 
         let session = package(
@@ -438,12 +456,12 @@ mod tests {
     fn a_layer_turns_on_no_backend_by_default() {
         let codec = package("cast-render", Role::Layer, &["cast-frame"]);
         let wanted = with_own_feature(codec, "sdl3", &["dep:sdl3"]);
-        assert_eq!(violations(&workspace(wanted)), Vec::<String>::new());
+        assert_eq!(violations(&workspace_with(wanted)), Vec::<String>::new());
 
         let codec = package("cast-render", Role::Layer, &["cast-frame"]);
         let unasked = with_own_feature(codec, "default", &["sdl3"]);
         assert_eq!(
-            violations(&workspace(unasked)),
+            violations(&workspace_with(unasked)),
             [
                 "`cast-render` (layer crate) must not turn on `sdl3` by default: \
               only apps choose backends"
@@ -452,9 +470,20 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_with_features_is_told_from_one_without_and_from_an_app() {
+        let client = package("cast-client", Role::App, &["cast-codec"]);
+        let client = with_own_feature(client, "gpu", &["cast-codec/ffmpeg"]);
+        let mut packages = workspace_with(client);
+        let codec = package("cast-codec", Role::Layer, &["cast-frame"]);
+        packages[3] = with_own_feature(codec, "ffmpeg", &["dep:ffmpeg-sys-next"]);
+
+        assert_eq!(names_of_layers_with_features(packages), ["cast-codec"]);
+    }
+
+    #[test]
     fn only_apps_pass_a_backend_on_through_a_feature_of_their_own() {
         let client = package("cast-client", Role::App, &["cast-codec", "cast-session"]);
-        let mut packages = workspace(with_own_feature(client, "gpu", &["cast-codec/ffmpeg"]));
+        let mut packages = workspace_with(with_own_feature(client, "gpu", &["cast-codec/ffmpeg"]));
         assert_eq!(violations(&packages), Vec::<String>::new());
 
         let session = package(
@@ -496,7 +525,7 @@ mod tests {
         let mut loose = package("cast-audio", Role::Layer, &[]);
         loose.inherits_lints = false;
         assert_eq!(
-            violations(&workspace(loose)),
+            violations(&workspace_with(loose)),
             [
                 "`cast-audio` (layer crate) must take the lints of the workspace: \
               `[lints] workspace = true`"
@@ -506,7 +535,7 @@ mod tests {
 
     #[test]
     fn foundation_crates_depend_only_on_earlier_foundation_crates() {
-        let mut packages = workspace(package("cast-client", Role::App, &[]));
+        let mut packages = workspace_with(package("cast-client", Role::App, &[]));
         packages[0] = package("cast-core", Role::Foundation, &["cast-frame"]);
 
         assert_eq!(
@@ -518,7 +547,7 @@ mod tests {
     #[test]
     fn test_equipment_serves_apps_and_stands_on_the_foundation() {
         let impair = package("cast-impair", Role::Equipment, &["cast-core"]);
-        let mut packages = workspace(impair);
+        let mut packages = workspace_with(impair);
         packages.push(package("cast-link", Role::App, &["cast-impair"]));
         assert_eq!(violations(&packages), Vec::<String>::new());
 
@@ -538,14 +567,14 @@ mod tests {
 
     #[test]
     fn nothing_may_depend_on_an_app_or_on_the_tool() {
-        let packages = workspace(package("cast-client", Role::App, &["cast-host", "xtask"]));
+        let packages = workspace_with(package("cast-client", Role::App, &["cast-host", "xtask"]));
 
         assert_eq!(violations(&packages).len(), 2);
     }
 
     #[test]
     fn the_tool_stays_independent_of_the_product() {
-        let mut packages = workspace(package("cast-client", Role::App, &[]));
+        let mut packages = workspace_with(package("cast-client", Role::App, &[]));
         packages[6] = package("xtask", Role::Tool, &["cast-core"]);
 
         assert_eq!(violations(&packages).len(), 1);
