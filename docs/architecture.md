@@ -64,7 +64,8 @@ Crates are created when their first real code is written.
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, pairs the two, and has them find each other | exists |
-| `cast-words` | What more than one program says to its user, in English and Spanish: a sentence for each trouble, and what the window of a stream says | exists |
+| `cast-tray` | The icon on the desktop by which a user sees that others may come in and who is there, its menu, and the word when somebody comes | exists: `StatusNotifierItem` (Linux), the notification area (Windows) |
+| `cast-words` | What more than one program says to its user, in English and Spanish: a sentence for each trouble, what the window of a stream says, and who is connected | exists |
 | `cast-local` | The programs of one machine: how one starts another and learns how it ended, and the desk where a host that runs is seen and asked for something | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |

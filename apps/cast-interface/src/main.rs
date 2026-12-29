@@ -23,6 +23,7 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use cast_core::{app, paths};
+use cast_local::desk::OnlyWindow;
 use cast_words::Language;
 use eframe::NativeOptions;
 use eframe::egui::ViewportBuilder;
@@ -46,6 +47,19 @@ fn main() -> ExitCode {
 }
 
 fn run() -> anyhow::Result<()> {
+    let only = match OnlyWindow::in_directory(&paths::desk_dir()?) {
+        Ok(Some(only)) => Some(only),
+        Ok(None) => {
+            tracing::info!("there is a window already, which was called to the front");
+            return Ok(());
+        }
+        // It can still say what is wrong with the files.
+        Err(error) => {
+            let error = app::chain(&error);
+            tracing::warn!(error, "there may be another window");
+            None
+        }
+    };
     let machine = Box::new(ThisMachine::of_this_user()?);
     let logs = paths::log_dir()?.display().to_string();
     let language = Language::of_the_system();
@@ -65,7 +79,7 @@ fn run() -> anyhow::Result<()> {
     let make = |cc: &eframe::CreationContext<'_>| {
         let themes = theme::follow(&cc.egui_ctx);
         let words = words::of(language);
-        let interface = Interface::of(machine, words, logs, themes, &cc.egui_ctx);
+        let interface = Interface::of(machine, only, words, logs, themes, &cc.egui_ctx);
         Ok(Box::new(interface) as Box<dyn eframe::App>)
     };
     // Its error may stay on its thread alone, which one for the log may not.

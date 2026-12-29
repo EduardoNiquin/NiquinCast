@@ -89,6 +89,9 @@ pub(crate) struct Words {
     pub(crate) copy_command: &'static str,
     pub(crate) findable: &'static str,
     pub(crate) not_findable: &'static str,
+    /// The desktop shows an icon while others may come in, or none.
+    pub(crate) icon: &'static str,
+    pub(crate) no_icon: &'static str,
     pub(crate) nobody_connected: &'static str,
     /// Who is connected, and what they may do.
     pub(crate) connected: fn(&str, Rights) -> String,

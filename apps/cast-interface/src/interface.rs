@@ -3,7 +3,8 @@
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context, Theme, Ui};
+use cast_local::desk::OnlyWindow;
+use eframe::egui::{Context, Theme, Ui, UserAttentionType, ViewportCommand};
 
 use crate::look;
 use crate::machine::Machine;
@@ -17,6 +18,8 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Interface {
     machine: Box<dyn Machine>,
+    /// By which it is the one window of its user, if that is known.
+    only: Option<OnlyWindow>,
     model: Model,
     words: &'static Words,
     /// Where the logs are.
@@ -29,6 +32,7 @@ pub(crate) struct Interface {
 impl Interface {
     pub(crate) fn of(
         machine: Box<dyn Machine>,
+        only: Option<OnlyWindow>,
         words: &'static Words,
         logs: String,
         themes: Receiver<Theme>,
@@ -38,6 +42,7 @@ impl Interface {
         Self {
             model: Model::of(machine.as_ref()),
             machine,
+            only,
             words,
             logs,
             themes,
@@ -54,6 +59,9 @@ impl eframe::App for Interface {
         if self.looked.elapsed() >= LOOK_INTERVAL {
             self.looked = Instant::now();
             self.model.refresh(self.machine.as_ref());
+            if self.only.as_ref().is_some_and(OnlyWindow::was_called) {
+                come_forward(ctx);
+            }
         }
         ctx.request_repaint_after(LOOK_INTERVAL);
     }
@@ -65,5 +73,17 @@ impl eframe::App for Interface {
             logs: &self.logs,
         };
         screens::show(ui, &mut self.model, &scene);
+    }
+}
+
+/// Brings the window to the front, or has the desktop mark it where a window
+/// may not come forward by itself, as on Wayland.
+fn come_forward(ctx: &Context) {
+    for command in [
+        ViewportCommand::Minimized(false),
+        ViewportCommand::Focus,
+        ViewportCommand::RequestUserAttention(UserAttentionType::Informational),
+    ] {
+        ctx.send_viewport_cmd(command);
     }
 }

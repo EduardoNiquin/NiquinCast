@@ -27,6 +27,7 @@ cast-render = { path = "crates/cast-render" }
 cast-rendezvous = { path = "crates/cast-rendezvous" }
 cast-session = { path = "crates/cast-session" }
 cast-transport = { path = "crates/cast-transport" }
+cast-tray = { path = "crates/cast-tray" }
 cast-words = { path = "crates/cast-words" }
 
 # External crates
@@ -104,6 +105,9 @@ windows = { version = "0.101", features = ["Win32_Graphics_Direct3D", "Win32_Gra
 # Only to read the rules of the firewall, without unsafe code (ADR 0073).
 windows-registry = "0.101"
 windows-sys = "0.101"
+# The session bus of a Linux desktop, for the icon that says that others may
+# come in (ADR 0073). In the version that `ashpd` uses.
+zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
 # The icon and the version inside the programs for Windows (ADR 0071).
 winresource = { version = "0.1", default-features = false }
 

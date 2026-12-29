@@ -1,7 +1,7 @@
 //! This host as the interface reaches it, while it runs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use cast_core::trouble::Trouble;
@@ -13,6 +13,7 @@ use cast_rendezvous::Presence;
 use cast_session::{Place, StopSignal};
 
 use crate::controls::Controls;
+use crate::sign::Sign;
 use crate::trouble;
 
 /// The desk of this host, if it has one, attended to until this is dropped.
@@ -31,6 +32,8 @@ struct Host {
     stop: StopSignal,
     /// What has it found through a server, if its user named one.
     presence: OnceLock<Presence>,
+    /// Whether its icon is on the desktop, once that is known.
+    has_icon: Mutex<Option<bool>>,
     /// Whether it has got as far as to listen, and ends in an orderly way
     /// when `stop` is raised.
     listens: AtomicBool,
@@ -52,6 +55,7 @@ impl Reachable {
             controls: Arc::clone(controls),
             stop: stop.clone(),
             presence: OnceLock::new(),
+            has_icon: Mutex::default(),
             listens: AtomicBool::new(false),
         });
         let over = StopSignal::new();
@@ -80,6 +84,16 @@ impl Reachable {
     pub(crate) fn is_found_by(&self, presence: Presence) {
         // There is one server.
         let _ = self.host.presence.set(presence);
+    }
+
+    /// Shows the user of this machine that the host lets its `guests` in, for
+    /// as long as what is returned lives.
+    pub(crate) fn sign(&self, guests: &Arc<Guests>) -> Sign {
+        let host: Arc<dyn Attended> = Arc::<Host>::clone(&self.host);
+        let told = Arc::clone(&self.host);
+        Sign::of(&host, guests, move |has_icon| {
+            *told.has_icon.lock().unwrap_or_else(PoisonError::into_inner) = Some(has_icon);
+        })
     }
 
     /// Says that the host listens on `address` from now on.
@@ -128,6 +142,10 @@ impl Attended for Host {
         self.presence.get().map(Presence::is_connected)
     }
 
+    fn has_icon(&self) -> Option<bool> {
+        *self.has_icon.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn allow_control(&self) -> Result<(), Trouble> {
         self.controls.open().map_err(|error| {
             let why = app::chain(error.as_ref());
@@ -140,7 +158,7 @@ impl Attended for Host {
     }
 
     fn stop(&self) {
-        tracing::info!("asked to stop by the interface");
+        tracing::info!("asked to stop by the user of this machine");
         if !self.listens.load(Ordering::Acquire) {
             // It may wait for its user to answer the desktop, which nothing
             // interrupts, and has nobody to say goodbye to.

@@ -46,6 +46,9 @@ pub trait Attended: Send + Sync {
     /// find it, if they are.
     fn is_findable(&self) -> Option<bool>;
 
+    /// Whether its icon is on the desktop, once that is known.
+    fn has_icon(&self) -> Option<bool>;
+
     /// Makes sure that clients can control this machine, which may take as
     /// long as its user takes to answer the desktop.
     ///
@@ -146,10 +149,11 @@ impl Desk {
     fn show(&self, guests: &Guests, host: &dyn Attended) {
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
-        let is_findable = host.is_findable();
+        let (is_findable, has_icon) = (host.is_findable(), host.has_icon());
         let invited = guests.invited(Instant::now());
         self.say(|status| {
             status.is_findable = is_findable;
+            status.has_icon = has_icon;
             status.client = client;
             let shown = status.invitation.take();
             status.invitation = invited.map(|invited| {
@@ -274,7 +278,7 @@ fn leave_to_control(host: &Arc<dyn Attended>) -> Receiver<Result<(), Trouble>> {
 }
 
 /// Locks the file at `path`, or gives up when somebody else has it for long.
-fn lock(path: &Path) -> Result<Option<File>, DeskError> {
+pub(super) fn lock(path: &Path) -> Result<Option<File>, DeskError> {
     let file = private::open_to_lock(path).map_err(about(path))?;
     let deadline = Instant::now() + PATIENCE;
     loop {

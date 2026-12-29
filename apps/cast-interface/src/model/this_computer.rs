@@ -14,10 +14,6 @@ use super::name_in;
 use crate::machine::{Machine, Running};
 use crate::settings::Settings;
 
-/// How many of the first digits of a fingerprint stand for a client that has
-/// no name.
-const DIGITS: usize = 8;
-
 /// How long a host may take to connect to its server before the user is told
 /// that it has not.
 const CONNECTING: Duration = Duration::from_secs(5);
@@ -70,6 +66,8 @@ pub(crate) struct On {
     /// Whether the server is there through which the others find it on any
     /// network, if there is to be one and it is known by now.
     pub(crate) is_findable: Option<bool>,
+    /// Whether an icon on the desktop says so, if that is known by now.
+    pub(crate) has_icon: Option<bool>,
     /// What an administrator can do against the firewall, if that keeps the
     /// others from the address.
     pub(crate) remedy: Option<String>,
@@ -173,6 +171,7 @@ impl ThisComputer {
             is_findable: status
                 .is_findable
                 .filter(|&is| is || self.is_long_without_server(machine)),
+            has_icon: status.has_icon,
             remedy: self.firewall.remedy.clone(),
             client: client.map(|client| (self.name_of(client.fingerprint), client.may)),
             code: open.map(|open| ShownCode {
@@ -379,10 +378,7 @@ impl ThisComputer {
 /// What the user knows a client by: its name, or else how the fingerprint
 /// begins that it shows when it starts.
 pub(crate) fn called(name: Option<&str>, client: Fingerprint) -> String {
-    name.map_or_else(
-        || client.to_string().chars().take(DIGITS).collect(),
-        str::to_owned,
-    )
+    name.map_or_else(|| client.first_digits(), str::to_owned)
 }
 
 #[cfg(test)]

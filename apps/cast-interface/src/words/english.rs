@@ -62,11 +62,11 @@ pub(super) const WORDS: Words = Words {
     findable: "On other networks it is found through your server.",
     not_findable: "Your server does not answer, so this computer is not found from other networks. \
                    It is tried again until it does.",
+    icon: "An icon beside the clock shows it, and lets you stop it too.",
+    no_icon: "Your desktop shows no icon while access is open. A notification says when \
+              somebody comes in.",
     nobody_connected: "Nobody is connected.",
-    connected: |name, may| match may {
-        Rights::Watch => format!("{name} is watching this computer."),
-        Rights::Control => format!("{name} is watching and controlling this computer."),
-    },
+    connected: Language::English.words().host.connected,
     let_in: "Let somebody in",
     let_in_to: "What may they do?",
     may: |may| match may {

@@ -108,6 +108,15 @@ fn of_this_computer() -> Vec<Sight> {
         }),
         ("this-computer-on", some_clients(), |window| {
             window.turn_to(Page::ThisComputer);
+            window
+                .machine
+                .host_says(|status| status.has_icon = Some(true));
+        }),
+        ("this-computer-no-icon", some_clients(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window
+                .machine
+                .host_says(|status| status.has_icon = Some(false));
         }),
         ("this-computer-findable", some_clients(), |window| {
             window.turn_to(Page::ThisComputer);

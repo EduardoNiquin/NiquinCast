@@ -11,8 +11,11 @@
 //!   never taken for one that runs.
 //! - `host.json` is what it says of itself.
 //! - Each file `*.ask` is one thing asked of it. It takes them away.
+//!
+//! `window.lock` and `window.call` are between two windows of the interface.
 
 mod host;
+mod only_window;
 mod visitor;
 
 use std::io;
@@ -27,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::HostOrder;
 
 pub use self::host::{Attended, Desk};
+pub use self::only_window::OnlyWindow;
 pub use self::visitor::Visitor;
 
 /// Name of the file that the host has locked.
@@ -49,6 +53,8 @@ pub struct Status {
     /// Whether it is connected to the server through which its clients are to
     /// find it, if they are.
     pub is_findable: Option<bool>,
+    /// Whether its icon is on the desktop, once that is known.
+    pub has_icon: Option<bool>,
     /// The client it streams to.
     pub client: Option<Served>,
     /// The code it shows.

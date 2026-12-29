@@ -29,6 +29,7 @@ fn order() -> HostOrder {
 struct Pretended {
     client: Mutex<Option<(Fingerprint, Rights)>>,
     is_findable: Mutex<Option<bool>>,
+    has_icon: Mutex<Option<bool>>,
     /// Whether its desktop says no.
     is_refused: AtomicBool,
     /// Whether nobody answers its desktop.
@@ -44,6 +45,10 @@ impl Attended for Pretended {
 
     fn is_findable(&self) -> Option<bool> {
         *self.is_findable.lock().unwrap()
+    }
+
+    fn has_icon(&self) -> Option<bool> {
+        *self.has_icon.lock().unwrap()
     }
 
     fn allow_control(&self) -> Result<(), Trouble> {
@@ -289,6 +294,20 @@ fn a_host_says_whom_it_streams_to() {
     assert_eq!(served, Some(expected));
     *scene.host.client.lock().unwrap() = None;
     scene.says(|status| status.client.is_none());
+}
+
+#[test]
+fn a_host_says_whether_its_icon_is_seen_and_a_server_finds_it() {
+    let scene = Scene::begun();
+    assert_eq!(scene.says(|_| true).has_icon, None);
+
+    *scene.host.has_icon.lock().unwrap() = Some(true);
+    *scene.host.is_findable.lock().unwrap() = Some(false);
+
+    let is_told = |status: &Status| status.has_icon.is_some() && status.is_findable.is_some();
+    let status = scene.says(is_told);
+    assert_eq!(status.has_icon, Some(true));
+    assert_eq!(status.is_findable, Some(false));
 }
 
 #[test]

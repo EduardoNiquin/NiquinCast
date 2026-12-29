@@ -1,8 +1,9 @@
 //! What is said in Spanish.
 
 use cast_core::trouble::Trouble;
+use cast_identity::Rights;
 
-use crate::{Stages, Stream, Words};
+use crate::{Host, Stages, Stream, Words};
 
 pub(crate) const WORDS: Words = Words {
     trouble,
@@ -19,6 +20,15 @@ pub(crate) const WORDS: Words = Words {
             screen: "pantalla",
         },
         sound: "sonido",
+    },
+    host: Host {
+        nobody: "Se puede entrar en este equipo. No hay nadie conectado.",
+        connected: |name, may| match may {
+            Rights::Watch => format!("{name} está viendo este equipo."),
+            Rights::Control => format!("{name} está viendo y controlando este equipo."),
+        },
+        open: "Abrir NiquinCast",
+        stop: "Dejar de permitir el acceso",
     },
 };
 

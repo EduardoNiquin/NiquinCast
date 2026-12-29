@@ -9,6 +9,7 @@ mod check;
 mod controls;
 mod desk;
 mod guests;
+mod sign;
 mod trouble;
 
 use std::net::SocketAddr;
@@ -397,6 +398,7 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
         );
     }
     desk.listens_on(listener.local_address());
+    let _sign = desk.sign(&guests);
     tracing::info!(
         address = %listener.local_address(),
         fingerprint = %identity.fingerprint(),

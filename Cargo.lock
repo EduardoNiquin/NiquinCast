@@ -818,6 +818,8 @@ dependencies = [
  "cast-rendezvous",
  "cast-session",
  "cast-transport",
+ "cast-tray",
+ "cast-words",
  "clap",
  "tempfile",
  "tracing",
@@ -1009,10 +1011,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "cast-tray"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "image",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows 0.101.0",
+ "zbus 6.9.0",
+]
+
+[[package]]
 name = "cast-words"
 version = "0.1.0"
 dependencies = [
  "cast-core",
+ "cast-identity",
  "sys-locale",
 ]
 
@@ -4589,6 +4606,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom 0.4.4",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

@@ -223,6 +223,23 @@ fn a_host_whose_port_is_taken_is_started_on_another_with_a_button() {
 }
 
 #[test]
+fn it_is_said_whether_an_icon_shows_that_others_may_come_in() {
+    let mut window = Window::of(runs_a_host());
+    window.turn_to(Page::ThisComputer);
+    let Words { icon, no_icon, .. } = window.words;
+    // Not known yet.
+    assert!(!window.says(icon) && !window.says(no_icon));
+
+    for (has_icon, said, unsaid) in [(true, icon, no_icon), (false, no_icon, icon)] {
+        window
+            .machine
+            .host_says(|status| status.has_icon = Some(has_icon));
+        window.settle();
+        assert!(window.says(said) && !window.says(unsaid));
+    }
+}
+
+#[test]
 fn a_host_that_runs_is_told_to_stop() {
     let mut window = Window::of(runs_a_host());
     window.turn_to(Page::ThisComputer);

@@ -103,6 +103,11 @@ fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, settings: &Settings, s
         None => ui.label(words.nobody_connected),
     };
     note(ui, words.on_note);
+    match on.has_icon {
+        Some(true) => note(ui, words.icon),
+        Some(false) => note(ui, words.no_icon),
+        None => {}
+    }
     ui.add_space(8.0);
 
     if let Some(code) = &on.code {

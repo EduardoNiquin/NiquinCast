@@ -13,6 +13,7 @@ mod language;
 mod spanish;
 
 use cast_core::trouble::Trouble;
+use cast_identity::Rights;
 
 pub use self::language::Language;
 
@@ -23,6 +24,21 @@ pub struct Words {
     pub trouble: fn(Trouble) -> &'static str,
     /// The window of a stream.
     pub stream: Stream,
+    /// This computer, which others may come in to.
+    pub host: Host,
+}
+
+/// What is said of a computer that others may come in to, to its own user.
+#[derive(Debug, Clone, Copy)]
+pub struct Host {
+    /// Others may come in, and nobody has.
+    pub nobody: &'static str,
+    /// Who is connected, by their name, and what they may do.
+    pub connected: fn(&str, Rights) -> String,
+    /// To open the window of `niquincast`.
+    pub open: &'static str,
+    /// To let nobody in any more.
+    pub stop: &'static str,
 }
 
 /// What the window of a stream says. It has letters for the languages of
@@ -76,7 +92,9 @@ mod tests {
     #[test]
     fn the_window_of_a_stream_has_a_letter_for_all_that_it_says() {
         for language in Language::ALL {
-            let Words { trouble, stream } = language.words();
+            let Words {
+                trouble, stream, ..
+            } = language.words();
             let stages = &stream.stages;
             let own = [
                 stream.waiting,

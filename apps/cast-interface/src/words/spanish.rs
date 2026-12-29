@@ -63,11 +63,11 @@ pub(super) const WORDS: Words = Words {
     findable: "Desde otras redes se le encuentra por tu servidor.",
     not_findable: "Tu servidor no responde, así que no se encuentra a este equipo desde otras \
                    redes. Se seguirá intentando.",
+    icon: "Un icono junto al reloj lo indica, y desde él también puedes dejar de permitirlo.",
+    no_icon: "Tu escritorio no muestra ningún icono mientras se puede entrar. Una notificación \
+              avisa cuando entra alguien.",
     nobody_connected: "No hay nadie conectado.",
-    connected: |name, may| match may {
-        Rights::Watch => format!("{name} está viendo este equipo."),
-        Rights::Control => format!("{name} está viendo y controlando este equipo."),
-    },
+    connected: Language::Spanish.words().host.connected,
     let_in: "Dejar entrar a alguien",
     let_in_to: "¿Qué podrá hacer?",
     may: |may| match may {

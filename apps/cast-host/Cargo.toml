@@ -27,6 +27,8 @@ cast-local.workspace = true
 cast-rendezvous.workspace = true
 cast-session.workspace = true
 cast-transport.workspace = true
+cast-tray = { workspace = true, features = ["notificationarea", "statusnotifier"] }
+cast-words.workspace = true
 clap.workspace = true
 tracing.workspace = true
 
