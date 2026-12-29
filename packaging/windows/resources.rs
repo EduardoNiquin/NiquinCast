@@ -2,6 +2,11 @@
 //! of them, for Windows, its icon, its version and the name that the system
 //! shows of it, as in the question of the firewall. See ADR 0071.
 
+#![allow(
+    clippy::print_stdout,
+    reason = "it is how a build script speaks to Cargo"
+)]
+
 use std::{env, io};
 
 /// From the directory of an app, where Cargo runs this.
