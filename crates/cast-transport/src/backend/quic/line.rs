@@ -1,0 +1,178 @@
+//! One QUIC connection as this side sees it: how it ends, and why.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use quinn::{ConnectionError, VarInt};
+
+use crate::TransportError;
+
+/// First byte of the stream that carries every reliable message.
+pub(super) const RELIABLE_STREAM: u8 = 0x00;
+
+// Codes sent when closing a connection. Zero is what QUIC itself sends for a
+// connection that is dropped without a word, so it has no meaning here.
+
+/// The sender closed the connection after delivering its messages.
+pub(super) const CLOSE_DONE: VarInt = VarInt::from_u32(1);
+/// The connection was dropped without being closed.
+pub(super) const CLOSE_ABORTED: VarInt = VarInt::from_u32(2);
+/// The peer broke the rules of this transport.
+pub(super) const CLOSE_VIOLATION: VarInt = VarInt::from_u32(3);
+/// The path of the connection stopped working, and what it carried goes on
+/// by another connection between the same two.
+pub(super) const CLOSE_MOVED: VarInt = VarInt::from_u32(4);
+
+const NO_DATAGRAMS: Violation = "the peer takes no datagrams";
+
+/// A way in which a peer broke the rules of this transport.
+pub(super) type Violation = &'static str;
+
+/// A connection, shared by all that send on it. Whoever holds one does not
+/// keep the socket it runs on.
+#[derive(Debug, Clone)]
+pub(super) struct Line {
+    pub(super) connection: quinn::Connection,
+    pub(super) fate: Arc<Fate>,
+    /// How long the peer may go without taking or acknowledging data that
+    /// waits for it.
+    pub(super) stall_timeout: Duration,
+}
+
+impl Line {
+    pub(super) fn of(connection: quinn::Connection, stall_timeout: Duration) -> Self {
+        Self {
+            connection,
+            fate: Arc::default(),
+            stall_timeout,
+        }
+    }
+
+    /// The error a caller gets for an operation the end of the connection
+    /// prevented.
+    pub(super) fn error(&self, end: &ConnectionError) -> TransportError {
+        match self.fate.of(end) {
+            Ok(()) => TransportError::Closed,
+            Err(reason) => TransportError::Lost(reason),
+        }
+    }
+
+    /// How the connection failed, unless it is open or ended in an orderly
+    /// way.
+    pub(super) fn failure(&self) -> Option<TransportError> {
+        let end = self.connection.close_reason()?;
+        match self.error(&end) {
+            TransportError::Closed => None,
+            failure => Some(failure),
+        }
+    }
+
+    /// The error of a connection on which no datagram can be sent: it has
+    /// ended, or the peer broke the mapping, for which it ends.
+    pub(super) fn takes_no_datagrams(&self) -> TransportError {
+        match self.failure() {
+            Some(failure) => failure,
+            None if self.connection.close_reason().is_some() => TransportError::Closed,
+            None => self.give_up(NO_DATAGRAMS),
+        }
+    }
+
+    /// Ends the connection because the peer broke the rules, and returns the
+    /// error that says so.
+    pub(super) fn give_up(&self, violation: Violation) -> TransportError {
+        let violation = self.fate.disconnect(&self.connection, violation);
+        TransportError::Lost(violation.to_owned())
+    }
+
+    /// Ends the connection in an orderly way, which tells the peer that
+    /// everything it was sent has arrived.
+    pub(super) fn close_in_order(&self) {
+        // Said before the connection closes, so that whoever sees it closed
+        // already knows how.
+        self.fate.closed_here.store(true, Ordering::Relaxed);
+        self.connection.close(CLOSE_DONE, b"done");
+    }
+
+    /// Tells the peer right away that this side is gone. Does nothing if the
+    /// connection was already closed in an orderly way.
+    pub(super) fn let_go(&self) {
+        self.connection.close(CLOSE_ABORTED, b"dropped");
+
+        // What the path was like explains most of what a stream did on it.
+        let path = self.connection.stats().path;
+        tracing::debug!(
+            round_trip_ms = path.rtt.as_millis(),
+            congestion_window = path.cwnd,
+            sent_packets = path.sent_packets,
+            lost_packets = path.lost_packets,
+            congestion_events = path.congestion_events,
+            "the connection ended"
+        );
+    }
+
+    /// ACK frames received so far: a count that grows while the peer
+    /// acknowledges what it is sent.
+    pub(super) fn acknowledgements(&self) -> u64 {
+        self.connection.stats().frame_rx.acks
+    }
+}
+
+/// What this side knows about how its connection ended, beyond what QUIC
+/// says. Both halves and the task that reads share it, so they all tell
+/// the same story.
+#[derive(Debug, Default)]
+pub(super) struct Fate {
+    /// Set when this side closes the connection because the peer broke the
+    /// rules.
+    violation: OnceLock<Violation>,
+    /// Set when this side closes the connection in an orderly way. QUIC
+    /// only says that this side closed it, which is also what it says of a
+    /// connection that was dropped.
+    closed_here: AtomicBool,
+}
+
+impl Fate {
+    /// Whether a connection that ended with `end` ended in an orderly way,
+    /// and why it was lost if it did not.
+    pub(super) fn of(&self, end: &ConnectionError) -> Result<(), String> {
+        if let Some(violation) = self.violation.get() {
+            return Err((*violation).to_owned());
+        }
+        match end {
+            ConnectionError::ApplicationClosed(close) if close.error_code == CLOSE_DONE => Ok(()),
+            ConnectionError::LocallyClosed if self.closed_here.load(Ordering::Relaxed) => Ok(()),
+            ConnectionError::LocallyClosed => Err("this side dropped the connection".to_owned()),
+            lost => Err(lost.to_string()),
+        }
+    }
+
+    /// Whether this side closed the connection because the peer broke the
+    /// rules.
+    pub(super) fn is_a_violation(&self) -> bool {
+        self.violation.get().is_some()
+    }
+
+    /// Whether a connection that ended with `end` was closed by either side
+    /// because it was done with the other, and not only with this path.
+    pub(super) fn is_for_good(&self, end: &ConnectionError) -> bool {
+        let by_the_peer = matches!(
+            end,
+            ConnectionError::ApplicationClosed(close)
+                if [CLOSE_ABORTED, CLOSE_VIOLATION].contains(&close.error_code)
+        );
+        by_the_peer || self.is_a_violation()
+    }
+
+    /// Closes `connection` because its peer broke the rules. Returns the
+    /// violation that counts, which is the first: it is the one that closed.
+    pub(super) fn disconnect(
+        &self,
+        connection: &quinn::Connection,
+        violation: Violation,
+    ) -> Violation {
+        let first = *self.violation.get_or_init(|| violation);
+        connection.close(CLOSE_VIOLATION, first.as_bytes());
+        first
+    }
+}

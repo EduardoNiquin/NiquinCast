@@ -5,7 +5,8 @@
 //! connection, encrypted and with the host's identity proved, each side
 //! tells the other the address the internet sees it at. Both then open a
 //! [`path`] between those, and the client connects again over it. The
-//! first connection is there if none of it works. See ADR 0043.
+//! first connection is there if none of it works, and stays there for when
+//! the path stops working (ADR 0065). See ADR 0043.
 
 mod path;
 mod stun;
@@ -21,8 +22,9 @@ use tokio::time::timeout;
 
 use self::path::{Heard, Path};
 use super::SERVER_NAME;
+use super::line::CLOSE_MOVED;
 use super::link::Endpoint;
-use super::tls::DIRECT_ALPN;
+use super::tls::{self, DIRECT_ALPN};
 
 /// Servers that say which address a request came from. Any of the many
 /// public ones would do: they learn that somebody asked, and nothing else.
@@ -52,7 +54,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct Direct {
     servers: Vec<String>,
     /// Port of the host's end, or 0 for any.
-    pub(super) host_port: u16,
+    host_port: u16,
     /// Whether an address that only means something inside a network is
     /// taken. A peer that names one could point this machine at its
     /// neighbours.
@@ -70,12 +72,14 @@ impl Default for Direct {
 }
 
 impl Direct {
-    /// Looks for a path inside one machine, whose address `servers` say.
-    #[cfg(test)]
-    pub(super) fn within_this_machine(servers: Vec<String>) -> Self {
+    /// Looks for a path inside one machine, as tests do, which reach no
+    /// other: between the addresses that `servers` say, with the host's end
+    /// on `host_port`, or on any port if that is 0.
+    #[must_use]
+    pub fn within_this_machine(servers: Vec<String>, host_port: u16) -> Self {
         Self {
             servers,
-            host_port: 0,
+            host_port,
             anywhere: true,
         }
     }
@@ -85,8 +89,16 @@ impl Direct {
     }
 }
 
-/// A connection over a direct path, and the endpoint it runs on.
-pub(super) type Found = (Arc<Endpoint>, quinn::Connection);
+/// A direct path that was found, and the connection over it.
+#[derive(Debug)]
+pub(super) struct Found {
+    /// Which search over the first connection found it, from 1: both sides
+    /// count alike, by the streams they talk on.
+    pub(super) number: u32,
+    /// What the connection runs on.
+    pub(super) endpoint: Arc<Endpoint>,
+    pub(super) connection: quinn::Connection,
+}
 
 /// Whether both ends of `connection` look for a direct path: each says so
 /// in the handshake.
@@ -114,6 +126,7 @@ pub(super) fn to_the_host(
         Some(Talk::over(send, receive))
     })?;
 
+    let number = talk.number()?;
     let found = runtime.block_on(open_to_the_host(first, direct, &mut talk));
     let Some((path, host)) = found else {
         // The host waits to hear which connection the client goes on with.
@@ -131,12 +144,18 @@ pub(super) fn to_the_host(
         let connection = connected.ok().and_then(Result::ok);
         if connection.is_none() {
             tracing::info!("the host did not answer on the direct path");
+            // The host may have heard this side all the same, and must not
+            // take the end of the endpoint for that of the client.
+            endpoint.quic.close(CLOSE_MOVED, b"nobody answered");
             talk.say(Word::Stay).await;
         }
         connection
     })?;
-    tracing::info!(%host, "the connection moved to the direct path");
-    Some((endpoint, connection))
+    Some(Found {
+        number,
+        endpoint,
+        connection,
+    })
 }
 
 async fn open_to_the_host(
@@ -192,8 +211,9 @@ async fn checked(path: &mut Path, host: SocketAddrV4, given: Duration) -> Option
     least
 }
 
-/// The host's side: helps the client at the other end of `first` to open a
-/// direct path, and accepts its connection over it with `config`.
+/// The host's side of the first search, before anything else is said: waits
+/// for the client at the other end of `first` to ask, and then does as
+/// [`help_the_client`].
 ///
 /// Returns `None` when the client stays with `first`. Blocks, and must not
 /// be called inside an async runtime.
@@ -202,14 +222,29 @@ pub(super) fn to_the_client(
     direct: &Direct,
     config: quinn::ServerConfig,
 ) -> Option<Found> {
+    // One search at a time, for as long as the connection lasts.
+    first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
     let runtime = Endpoint::runtime().ok()?;
-    let mut talk = runtime.block_on(async {
-        first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
-        let (send, receive) = timeout(WORD_TIMEOUT, first.accept_bi()).await.ok()?.ok()?;
-        // The one stream this is for: there is no other of its kind.
-        first.set_max_concurrent_bi_streams(VarInt::from_u32(0));
-        Some(Talk::over(send, receive))
-    })?;
+    let asked = runtime.block_on(async { timeout(WORD_TIMEOUT, first.accept_bi()).await });
+    give_back(runtime);
+    help_the_client(first, asked.ok()?.ok()?, direct, config)
+}
+
+/// Helps the client at the other end of `first`, which asked on `streams`,
+/// to open a direct path, and accepts its connection over it with `config`,
+/// if it proves the identity it proved on `first`.
+///
+/// Returns `None` when the client stays with `first`. Blocks, and must not
+/// be called inside an async runtime.
+pub(super) fn help_the_client(
+    first: &quinn::Connection,
+    (send, receive): (SendStream, RecvStream),
+    direct: &Direct,
+    config: quinn::ServerConfig,
+) -> Option<Found> {
+    let runtime = Endpoint::runtime().ok()?;
+    let mut talk = Talk::over(send, receive);
+    let number = talk.number()?;
 
     let Some((path, client)) = runtime.block_on(open_to_the_client(direct, &mut talk)) else {
         give_back(runtime);
@@ -224,7 +259,16 @@ pub(super) fn to_the_client(
     if let Some(connection) = connection {
         // This socket is for one client, and it is here.
         endpoint.quic.set_server_config(None);
-        return Some((endpoint, connection));
+        // What one client began no other goes on with, whoever knows how.
+        if tls::proved_by(&connection) != tls::proved_by(first) {
+            tracing::warn!("another client than the one that asked came by the direct path");
+            return None;
+        }
+        return Some(Found {
+            number,
+            endpoint,
+            connection,
+        });
     }
     // It says so when it could not connect either.
     let _ = endpoint
@@ -359,6 +403,12 @@ impl Talk {
         }
     }
 
+    /// Which search this is, from 1.
+    fn number(&self) -> Option<u32> {
+        let before = u32::try_from(self.send.id().index()).ok()?;
+        before.checked_add(1)
+    }
+
     async fn say(&mut self, word: Word) -> Option<()> {
         self.send.write_all(&word.write()).await.ok()
     }
@@ -392,4 +442,4 @@ fn is_public(address: Ipv4Addr) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

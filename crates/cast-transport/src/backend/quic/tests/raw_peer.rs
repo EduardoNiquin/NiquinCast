@@ -13,7 +13,7 @@ use tokio::runtime::Runtime;
 
 use super::ROOMY;
 use crate::Fingerprint;
-use crate::backend::quic::link::RELIABLE_STREAM;
+use crate::backend::quic::line::RELIABLE_STREAM;
 use crate::backend::quic::{Identity, SERVER_NAME, tls};
 
 pub(super) struct RawPeer {

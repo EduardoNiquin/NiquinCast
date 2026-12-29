@@ -22,7 +22,7 @@ use super::config::{
     RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
 };
 use super::fragment::{FRAGMENT, HEADER_LEN, MOST_ASKED, PROMPT, REQUEST};
-use super::link::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
+use super::line::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
 use super::repair::{KEPT_BYTES, MOST_KEPT};
 use super::{Identity, QuicListener};
 use crate::testing::{PATIENCE, bounded};
@@ -1039,7 +1039,7 @@ fn a_first_packet_is_answered_with_less_than_a_handshake() {
 fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     // Spelled out, not read from the code under test: a value that changes
     // here has to change in `docs/protocol.md`, with the version it names.
-    assert_eq!(super::tls::ALPN, b"niquincast/5");
+    assert_eq!(super::tls::ALPN, b"niquincast/7");
     assert_eq!(RELIABLE_STREAM, 0x00);
     assert_eq!(
         [CLOSE_DONE, CLOSE_ABORTED, CLOSE_VIOLATION].map(u64::from),

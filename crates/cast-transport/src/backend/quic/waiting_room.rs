@@ -6,7 +6,9 @@ use std::thread;
 
 use tokio::sync::Notify;
 
-use super::link::{CLOSE_ABORTED, Endpoint};
+use super::direct::Found;
+use super::line::CLOSE_ABORTED;
+use super::ways::Search;
 
 /// What a client is told when the listener it waited for is gone.
 const NOBODY_LISTENS: &[u8] = b"the host stopped listening";
@@ -15,15 +17,24 @@ const NOBODY_LISTENS: &[u8] = b"the host stopped listening";
 #[derive(Debug)]
 pub(super) struct Client {
     pub(super) connection: quinn::Connection,
-    /// The endpoint its connection runs on, if it is not the listener's.
-    pub(super) endpoint: Option<Arc<Endpoint>>,
+    /// What it takes for the connection to go on by direct paths, if both
+    /// ends look for them.
+    pub(super) moves: Option<Moves>,
+}
+
+/// How the connection to a client moves to direct paths.
+#[derive(Debug)]
+pub(super) struct Moves {
+    pub(super) search: Search,
+    /// The path that was found already, if one was.
+    pub(super) found: Option<Found>,
 }
 
 impl From<quinn::Connection> for Client {
     fn from(connection: quinn::Connection) -> Self {
         Self {
             connection,
-            endpoint: None,
+            moves: None,
         }
     }
 }
@@ -128,9 +139,9 @@ impl WaitingRoom {
             state.waiting = present;
             gone
         };
-        // One that had an endpoint of its own leaves it to be shut down,
-        // which blocks, and this may run where nothing should.
-        if gone.iter().any(|client| client.endpoint.is_some()) {
+        // One that had found a direct path leaves its endpoint to be shut
+        // down, which blocks, and this may run where nothing should.
+        if gone.iter().any(|client| client.moves.is_some()) {
             thread::spawn(move || drop(gone));
         }
     }

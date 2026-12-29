@@ -100,9 +100,8 @@ impl Lane {
                     Way::ToHost => Source::Clients(&client),
                     Way::ToClient => Source::Host(host),
                 };
-                let carried = |datagram: &[u8]| {
-                    !cut.load(Ordering::Relaxed) && filter(way, datagram)
-                };
+                let carried =
+                    |datagram: &[u8]| !cut.load(Ordering::Relaxed) && filter(way, datagram);
                 receive(&entrance, &from, carried, &queue, &counters, &stopped);
             }
         };

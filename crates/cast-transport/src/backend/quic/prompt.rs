@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 
 use super::fragment::PROMPT;
+use super::line::Line;
 use super::link::Link;
 use super::outgoing::Outgoing;
 use crate::{PromptSender, TransportError};
@@ -24,23 +25,32 @@ impl QuicPromptSender {
 
 impl PromptSender for QuicPromptSender {
     fn send(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
-        let connection = &self.link.connection;
-        let open = connection.close_reason().is_none();
-        let Some(largest) = connection.max_datagram_size().filter(|_| open) else {
-            return Err(self.link.takes_no_datagrams());
-        };
-        let limit = largest.saturating_sub(1);
-        if message.len() > limit {
-            return Err(TransportError::MessageTooLarge {
-                len: message.len(),
-                limit,
-            });
-        }
-        let mut datagram = Vec::with_capacity(1 + message.len());
-        datagram.push(PROMPT);
-        datagram.extend_from_slice(&message);
-        self.outgoing
-            .prompt(Bytes::from(datagram))
-            .map_err(|_| self.link.failure().unwrap_or(TransportError::Closed))
+        send(&self.link.line, &self.outgoing, &message)
     }
+}
+
+/// Queues the prompt `message` on the way out of the connection `line`.
+///
+/// # Errors
+///
+/// Those of [`PromptSender::send`].
+pub(super) fn send(line: &Line, outgoing: &Outgoing, message: &[u8]) -> Result<(), TransportError> {
+    let connection = &line.connection;
+    let open = connection.close_reason().is_none();
+    let Some(largest) = connection.max_datagram_size().filter(|_| open) else {
+        return Err(line.takes_no_datagrams());
+    };
+    let limit = largest.saturating_sub(1);
+    if message.len() > limit {
+        return Err(TransportError::MessageTooLarge {
+            len: message.len(),
+            limit,
+        });
+    }
+    let mut datagram = Vec::with_capacity(1 + message.len());
+    datagram.push(PROMPT);
+    datagram.extend_from_slice(message);
+    outgoing
+        .prompt(Bytes::from(datagram))
+        .map_err(|_| line.failure().unwrap_or(TransportError::Closed))
 }

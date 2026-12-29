@@ -1,0 +1,461 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use cast_impair::{Conditions, Relay, Way};
+
+use crate::backend::quic::direct::Direct;
+use crate::backend::quic::direct::tests::stun_server_that_says;
+use crate::backend::quic::{Identity, QuicListener, connect_directly};
+use crate::testing::{PATIENCE, bounded};
+use crate::{
+    Connection, Delivery, Listener, MessageReceiver, MessageSender, ReceiveLimits, Received,
+    TransportError,
+};
+
+const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+const LIMITS: ReceiveLimits = ReceiveLimits {
+    reliable: 64 * 1024,
+    unreliable: 256 * 1024,
+    tailroom: 0,
+};
+
+/// Both ways of a link.
+const BOTH: [Way; 2] = [Way::ToHost, Way::ToClient];
+
+/// Longer than a path that died takes to be noticed on a machine that has
+/// much else to do, and shorter than the silence after which QUIC gives up a
+/// connection.
+const NOTICED: Duration = Duration::from_secs(4);
+
+/// A link that takes `delay` each way.
+fn link(delay: Duration) -> Conditions {
+    Conditions {
+        bytes_per_second: NonZeroU32::new(12_500_000).unwrap(),
+        delay,
+        queue_bytes: 1024 * 1024,
+        loss: None,
+    }
+}
+
+/// Has `relay` carry nothing, either way.
+fn cut(relay: &Relay) {
+    relay.cut(Way::ToHost);
+    relay.cut(Way::ToClient);
+}
+
+/// Has `relay` carry again, both ways.
+fn mend(relay: &Relay) {
+    relay.mend(Way::ToHost);
+    relay.mend(Way::ToClient);
+}
+
+/// A host and its client, with two links between them that a test may cut:
+/// the one of the address the client was given, and a shorter one between
+/// where a STUN server says the two are.
+struct Machines {
+    host: Connection,
+    client: Connection,
+    first: Relay,
+    path: Relay,
+}
+
+impl Machines {
+    fn connected() -> Self {
+        Self::connected_by(
+            link(Duration::from_millis(30)),
+            link(Duration::from_millis(3)),
+        )
+    }
+
+    fn connected_by(first: Conditions, path: Conditions) -> Self {
+        // The port of the host's end of every direct path, which is free.
+        let port = UdpSocket::bind(LOCALHOST).unwrap().local_addr().unwrap();
+        let path = Relay::start(LOCALHOST, port, path).unwrap();
+        let seen_at = |address: SocketAddr| {
+            let SocketAddr::V4(address) = address else {
+                unreachable!("the relay is on IPv4");
+            };
+            vec![stun_server_that_says(move |_: SocketAddrV4| address)]
+        };
+        let of_the_host = Direct::within_this_machine(seen_at(path.address()), port.port());
+        let of_the_client =
+            Direct::within_this_machine(seen_at(path.address_of_the_client().unwrap()), 0);
+
+        let identity = Identity::generate().unwrap();
+        let mut listener =
+            QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, of_the_host)
+                .unwrap();
+        let first = Relay::start(LOCALHOST, listener.local_address(), first).unwrap();
+        let client = connect_directly(
+            [first.address()],
+            identity.fingerprint(),
+            &Identity::generate().unwrap(),
+            LIMITS,
+            &of_the_client,
+        )
+        .unwrap();
+        let host = listener.accept(PATIENCE).expect("no client arrived");
+        let machines = Self {
+            host: host.connection,
+            client,
+            first,
+            path,
+        };
+        assert!(machines.go_by_the_path(), "no direct path was found");
+        machines
+    }
+
+    /// Whether the direct path carries anything within the time a search
+    /// takes: once it was given up, only another one does.
+    fn go_by_the_path(&self) -> bool {
+        let carried = || self.path.totals().to_client.forwarded;
+        let before = carried();
+        // More than the checks and the handshake of a path take.
+        eventually(|| carried() > before + 40)
+    }
+}
+
+/// Waits for something that happens in the background, within reason.
+fn eventually(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// Somebody who says a number every few milliseconds, each a reliable
+/// message, until told to stop.
+struct Counting {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<(Box<dyn MessageSender>, u32)>,
+}
+
+impl Counting {
+    fn on(mut sender: Box<dyn MessageSender>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            let mut count: u32 = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                let number = count.to_le_bytes().to_vec();
+                sender.send(Delivery::Reliable, number).unwrap();
+                count += 1;
+                thread::sleep(Duration::from_millis(3));
+            }
+            (sender, count)
+        });
+        Self { stop, thread }
+    }
+
+    /// The sender, and how many numbers it was given.
+    fn stopped(self) -> (Box<dyn MessageSender>, u32) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.join().unwrap()
+    }
+}
+
+/// The next message that `receiver` gives, which must come.
+fn next(receiver: &mut Box<dyn MessageReceiver>) -> Vec<u8> {
+    match receiver.recv(PATIENCE) {
+        Ok(Received::Message(message, _)) => message,
+        other => panic!("instead of a message there was {other:?}"),
+    }
+}
+
+/// Checks that `receiver` is given the numbers from 0 up to `count`, each once
+/// and in order.
+fn hears_all(receiver: &mut Box<dyn MessageReceiver>, count: u32) {
+    for expected in 0..count {
+        let heard = next(receiver);
+        assert_eq!(heard, expected.to_le_bytes(), "after {expected} numbers");
+    }
+}
+
+/// Has both ends count while `happens` happens to the ways between them, and
+/// checks that each hears all the other said, once and in order. Returns the
+/// machines, as they are afterwards.
+fn count_while(machines: Machines, happens: impl FnOnce(&Machines)) -> Machines {
+    let Machines {
+        host,
+        client,
+        first,
+        path,
+    } = machines;
+    let (from_host, from_client) = (Counting::on(host.sender), Counting::on(client.sender));
+    // Taken at once, so that nobody waits for whoever is to hear.
+    let hear = |mut receiver: Box<dyn MessageReceiver>| {
+        thread::spawn(move || {
+            let mut heard = Vec::new();
+            while let Received::Message(message, _) = receiver.recv(Duration::from_secs(3)).unwrap()
+            {
+                heard.push(u32::from_le_bytes(message.try_into().unwrap()));
+            }
+            (receiver, heard)
+        })
+    };
+    let (at_host, at_client) = (hear(host.receiver), hear(client.receiver));
+
+    // Whatever takes the halves is put back before the end.
+    let idle = crate::backend::loopback::pair(std::num::NonZeroUsize::new(1).unwrap());
+    let mut machines = Machines {
+        host: idle.0,
+        client: idle.1,
+        first,
+        path,
+    };
+    thread::sleep(Duration::from_millis(100));
+    happens(&machines);
+    thread::sleep(Duration::from_millis(300));
+
+    for (counting, hearing, connection) in [
+        (from_host, at_client, &mut machines.host),
+        (from_client, at_host, &mut machines.client),
+    ] {
+        let (sender, count) = counting.stopped();
+        connection.sender = sender;
+        let (receiver, heard) = hearing.join().unwrap();
+        let expected: Vec<u32> = (0..count).collect();
+        assert!(count > 50, "only {count} were said");
+        assert_eq!(heard, expected);
+        // It is the receiver of the other end, which is given back below.
+        connection.receiver = receiver;
+    }
+    std::mem::swap(&mut machines.host.receiver, &mut machines.client.receiver);
+    machines
+}
+
+/// Waits until the host is told that it was interrupted, and says how long
+/// that took.
+fn interrupted_after(host: &mut Connection) -> Option<Duration> {
+    let started = Instant::now();
+    while started.elapsed() < NOTICED {
+        if host.sender.was_interrupted() {
+            return Some(started.elapsed());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    None
+}
+
+#[test]
+fn a_connection_whose_direct_path_dies_goes_on_by_the_first_and_loses_no_reliable_message() {
+    let mut machines = count_while(Machines::connected(), |machines| {
+        cut(&machines.path);
+        thread::sleep(NOTICED / 2);
+    });
+
+    assert!(machines.host.sender.was_interrupted());
+    assert!(!machines.host.sender.was_interrupted(), "it was told twice");
+}
+
+#[test]
+fn a_path_that_dies_one_way_only_is_given_up_by_both_ends() {
+    for way in BOTH {
+        let mut machines = count_while(Machines::connected(), |machines| {
+            machines.path.cut(way);
+            thread::sleep(NOTICED / 2);
+            // Nobody uses the way that still works.
+            machines.path.cut(match way {
+                Way::ToHost => Way::ToClient,
+                Way::ToClient => Way::ToHost,
+            });
+        });
+
+        assert!(machines.host.sender.was_interrupted(), "{way:?}");
+    }
+}
+
+#[test]
+fn a_direct_path_that_opens_again_is_taken_without_losing_a_reliable_message() {
+    count_while(Machines::connected(), |machines| {
+        cut(&machines.path);
+        thread::sleep(NOTICED / 4);
+        mend(&machines.path);
+
+        assert!(machines.go_by_the_path(), "the path was not taken again");
+    });
+}
+
+#[test]
+fn a_connection_that_loses_one_path_after_another_loses_no_reliable_message() {
+    let machines = count_while(Machines::connected(), |machines| {
+        for _ in 0..3 {
+            cut(&machines.path);
+            thread::sleep(NOTICED / 4);
+            mend(&machines.path);
+            assert!(machines.go_by_the_path(), "the path was not taken again");
+        }
+    });
+
+    // Closing delivers what is left, by whichever way is there.
+    let Machines {
+        mut host,
+        mut client,
+        first: _first,
+        path: _path,
+    } = machines;
+    bounded(move || host.sender.close()).unwrap();
+    assert_eq!(client.receiver.recv(PATIENCE).unwrap(), Received::Ended);
+}
+
+#[test]
+fn everything_that_stops_for_a_second_moves_nothing() {
+    let mut machines = count_while(Machines::connected(), |machines| {
+        for relay in [&machines.first, &machines.path] {
+            cut(relay);
+        }
+        thread::sleep(Duration::from_secs(1));
+        for relay in [&machines.first, &machines.path] {
+            mend(relay);
+        }
+        thread::sleep(Duration::from_secs(1));
+    });
+
+    assert!(!machines.host.sender.was_interrupted());
+}
+
+#[test]
+fn a_path_that_loses_much_is_not_given_up() {
+    let lossy = |count: u64| cast_impair::Loss {
+        one_in: count.try_into().unwrap(),
+        in_bursts_of: 1.try_into().unwrap(),
+        scattered: true,
+    };
+    let path = cast_impair::Conditions {
+        loss: Some(lossy(10)),
+        ..link(Duration::from_millis(3))
+    };
+    let mut machines = count_while(
+        Machines::connected_by(link(Duration::from_millis(30)), path),
+        |_| {
+            thread::sleep(NOTICED);
+        },
+    );
+
+    assert!(!machines.host.sender.was_interrupted());
+}
+
+#[test]
+fn unreliable_and_prompt_messages_go_on_by_the_first_way() {
+    let mut machines = Machines::connected();
+    let mut prompt = machines.host.sender.prompt();
+    cut(&machines.path);
+    assert!(interrupted_after(&mut machines.host).is_some());
+
+    let long = vec![7; 50_000];
+    let host = &mut machines.host.sender;
+    host.send(Delivery::Unreliable, long.clone()).unwrap();
+    assert!(next(&mut machines.client.receiver) == long);
+    prompt.send(vec![9; 100]).unwrap();
+    assert_eq!(next(&mut machines.client.receiver), [9; 100]);
+}
+
+#[test]
+fn a_sender_of_frames_is_never_told_of_an_error_while_the_connection_moves() {
+    let Machines {
+        mut host,
+        client,
+        first: _first,
+        path,
+    } = Machines::connected();
+    let Connection {
+        mut receiver,
+        sender: _sender,
+    } = client;
+    let taking = thread::spawn(move || {
+        while let Ok(Received::Message(..)) = receiver.recv(Duration::from_secs(1)) {}
+    });
+
+    bounded(move || {
+        let mut prompt = host.sender.prompt();
+        let started = Instant::now();
+        let mut interrupted = false;
+        cut(&path);
+        while started.elapsed() < NOTICED / 2 {
+            if !host.sender.is_congested() {
+                host.sender
+                    .send(Delivery::Unreliable, vec![1; 20_000])
+                    .unwrap();
+            }
+            prompt.send(vec![2; 100]).unwrap();
+            interrupted |= host.sender.was_interrupted();
+            thread::sleep(Duration::from_millis(16));
+        }
+        assert!(interrupted);
+    });
+    taking.join().unwrap();
+}
+
+#[test]
+fn a_close_delivers_everything_although_the_path_dies_under_it() {
+    let Machines {
+        mut host,
+        mut client,
+        first: _first,
+        path,
+    } = Machines::connected();
+    cut(&path);
+    for count in 0..20_u32 {
+        let number = count.to_le_bytes().to_vec();
+        host.sender.send(Delivery::Reliable, number).unwrap();
+    }
+
+    let closing = thread::spawn(move || host.sender.close());
+
+    hears_all(&mut client.receiver, 20);
+    assert_eq!(client.receiver.recv(PATIENCE).unwrap(), Received::Ended);
+    closing.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_connection_without_any_way_left_is_lost_at_both_ends() {
+    let mut machines = Machines::connected();
+    for relay in [&machines.first, &machines.path] {
+        cut(relay);
+    }
+
+    for end in [&mut machines.host, &mut machines.client] {
+        let lost = end.receiver.recv(PATIENCE);
+        assert!(
+            matches!(&lost, Err(TransportError::Lost(reason)) if reason.contains("timed out")),
+            "{lost:?}"
+        );
+        let sent = end.sender.send(Delivery::Reliable, vec![1]);
+        assert!(matches!(sent, Err(TransportError::Lost(_))), "{sent:?}");
+    }
+}
+
+#[test]
+fn a_connection_goes_on_by_the_direct_path_when_the_first_way_dies() {
+    count_while(Machines::connected(), |machines| {
+        cut(&machines.first);
+        // Until QUIC has given it up.
+        thread::sleep(Duration::from_secs(6));
+    });
+}
+
+#[test]
+fn an_end_that_is_dropped_is_noticed_at_once_by_the_other() {
+    let Machines {
+        host,
+        mut client,
+        first: _first,
+        path: _path,
+    } = Machines::connected();
+    let started = Instant::now();
+
+    drop(host);
+
+    let lost = client.receiver.recv(PATIENCE);
+    assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
+    assert!(started.elapsed() < NOTICED, "{:?}", started.elapsed());
+}

@@ -10,7 +10,8 @@ use super::direct::{self, Direct};
 use super::identity::Identity;
 use super::link::{self, Endpoint, setup_error};
 use super::tls;
-use super::waiting_room::{Client, Place, WaitingRoom};
+use super::waiting_room::{Client, Moves, Place, WaitingRoom};
+use super::ways::{self, Search};
 use crate::{Accepted, Listener, ReceiveLimits, TransportError};
 
 /// Accepts connections from clients.
@@ -125,8 +126,17 @@ impl Listener for QuicListener {
         let client = endpoint.runtime.block_on(waited).ok()?;
         // The handshake fails without one, so this lets nobody go.
         let fingerprint = tls::proved_by(&client.connection)?;
-        let endpoint = client.endpoint.as_ref().unwrap_or(endpoint);
-        let connection = link::establish(endpoint, client.connection, *limits, *stall_timeout);
+        let connection = match client.moves {
+            Some(Moves { search, found }) => ways::establish(
+                endpoint,
+                client.connection,
+                found,
+                search,
+                *limits,
+                *stall_timeout,
+            ),
+            None => link::establish(endpoint, client.connection, *limits, *stall_timeout),
+        };
         Some(Accepted {
             connection,
             client: fingerprint,
@@ -194,21 +204,13 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
 }
 
 /// Seats the client at the other end of `first` in `place`, with the direct
-/// connection to it if one is found.
+/// path to it if one is found.
 fn seat_closer(first: quinn::Connection, offer: &Offer, place: Place) {
-    let found = direct::to_the_client(&first, &offer.direct, offer.config.clone());
-    let client = if let Some((endpoint, connection)) = found {
-        tracing::info!(
-            remote = %connection.remote_address(),
-            round_trip_ms = connection.rtt().as_millis(),
-            "the client moved to a direct path"
-        );
-        Client {
-            connection,
-            endpoint: Some(endpoint),
-        }
-    } else {
-        first.into()
-    };
-    place.seat(client);
+    let Offer { direct, config } = offer;
+    let found = direct::to_the_client(&first, direct, config.clone());
+    let search = Search::Host(direct.clone(), Box::new(config.clone()));
+    place.seat(Client {
+        connection: first,
+        moves: Some(Moves { search, found }),
+    });
 }

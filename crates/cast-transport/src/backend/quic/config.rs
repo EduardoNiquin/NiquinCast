@@ -57,9 +57,13 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(1);
 /// reliable messages. Unreliable messages travel in datagrams.
 pub(super) const MAX_CONCURRENT_STREAMS: u32 = 1;
 
+/// Bytes of the number a reliable message has where a connection may go on
+/// by another path.
+pub(super) const NUMBER_LEN: usize = 8;
+
 /// Bytes that come with a reliable message on its stream: the kind of the
-/// stream and the length of the message.
-const FRAMING: u64 = 1 + 4;
+/// stream, and the length and the number of the message.
+const FRAMING: u64 = 1 + 4 + 8;
 
 /// Bytes of datagrams that QUIC holds for sending, beyond which the rest of
 /// a message waits whole in its queue. They leave in the order they came, so

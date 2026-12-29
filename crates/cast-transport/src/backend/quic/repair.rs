@@ -19,7 +19,7 @@ use bytes::Bytes;
 
 use super::assembly::MOST_REQUESTS;
 use super::fragment::Request;
-use super::link::Violation;
+use super::line::Violation;
 
 pub(super) const NEVER_SENT: Violation = "the peer asked for a message never sent";
 pub(super) const NO_SUCH_FRAGMENT: Violation = "the peer asked for a fragment no message has";

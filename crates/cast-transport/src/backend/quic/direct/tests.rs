@@ -28,11 +28,19 @@ const LONG: usize = 100_000;
 /// A STUN server of this machine. It answers the first requests with the
 /// addresses in `lies`, and the others with the truth.
 fn stun_server(lies: Vec<SocketAddrV4>) -> String {
+    let mut lies = lies.into_iter();
+    stun_server_that_says(move |truth| lies.next().unwrap_or(truth))
+}
+
+/// A STUN server of this machine that answers each request with what `says`
+/// makes of where it came from.
+pub(in super::super) fn stun_server_that_says(
+    mut says: impl FnMut(SocketAddrV4) -> SocketAddrV4 + Send + 'static,
+) -> String {
     let socket = UdpSocket::bind(LOCALHOST).unwrap();
     let address = socket.local_addr().unwrap();
     // It ends with the tests: nothing waits for it.
     thread::spawn(move || {
-        let mut lies = lies.into_iter();
         let mut buffer = [0; 512];
         loop {
             // On Windows an error says that an answer found nobody.
@@ -40,8 +48,7 @@ fn stun_server(lies: Vec<SocketAddrV4>) -> String {
                 continue;
             };
             if let Some(Message::Request(transaction)) = Message::read(&buffer[..len]) {
-                let said = lies.next().unwrap_or(truth);
-                let answer = Message::Answer(transaction, said).write();
+                let answer = Message::Answer(transaction, says(truth)).write();
                 let _ = socket.send_to(&answer, truth);
             }
         }
@@ -50,7 +57,7 @@ fn stun_server(lies: Vec<SocketAddrV4>) -> String {
 }
 
 fn honest() -> Direct {
-    Direct::within_this_machine(vec![stun_server(Vec::new())])
+    Direct::within_this_machine(vec![stun_server(Vec::new())], 0)
 }
 
 fn send_a_long_message(from: &mut Connection, to: &mut Connection) {
@@ -141,7 +148,7 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
     // As in a network that takes the first session to an address one way
     // and those after it another: the host sends its first checks to where
     // the client is not, and does not hear those of the client.
-    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY])]);
+    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY])], 0);
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
@@ -150,7 +157,7 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
 
 #[test]
 fn the_first_connection_goes_on_where_no_path_opens() {
-    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY; ATTEMPTS])]);
+    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY; ATTEMPTS])], 0);
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
@@ -159,7 +166,7 @@ fn the_first_connection_goes_on_where_no_path_opens() {
 
 #[test]
 fn the_first_connection_goes_on_if_either_end_does_not_know_its_address() {
-    let nobody_says = || Direct::within_this_machine(vec![NOBODY.to_string()]);
+    let nobody_says = || Direct::within_this_machine(vec![NOBODY.to_string()], 0);
 
     for (host, client) in [(nobody_says(), honest()), (honest(), nobody_says())] {
         let mut pair = Pair::connected(Some(host), Some(&client));

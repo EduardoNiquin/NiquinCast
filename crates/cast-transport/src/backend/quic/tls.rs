@@ -23,11 +23,11 @@ use crate::{Fingerprint, ReceiveLimits, TransportError};
 /// number is the version of the way messages are carried over QUIC, as
 /// `docs/protocol.md` specifies it; peers with different versions cannot
 /// connect.
-pub(super) const ALPN: &[u8] = b"niquincast/5";
+pub(super) const ALPN: &[u8] = b"niquincast/7";
 
 /// The same protocol, named so by an end that looks for a direct path to
 /// its peer before the first message. It is spoken when both ends name it.
-pub(super) const DIRECT_ALPN: &[u8] = b"niquincast/5+direct";
+pub(super) const DIRECT_ALPN: &[u8] = b"niquincast/7+direct";
 
 /// The names an end offers or takes, the one it wants most first.
 fn protocols(direct: bool) -> Vec<Vec<u8>> {
