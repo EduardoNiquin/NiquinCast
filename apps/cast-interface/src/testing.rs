@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime};
 
 use cast_core::ability::{Ability, Way};
+use cast_core::displays::{Display, Displays};
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::desk::{Answer, Ask, AskId, Invitation, Served, Status};
@@ -37,6 +38,9 @@ pub(crate) const OTHER_PORT: u16 = 28_800;
 /// A server that finds computers, as it prints itself.
 pub(crate) const SERVER: &str =
     "find.example:443/5d0c1f7a9be24c638f1072ab4cd935e60f8b7a214ce35d9618a2f07be46c93d1";
+
+/// By which it knows the program that has its desktop ask for a screen.
+const CHOOSING: &str = "a screen";
 
 /// See the module.
 pub(crate) struct Pretended {
@@ -61,6 +65,8 @@ pub(crate) struct Pretended {
     checking: RefCell<Option<Sender<Checked>>>,
     /// What helps against its firewall, if that keeps others out.
     pub(crate) remedy: RefCell<Option<String>>,
+    /// The displays that a host on it could show.
+    displays: RefCell<Displays>,
     /// Whether its system starts a host at login.
     pub(crate) at_login: Cell<AtLogin>,
     keeps_login: Cell<bool>,
@@ -87,6 +93,7 @@ impl Default for Pretended {
             pairing: RefCell::default(),
             checking: RefCell::default(),
             remedy: RefCell::default(),
+            displays: RefCell::new(Displays::OneOf(vec![a_display("a", 0, 0)])),
             at_login: Cell::new(AtLogin {
                 is_on: false,
                 obstacle: None,
@@ -108,6 +115,18 @@ pub(crate) fn a_host(address: &str, name: Option<&str>) -> KnownHost {
         address: address.to_owned(),
         fingerprint: fingerprint(1),
         name: name.map(str::to_owned),
+    }
+}
+
+/// A display that is known by `id`, with its corner at `x`, `y`.
+pub(crate) fn a_display(id: &str, x: i32, y: i32) -> Display {
+    Display {
+        id: id.to_owned(),
+        is_main: (x, y) == (0, 0),
+        x,
+        y,
+        width: 1_920,
+        height: 1_080,
     }
 }
 
@@ -228,6 +247,20 @@ impl Pretended {
         };
         let checking = self.checking.borrow_mut().take().unwrap();
         checking.send(checked).unwrap();
+    }
+
+    pub(crate) fn has_displays(&self, displays: Vec<Display>) {
+        *self.displays.borrow_mut() = Displays::OneOf(displays);
+    }
+
+    /// Has its desktop ask which screen is shared, as on Linux.
+    pub(crate) fn asks_for_its_screen(&self) {
+        *self.displays.borrow_mut() = Displays::AskedByTheDesktop;
+    }
+
+    /// Has the user whom its desktop asks for a screen come to `outcome`.
+    pub(crate) fn user_answers_the_desktop(&self, outcome: Result<(), Trouble>) {
+        self.client_ends(CHOOSING, outcome);
     }
 
     /// Has `time` pass on it.
@@ -371,6 +404,16 @@ impl Machine for Pretended {
         let (sender, receiver) = mpsc::channel();
         sender.send(self.remedy.borrow().clone()).unwrap();
         receiver
+    }
+
+    fn displays(&self) -> Receiver<Result<Displays, Trouble>> {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(self.displays.borrow().clone())).unwrap();
+        receiver
+    }
+
+    fn choose_screen(&self) -> Result<Box<dyn Running>, Trouble> {
+        self.started(CHOOSING)
     }
 
     fn at_login(&self) -> Receiver<Result<AtLogin, Trouble>> {

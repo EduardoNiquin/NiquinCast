@@ -22,6 +22,7 @@ fn order() -> HostOrder {
         sound: false,
         megabits: std::num::NonZeroU32::MIN,
         keep_awake: true,
+        display: None,
     }
 }
 

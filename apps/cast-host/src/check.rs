@@ -3,7 +3,7 @@
 
 use cast_codec::backend::Hardware;
 use cast_core::ability::Ability;
-use cast_local::check;
+use cast_local::asked;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
 /// What the user writes after the name of the program.
@@ -25,14 +25,12 @@ pub(crate) fn beside(program: Command) -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Write it to the output too, for another program to read"),
         );
-    program
-        .subcommand(check)
-        .args_conflicts_with_subcommands(true)
+    program.subcommand(check)
 }
 
 /// Tries what a host needs, and writes to the log what came of it, and to the
-/// output if `asked` says so.
-pub(crate) fn report(asked: &ArgMatches) -> anyhow::Result<()> {
+/// output if the `options` say so.
+pub(crate) fn report(options: &ArgMatches) -> anyhow::Result<()> {
     let mut abilities = vec![cast_capture::backend::screen_ability()];
     abilities.extend_from_slice(Hardware::probe().abilities());
     abilities.push(cast_audio::backend::system_sound_ability());
@@ -44,8 +42,8 @@ pub(crate) fn report(asked: &ArgMatches) -> anyhow::Result<()> {
         "what this machine can do as a host"
     );
     abilities.iter().for_each(Ability::log);
-    if asked.get_flag(JSON) {
-        check::hand_over(&abilities)?;
+    if options.get_flag(JSON) {
+        asked::hand_over(&abilities)?;
     }
     Ok(())
 }

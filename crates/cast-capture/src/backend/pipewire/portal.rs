@@ -6,7 +6,6 @@
 //!
 //! The answer is remembered, so that the next time nobody is asked.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +23,7 @@ use tokio::task::JoinHandle;
 
 use super::frames::Frames;
 use super::stream::Source;
+use crate::backend::Wanted;
 use crate::{CaptureError, Region};
 
 /// How long the portal gets to end a session when it is given up.
@@ -46,14 +46,19 @@ impl Shared {
     /// Asks the desktop for a screen, which may make it ask its user, and
     /// returns where the screen is offered.
     ///
-    /// What the user answered is remembered in the file `memory`. Once the
-    /// screen is no longer shared, `frames` is told that the stream is over.
+    /// What the user answered is remembered where `wanted` says. If it asks
+    /// for that, they are asked anew; what they answered before counts again
+    /// the next time if they say no. Once the screen is no longer shared,
+    /// `frames` is told that the stream is over.
     ///
     /// # Errors
     ///
     /// Returns [`CaptureError::Refused`] when the user says no, and another
     /// [`CaptureError`] when the portal cannot be reached or fails.
-    pub(super) fn ask(memory: &Path, frames: Arc<Frames>) -> Result<(Self, Source), CaptureError> {
+    pub(super) fn ask(
+        wanted: &Wanted,
+        frames: Arc<Frames>,
+    ) -> Result<(Self, Source), CaptureError> {
         // One thread is plenty: it only carries a few messages.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -66,7 +71,7 @@ impl Shared {
         // session as giving it up does.
         let (give_up, leaving) = oneshot::channel();
         let (watching, source, region) = runtime
-            .block_on(negotiate(memory, leaving, frames))
+            .block_on(negotiate(wanted, leaving, frames))
             .map_err(refusal)?;
         let shared = Self {
             runtime,
@@ -104,7 +109,7 @@ impl Drop for Shared {
 /// Returns the task that holds the session, which `leaving` ends, where the
 /// screen is offered, and where it is on the desktop.
 async fn negotiate(
-    memory: &Path,
+    wanted: &Wanted,
     leaving: oneshot::Receiver<()>,
     frames: Arc<Frames>,
 ) -> Result<(JoinHandle<()>, Source, Option<Region>), ashpd::Error> {
@@ -127,14 +132,17 @@ async fn negotiate(
     let _ = watching_began.await;
 
     let cursor_mode = cursor_mode(portal.available_cursor_modes().await);
-    let remembered = answers::remembered_in(memory);
-    let wanted = SelectSourcesOptions::default()
+    let remembered = answer_to_show(wanted);
+    let sources = SelectSourcesOptions::default()
         .set_sources(SourceType::MONITOR)
         .set_multiple(false)
         .set_cursor_mode(cursor_mode)
         .set_restore_token(remembered.as_deref())
         .set_persist_mode(PersistMode::ExplicitlyRevoked);
-    portal.select_sources(&*session, wanted).await?.response()?;
+    portal
+        .select_sources(&*session, sources)
+        .await?
+        .response()?;
 
     tracing::info!("asking the desktop for a screen; it may ask its user");
     let shared = portal
@@ -142,7 +150,7 @@ async fn negotiate(
         .await?
         .response()?;
     if let Some(token) = shared.restore_token() {
-        answers::remember_in(memory, token);
+        answers::remember_in(&wanted.memory, token);
     }
     let screen = shared.streams().first().ok_or(ashpd::Error::NoResponse)?;
     let node = screen.pipe_wire_node_id();
@@ -157,6 +165,13 @@ async fn negotiate(
         pointer_beside: cursor_mode == CursorMode::METADATA,
     };
     Ok((watching, source, region))
+}
+
+/// The answer that the desktop is shown, so that it asks nobody, unless they
+/// are to be asked anew.
+fn answer_to_show(wanted: &Wanted) -> Option<String> {
+    let remembered = || answers::remembered_in(&wanted.memory);
+    (!wanted.asks_anew).then(remembered).flatten()
 }
 
 /// How the desktop is to show its pointer, of the ways it says it has:
@@ -253,6 +268,23 @@ mod tests {
         assert_eq!(cursor_mode(Ok(fewer)), CursorMode::EMBEDDED);
         let old = Err(ashpd::Error::RequiresVersion(2, 1));
         assert_eq!(cursor_mode(old), CursorMode::EMBEDDED);
+    }
+
+    #[test]
+    fn the_desktop_asks_anew_only_when_it_is_to_and_the_answer_before_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let memory = directory.path().join("screen");
+        answers::remember_in(&memory, "the left one");
+        let wanted = |asks_anew| Wanted {
+            display: None,
+            memory: memory.clone(),
+            asks_anew,
+        };
+
+        assert_eq!(answer_to_show(&wanted(true)), None);
+
+        let shown = answer_to_show(&wanted(false));
+        assert_eq!(shown.as_deref(), Some("the left one"));
     }
 
     #[test]

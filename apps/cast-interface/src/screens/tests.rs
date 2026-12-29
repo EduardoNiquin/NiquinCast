@@ -13,7 +13,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use super::*;
 use crate::look;
 use crate::testing::canvas::Textures;
-use crate::testing::{Pretended, SERVER, a_client, a_host, a_newer_version};
+use crate::testing::{Pretended, SERVER, a_client, a_display, a_host, a_newer_version};
 use crate::words;
 
 mod pictures;
@@ -343,6 +343,44 @@ fn settings_that_change_while_others_may_come_in_count_with_a_button() {
     let orders = window.machine.host_orders.borrow();
     assert_eq!(orders.len(), 1);
     assert!(!orders[0].sound);
+}
+
+#[test]
+fn another_display_is_shown_once_the_user_has_chosen_it_and_the_host_starts_again() {
+    let machine = runs_a_host();
+    machine.has_displays(vec![a_display("a", 0, 0), a_display("b", 1_920, 0)]);
+    let order = crate::settings::Settings::default().host_order();
+    machine.host_says(|status| status.order = Some(order));
+    let mut window = Window::high(machine);
+    window.turn_to(Page::ThisComputer);
+    window.settle();
+    assert!(window.says("1: the main one, 1920 × 1080"));
+
+    window.press("2: on the right, 1920 × 1080");
+    window.press("Start it again with these");
+    window.machine.host_ends(Ok(()));
+    window.settle();
+
+    let orders = window.machine.host_orders.borrow();
+    assert_eq!(orders[0].display.as_deref(), Some("b"));
+}
+
+#[test]
+fn where_the_desktop_asks_for_the_screen_it_does_so_again_with_a_button() {
+    let machine = runs_a_host();
+    machine.asks_for_its_screen();
+    let mut window = Window::high(machine);
+    window.turn_to(Page::ThisComputer);
+    window.settle();
+
+    window.press("Choose another");
+    assert!(window.says("in the window that your desktop has opened"));
+    window.machine.user_answers_the_desktop(Ok(()));
+    window.settle();
+
+    assert!(window.says("the one that you chose from the next time"));
+    // Whoever is connected goes on seeing the one from before.
+    assert_eq!(window.asked(), []);
 }
 
 /// A machine that knew of a newer version the last time it was started.

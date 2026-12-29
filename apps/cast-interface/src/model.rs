@@ -5,6 +5,7 @@ pub(crate) mod address;
 pub(crate) mod computers;
 pub(crate) mod login;
 pub(crate) mod preferences;
+pub(crate) mod screen;
 pub(crate) mod this_computer;
 mod updates;
 
@@ -13,6 +14,7 @@ use cast_updates::Version;
 use self::computers::Computers;
 use self::login::Login;
 use self::preferences::Preferences;
+use self::screen::Screen;
 use self::this_computer::ThisComputer;
 use self::updates::Updates;
 use crate::machine::Machine;
@@ -36,6 +38,7 @@ pub(crate) struct Model {
     pub(crate) page: Page,
     pub(crate) computers: Computers,
     pub(crate) this_computer: ThisComputer,
+    pub(crate) screen: Screen,
     pub(crate) login: Login,
     pub(crate) preferences: Preferences,
     updates: Updates,
@@ -48,6 +51,7 @@ impl Model {
             page: Page::Computers,
             computers: Computers::of(machine),
             this_computer: ThisComputer::of(machine),
+            screen: Screen::default(),
             login: Login::default(),
             preferences: Preferences::of(machine),
             updates: Updates::of(machine),
@@ -78,7 +82,9 @@ impl Model {
         self.computers.refresh(machine);
         self.this_computer
             .refresh(machine, self.preferences.settings());
-        self.login.refresh(machine, self.page == Page::ThisComputer);
+        let is_seen = self.page == Page::ThisComputer;
+        self.screen.refresh(machine, is_seen);
+        self.login.refresh(machine, is_seen);
         self.preferences.refresh();
         let wants_updates = self.preferences.settings().look_for_updates;
         self.updates.refresh(machine, wants_updates);

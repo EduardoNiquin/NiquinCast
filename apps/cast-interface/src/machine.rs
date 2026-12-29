@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
 use cast_core::ability::Ability;
+use cast_core::displays::Displays;
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost};
 use cast_local::desk::{Ask, AskId, Status};
@@ -54,6 +55,12 @@ pub(crate) trait Machine {
     /// others from its host. What an administrator can do about it then is
     /// what is returned.
     fn remedy_for_the_firewall(&self) -> Receiver<Option<String>>;
+
+    /// Finds out, in the background, which of its displays a host could show.
+    fn displays(&self) -> Receiver<Result<Displays, Trouble>>;
+    /// Has the desktop ask its user which screen others see from the next
+    /// client on. The program that is returned ends once they have answered.
+    fn choose_screen(&self) -> Result<Box<dyn Running>, Trouble>;
 
     /// Asks the system, in the background, whether a host starts when its user
     /// logs in.

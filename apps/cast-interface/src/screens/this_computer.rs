@@ -7,7 +7,7 @@ use eframe::egui::{RichText, Ui};
 use super::parts::{
     begin_in, card, colours, dot, field, known_as, main_button, note, title, was_entered, wrong,
 };
-use super::{Scene, unattended};
+use super::{Scene, screen, unattended};
 use crate::look::strong;
 use crate::model::Model;
 use crate::model::this_computer::{Inviting, On, Outcome, ShownCode, State, ThisComputer, called};
@@ -38,6 +38,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     ui.add_space(12.0);
     clients(ui, this, scene);
     ui.add_space(12.0);
+    screen::show(ui, &mut model.screen, &mut model.preferences, scene);
     unattended::show(ui, &mut model.login, &mut model.preferences, scene);
     if wants_another_port {
         model.start_on_another_port(scene.machine);

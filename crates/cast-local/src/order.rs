@@ -30,6 +30,10 @@ pub struct HostOrder {
     /// connected. A host of an earlier version does not say.
     #[serde(default)]
     pub keep_awake: bool,
+    /// The display it shows, by its id, where a program chooses that; the main
+    /// one without. A host of an earlier version does not say.
+    #[serde(default)]
+    pub display: Option<String>,
 }
 
 impl HostOrder {
@@ -44,6 +48,8 @@ impl HostOrder {
         arguments.extend(self.server.as_deref().map(found_through));
         arguments.extend((!self.sound).then(|| "--no-sound".to_owned()));
         arguments.extend(self.keep_awake.then(|| "--keep-awake".to_owned()));
+        let display = self.display.as_ref();
+        arguments.extend(display.map(|display| format!("--display={display}")));
         arguments
     }
 }

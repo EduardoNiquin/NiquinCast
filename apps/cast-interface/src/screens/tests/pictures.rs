@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::look::Colours;
 use crate::model::computers::Form;
-use crate::testing::canvas;
+use crate::testing::{a_display, canvas};
 
 /// As narrow as the window gets.
 const NARROW: Vec2 = Vec2::new(crate::LEAST_SIZE[0], HIGH);
@@ -16,6 +16,7 @@ type Sight = (&'static str, Pretended, fn(&mut Window));
 fn sights() -> Vec<Sight> {
     let mut sights = of_the_computers();
     sights.extend(of_this_computer());
+    sights.extend(of_the_screen());
     sights.extend(of_nobody());
     sights.extend(of_the_settings());
     sights
@@ -161,6 +162,59 @@ fn of_this_computer() -> Vec<Sight> {
             let tablet = a_client(3, Some("Tablet"), Rights::Watch);
             window.machine.clients.borrow_mut().push(tablet);
             window.machine.host_says(|status| status.invitation = None);
+        }),
+    ]
+}
+
+/// The screen of this computer that others see.
+fn of_the_screen() -> Vec<Sight> {
+    let with_displays = || {
+        let machine = runs_a_host();
+        machine.has_displays(vec![
+            a_display("a", -1_920, 0),
+            a_display("b", 0, 0),
+            a_display("c", 1_920, 0),
+        ]);
+        machine
+    };
+    let at_a_desktop = || {
+        let machine = runs_a_host();
+        machine.asks_for_its_screen();
+        machine
+    };
+    vec![
+        ("this-computer-displays", with_displays(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.settle();
+            let draft = &mut window.harness.state_mut().preferences.draft;
+            draft.display = Some("c".to_owned());
+        }),
+        ("this-computer-display-missing", with_displays(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.settle();
+            let draft = &mut window.harness.state_mut().preferences.draft;
+            draft.display = Some("unplugged".to_owned());
+        }),
+        ("this-computer-screen", at_a_desktop(), |window| {
+            window.turn_to(Page::ThisComputer);
+        }),
+        ("this-computer-screen-asking", at_a_desktop(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.settle();
+            window.press(window.words.choose_screen);
+        }),
+        ("this-computer-screen-chosen", at_a_desktop(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.settle();
+            window.press(window.words.choose_screen);
+            window.machine.user_answers_the_desktop(Ok(()));
+        }),
+        ("this-computer-screen-kept", at_a_desktop(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.settle();
+            window.press(window.words.choose_screen);
+            let no = Err(Trouble::NoScreen);
+            window.machine.user_answers_the_desktop(no);
         }),
     ]
 }

@@ -28,7 +28,6 @@ mod picture;
 mod portal;
 mod stream;
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -38,6 +37,7 @@ use self::frames::Frames;
 pub(super) use self::offer::offered;
 use self::portal::Shared;
 use self::stream::Following;
+use super::Wanted;
 use crate::{CaptureError, Captured, Capturer, Region};
 
 /// Captures a screen that the user of the desktop agreed to share.
@@ -58,16 +58,16 @@ impl PipewireCapturer {
     /// otherwise.
     ///
     /// The desktop asks its user which screen to share, and this call waits
-    /// for the answer. The answer is remembered in the file `memory`, so
-    /// that the same screen is shared the next time without a question.
+    /// for the answer. The answer is remembered where `wanted` says, so that
+    /// the same screen is shared the next time without a question.
     ///
     /// # Errors
     ///
     /// Returns [`CaptureError::Refused`] when the user says no, and another
     /// [`CaptureError`] when the portal or PipeWire cannot be reached.
-    pub(super) fn open(memory: &Path, device: Option<&GpuDevice>) -> Result<Self, CaptureError> {
+    pub(super) fn open(wanted: &Wanted, device: Option<&GpuDevice>) -> Result<Self, CaptureError> {
         let frames = Arc::new(Frames::new());
-        let (shared, source) = Shared::ask(memory, Arc::clone(&frames))?;
+        let (shared, source) = Shared::ask(wanted, Arc::clone(&frames))?;
         let epoch = Instant::now();
         let following = Following::start(source, Arc::clone(&frames), epoch, device.cloned())?;
         Ok(Self {

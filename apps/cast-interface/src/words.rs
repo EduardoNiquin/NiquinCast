@@ -11,6 +11,8 @@ use cast_local::login::Obstacle;
 use cast_updates::Version;
 use cast_words::Language;
 
+use crate::model::screen::Place;
+
 /// What is said of something that a computer can do or not.
 pub(crate) struct AbilityWords {
     /// What it is called.
@@ -118,6 +120,17 @@ pub(crate) struct Words {
     pub(crate) nobody_may: &'static str,
     pub(crate) forget_client: fn(&str) -> String,
     pub(crate) forget_client_note: &'static str,
+    /// Which screen of this computer others see.
+    pub(crate) screen: &'static str,
+    /// A display by its number, where it is, and its width and height.
+    pub(crate) display: fn(usize, Place, (u32, u32)) -> String,
+    pub(crate) display_missing: &'static str,
+    pub(crate) display_note: &'static str,
+    pub(crate) screen_note: &'static str,
+    pub(crate) choose_screen: &'static str,
+    pub(crate) desktop_asks: &'static str,
+    pub(crate) screen_chosen: &'static str,
+    pub(crate) screen_kept: &'static str,
     pub(crate) nobody_here: &'static str,
     pub(crate) at_login: &'static str,
     pub(crate) at_login_note: &'static str,

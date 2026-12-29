@@ -37,6 +37,9 @@ pub(crate) struct Settings {
     /// Whether this computer is kept from going to sleep while others may come
     /// in, and not only while somebody is connected.
     pub(crate) keep_awake: bool,
+    /// The display that others see, by its id, where a program chooses that.
+    /// None is the main one.
+    pub(crate) display: Option<String>,
     /// Whether to ask now and then if there is a newer version.
     pub(crate) look_for_updates: bool,
 }
@@ -53,6 +56,7 @@ impl Default for Settings {
             vsync: true,
             megabits: MEGABITS,
             keep_awake: false,
+            display: None,
             look_for_updates: true,
         }
     }
@@ -78,6 +82,7 @@ impl Settings {
             sound: self.sound,
             megabits: self.megabits,
             keep_awake: self.keep_awake,
+            display: self.display.clone(),
         }
     }
 
@@ -131,6 +136,7 @@ mod tests {
             vsync: false,
             megabits: NonZeroU32::new(35).unwrap(),
             keep_awake: true,
+            display: Some("ABC1234#5&1a2b3c4d&0&UID4353".to_owned()),
             look_for_updates: false,
         };
 
@@ -148,6 +154,17 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn the_display_that_was_chosen_is_named_to_a_host() {
+        let settings = Settings {
+            display: Some("one".to_owned()),
+            ..Settings::default()
+        };
+
+        assert_eq!(settings.host_order().display.as_deref(), Some("one"));
+        assert_eq!(Settings::default().host_order().display, None);
     }
 
     #[test]

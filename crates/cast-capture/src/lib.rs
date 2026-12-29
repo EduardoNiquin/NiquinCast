@@ -49,6 +49,14 @@ pub trait Capturer: Send {
     ///
     /// A source that never puts a frame on the card has nothing to do.
     fn keep_to_memory(&mut self) {}
+
+    /// Shows the next of the displays of this machine from now on, and after
+    /// the last one the first. Its frames may have another size then, and it
+    /// has another [`region`](Self::region) once it has a frame of it.
+    ///
+    /// A source that has one display to show, or whose desktop asks its user
+    /// which, goes on as it is.
+    fn show_next_display(&mut self) {}
 }
 
 /// A part of a desktop, in the units in which the desktop arranges its

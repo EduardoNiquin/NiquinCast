@@ -8,6 +8,7 @@ pub mod allowance;
 pub mod answers;
 pub mod app;
 pub mod console;
+pub mod displays;
 pub mod logging;
 pub mod metrics;
 pub mod origin;

@@ -40,6 +40,8 @@ pub(crate) struct Draft {
     pub(crate) sound: bool,
     pub(crate) vsync: bool,
     pub(crate) keep_awake: bool,
+    /// The display that others see, by its id. None is the main one.
+    pub(crate) display: Option<String>,
     pub(crate) look_for_updates: bool,
 }
 
@@ -65,6 +67,7 @@ impl Draft {
             sound: settings.sound,
             vsync: settings.vsync,
             keep_awake: settings.keep_awake,
+            display: settings.display.clone(),
             look_for_updates: settings.look_for_updates,
         }
     }
@@ -80,6 +83,7 @@ impl Draft {
             sound: self.sound,
             vsync: self.vsync,
             keep_awake: self.keep_awake,
+            display: self.display.clone(),
             look_for_updates: self.look_for_updates,
         }
     }

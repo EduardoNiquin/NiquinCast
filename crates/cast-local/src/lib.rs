@@ -10,8 +10,8 @@
 //! A host can also be started when its user [logs in](login), without anybody
 //! at the machine. See ADR 0075.
 
+pub mod asked;
 mod backend;
-pub mod check;
 pub mod desk;
 pub mod firewall;
 pub mod login;

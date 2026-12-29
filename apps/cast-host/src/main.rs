@@ -9,6 +9,7 @@ mod awake;
 mod check;
 mod controls;
 mod desk;
+mod displays;
 mod guests;
 mod sign;
 mod trouble;
@@ -24,8 +25,8 @@ use anyhow::Context;
 use cast_audio::backend::opus::OpusEncoder;
 use cast_audio::{AudioError, backend::system_sound};
 use cast_capture::Capturer;
-use cast_capture::backend::SCREEN_FRAME_RATE;
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
+use cast_capture::backend::{SCREEN_FRAME_RATE, Wanted};
 use cast_codec::Encoder;
 use cast_codec::Target;
 use cast_codec::backend::Hardware;
@@ -77,6 +78,12 @@ struct Cli {
     /// that, and `--listen` counts beside it as ever.
     #[arg(long, value_name = "SERVER")]
     signal: Option<ServerAddress>,
+
+    /// Show this display, by the name that `cast-host displays` gives it,
+    /// instead of the main one, which stands in for it while it is not there.
+    /// For Windows: on Linux the desktop asks its user.
+    #[arg(long, value_name = "NAME", conflicts_with = "test_pattern")]
+    display: Option<String>,
 
     /// Stream a moving test pattern instead of the screen.
     #[arg(long)]
@@ -134,6 +141,7 @@ impl Cli {
             sound: !self.no_sound,
             megabits: self.encoding.bitrate,
             keep_awake: self.keep_awake,
+            display: self.display.clone(),
         }
     }
 }
@@ -177,9 +185,8 @@ fn megabits(text: &str) -> Result<NonZeroU32, String> {
 /// What a host streams.
 #[derive(Debug)]
 enum Source {
-    /// The screen of this machine. What its user agreed to share is
-    /// remembered in the file.
-    Screen(PathBuf),
+    /// The screen of this machine.
+    Screen(Wanted),
     TestPattern(SyntheticConfig),
 }
 
@@ -192,7 +199,17 @@ impl Source {
                 frame_limit: cli.frames,
             }));
         }
-        Ok(Self::Screen(paths::data_dir()?.join(SCREEN_MEMORY)))
+        Ok(Self::Screen(Wanted {
+            display: cli.display.clone(),
+            memory: Self::memory()?,
+            asks_anew: false,
+        }))
+    }
+
+    /// The file in which it is remembered what the user of this machine agreed
+    /// to share.
+    fn memory() -> anyhow::Result<PathBuf> {
+        Ok(paths::data_dir()?.join(SCREEN_MEMORY))
     }
 
     /// Frames per second the source gives at most.
@@ -207,7 +224,7 @@ impl Source {
     /// where it can put them there.
     fn open(&self, device: Option<&GpuDevice>) -> anyhow::Result<Box<dyn Capturer>> {
         match self {
-            Self::Screen(memory) => cast_capture::backend::screen(memory, device).context(
+            Self::Screen(wanted) => cast_capture::backend::screen(wanted, device).context(
                 "the screen cannot be captured; `--test-pattern` streams a test pattern instead",
             ),
             Self::TestPattern(config) => {
@@ -325,14 +342,22 @@ impl StageFactory for Stages {
 }
 
 fn main() -> ExitCode {
-    let asked = check::beside(Cli::command()).get_matches();
+    let asked = command_line().get_matches();
     let body = || {
-        if let Some(asked) = asked.subcommand_matches(check::NAME) {
-            return check::report(asked);
+        if let Some(options) = asked.subcommand_matches(check::NAME) {
+            return check::report(options);
+        }
+        if let Some(options) = asked.subcommand_matches(displays::NAME) {
+            return displays::report(options);
         }
         run(&Cli::from_arg_matches(&asked)?)
     };
     app::run_naming_trouble(env!("CARGO_PKG_NAME"), body, trouble::of)
+}
+
+/// All that this program understands: a stream, or something else beside it.
+fn command_line() -> clap::Command {
+    displays::beside(check::beside(Cli::command())).args_conflicts_with_subcommands(true)
 }
 
 /// Does what the command line asks for.
@@ -449,11 +474,13 @@ fn found_through(
 
 #[cfg(test)]
 mod tests {
+    use cast_local::asked;
+
     use super::*;
 
     #[test]
     fn the_command_line_is_well_formed() {
-        check::beside(Cli::command()).debug_assert();
+        command_line().debug_assert();
     }
 
     #[test]
@@ -465,6 +492,7 @@ mod tests {
             sound: true,
             megabits: NonZeroU32::new(35).unwrap(),
             keep_awake: false,
+            display: None,
         };
         let parse = |order: &HostOrder| {
             let program = ["cast-host".to_owned()].into_iter();
@@ -485,6 +513,7 @@ mod tests {
             server: Some(server.clone()),
             sound: false,
             keep_awake: true,
+            display: Some("ABC1234#5&1a2b3c4d&0&UID4353".to_owned()),
             ..plain
         };
         let cli = parse(&other);
@@ -512,16 +541,29 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_is_checked_without_anything_else_on_the_command_line() {
+    fn a_machine_is_asked_without_anything_else_on_the_command_line() {
         let parse = |arguments: &[&str]| {
             let program = [&["cast-host"], arguments].concat();
-            check::beside(Cli::command()).try_get_matches_from(program)
+            command_line().try_get_matches_from(program)
         };
 
-        let asked = parse(&["check"]).unwrap();
+        for name in [check::NAME, displays::NAME] {
+            let asked = parse(&[name]).unwrap();
 
-        assert!(asked.subcommand_matches(check::NAME).is_some());
-        assert!(parse(&["check", "--direct"]).is_err());
+            assert!(asked.subcommand_matches(name).is_some());
+            assert!(parse(&[name, "--json"]).is_ok());
+            assert!(parse(&[name, "--direct"]).is_err());
+            assert!(parse(&["--direct", name]).is_err());
+        }
+    }
+
+    #[test]
+    fn what_the_interface_asks_a_host_for_to_choose_a_screen_is_understood() {
+        let program = ["cast-host"].into_iter().chain(asked::CHOOSE_SCREEN);
+
+        let asked = command_line().try_get_matches_from(program).unwrap();
+
+        assert!(asked.subcommand_matches(displays::NAME).is_some());
     }
 
     #[test]

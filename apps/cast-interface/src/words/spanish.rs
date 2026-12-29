@@ -5,6 +5,7 @@ use cast_local::login::Obstacle;
 use cast_words::Language;
 
 use super::{AbilityWords, Words};
+use crate::model::screen::Place;
 
 pub(super) const WORDS: Words = Words {
     computers: "Equipos",
@@ -91,6 +92,25 @@ pub(super) const WORDS: Words = Words {
     forget_client: |name| format!("¿Olvidar «{name}»?"),
     forget_client_note: "No podrá volver a entrar sin un código nuevo. Si está conectado, se le \
                          desconectará.",
+    screen: "Qué pantalla se ve",
+    display: |number, place, (width, height)| {
+        let place = match place {
+            Place::Main => "la principal",
+            Place::Left => "a la izquierda",
+            Place::Right => "a la derecha",
+            Place::Above => "encima",
+            Place::Below => "debajo",
+        };
+        format!("{number}: {place}, {width} × {height}")
+    },
+    display_missing: "La que elegiste no está conectada. Mientras tanto se ve la principal.",
+    display_note: "Quien controla este equipo puede pasar a la siguiente mientras está conectado, \
+                   con Ctrl+Alt+Mayús+D.",
+    screen_note: "Se ve la que elegiste cuando te lo preguntó el escritorio.",
+    choose_screen: "Elegir otra",
+    desktop_asks: "Elígela en la ventana que ha abierto tu escritorio.",
+    screen_chosen: "Se verá la que has elegido desde la próxima vez que alguien se conecte.",
+    screen_kept: "No has elegido ninguna, así que se sigue viendo la de antes.",
     nobody_here: "Cuando no haya nadie aquí delante",
     at_login: "Permitir el acceso al iniciar sesión",
     at_login_note: "Cuenta desde la próxima vez, con los ajustes que tengas entonces, y el icono \

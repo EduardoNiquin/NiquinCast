@@ -1,9 +1,9 @@
-//! Finds the primary display of a Windows desktop, and asks to duplicate
-//! it.
+//! Finds the display to show of a Windows desktop, and asks to duplicate it.
 
 use std::time::Instant;
 
-use cast_frame::{GpuDevice, Size};
+use cast_core::displays::Display;
+use cast_frame::GpuDevice;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
@@ -12,19 +12,19 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
 };
-use windows::Win32::Graphics::Gdi::{
-    DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_FLAGS, EnumDisplaySettingsExW,
-};
-use windows::core::{Interface, PCWSTR};
+use windows::core::Interface;
 
+use super::choice::Choice;
+use super::displays::{self, Name};
 use super::duplication::{Duplicated, Source};
 use super::failed::{CallFailed, failed};
 use super::follow::{Desktop, Failure};
-use crate::Region;
 
-/// The primary display, whichever it is each time it is asked for.
+/// The display that is chosen, or the main one while that is not there.
+/// Which it is, is looked up each time it is asked for.
 #[derive(Debug)]
-pub(super) struct PrimaryDisplay {
+pub(super) struct ChosenDisplay {
+    choice: Choice,
     /// The card of the encoder, until pictures are kept to memory.
     encoders: Option<GpuDevice>,
     /// A device made here, for a display that is on another card or when
@@ -33,41 +33,50 @@ pub(super) struct PrimaryDisplay {
     epoch: Instant,
 }
 
-impl PrimaryDisplay {
-    /// The primary display, its pictures on `encoders` where it is on that
+impl ChosenDisplay {
+    /// The display of `choice`, its pictures on `encoders` where it is on that
     /// card. Their timestamps count from `epoch`.
-    pub(super) const fn new(encoders: Option<GpuDevice>, epoch: Instant) -> Self {
+    pub(super) const fn new(choice: Choice, encoders: Option<GpuDevice>, epoch: Instant) -> Self {
         Self {
+            choice,
             encoders,
             own: None,
             epoch,
         }
     }
 
-    /// The primary display and a device on the card it is on.
+    /// The display and a device on the card it is on.
     fn find(&mut self) -> Result<Found, Failure> {
+        let (names, displays) = self::displays();
+        let shown = self.choice.among(&displays);
+        let shown = shown.ok_or_else(|| Failure::Away(NoDisplay.into()))?;
+        let name = names[shown];
+        tracing::debug!(display = ?displays[shown], "the display that is shown");
         if let Some(device) = self.encoders.as_ref().map(GpuDevice::device)
-            && let Some(output) = primary_of(&adapter_of(device)?)
+            && let Some(output) = output_of(&adapter_of(device)?, &name)
         {
             return Ok(Found {
+                name,
                 output,
                 device: device.clone(),
                 on_card: true,
             });
         }
         if let Some(device) = &self.own
-            && let Some(output) = primary_of(&adapter_of(device)?)
+            && let Some(output) = output_of(&adapter_of(device)?, &name)
         {
             return Ok(Found {
+                name,
                 output,
                 device: device.clone(),
                 on_card: false,
             });
         }
-        let (adapter, output) = search()?.ok_or_else(|| Failure::Away(NoDisplay.into()))?;
+        let (adapter, output) = search(&name)?.ok_or_else(|| Failure::Away(NoDisplay.into()))?;
         let device = device_on(&adapter)?;
         self.own = Some(device.clone());
         Ok(Found {
+            name,
             output,
             device,
             on_card: false,
@@ -75,12 +84,13 @@ impl PrimaryDisplay {
     }
 }
 
-impl Desktop for PrimaryDisplay {
+impl Desktop for ChosenDisplay {
     type Screen = Duplicated;
 
     #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
     fn open(&mut self) -> Result<Duplicated, Failure> {
         let Found {
+            name,
             output,
             device,
             on_card,
@@ -98,7 +108,7 @@ impl Desktop for PrimaryDisplay {
             duplication,
             device,
             on_card,
-            region: region_of(&output),
+            region: displays::region_of(&name),
             epoch: self.epoch,
         }))
     }
@@ -106,10 +116,20 @@ impl Desktop for PrimaryDisplay {
     fn keep_to_memory(&mut self) -> bool {
         self.encoders.take().is_some()
     }
+
+    fn turn_to_the_next(&mut self) -> bool {
+        self.choice.go_on(&displays().1)
+    }
+}
+
+/// The displays there are, and what Windows calls each.
+fn displays() -> (Vec<Name>, Vec<Display>) {
+    displays::attached().into_iter().unzip()
 }
 
 /// A display that was found.
 struct Found {
+    name: Name,
     output: IDXGIOutput1,
     device: ID3D11Device,
     /// Whether the device is the encoder's.
@@ -118,12 +138,12 @@ struct Found {
 
 /// No display is part of the desktop, as when the only one is unplugged.
 #[derive(Debug, thiserror::Error)]
-#[error("the desktop has no primary display")]
+#[error("the desktop has no display, or not the one that its settings name")]
 struct NoDisplay;
 
-/// Looks through every graphics card for the primary display.
+/// Looks through every graphics card for the display called `name`.
 #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
-fn search() -> Result<Option<(IDXGIAdapter, IDXGIOutput1)>, CallFailed> {
+fn search(name: &Name) -> Result<Option<(IDXGIAdapter, IDXGIOutput1)>, CallFailed> {
     // SAFETY: makes an object of its own, for which nothing has to be ready.
     let factory: IDXGIFactory1 =
         unsafe { CreateDXGIFactory1() }.map_err(failed("CreateDXGIFactory1"))?;
@@ -133,16 +153,15 @@ fn search() -> Result<Option<(IDXGIAdapter, IDXGIOutput1)>, CallFailed> {
         let adapter = adapter
             .cast()
             .map_err(failed("IDXGIAdapter1::QueryInterface(IDXGIAdapter)"))?;
-        if let Some(output) = primary_of(&adapter) {
+        if let Some(output) = output_of(&adapter, name) {
             return Ok(Some((adapter, output)));
         }
     }
     Ok(None)
 }
 
-/// The primary display, if it is on `adapter`: the one the desktop is
-/// measured from.
-fn primary_of(adapter: &IDXGIAdapter) -> Option<IDXGIOutput1> {
+/// The display called `name`, if it is on `adapter` and part of the desktop.
+fn output_of(adapter: &IDXGIAdapter, name: &Name) -> Option<IDXGIOutput1> {
     #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
     // SAFETY: a call on an adapter that is alive. It fails past the last
     // output.
@@ -151,8 +170,7 @@ fn primary_of(adapter: &IDXGIAdapter) -> Option<IDXGIOutput1> {
         .filter_map(|output| output.cast::<IDXGIOutput1>().ok())
         .find(|output| {
             description_of(output).is_some_and(|description| {
-                let corner = description.DesktopCoordinates;
-                description.AttachedToDesktop.as_bool() && (corner.left, corner.top) == (0, 0)
+                description.AttachedToDesktop.as_bool() && description.DeviceName == *name
             })
         })
 }
@@ -195,39 +213,4 @@ fn device_on(adapter: &IDXGIAdapter) -> Result<ID3D11Device, CallFailed> {
     }
     .map_err(failed("D3D11CreateDevice"))?;
     Ok(device.expect("a call that succeeds writes what it was asked for"))
-}
-
-/// The part of the desktop that `output` shows, in pixels of the display.
-///
-/// Asked of the settings of the display and not of the output: what that
-/// says depends on whether the program told Windows that it knows of
-/// scaled displays, and this does not.
-#[allow(unsafe_code, reason = "GDI is reached through unsafe calls")]
-fn region_of(output: &IDXGIOutput1) -> Option<Region> {
-    let name = description_of(output)?.DeviceName;
-    let mut settings = DEVMODEW {
-        dmSize: u16::try_from(size_of::<DEVMODEW>()).ok()?,
-        ..DEVMODEW::default()
-    };
-    // SAFETY: the name ends with a zero, as Windows wrote it, and lives
-    // through the call. The settings say how large they are, and are
-    // written where they are asked for.
-    let told = unsafe {
-        EnumDisplaySettingsExW(
-            PCWSTR(name.as_ptr()),
-            ENUM_CURRENT_SETTINGS,
-            &raw mut settings,
-            ENUM_DISPLAY_SETTINGS_FLAGS(0),
-        )
-    };
-    if !told.as_bool() {
-        return None;
-    }
-    // SAFETY: of a display, Windows writes this side of the union.
-    let corner = unsafe { settings.Anonymous1.Anonymous2 }.dmPosition;
-    Some(Region {
-        x: corner.x,
-        y: corner.y,
-        size: Size::new(settings.dmPelsWidth, settings.dmPelsHeight),
-    })
 }

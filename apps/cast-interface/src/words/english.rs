@@ -5,6 +5,7 @@ use cast_local::login::Obstacle;
 use cast_words::Language;
 
 use super::{AbilityWords, Words};
+use crate::model::screen::Place;
 
 pub(super) const WORDS: Words = Words {
     computers: "Computers",
@@ -90,6 +91,25 @@ pub(super) const WORDS: Words = Words {
     forget_client: |name| format!("Forget “{name}”?"),
     forget_client_note: "It will not get in again without a new code. If it is connected, it is \
                          cut off.",
+    screen: "Which screen they see",
+    display: |number, place, (width, height)| {
+        let place = match place {
+            Place::Main => "the main one",
+            Place::Left => "on the left",
+            Place::Right => "on the right",
+            Place::Above => "above",
+            Place::Below => "below",
+        };
+        format!("{number}: {place}, {width} × {height}")
+    },
+    display_missing: "The one that you chose is not connected. The main one is seen meanwhile.",
+    display_note: "Whoever controls this computer can go to the next one while they are connected, \
+                   with Ctrl+Alt+Shift+D.",
+    screen_note: "They see the one that you chose when your desktop asked you.",
+    choose_screen: "Choose another",
+    desktop_asks: "Choose it in the window that your desktop has opened.",
+    screen_chosen: "They will see the one that you chose from the next time somebody connects.",
+    screen_kept: "You chose none, so they still see the one from before.",
     nobody_here: "While nobody is here",
     at_login: "Allow access when I log in",
     at_login_note: "From the next time on, with the settings that you have then, and the icon will \

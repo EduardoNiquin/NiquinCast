@@ -1,11 +1,12 @@
 //! The screen of a Windows desktop, through the duplication of its display
 //! that DXGI offers.
 //!
-//! It shows the primary display. No user is asked, and nothing on the
-//! screen says that it is captured. The pointer comes beside the picture
-//! where the graphics card draws it over the desktop, as it does unless a
-//! program gives it a shape or an effect that the card does not draw: it is
-//! part of the picture then (ADR 0062).
+//! It shows one display: the main one, unless another was chosen and is there
+//! (ADR 0079). No user is asked, and nothing on the screen says that it is
+//! captured. The pointer comes beside the picture where the graphics card
+//! draws it over the desktop, as it does unless a program gives it a shape
+//! or an effect that the card does not draw: it is part of the picture then
+//! (ADR 0062).
 //!
 //! Windows hands out a picture when the screen changes, not at a fixed
 //! rate: a screen that stands still gives nothing but news of the pointer,
@@ -22,7 +23,7 @@
 //! # Units
 //!
 //! The part of the desktop shown is in pixels of the display, whatever its
-//! scale, counted from the top left corner of the primary display. They
+//! scale, counted from the top left corner of the main display. They
 //! are what `SendInput` counts in when its places are shares of the whole
 //! desktop, as long as the size of the desktop is asked for in pixels too:
 //! a program that has not told Windows that it knows of scaled displays is
@@ -30,6 +31,7 @@
 
 // What needs nothing of Windows is built for the tests of any system. The
 // rest is Windows' alone.
+mod choice;
 mod dating;
 mod follow;
 mod pace;
@@ -46,6 +48,8 @@ mod cursor;
 #[cfg(target_os = "windows")]
 mod desktop;
 #[cfg(target_os = "windows")]
+mod displays;
+#[cfg(target_os = "windows")]
 mod duplication;
 #[cfg(target_os = "windows")]
 mod failed;
@@ -58,3 +62,10 @@ mod testing;
 
 #[cfg(target_os = "windows")]
 pub(super) use self::capturer::DxgiCapturer;
+
+/// The displays that are part of the desktop, from left to right.
+#[cfg(target_os = "windows")]
+pub(super) fn displays() -> Vec<cast_core::displays::Display> {
+    let displays = displays::attached();
+    displays.into_iter().map(|(_, display)| display).collect()
+}
