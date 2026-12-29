@@ -14,10 +14,11 @@ use super::assembly::{Assembly, MALFORMED, MOST_REQUESTS, OVERSIZED, Timing};
 use super::code;
 use super::config::{MAX_ACK_DELAY, NUMBER_LEN};
 use super::fragment::{BEAT, PROMPT, REQUEST, Request};
-use super::inbox::{End, Event, Inbox};
+use super::inbox::{End, Inbox};
 use super::line::{Line, RELIABLE_STREAM, Violation};
 use super::link::Endpoint;
 use super::outgoing::Outgoing;
+use super::queue::Event;
 use super::repair::Kept;
 use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
 
@@ -88,8 +89,8 @@ impl MessageReceiver for QuicReceiver {
         };
 
         let end = match event {
-            Some(Event::Message(message, arrived)) => {
-                return Ok(Received::Message(message, arrived));
+            Some(Event::Message(message)) => {
+                return Ok(Received::Message(message.bytes, message.arrived));
             }
             Some(Event::Ended) => Ok(()),
             Some(Event::Lost(reason)) => Err(reason),
@@ -210,8 +211,7 @@ async fn take(
     };
     match taken {
         Ok(None) => {}
-        // Waiting for a place in the queue bounds how many messages are
-        // held when the receiver falls behind. Meanwhile QUIC holds what
+        // Waiting for a place in the queue bounds how much is held when the receiver falls behind. Meanwhile QUIC holds what
         // else arrives, and drops the oldest of it beyond its buffer.
         Ok(Some(message)) => inbox.leave(message, now).await,
         Err(violation) => {

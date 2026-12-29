@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, mpsc, watch as signal};
+use tokio::sync::{Notify, watch as signal};
 use tokio::time::{MissedTickBehavior, interval};
 
 use self::beat::{BEAT_INTERVAL, Beat};
@@ -47,13 +47,13 @@ pub(super) use self::search::Search;
 use self::sender::WaysSender;
 use self::unconfirmed::Unconfirmed;
 use self::watch::Watch;
-use super::config::RECEIVE_QUEUE_CAPACITY;
 use super::datagrams::Datagrams;
 use super::direct::Found;
-use super::inbox::{End, Event, Inbox};
+use super::inbox::{End, Inbox};
 use super::line::{CLOSE_MOVED, Line, Violation};
 use super::link::{self, Aside, Endpoint};
 use super::outgoing::Outgoing;
+use super::queue::{Event, Queue};
 use super::receiver::QuicReceiver;
 use crate::{Connection, HangUp, ReceiveLimits, Route, TransportError};
 
@@ -83,7 +83,7 @@ pub(super) struct Ways {
     route: Route,
     limits: ReceiveLimits,
     stall_timeout: Duration,
-    events: mpsc::Sender<Event>,
+    queue: Queue,
     /// How many reliable messages were taken, from all the ways together.
     /// Held while one is handed on, so that they stay in order.
     taken: tokio::sync::Mutex<u64>,
@@ -171,7 +171,7 @@ pub(super) fn establish(
     limits: ReceiveLimits,
     stall_timeout: Duration,
 ) -> (Connection, Box<dyn HangUp>) {
-    let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
+    let (queue, events) = Queue::within(limits);
     let runtime = endpoint.runtime.handle();
     let (first, relayed) = match first {
         First::Given(first) => (first, false),
@@ -181,7 +181,7 @@ pub(super) fn establish(
         first.clone(),
         relayed,
         runtime,
-        events,
+        queue,
         limits,
         stall_timeout,
     );
@@ -205,7 +205,7 @@ pub(super) fn establish(
     });
     let connection = Connection {
         sender: Box::new(WaysSender::new(Arc::clone(&owner))),
-        receiver: Box::new(QuicReceiver::new(owner, Arc::clone(endpoint), queue)),
+        receiver: Box::new(QuicReceiver::new(owner, Arc::clone(endpoint), events)),
         route,
     };
     (connection, hang_up)
@@ -224,12 +224,12 @@ impl HangUp for WaysHangUp {
 // What the ways themselves do.
 impl Ways {
     /// Those of a connection that has only the `first`, `relayed` or not,
-    /// which `runtime` drives. What comes is left with `events`.
+    /// which `runtime` drives. What comes is left in `queue`.
     fn beginning_with(
         first: quinn::Connection,
         relayed: bool,
         runtime: &Handle,
-        events: mpsc::Sender<Event>,
+        queue: Queue,
         limits: ReceiveLimits,
         stall_timeout: Duration,
     ) -> Arc<Self> {
@@ -240,7 +240,7 @@ impl Ways {
             route,
             limits,
             stall_timeout,
-            events,
+            queue,
             taken: tokio::sync::Mutex::new(0),
             state: Mutex::new(State {
                 first: None,
@@ -405,8 +405,8 @@ impl Ways {
 impl Ways {
     /// Where unreliable messages are left: they need no order, and those of
     /// a way that is no longer in use still count.
-    pub(super) const fn events(&self) -> &mpsc::Sender<Event> {
-        &self.events
+    pub(super) const fn queue(&self) -> &Queue {
+        &self.queue
     }
 
     /// Takes the reliable message `number`, unless it has come already by
@@ -426,12 +426,12 @@ impl Ways {
         }
         // Counted once there is a place for it, and handed on in the same
         // breath: a task that ends while it waits has taken nothing.
-        let Ok(place) = self.events.reserve().await else {
+        let Some(place) = self.queue.place_for(message.len()).await else {
             return Ok(());
         };
         *taken += 1;
         self.state().taken = *taken;
-        place.send(Event::Message(message, Instant::now()));
+        place.leave(message, Instant::now());
         Ok(())
     }
 
@@ -477,8 +477,7 @@ impl Ways {
             state.end_to_tell()
         };
         if let Some(event) = told {
-            // Nobody is listening if the receiver is already gone.
-            let _ = self.events.send(event).await;
+            self.queue.say(event).await;
         }
     }
 

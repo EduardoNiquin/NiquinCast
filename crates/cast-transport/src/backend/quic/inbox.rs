@@ -3,21 +3,10 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::sync::mpsc;
-
 use super::assembly::MALFORMED;
 use super::line::Violation;
+use super::queue::{Event, Queue};
 use super::ways::Ways;
-
-/// What the receiving half of a connection is told.
-pub(super) enum Event {
-    /// A message, and when the last of it was read off the connection.
-    Message(Vec<u8>, Instant),
-    /// The connection ended in an orderly way.
-    Ended,
-    /// The connection ended any other way, for the reason given.
-    Lost(String),
-}
 
 /// How a QUIC connection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +25,7 @@ pub(super) enum End {
 #[derive(Clone)]
 pub(super) enum Inbox {
     /// With whoever receives: the connection is all there is.
-    Alone(mpsc::Sender<Event>),
+    Alone(Queue),
     /// With the others that carry the same messages, by the number of this
     /// one among them.
     OneOf(Arc<Ways>, u32),
@@ -51,12 +40,14 @@ impl Inbox {
     /// Leaves an unreliable message or a prompt one, which `arrived` then.
     /// Waits while the receiver falls behind.
     pub(super) async fn leave(&self, message: Vec<u8>, arrived: Instant) {
-        let events = match self {
-            Self::Alone(events) => events,
-            Self::OneOf(ways, _) => ways.events(),
+        let queue = match self {
+            Self::Alone(queue) => queue,
+            Self::OneOf(ways, _) => ways.queue(),
         };
         // Nobody is listening if the receiver is already gone.
-        let _ = events.send(Event::Message(message, arrived)).await;
+        if let Some(place) = queue.place_for(message.len()).await {
+            place.leave(message, arrived);
+        }
     }
 
     /// Leaves a reliable message, which has arrived now. Its `number` means
@@ -95,12 +86,12 @@ impl Inbox {
     /// Says that the connection ended, and how.
     pub(super) async fn end(&self, end: End) {
         match self {
-            Self::Alone(events) => {
+            Self::Alone(queue) => {
                 let event = match end {
                     End::InOrder => Event::Ended,
                     End::Broken(reason) | End::Lost(reason) => Event::Lost(reason),
                 };
-                let _ = events.send(event).await;
+                queue.say(event).await;
             }
             Self::OneOf(ways, number) => ways.ended(*number, end).await,
         }
