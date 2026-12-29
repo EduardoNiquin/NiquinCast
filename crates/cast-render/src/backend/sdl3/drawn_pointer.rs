@@ -23,6 +23,13 @@ struct Drawn {
 }
 
 impl DrawnPointer {
+    /// Lets go of what `canvas` holds of it.
+    pub(super) fn forget(&mut self, canvas: &WindowCanvas) {
+        if let Some(drawn) = self.0.take() {
+            free(drawn.texture, canvas);
+        }
+    }
+
     /// Draws `shape` where it points at `place` of a picture of `size`,
     /// which `canvas` shows and counts in the pixels of.
     pub(super) fn draw(

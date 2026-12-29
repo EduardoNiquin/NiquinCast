@@ -40,6 +40,7 @@ mod pacing;
 mod pads;
 mod pointer;
 mod report;
+mod reset;
 mod scale;
 mod screen;
 #[cfg(target_os = "windows")]
@@ -80,6 +81,7 @@ use self::pacing::Drawing;
 use self::pads::Pads;
 use self::pointer::Pointer;
 use self::report::Report;
+use self::reset::Reset;
 use self::scale::Scale;
 use self::screen::Screen;
 use crate::{OnScreen, RenderError, Renderer, SurfaceState};
@@ -113,6 +115,8 @@ pub struct Sdl3Renderer {
     /// The pointer of the host, where it is drawn over the picture.
     drawn_pointer: DrawnPointer,
     canvas: WindowCanvas,
+    /// Whether the graphics card has forgotten what it held.
+    reset: Reset,
     events: EventPump,
     /// Set once the user has asked for the window to close.
     closed: bool,
@@ -267,6 +271,7 @@ impl Sdl3Renderer {
             picture: None,
             drawn_pointer: DrawnPointer::default(),
             canvas,
+            reset: Reset::new(sdl.event().map_err(backend)?),
             events,
             closed: false,
             presented: 0,
@@ -389,11 +394,18 @@ impl Sdl3Renderer {
             Err(backend(sdl3::get_error()))
         }
     }
-}
 
-impl Renderer for Sdl3Renderer {
-    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
-        let started = Instant::now();
+    /// Lets go of what the graphics card held for this window and has
+    /// forgotten. It is made anew when it is drawn next.
+    fn forget_what_the_card_held(&mut self) {
+        if let Some(picture) = self.picture.take() {
+            free(picture.into_texture(), &self.canvas);
+        }
+        self.drawn_pointer.forget(&self.canvas);
+    }
+
+    /// Shows `frame` in place of the picture before.
+    fn show(&mut self, frame: &Frame) -> Result<(), RenderError> {
         let picture = match self.picture.take() {
             Some(picture) if picture.holds(frame) => picture,
             // The stream changed size, or this is its first frame.
@@ -435,7 +447,27 @@ impl Renderer for Sdl3Renderer {
         }
 
         self.notice = None;
-        self.draw()?;
+        self.draw()
+    }
+}
+
+impl Renderer for Sdl3Renderer {
+    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        let started = Instant::now();
+        let mut shown = self.show(frame);
+        if shown.is_err() && self.reset.has_come(started) {
+            self.forget_what_the_card_held();
+            shown = self.show(frame);
+        }
+        match shown {
+            // The picture may be on the card as it was before, where nobody
+            // can read it any more. Those after it are not.
+            Err(error) if self.reset.excuses(started) => {
+                let error = cast_core::app::chain(&error);
+                tracing::debug!(error, "a frame was not shown: the card was reset");
+            }
+            shown => shown?,
+        }
         self.drawing.drew(started.elapsed());
         self.presented += 1;
         self.screen
@@ -445,6 +477,7 @@ impl Renderer for Sdl3Renderer {
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
         let mut stale = false;
+        let mut is_reset = false;
         self.doings.forget();
         for event in self.events.poll_iter() {
             match event {
@@ -459,6 +492,7 @@ impl Renderer for Sdl3Renderer {
                     win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
                     ..
                 } => stale = true,
+                Event::RenderDeviceReset { .. } => is_reset = true,
                 event => {
                     // Once a press, however long the key is held.
                     if let Event::KeyDown {
@@ -486,6 +520,11 @@ impl Renderer for Sdl3Renderer {
                     }
                 }
             }
+        }
+        if is_reset {
+            self.reset.came(Instant::now());
+            self.forget_what_the_card_held();
+            stale = true;
         }
         if let Some(picture) = &self.picture {
             self.fit.follow(self.canvas.window_mut(), picture.size);
