@@ -414,11 +414,14 @@ impl Word {
         let mut bytes = [0; WORD_LEN];
         if let Self::At(Addresses { kept, new }) = self {
             bytes[0] = AT;
-            let places = bytes[1..].chunks_exact_mut(ADDRESS_LEN);
-            for (place, address) in places.zip([kept, new]) {
-                place[..4].copy_from_slice(&address.ip().octets());
-                place[4..].copy_from_slice(&address.port().to_le_bytes());
-            }
+            let written = |address: SocketAddrV4| {
+                let ([a, b, c, d], [p0, p1]) =
+                    (address.ip().octets(), address.port().to_le_bytes());
+                [a, b, c, d, p0, p1]
+            };
+            let (first, second) = bytes[1..].split_at_mut(ADDRESS_LEN);
+            first.copy_from_slice(&written(kept));
+            second.copy_from_slice(&written(new));
         } else {
             bytes[0] = STAY;
         }
