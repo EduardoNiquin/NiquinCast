@@ -33,8 +33,12 @@ the worst frame of twenty. On an RTX 3060 Ti with driver 620.85.02.
 **The floor on quality falls to a quantizer of 18.** At 22 the card left
 much of a high rate unspent on a picture in motion: 22.5 Mbit/s of 40 on the
 game, 16.7 on the film. It costs no time to encode. Below 18 little is left to
-gain: at 16 the game is 0.3 dB
-closer in HEVC and 0.6 in H.264.
+gain: at 16 the game is 0.3 dB closer in HEVC and 0.6 in H.264.
+
+A picture that stands still is sent again until it is at 22, as before, and no
+further. By the brightness of a desktop nothing finer was worth its size
+([ADR 0021](0021-a-still-picture-and-the-floor-on-quality.md)), and at 2 Mbit/s
+H.264 did not reach 18 in 90 frames where it had reached 22 in 38.
 
 **H.264 looks at each picture twice**, first at a quarter of its size
 (`NV_ENC_TWO_PASS_QUARTER_RESOLUTION`). It then knows what the picture will
@@ -97,7 +101,12 @@ than H.264 on the game, and on text 0.7 to 5 at every rate. From 20 Mbit/s on
 the two are level on the game.
 
 **4:4:4 is left for later.** Every picture is sent with a quarter of its
-colours, which blurs the edges of coloured letters. 444-RESULT It would take a
+colours, which blurs the edges of coloured letters. The text
+above in HEVC, by FFmpeg's NVENC and compared in red, green and blue: at
+10 Mbit/s there is no difference, 20.5 and 20.6 dB on average. At 40 it is
+24.0 and 25.5, for 3.8 and 2.7 MB a second, and the best frame is 26.6 and
+45.6: without all of their colours, coloured letters stay blurred whatever the
+rate. NVDEC decodes such HEVC on this card. It would take a
 format of its own in frames, decoders and windows, and a word between client
 and host.
 
@@ -143,7 +152,18 @@ did nothing else. A game shares that card. So `missed` with a high
 
 ## Consequences
 
-- A still desktop is refined further, and costs more until it is. STILL-RESULT
+- A desktop that moves costs more while the rate has room: one that scrolls
+  takes 7.6 Mbit/s of 20 in HEVC where it took 4.1, and 3.6 in H.264 where it
+  took 2.2. At 2 Mbit/s nothing changes.
+- So does the way back from a loss, in HEVC. At 4 Mbit/s, on a desktop where
+  someone types, the frame after one that was lost ten frames before is 23 kB
+  where it was 14, as large as a keyframe. It is as fine as those before it,
+  where a keyframe leaves the picture coarse for half a second, and that half
+  second is 147 kB with a keyframe's at 185. Of the first ten frames the
+  keyframe's are the smaller, 47 kB to 75.
+- One that stands still is fine sooner at 20 Mbit/s: after 5 frames in HEVC
+  that took 109 kB, where it took 12 and 144 kB, and in H.264 after 2 of
+  89 kB, where it took 8 and 72 kB.
 - Media Foundation keeps its floor of 22: this was measured on NVENC alone.
 - On a fast connection a stream takes more of it than before while the picture
   moves, up to `--bitrate`.

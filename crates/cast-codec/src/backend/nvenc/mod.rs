@@ -32,7 +32,7 @@ pub(crate) use self::card::Device;
 use self::cuda as card;
 #[cfg(not(target_os = "linux"))]
 use self::no_device as card;
-use self::session::{FLOOR, Input, Pixels, Session, SessionError, Shape};
+use self::session::{FINE, Input, Pixels, Session, SessionError, Shape};
 use crate::{CodecError, Encoder, Target};
 
 /// Keeps the tests that open sessions of NVENC from doing so side by side:
@@ -88,7 +88,7 @@ pub(crate) struct NvencEncoder {
     /// The encoder on the card, open for frames of one shape.
     session: Option<Session>,
     keyframe_wanted: bool,
-    /// Whether the last frame was coarser than the floor.
+    /// Whether the last frame was coarser than it may stay.
     refinable: bool,
     /// The frames of the session since its last keyframe, the newest last,
     /// as many as it refers back to: those it can leave out of what later
@@ -227,7 +227,7 @@ impl Encoder for NvencEncoder {
             pts: frame.pts(),
             stamp: encoded.stamp,
         });
-        self.refinable = encoded.quantizer > FLOOR;
+        self.refinable = encoded.quantizer > FINE;
         let data = if codec == Codec::H264 && encoded.keyframe {
             parameter_sets::allow_gaps(&encoded.data).map_err(Failure::ParameterSets)?
         } else {

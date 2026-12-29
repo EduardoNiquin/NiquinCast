@@ -8,6 +8,7 @@ mod motion;
 mod quality;
 
 use super::super::testdata;
+use super::session::FLOOR;
 use super::*;
 
 const SIZE: Size = Size::new(1280, 720);
@@ -201,10 +202,12 @@ fn a_frame_rate_other_than_the_one_a_session_was_opened_for_is_kept_to_by_the_bi
 }
 
 #[test]
-fn the_floor_on_quality_is_the_one_measured_on_the_card() {
-    // ADR 0078: at 40 Mbit/s a game is 2 dB closer at 18 than at 22, and and
+fn the_floor_on_quality_and_what_is_fine_are_those_measured_on_the_card() {
+    // ADR 0078: at 40 Mbit/s a game is 2 dB closer at 18 than at 22, and
     // 0.3 to 0.6 further off than at 16.
     assert_eq!(FLOOR, 18);
+    // ADR 0021: a desktop is as fine at 22 as at 16, and half the size.
+    assert_eq!(FINE, 22);
 }
 
 #[test]
@@ -339,7 +342,7 @@ fn a_size_the_card_cannot_encode_is_an_error_and_the_encoder_goes_on_after_it() 
 
 #[test]
 #[ignore = "needs an NVIDIA card"]
-fn a_still_picture_is_refined_until_it_is_as_fine_as_the_floor_lets_it_be() {
+fn a_still_picture_is_refined_until_it_is_fine() {
     /// More than the card took at this rate when it was measured: 20 for a
     /// screen four times as large.
     const PATIENCE: u32 = 60;
@@ -534,22 +537,26 @@ fn a_lost_frame_and_those_after_it_are_left_out_of_what_the_next_one_refers_to()
         let mut asked = self::encoder(codec, 4_000_000);
         stream(&mut asked, 0..30, typing);
         asked.request_keyframe();
-        let with_a_keyframe = stream(&mut asked, 30..40, typing);
+        let mut with_a_keyframe = stream(&mut asked, 30..31, typing);
+        assert!(asked.can_refine(), "{codec:?}: a keyframe is coarse");
+        with_a_keyframe.extend(stream(&mut asked, 31..60, typing));
         drop(asked);
 
         // Frame 20 was lost, and the host hears of it after frame 29.
         assert!(encoder.forget(pts_of(20)), "{codec:?}");
-        let after = stream(&mut encoder, 30..40, typing);
+        let mut after = stream(&mut encoder, 30..31, typing);
+        assert!(!encoder.can_refine(), "{codec:?}: the next frame is fine");
+        after.extend(stream(&mut encoder, 31..60, typing));
 
         // No keyframe: the next frame refers to one before frame 20, which
-        // the client has, and the stream costs less than it would have
-        // with a keyframe.
+        // the client has. It is as fine as those before it, and half a second
+        // of the stream costs less than it would have with a keyframe.
         assert_eq!(keyframes_among(&with_a_keyframe), [0]);
         assert_eq!(keyframes_among(&after), Vec::<usize>::new(), "{codec:?}");
         let (recovering, keyframe) = (total(&after), total(&with_a_keyframe));
         assert!(
             recovering < keyframe,
-            "{codec:?}: ten frames from the one after the loss took {recovering} bytes, {} the first; \
+            "{codec:?}: half a second from the one after the loss on took {recovering} bytes, {} the first; \
              with a keyframe {keyframe}, {} the first",
             after[0].data.len(),
             with_a_keyframe[0].data.len()

@@ -29,6 +29,11 @@ use super::references;
 /// picture in motion, which is then coarser than it had to be (ADR 0078).
 pub(super) const FLOOR: u32 = 18;
 
+/// The quantizer at which a picture that does not change is fine enough: the
+/// eye can tell none finer (ADR 0021). Down to the floor it would only take
+/// longer and cost more, at a low rate without getting there (ADR 0078).
+pub(super) const FINE: u32 = 22;
+
 /// What the first pictures of a session are made with before the rate
 /// control has seen any: what FFmpeg gave NVENC for a floor of 22 (ADR 0021).
 const FIRST_QP: api::Qp = api::Qp {
