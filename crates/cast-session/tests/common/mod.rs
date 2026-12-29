@@ -326,6 +326,7 @@ impl BatchingHost {
                 batches: taken,
                 arrived: VecDeque::new(),
             }),
+            route: client.route,
         };
         (Self { batches, hears }, client)
     }
@@ -529,6 +530,7 @@ pub(crate) fn watched(connection: Connection) -> (Connection, Crossings) {
             inner: connection.receiver,
             frames: Arc::clone(&crossings.frames),
         }),
+        route: connection.route,
     };
     (connection, crossings)
 }

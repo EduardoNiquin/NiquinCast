@@ -190,7 +190,9 @@ struct SlowClient {
 
 impl SlowClient {
     fn over(connection: Connection) -> Self {
-        let Connection { sender, receiver } = connection;
+        let Connection {
+            sender, receiver, ..
+        } = connection;
         let over = Arc::new(AtomicBool::new(false));
         Self {
             reading: thread::spawn({

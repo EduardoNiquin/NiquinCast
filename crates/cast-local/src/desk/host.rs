@@ -40,6 +40,9 @@ pub trait Attended: Send + Sync {
     /// The client it streams to, and what that one may do.
     fn client(&self) -> Option<(Fingerprint, Rights)>;
 
+    /// Whether that stream goes through a server.
+    fn is_relayed(&self) -> bool;
+
     /// Makes sure that clients can control this machine, which may take as
     /// long as its user takes to answer the desktop.
     ///
@@ -134,11 +137,13 @@ impl Desk {
 
     /// Says whom the host streams to, and which code it shows.
     fn show(&self, guests: &Guests, host: &dyn Attended) {
+        let is_relayed = host.is_relayed();
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
         let invited = guests.invited(Instant::now());
         self.say(|status| {
             status.client = client;
+            status.is_relayed = is_relayed;
             let shown = status.invitation.take();
             status.invitation = invited.map(|invited| {
                 let code = invited.code.to_string();

@@ -5,9 +5,11 @@ use std::time::Duration;
 
 use cast_identity::Fingerprint;
 
+use crate::relay::{Pass, SEALED_LEN};
+
 /// Application protocol both ends must name in the TLS handshake. The number
 /// is the version of these messages.
-pub(crate) const ALPN: &[u8] = b"niquincast-signal/1";
+pub(crate) const ALPN: &[u8] = b"niquincast-signal/2";
 
 /// The most bytes of a pipe that one message carries.
 pub(crate) const MOST_WORDS: usize = 1_024;
@@ -42,6 +44,10 @@ const ANSWER: u8 = 0x05;
 const WORDS: u8 = 0x06;
 const OVER: u8 = 0x07;
 const NOT_THERE: u8 = 0x08;
+const RELAY: u8 = 0x09;
+const ENTER: u8 = 0x0A;
+const READY: u8 = 0x0B;
+const CLOSED: u8 = 0x0C;
 
 /// A message, either way.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +68,15 @@ pub(crate) enum Message {
     Over(u32),
     /// The host is not there, or does not know who asks.
     NotThere,
+    /// The host knows the client, and the server passes on what the two say:
+    /// this is the pass of whoever hears it. There is no pipe then.
+    Relay(u32, Pass),
+    /// Whoever was given this pass has come to the relay.
+    Enter([u8; SEALED_LEN]),
+    /// Both have. From here on there are datagrams alone.
+    Ready,
+    /// The relay is closed to whoever has this pass.
+    Closed,
 }
 
 /// Bytes that are no message.
@@ -100,6 +115,17 @@ impl Message {
                 body.extend(visit.to_le_bytes());
             }
             Self::NotThere => body.push(NOT_THERE),
+            Self::Relay(visit, pass) => {
+                body.push(RELAY);
+                body.extend(visit.to_le_bytes());
+                pass.write(&mut body);
+            }
+            Self::Enter(sealed) => {
+                body.push(ENTER);
+                body.extend(sealed);
+            }
+            Self::Ready => body.push(READY),
+            Self::Closed => body.push(CLOSED),
         }
         let len = u16::try_from(body.len() - LENGTH_LEN).expect("no message is that long");
         body[..LENGTH_LEN].copy_from_slice(&len.to_le_bytes());
@@ -128,6 +154,13 @@ impl Message {
             HERE => nothing_after(Self::Here, rest),
             BEAT => nothing_after(Self::Beat, rest),
             NOT_THERE => nothing_after(Self::NotThere, rest),
+            READY => nothing_after(Self::Ready, rest),
+            CLOSED => nothing_after(Self::Closed, rest),
+            RELAY => {
+                let (visit, pass) = of_a_visit()?;
+                Ok(Self::Relay(visit, Pass::read(pass).ok_or(Malformed)?))
+            }
+            ENTER => Ok(Self::Enter(rest.try_into().map_err(|_| Malformed)?)),
             ASK => Ok(Self::Ask(machine(rest)?)),
             ASKED => {
                 let (visit, client) = of_a_visit()?;
@@ -161,7 +194,15 @@ mod tests {
         Fingerprint::from([0xAB; 32])
     }
 
-    fn every_message() -> [Message; 8] {
+    fn pass() -> Pass {
+        Pass {
+            kilobits: 0x0403_0201,
+            key: [5; 32],
+            sealed: [6; SEALED_LEN],
+        }
+    }
+
+    fn every_message() -> [Message; 12] {
         [
             Message::Here,
             Message::Beat,
@@ -171,6 +212,10 @@ mod tests {
             Message::Words(7, vec![9; MOST_WORDS]),
             Message::Over(7),
             Message::NotThere,
+            Message::Relay(7, pass()),
+            Message::Enter([6; SEALED_LEN]),
+            Message::Ready,
+            Message::Closed,
         ]
     }
 
@@ -194,6 +239,10 @@ mod tests {
         assert_eq!(Message::Here.written(), [1, 0, 0x01]);
         let words = Message::Words(1, vec![5, 6]).written();
         assert_eq!(words, [7, 0, 0x06, 1, 0, 0, 0, 5, 6]);
+        let relay = Message::Relay(1, pass()).written();
+        assert_eq!(relay[..11], [174, 0, 0x09, 1, 0, 0, 0, 1, 2, 3, 4]);
+        assert_eq!(relay[11..43], [5; 32]);
+        assert_eq!(relay[43..], [6; 133]);
     }
 
     #[test]
@@ -212,6 +261,6 @@ mod tests {
             let longer = [body, &[0]].concat();
             assert_eq!(Message::read(&longer), Err(Malformed), "{message:?}");
         }
-        assert_eq!(Message::read(&[0x09]), Err(Malformed));
+        assert_eq!(Message::read(&[0x0D]), Err(Malformed));
     }
 }

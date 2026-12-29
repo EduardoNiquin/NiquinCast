@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use super::Service;
+use super::relays::Doing;
 
 /// How often it is said, if there is anything to say.
 const REPORT_INTERVAL: Duration = Duration::from_mins(10);
@@ -43,6 +44,24 @@ impl Census {
     }
 }
 
+/// Says what the relay did, if it did anything.
+fn say_what_was_relayed(doing: Doing) {
+    let Doing {
+        streams,
+        passed,
+        of_this_month,
+    } = doing;
+    if streams > 0 || passed > 0 {
+        tracing::info!(
+            streams,
+            megabytes = passed / 1_000_000,
+            megabytes_this_month = of_this_month / 1_000_000,
+            "the relay: streams it passes on now, what it passed on in the last ten minutes, and \
+             what left the server for it this month"
+        );
+    }
+}
+
 /// Says now and then how `service` is doing.
 pub(super) async fn report(service: Arc<Service>) {
     let mut hosts_before = 0;
@@ -67,5 +86,8 @@ pub(super) async fn report(service: Arc<Service>) {
             );
         }
         hosts_before = hosts;
+        if let Some(relays) = &service.relays {
+            say_what_was_relayed(relays.doing());
+        }
     }
 }

@@ -9,11 +9,14 @@
 mod census;
 mod limits;
 mod register;
+mod relays;
 mod visitor;
 
+use std::fmt;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use cast_core::origin::Origin;
@@ -27,6 +30,8 @@ use tokio_rustls::TlsAcceptor;
 use self::census::Census;
 use self::limits::{Place, Places, Rates};
 use self::register::Register;
+use self::relays::Relays;
+pub use self::relays::{LedgerError, Relaying};
 use crate::line::Line;
 use crate::message::{ALPN, Message};
 
@@ -37,6 +42,14 @@ const FIRST_STEPS: Duration = Duration::from_secs(8);
 /// How long to wait when the system hands out no connection, as when it has
 /// no more files to give.
 const BREATH: Duration = Duration::from_millis(200);
+
+/// How long the server may take to let go of what it has when it ends.
+const LAST_BREATH: Duration = Duration::from_secs(1);
+
+/// How often is looked who is gone from the relay, and how often its traffic
+/// is written down.
+const LOOK_INTERVAL: Duration = Duration::from_secs(1);
+const LOOKS_BEFORE_WRITING: u32 = 60;
 
 /// Reasons why a server cannot start.
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +66,18 @@ pub enum ServerError {
     /// The identity of the server cannot be used.
     #[error("the identity of this server cannot be used")]
     Identity(#[source] rustls::Error),
+    /// No keys for the relay could be worked out from the identity.
+    #[error("the keys of the relay could not be worked out")]
+    NoKeys,
+    /// It was to pass on the streams of whoever comes.
+    #[error(
+        "a server passes on the streams of hosts that it is told, and it was told none: strangers \
+         would use up its traffic"
+    )]
+    ForAnybody,
+    /// The traffic of the relay cannot be counted.
+    #[error("the traffic of the relay cannot be counted")]
+    Traffic(#[from] LedgerError),
     /// What it runs on could not be set up.
     #[error("what the server runs on could not be set up")]
     Setup(#[source] io::Error),
@@ -60,9 +85,11 @@ pub enum ServerError {
 
 /// A server that hosts are found through. It serves in the background until
 /// it is dropped, which ends every connection to it.
-#[derive(Debug)]
 pub struct Server {
     address: SocketAddr,
+    service: Arc<Service>,
+    /// What attends to the port of the relay, if there is one.
+    relaying: Option<JoinHandle<()>>,
     /// There until this is dropped.
     runtime: Option<Runtime>,
 }
@@ -72,6 +99,10 @@ impl Server {
     /// told `hosts`, it lets those alone be found; otherwise any may be. Any
     /// client may ask.
     ///
+    /// If it is `relaying`, it passes on the streams of those hosts and the
+    /// clients they answer, at the UDP port of the same number, and by TCP for
+    /// whoever does not get there. Otherwise it only introduces them.
+    ///
     /// # Errors
     ///
     /// Returns a [`ServerError`] when the address cannot be listened on, or
@@ -80,6 +111,7 @@ impl Server {
         address: SocketAddr,
         identity: &Identity,
         hosts: Vec<Fingerprint>,
+        relaying: Option<Relaying>,
     ) -> Result<Self, ServerError> {
         let config = tls::server(identity, &[ALPN]).map_err(ServerError::Identity)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -94,16 +126,32 @@ impl Server {
             .map_err(listening)?;
         let address = listener.local_addr().map_err(listening)?;
 
+        let relays = relaying
+            .map(|relaying| Relays::open(address, identity, hosts.clone(), relaying))
+            .transpose()?;
         let service = Arc::new(Service {
             tls: TlsAcceptor::from(Arc::new(config)),
             hosts,
             register: Register::default(),
+            relays,
             census: Census::default(),
         });
+        // On a thread of its own, so that no handshake of a stranger holds a
+        // stream up.
+        let relaying = service.relays.as_ref().map(|_| {
+            let service = Arc::clone(&service);
+            let serve = move || service.relays.iter().for_each(Relays::serve);
+            thread::Builder::new()
+                .name("cast-relay".to_owned())
+                .spawn(serve)
+        });
         runtime.spawn(census::report(Arc::clone(&service)));
-        runtime.spawn(let_in(listener, service));
+        runtime.spawn(look_after_the_relay(Arc::clone(&service)));
+        runtime.spawn(let_in(listener, Arc::clone(&service)));
         Ok(Self {
             address,
+            service,
+            relaying: relaying.transpose().map_err(ServerError::Setup)?,
             runtime: Some(runtime),
         })
     }
@@ -115,10 +163,30 @@ impl Server {
     }
 }
 
+impl fmt::Debug for Server {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Server")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
+        // Whoever starts another one next finds the ports free.
         if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
+            runtime.shutdown_timeout(LAST_BREATH);
+        }
+        if let Some(relays) = &self.service.relays {
+            relays.end();
+            if self
+                .relaying
+                .take()
+                .is_some_and(|thread| thread.join().is_err())
+            {
+                tracing::error!("the thread of the relay ended badly");
+            }
+            relays.write_down();
         }
     }
 }
@@ -129,6 +197,8 @@ struct Service {
     /// The hosts that may be found, or none if any may.
     hosts: Vec<Fingerprint>,
     register: Register,
+    /// What passes streams on, if this server does.
+    relays: Option<Relays>,
     census: Census,
 }
 
@@ -150,9 +220,30 @@ impl Service {
             Ok(Ok(Message::Ask(host))) => {
                 visitor::client(&mut line, who, origin, host, self).await;
             }
+            Ok(Ok(Message::Enter(sealed))) => match &self.relays {
+                Some(relays) => return relays::by_tcp::attend(line, who, &sealed, relays).await,
+                None => self.census.turned_away(),
+            },
             _ => self.census.turned_away(),
         }
         line.end().await;
+    }
+}
+
+/// Sees to it that the relay, if there is one, keeps nobody who is gone and
+/// that its traffic is written down.
+async fn look_after_the_relay(service: Arc<Service>) {
+    for looks in 1_u32.. {
+        sleep(LOOK_INTERVAL).await;
+        let Some(relays) = &service.relays else {
+            return;
+        };
+        relays.look_after();
+        if looks % LOOKS_BEFORE_WRITING == 0 {
+            let service = Arc::clone(&service);
+            let write = move || service.relays.iter().for_each(Relays::write_down);
+            let _ = tokio::task::spawn_blocking(write).await;
+        }
     }
 }
 
@@ -218,6 +309,7 @@ mod tests {
             tls: TlsAcceptor::from(Arc::new(tls::server(identity, &[ALPN]).unwrap())),
             hosts: Vec::new(),
             register: Register::default(),
+            relays: None,
             census: Census::default(),
         }
     }

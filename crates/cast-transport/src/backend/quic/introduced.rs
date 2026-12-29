@@ -22,17 +22,22 @@ use super::direct::{self, Direct, Offer, Talk, WORD_TIMEOUT};
 use super::link::{self, Aside, Endpoint, setup_error};
 use super::tls::{self, INTRODUCED_ALPN};
 use super::waiting_room::{Client, WaitingRoom};
-use super::{SERVER_NAME, refusal_of};
-use crate::{Connection, ReceiveLimits, TransportError};
+use super::{SERVER_NAME, refusal_of, relayed};
+use crate::{Connection, Introduced, ReceiveLimits, TransportError};
 
-/// Connects to a host at whose other end of `pipe` an [`Introducer`] is, by a
-/// direct path that the two open with what they say through the pipe, to
-/// accept from it messages within `limits`.
+/// Connects to a host that is given the other end of what this side was
+/// `introduced` with, and has an [`Introducer`] take it, to accept from it
+/// messages within `limits`.
 ///
-/// Whoever carries the pipe need not be trusted: the connection is refused
-/// unless the host proves the identity whose fingerprint is `host`, in the
-/// pipe and on the path. To the host this side proves `identity`. The pipe is
-/// not needed any more once this returns.
+/// Through a pipe the two open a direct path, and the pipe is not needed any
+/// more once this returns. Through a relay they are connected at once, look
+/// for a direct path meanwhile, and go on through the relay whenever there is
+/// none.
+///
+/// Whoever carries the pipe or the relay need not be trusted: the connection
+/// is refused unless the host proves the identity whose fingerprint is `host`,
+/// in the pipe, through the relay and on every path. To the host this side
+/// proves `identity`.
 ///
 /// # Errors
 ///
@@ -40,12 +45,18 @@ use crate::{Connection, ReceiveLimits, TransportError};
 /// or no path to it opens, and [`TransportError::Setup`] when this side cannot
 /// begin.
 pub fn connect_introduced(
-    pipe: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    introduced: Introduced<impl AsyncRead + AsyncWrite + Send + Unpin + 'static>,
     host: Fingerprint,
     identity: &Identity,
     limits: ReceiveLimits,
     direct: &Direct,
 ) -> Result<Connection, TransportError> {
+    let pipe = match introduced {
+        Introduced::Pipe(pipe) => pipe,
+        Introduced::Relay(relay) => {
+            return relayed::connect(relay, host, identity, limits, direct);
+        }
+    };
     let (over_it, _) = tls::client(Some(host), identity, limits, false)?;
     let (inside, refused) =
         proofs::client(Some(host), identity, &[INTRODUCED_ALPN]).map_err(setup_error)?;
@@ -87,13 +98,16 @@ pub fn connect_introduced(
 }
 
 /// Lets clients in to a [`QuicListener`](super::QuicListener) that reach it
-/// by nothing but a pipe that somebody else carries.
+/// by nothing but a pipe or a relay that somebody else carries.
 #[derive(Debug)]
 pub struct Introducer {
     room: Arc<WaitingRoom>,
     offer: Arc<Offer>,
     /// What this side proves in the pipe.
     inside: Arc<rustls::ServerConfig>,
+    /// For the connections through a relay.
+    relayed: quinn::ServerConfig,
+    limits: ReceiveLimits,
     /// Places for clients that are being met.
     places: Arc<Semaphore>,
     met: BeingMet,
@@ -144,25 +158,30 @@ impl Introducer {
         room: &Arc<WaitingRoom>,
         offer: Offer,
         identity: &Identity,
+        limits: ReceiveLimits,
     ) -> Result<Self, TransportError> {
         let inside = proofs::server(identity, &[INTRODUCED_ALPN]).map_err(setup_error)?;
         Ok(Self {
             room: Arc::clone(room),
             offer: Arc::new(offer),
             inside: Arc::new(inside),
+            relayed: tls::server(identity, limits, true)?,
+            limits,
             places: Arc::new(Semaphore::new(INTRODUCED_CLIENTS)),
             met: BeingMet::default(),
         })
     }
 
-    /// Meets the client at the other end of `pipe`, which calls
-    /// [`connect_introduced`], and opens a direct path to it if it proves
-    /// that it is one the host knows. It then waits with the listener like
-    /// any other.
+    /// Meets the client that was `introduced` with the other end of this and
+    /// calls [`connect_introduced`]. If it proves that it is one the host
+    /// knows it then waits with the listener like any other.
     ///
     /// Returns at once. Few are met at the same time, and each client once;
     /// one beyond them is let go of.
-    pub fn introduce(&self, pipe: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) {
+    pub fn introduce(
+        &self,
+        introduced: Introduced<impl AsyncRead + AsyncWrite + Send + Unpin + 'static>,
+    ) {
         let Ok(place) = Arc::clone(&self.places).try_acquire_owned() else {
             tracing::debug!("too many clients are being met already");
             return;
@@ -171,9 +190,13 @@ impl Introducer {
         let offer = Arc::clone(&self.offer);
         let inside = Arc::clone(&self.inside);
         let among = self.met.clone();
+        let (relayed, limits) = (self.relayed.clone(), self.limits);
         // It blocks, and it takes some seconds.
         thread::spawn(move || {
-            let met = meet(pipe, &offer, inside, &among);
+            let met = match introduced {
+                Introduced::Pipe(pipe) => meet(pipe, &offer, inside, &among),
+                Introduced::Relay(relay) => relayed::accept(relay, relayed, limits, &offer),
+            };
             drop(place);
             let Some(client) = met else { return };
             let from = client.connection.remote_address().ip();

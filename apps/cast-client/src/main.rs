@@ -218,8 +218,8 @@ fn connect(
     let direct = Direct::default();
     Ok(if let Some(server) = &cli.signal {
         tracing::info!("looking for the host through the server");
-        cast_session::find(server, expected, identity, |pipe| {
-            quic::connect_introduced(pipe, expected, identity, limits, &direct)
+        cast_session::find(server, expected, identity, |met| {
+            quic::connect_introduced(met, expected, identity, limits, &direct)
         })?
     } else if cli.direct {
         quic::connect_directly(addresses, expected, identity, limits, &direct)?

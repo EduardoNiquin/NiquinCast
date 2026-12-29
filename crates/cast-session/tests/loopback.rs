@@ -30,7 +30,8 @@ use cast_session::{
 };
 use cast_transport::backend::loopback;
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
+    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, Route,
+    TransportError,
 };
 
 use crate::common::{
@@ -66,6 +67,7 @@ fn script(peer: Connection, messages: &[Vec<u8>], ending: Ending) -> impl Sized 
     let Connection {
         mut sender,
         receiver,
+        ..
     } = peer;
     for message in messages {
         sender.send(Delivery::Reliable, message.clone()).unwrap();
@@ -1192,6 +1194,7 @@ fn host_learns_how_its_client_went_when_sending_to_it_fails() {
         let Connection {
             mut sender,
             receiver,
+            ..
         } = client;
         drop(receiver);
         // Time for the host to fail, well within the time it then waits to
@@ -1223,6 +1226,7 @@ fn client_learns_how_its_host_went_when_speaking_to_it_fails() {
         let client = Connection {
             sender: Box::new(OnlyGreets { greeted: false }),
             receiver: client.receiver,
+            route: client.route,
         };
         let renderer = RecordingRenderer::default();
         let presented = Arc::clone(&renderer.presented);
@@ -2229,6 +2233,7 @@ fn a_host_sends_a_frame_anyway_once_it_has_skipped_for_long() {
             frames_tried: Arc::clone(&frames_tried),
         }),
         receiver: Box::new(QuietClient::that_stays()),
+        route: Route::default(),
     };
     let started = std::time::Instant::now();
 
@@ -2260,6 +2265,7 @@ fn a_frame_captured_while_a_stop_was_requested_is_not_sent() {
             frames_tried: Arc::clone(&frames_tried),
         }),
         receiver: Box::new(QuietClient::that_stays()),
+        route: Route::default(),
     };
     let stop = StopSignal::new();
     let capturer = StopsWhileCapturing {
@@ -2288,6 +2294,7 @@ fn a_frame_that_cannot_be_sent_is_not_taken_for_a_client_that_left() {
             frames_tried: Arc::clone(&frames_tried),
         }),
         receiver: Box::new(QuietClient::that_leaves_after(&frames_tried)),
+        route: Route::default(),
     };
 
     let outcome = start_host(synthetic_host(connection, None)).finished();
@@ -2332,6 +2339,7 @@ fn a_client_that_says_much_at_once_is_served_at_once_while_the_screen_stands_sti
     let Connection {
         mut sender,
         mut receiver,
+        ..
     } = client;
     let started = Instant::now();
 

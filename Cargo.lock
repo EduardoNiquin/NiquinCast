@@ -935,9 +935,13 @@ dependencies = [
 name = "cast-rendezvous"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "cast-core",
  "cast-identity",
+ "ring",
  "rustls",
+ "socket2",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",

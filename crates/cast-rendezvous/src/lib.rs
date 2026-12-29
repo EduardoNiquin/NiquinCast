@@ -6,9 +6,12 @@
 //! - A client asks for the host by its fingerprint ([`find`]).
 //! - If the host knows the client, each is given one end of a pipe, which the
 //!   server carries: few bytes, for some seconds.
+//! - Or, if the user of the server wants that and the host is theirs, each is
+//!   given one end of a [relay](Relayed), through which the server passes on
+//!   whatever the two say, up to a rate (ADR 0072).
 //!
 //! What the two say through the pipe is for the transport, which speaks TLS
-//! in there and trusts the server with nothing. All three prove to each other
+//! or QUIC in there and trusts the server with nothing. All three prove to each other
 //! who they are with the identities they have. The messages are in
 //! `docs/protocol.md`; why it is so, in ADR 0070.
 //!
@@ -22,13 +25,17 @@ mod client;
 mod host;
 mod line;
 mod message;
+mod met;
 #[cfg(test)]
 mod nonsense;
 mod reach;
+mod relay;
 mod server;
 
 pub use self::address::{InvalidServerAddress, ServerAddress};
 pub use self::client::{FindError, Introduction, find};
 pub use self::host::{Presence, PresenceError};
+pub use self::met::Met;
 pub use self::reach::ReachError;
-pub use self::server::{Server, ServerError};
+pub use self::relay::{RelayError, Relayed};
+pub use self::server::{LedgerError, Relaying, Server, ServerError};

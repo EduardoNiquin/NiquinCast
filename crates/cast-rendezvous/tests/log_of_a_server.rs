@@ -42,7 +42,7 @@ fn nobody_is_named_in_the_log_whoever_asks_for_whom() {
         .with_writer(move || written.clone())
         .init();
     let [own, host, client, stranger] = [(); 4].map(|()| Identity::generate().unwrap());
-    let server = Server::start((Ipv4Addr::LOCALHOST, 0).into(), &own, Vec::new()).unwrap();
+    let server = Server::start((Ipv4Addr::LOCALHOST, 0).into(), &own, Vec::new(), None).unwrap();
     let at = server.local_address();
     let address: ServerAddress = format!("{at}/{}", own.fingerprint()).parse().unwrap();
 

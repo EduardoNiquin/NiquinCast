@@ -9,9 +9,13 @@ pub mod backend;
 mod testing;
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use cast_identity::Fingerprint;
+use tokio::sync::mpsc;
 
 /// How hard the transport tries to deliver a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,12 +186,59 @@ pub struct Connection {
     pub sender: Box<dyn MessageSender>,
     /// Receives messages from the peer.
     pub receiver: Box<dyn MessageReceiver>,
+    /// By which way it goes, for whoever shows that to the user.
+    pub route: Route,
 }
 
 impl fmt::Debug for Connection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Connection").finish_non_exhaustive()
     }
+}
+
+/// By which way a connection goes, which may change while it lasts.
+///
+/// Its clones say the same, also once the connection has ended.
+#[derive(Debug, Clone, Default)]
+pub struct Route(Arc<AtomicBool>);
+
+impl Route {
+    /// Whether it goes through a [`Relay`] now: a server of the user's, whose
+    /// traffic it takes.
+    #[must_use]
+    pub fn is_relayed(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_relayed(&self, relayed: bool) {
+        self.0.store(relayed, Ordering::Relaxed);
+    }
+}
+
+/// What two machines that share no address are given by whoever introduces
+/// them to each other. They need not trust them with anything.
+#[derive(Debug)]
+pub enum Introduced<P> {
+    /// A stream of bytes between the two, for some words with which they
+    /// open a way of their own.
+    Pipe(P),
+    /// A way for all that they have to say.
+    Relay(Relay),
+}
+
+/// Datagrams that somebody else carries between two machines, each whole or
+/// not at all, for as long as this lasts.
+///
+/// It lets go of what it cannot carry soon: a queue that is full is no reason
+/// to wait for more than a moment.
+#[derive(Debug)]
+pub struct Relay {
+    /// Takes the datagrams for the peer.
+    pub outgoing: mpsc::Sender<Bytes>,
+    /// Gives those of the peer.
+    pub incoming: mpsc::Receiver<Bytes>,
+    /// Bits a second that each side may send, which it is to keep to.
+    pub rate: u64,
 }
 
 /// Where a host waits for its clients.

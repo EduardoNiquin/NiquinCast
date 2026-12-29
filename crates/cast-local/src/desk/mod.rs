@@ -42,6 +42,11 @@ pub struct Status {
     pub address: Option<SocketAddr>,
     /// The client it streams to.
     pub client: Option<Served>,
+    /// Whether that stream goes through the server which introduced the two,
+    /// at the cost of whoever runs it, because they have found no way of
+    /// their own.
+    #[serde(default)]
+    pub is_relayed: bool,
     /// The code it shows.
     pub invitation: Option<Invitation>,
     /// What came of the last thing it was asked for.

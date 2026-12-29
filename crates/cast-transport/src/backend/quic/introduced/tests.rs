@@ -54,7 +54,8 @@ impl Pair {
         thread::scope(|threads| {
             let (done, outcome) = mpsc::channel();
             threads.spawn(move || {
-                let connected = connect_introduced(pipe, host, &self.client, LIMITS, &direct);
+                let connected =
+                    connect_introduced(Introduced::Pipe(pipe), host, &self.client, LIMITS, &direct);
                 let _ = done.send(connected);
             });
             outcome.recv_timeout(PATIENCE).expect("the client hangs")
@@ -64,7 +65,7 @@ impl Pair {
     /// Like [`connect`](Self::connect), by a pipe that leads to the host.
     fn introduced(&self, direct: Direct) -> Result<Connection, TransportError> {
         let (one, other) = duplex(ROOM);
-        self.introducer.introduce(other);
+        self.introducer.introduce(Introduced::Pipe(other));
         self.connect(one, direct)
     }
 
@@ -88,7 +89,7 @@ async fn proves(
     protocols: &[&[u8]],
 ) -> tokio_rustls::client::TlsStream<DuplexStream> {
     let (one, other) = duplex(ROOM);
-    pair.introducer.introduce(other);
+    pair.introducer.introduce(Introduced::Pipe(other));
     let host = Some(pair.host.fingerprint());
     let (config, _) = proofs::client(host, client, protocols).unwrap();
     let name = ServerName::try_from(SERVER_NAME).unwrap();
@@ -165,7 +166,7 @@ fn whoever_answers_in_the_place_of_the_host_is_refused() {
     let pair = Pair::of_a_host_that(|| true);
     let another = Pair::of_a_host_that(|| true);
     let (one, other) = duplex(ROOM);
-    another.introducer.introduce(other);
+    another.introducer.introduce(Introduced::Pipe(other));
 
     let refused = pair.connect(one, honest()).unwrap_err();
 
@@ -221,7 +222,7 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
     let (one, other) = carried_by(move |_, bytes| {
         let _ = note.send(bytes.clone());
     });
-    pair.introducer.introduce(other);
+    pair.introducer.introduce(Introduced::Pipe(other));
     let _client = pair.connect(one, honest()).unwrap();
     assert!(pair.accepted(PATIENCE).is_some());
 
@@ -247,7 +248,7 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
         // Another host each time: this one may be busy yet with the client
         // whose words were changed before.
         let pair = Pair::of_a_host_that(|| true);
-        pair.introducer.introduce(other);
+        pair.introducer.introduce(Introduced::Pipe(other));
         let outcome = pair.connect(one, honest());
         if noted.try_recv().is_ok() {
             changes += 1;
@@ -264,7 +265,7 @@ fn few_are_met_at_once_and_one_beyond_them_is_let_go_of() {
     let silent: Vec<DuplexStream> = (0..INTRODUCED_CLIENTS)
         .map(|_| {
             let (one, other) = duplex(ROOM);
-            pair.introducer.introduce(other);
+            pair.introducer.introduce(Introduced::Pipe(other));
             one
         })
         .collect();

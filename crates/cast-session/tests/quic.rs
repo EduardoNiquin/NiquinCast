@@ -194,7 +194,11 @@ fn a_client_that_speaks_after_its_host_closed_still_shows_the_stream_to_its_end(
     let presented = Arc::clone(&renderer.presented);
     let (host_is_done, host_done) = mpsc::channel::<()>();
     let refused = Arc::default();
-    let Connection { sender, receiver } = host.connect();
+    let Connection {
+        sender,
+        receiver,
+        route,
+    } = host.connect();
     let connection = Connection {
         sender: Box::new(Late {
             inner: sender,
@@ -203,6 +207,7 @@ fn a_client_that_speaks_after_its_host_closed_still_shows_the_stream_to_its_end(
             refused: Arc::clone(&refused),
         }),
         receiver,
+        route,
     };
     let client = start_client(connection, renderer);
 

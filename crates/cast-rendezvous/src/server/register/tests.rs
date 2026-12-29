@@ -32,14 +32,34 @@ fn a_host_that_answers_a_client_talks_to_it_and_to_nobody_else() {
     let asked = [Message::Asked(0, machine(2)), Message::Asked(1, machine(3))];
     assert_eq!(waiting(&mut to_host).0, asked);
 
-    assert!(host.answer(0));
+    assert!(host.answer(0, |_| None));
     host.say(0, vec![1]);
     assert!(first.say(vec![2]));
 
     let told = vec![ToClient::Answered, ToClient::Words(vec![1])];
     assert_eq!(waiting(&mut to_first), (told, false));
-    assert_eq!(waiting(&mut to_host).0, [Message::Words(0, vec![2])]);
+    let told = [Message::Answer(0), Message::Words(0, vec![2])];
+    assert_eq!(waiting(&mut to_host).0, told);
     assert_eq!(waiting(&mut to_second), (vec![], false));
+}
+
+#[test]
+fn where_there_is_a_relay_each_is_given_its_pass_and_there_is_no_pipe() {
+    let pass = |number| Pass {
+        kilobits: 1,
+        key: [number; 32],
+        sealed: [number; crate::relay::SEALED_LEN],
+    };
+    let register = Register::default();
+    let (host, mut to_host) = register.enter(machine(1));
+    let (_asking, mut to_client) = register.ask(machine(1), machine(2), origin(2)).unwrap();
+    waiting(&mut to_host);
+
+    let relay = |client| (client == machine(2)).then(|| [pass(1), pass(2)]);
+    assert!(host.answer(0, relay));
+
+    assert_eq!(waiting(&mut to_client).0, [ToClient::Relay(pass(2))]);
+    assert_eq!(waiting(&mut to_host).0, [Message::Relay(0, pass(1))]);
 }
 
 #[test]
@@ -73,7 +93,7 @@ fn a_host_that_connects_again_takes_the_place_of_its_older_connection() {
     let register = Register::default();
     let (older, mut to_older) = register.enter(machine(1));
     let (asking, mut to_client) = register.ask(machine(1), machine(2), origin(2)).unwrap();
-    assert!(older.answer(0));
+    assert!(older.answer(0, |_| None));
 
     let (newer, mut to_newer) = register.enter(machine(1));
 
@@ -83,7 +103,7 @@ fn a_host_that_connects_again_takes_the_place_of_its_older_connection() {
     assert!(!asking.say(vec![1]));
     // What is left of the older one harms nobody.
     let (_other, mut to_other) = register.ask(machine(1), machine(3), origin(3)).unwrap();
-    assert!(!older.answer(0));
+    assert!(!older.answer(0, |_| None));
     older.end(0);
     older.say(0, vec![1]);
     drop((older, asking));
@@ -92,7 +112,7 @@ fn a_host_that_connects_again_takes_the_place_of_its_older_connection() {
         waiting(&mut to_newer),
         (vec![Message::Asked(0, machine(3))], false)
     );
-    assert!(newer.answer(0));
+    assert!(newer.answer(0, |_| None));
     assert_eq!(waiting(&mut to_other), (vec![ToClient::Answered], false));
 }
 
@@ -122,7 +142,7 @@ fn a_pipe_carries_so_much_each_way_and_then_is_over() {
     let (host, mut to_host) = register.enter(machine(1));
 
     let (asking, mut to_client) = register.ask(machine(1), machine(2), origin(2)).unwrap();
-    host.answer(0);
+    host.answer(0, |_| None);
     let carried = (0..100).take_while(|_| {
         waiting(&mut to_host);
         asking.say(words())

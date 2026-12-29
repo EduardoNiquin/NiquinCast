@@ -49,7 +49,8 @@ pub(super) async fn host(
                 match message {
                     Message::Beat => Message::Beat,
                     Message::Answer(visit) => {
-                        if entered.answer(visit) {
+                        let relay = |client| service.relays.as_ref()?.introduce(who, client);
+                        if entered.answer(visit, relay) {
                             service.census.answered();
                         }
                         continue;
@@ -90,29 +91,34 @@ pub(super) async fn client(
     let asking = service.register.ask(host, who, origin);
     let (asking, mut to_say) = asking.unzip();
     let answered = async {
-        if let Some(to_say) = &mut to_say
-            && let Some(ToClient::Answered) = to_say.recv().await
-        {
-            return;
+        if let Some(to_say) = &mut to_say {
+            match to_say.recv().await {
+                Some(ToClient::Answered) => return Message::Answer(ONLY_VISIT),
+                Some(ToClient::Relay(pass)) => return Message::Relay(ONLY_VISIT, pass),
+                Some(ToClient::Words(_)) | None => {}
+            }
         }
-        std::future::pending::<()>().await;
+        std::future::pending().await
     };
-    tokio::select! {
+    let answer = tokio::select! {
         answered = timeout_at(asked_at + ANSWER_TIME, answered) => {
-            if answered.is_err() {
+            let Ok(answer) = answered else {
                 // The visit is over whether or not they take the word.
                 drop(asking);
                 let _ = line.say(&Message::NotThere).await;
                 return;
-            }
+            };
+            answer
         }
         // It has left, or says something before it is its turn.
         _ = line.next() => return,
-    }
+    };
     let (Some(asking), Some(mut to_say)) = (asking, to_say) else {
         return;
     };
-    if line.say(&Message::Answer(ONLY_VISIT)).await.is_err() {
+    // With a relay the two need no pipe, and the visit is over.
+    let has_a_pipe = matches!(answer, Message::Answer(_));
+    if line.say(&answer).await.is_err() || !has_a_pipe {
         return;
     }
 

@@ -20,7 +20,7 @@ fn a_host_listens_on_a_socket_sized_for_a_keyframe() {
     let identity = Identity::generate().unwrap();
     let listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
 
-    assert_sized(listener.endpoint.buffers);
+    assert_sized(listener.endpoint.socket.as_ref().unwrap().buffers);
 }
 
 #[test]
@@ -28,5 +28,5 @@ fn a_client_connects_from_a_socket_sized_for_a_keyframe() {
     // What `connect` opens, before it connects anywhere.
     let endpoint = Endpoint::open(LOCALHOST, None).unwrap();
 
-    assert_sized(endpoint.buffers);
+    assert_sized(endpoint.socket.as_ref().unwrap().buffers);
 }

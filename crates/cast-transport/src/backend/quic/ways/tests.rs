@@ -458,6 +458,7 @@ fn a_sender_of_frames_is_never_told_of_an_error_while_the_connection_moves() {
     let Connection {
         mut receiver,
         sender: _sender,
+        ..
     } = client;
     let taking = thread::spawn(move || {
         while let Ok(Received::Message(..)) = receiver.recv(Duration::from_secs(1)) {}
@@ -606,6 +607,7 @@ fn hung_up_at(moment: Moment) {
     let Connection {
         mut sender,
         mut receiver,
+        ..
     } = host;
     let receiving = thread::spawn(move || receiver.recv(PATIENCE));
     let sending = thread::spawn(move || {
@@ -707,7 +709,8 @@ impl RawClient {
                 .connect_with(config(true), address, SERVER_NAME);
             connecting.unwrap().await.unwrap()
         });
-        let path = direct::to_the_host(&first, &honest(), config(false)).expect("no path opened");
+        let path = direct::to_the_host(&first, Duration::ZERO, &honest(), config(false))
+            .expect("no path opened");
         let client = Self {
             first,
             path,
@@ -767,6 +770,7 @@ fn a_client_that_closes_its_path_and_leaves_before_it_is_accepted_is_gone() {
         let Connection {
             mut sender,
             mut receiver,
+            ..
         } = host.connection;
         let lost = receiver.recv(PATIENCE);
         assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
@@ -783,6 +787,7 @@ fn a_path_that_ended_before_it_was_taken_is_given_up() {
     let (events, _received) = mpsc::channel(1);
     let ways = Ways::beginning_with(
         client.first.clone(),
+        false,
         client.endpoint.runtime.handle(),
         events,
         LIMITS,

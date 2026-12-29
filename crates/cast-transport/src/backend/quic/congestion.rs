@@ -100,6 +100,8 @@ const DRAINED: Duration = Duration::from_millis(25);
 struct Estimate {
     /// Bytes a second the path is believed to carry.
     rate: u64,
+    /// Bytes a second it is known not to carry more than, if that is known.
+    ceiling: Option<u64>,
     /// Whether the rate has never been too high. Until it is, it doubles
     /// each round trip in which the window held the sender back.
     starting: bool,
@@ -169,9 +171,12 @@ struct Queued {
 }
 
 impl Estimate {
-    fn starting_at(now: Instant) -> Self {
+    /// What is believed at `now` of a path of which nothing is known, but that
+    /// it carries no more than `ceiling` if there is one.
+    fn starting_at(now: Instant, ceiling: Option<u64>) -> Self {
         Self {
             rate: INITIAL_RATE,
+            ceiling,
             starting: true,
             round_trip: INITIAL_ROUND_TRIP,
             shortest: RoundTripFloor::default(),
@@ -348,6 +353,13 @@ impl Estimate {
             let growth = if self.starting { (2, 1) } else { GROWTH };
             self.rate = scale(self.rate, growth);
         }
+        // More than is let through need not be tried to be found too much.
+        if let Some(ceiling) = self.ceiling
+            && self.rate >= ceiling
+        {
+            self.rate = ceiling.max(LEAST_RATE);
+            self.starting = false;
+        }
         tracing::trace!(
             rate = self.rate,
             starting = self.starting,
@@ -450,7 +462,7 @@ impl RealTimeController {
     /// A controller that has found its path to carry `bytes_per_second`.
     #[cfg(test)]
     pub(super) fn found(bytes_per_second: u64) -> Self {
-        let mut estimate = Estimate::starting_at(Instant::now());
+        let mut estimate = Estimate::starting_at(Instant::now(), None);
         estimate.rate = bytes_per_second;
         estimate.starting = false;
         Self {
@@ -551,13 +563,17 @@ impl Controller for RealTimeController {
 }
 
 /// Makes a [`RealTimeController`] for each connection.
-#[derive(Debug)]
-pub(super) struct RealTimeControllers;
+#[derive(Debug, Default)]
+pub(super) struct RealTimeControllers {
+    /// Bytes a second that no path of theirs carries more than, if there is
+    /// such a limit.
+    pub(super) ceiling: Option<u64>,
+}
 
 impl ControllerFactory for RealTimeControllers {
     fn build(self: Arc<Self>, now: Instant, current_mtu: u16) -> Box<dyn Controller> {
         Box::new(RealTimeController {
-            estimate: Estimate::starting_at(now),
+            estimate: Estimate::starting_at(now, self.ceiling),
             mtu: u64::from(current_mtu),
             batch: 0,
             runs: Runs::default(),
@@ -585,7 +601,7 @@ mod tests {
         fn new(round_trip: Duration) -> Self {
             let now = Instant::now();
             let mut path = Self {
-                estimate: Estimate::starting_at(now),
+                estimate: Estimate::starting_at(now, None),
                 now,
             };
             path.acknowledge(MTU, round_trip);
@@ -693,7 +709,7 @@ mod tests {
 
     #[test]
     fn what_the_path_carries_is_known_once_the_rate_was_too_high() {
-        let controller = Arc::new(RealTimeControllers).build(Instant::now(), 1_200);
+        let controller = Arc::new(RealTimeControllers::default()).build(Instant::now(), 1_200);
         let path = Path::new(FAR);
         let mut found = Path::new(FAR);
         found.round(10_000, FAR + 40 * MS, true);
@@ -720,7 +736,7 @@ mod tests {
         // Five packets, found lost three and two at a time: the two by the
         // acknowledgements right after those that found the three, or later.
         let told = |acknowledgements_between: u64| {
-            let mut controller = Arc::new(RealTimeControllers).build(sent, 1_200);
+            let mut controller = Arc::new(RealTimeControllers::default()).build(sent, 1_200);
             controller.on_end_acks(sent + FAR, 0, false, Some(6));
             controller.on_congestion_event(sent + FAR, sent, false, 3_600);
             for number in 0..acknowledgements_between {

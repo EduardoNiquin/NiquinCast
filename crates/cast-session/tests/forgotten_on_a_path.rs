@@ -175,7 +175,9 @@ struct StubbornClient {
 
 impl StubbornClient {
     fn over(connection: Connection) -> Self {
-        let Connection { sender, receiver } = connection;
+        let Connection {
+            sender, receiver, ..
+        } = connection;
         Self {
             reading: thread::spawn(move || Self::read(receiver)),
             acting: thread::spawn(move || Self::act(sender)),

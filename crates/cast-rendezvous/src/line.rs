@@ -1,10 +1,13 @@
 //! A connection between a machine and the server, message by message.
 
 use std::io;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::time::timeout;
+use tokio_rustls::client::TlsStream;
 
 use crate::message::{LENGTH_LEN, MOST_LEN, Malformed, Message};
 
@@ -111,9 +114,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Line<S> {
         Ok(())
     }
 
+    /// The stream, once there are no messages on it any more, and what of it
+    /// had arrived already.
+    pub(crate) fn into_parts(self) -> (S, Vec<u8>) {
+        (self.stream, self.arrived)
+    }
+
     /// Ends the connection once what was said has left.
     pub(crate) async fn end(mut self) {
         let _ = timeout(PATIENCE, self.stream.shutdown()).await;
+    }
+}
+
+impl Line<TlsStream<TcpStream>> {
+    /// The address at which the server answered.
+    pub(crate) fn server(&self) -> io::Result<SocketAddr> {
+        self.stream.get_ref().0.peer_addr()
     }
 }
 

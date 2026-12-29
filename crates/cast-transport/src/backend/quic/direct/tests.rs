@@ -299,7 +299,8 @@ fn a_path_over_which_another_identity_is_proved_is_not_taken() {
     });
 
     // The client has proved who it is before the host can refuse it.
-    let found = to_the_host(&first, &honest(), config(&another, false)).expect("no path was found");
+    let found = to_the_host(&first, Duration::ZERO, &honest(), config(&another, false))
+        .expect("no path was found");
 
     let refused = endpoint
         .runtime

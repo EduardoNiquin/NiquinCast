@@ -373,7 +373,9 @@ fn sending_after_closing_fails() {
 #[test]
 fn dropping_the_sender_alone_ends_the_connection() {
     let (host, mut client) = connected();
-    let Connection { sender, receiver } = host;
+    let Connection {
+        sender, receiver, ..
+    } = host;
     let (report, at_client) = mpsc::channel();
     thread::spawn(move || report.send(recv(&mut client)));
 
@@ -652,6 +654,7 @@ fn a_connection_dropped_by_this_side_did_not_end_in_order() {
     let Connection {
         sender,
         mut receiver,
+        ..
     } = host;
 
     // Dropped, not closed: the peer is told that the connection is lost,

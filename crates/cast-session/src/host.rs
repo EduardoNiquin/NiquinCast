@@ -328,7 +328,9 @@ pub(crate) fn stream(
     let controls = control.as_ref().map(Control::screen);
     let pointer = ToldPointer::to(control.as_ref().map(Control::asked));
     let clock = HostClock::of(capturer.epoch(), since);
-    let Connection { sender, receiver } = connection;
+    let Connection {
+        sender, receiver, ..
+    } = connection;
 
     let mut tally = Tally::default();
     let sound = sound.map(|sound| (sound, sender.prompt()));

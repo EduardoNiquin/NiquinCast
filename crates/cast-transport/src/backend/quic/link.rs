@@ -15,17 +15,24 @@ use super::inbox::Inbox;
 use super::line::{CLOSE_ABORTED, Line};
 use super::outgoing::Outgoing;
 use super::receiver::{self, QuicReceiver, Repairs};
+use super::relayed;
 use super::repair::Kept;
 use super::sender::QuicSender;
 use super::socket::{Buffers, Drops, Sizes, Socket};
-use crate::{Connection, ReceiveLimits, TransportError};
+use crate::{Connection, ReceiveLimits, Route, TransportError};
 
 /// A UDP socket speaking QUIC, with the runtime that drives it.
 #[derive(Debug)]
 pub(super) struct Endpoint {
     pub(super) quic: quinn::Endpoint,
     pub(super) runtime: Runtime,
-    /// The buffers of the socket, as the system granted them.
+    /// What the system says of the socket, if it is one of the system.
+    pub(super) socket: Option<Granted>,
+}
+
+/// What the system gave a socket, and did with it.
+#[derive(Debug)]
+pub(super) struct Granted {
     pub(super) buffers: Buffers,
     drops: Drops,
 }
@@ -74,8 +81,27 @@ impl Endpoint {
         Ok(Arc::new(Self {
             quic,
             runtime,
-            buffers,
-            drops,
+            socket: Some(Granted { buffers, drops }),
+        }))
+    }
+
+    /// Like [`on`](Self::on), where somebody else carries the datagrams.
+    pub(super) fn relayed(
+        socket: relayed::Socket,
+        runtime: Runtime,
+        server: Option<ServerConfig>,
+    ) -> Result<Arc<Self>, TransportError> {
+        let quic = {
+            let _context = runtime.enter();
+            let config = EndpointConfig::default();
+            let tokio = Arc::new(TokioRuntime);
+            quinn::Endpoint::new_with_abstract_socket(config, server, Arc::new(socket), tokio)
+                .map_err(setup_error)?
+        };
+        Ok(Arc::new(Self {
+            quic,
+            runtime,
+            socket: None,
         }))
     }
 
@@ -101,10 +127,12 @@ impl Drop for Endpoint {
 
         // What arrived while the socket was full never reached QUIC, which
         // took it for a loss on the path.
-        if let Some(dropped) = self.drops.count() {
+        if let Some(Granted { buffers, drops }) = &self.socket
+            && let Some(dropped) = drops.count()
+        {
             tracing::info!(
                 dropped,
-                receive_buffer = self.buffers.receive.granted,
+                receive_buffer = buffers.receive.granted,
                 "datagrams the socket dropped for want of room"
             );
         }
@@ -189,6 +217,7 @@ pub(super) fn establish(
     Connection {
         sender: Box::new(QuicSender::new(Arc::clone(&shared), datagrams, outgoing)),
         receiver: Box::new(QuicReceiver::new(shared, Arc::clone(endpoint), queue)),
+        route: Route::default(),
     }
 }
 

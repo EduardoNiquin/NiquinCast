@@ -12,7 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_identity::{Fingerprint, Identity, tls};
-use cast_rendezvous::{FindError, Introduction, Presence, ReachError, Server, ServerAddress, find};
+use cast_rendezvous::{
+    FindError, Introduction, Met, Presence, ReachError, Server, ServerAddress, find,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::runtime::Runtime;
@@ -32,7 +34,7 @@ fn identity() -> Identity {
 
 /// A server on `port`, or on any if that is 0, and where to find it.
 fn server_on(port: u16, identity: &Identity, hosts: Vec<Fingerprint>) -> (Server, ServerAddress) {
-    let server = Server::start((LOCALHOST, port).into(), identity, hosts).unwrap();
+    let server = Server::start((LOCALHOST, port).into(), identity, hosts, None).unwrap();
     let address = address_of(server.local_address(), identity.fingerprint());
     (server, address)
 }
@@ -55,7 +57,10 @@ impl Host {
         let clients: Vec<_> = clients.iter().map(|client| client.fingerprint()).collect();
         let (met, pipes) = mpsc::channel();
         let is_known = move |client| clients.contains(&client);
-        let presence = Presence::begin(server.clone(), &identity, is_known, move |pipe| {
+        let presence = Presence::begin(server.clone(), &identity, is_known, move |by| {
+            let Met::Pipe(pipe) = by else {
+                panic!("the server has no relay")
+            };
             let _ = met.send(pipe);
         });
         Self {
@@ -70,7 +75,8 @@ impl Host {
         let deadline = Instant::now() + PATIENCE;
         loop {
             match find(server, self.identity.fingerprint(), client) {
-                Ok(found) => return found,
+                Ok(Met::Pipe(found)) => return found,
+                Ok(Met::Relay(_)) => panic!("the server has no relay"),
                 Err(error) => assert!(Instant::now() < deadline, "not found: {error}"),
             }
             thread::sleep(Duration::from_millis(50));
@@ -289,6 +295,6 @@ fn whoever_does_not_name_the_protocol_is_turned_away() {
         })
     };
 
-    assert!(answered(&[b"niquincast-signal/1"]));
+    assert!(answered(&[b"niquincast-signal/2"]));
     assert!(!answered(&[]));
 }

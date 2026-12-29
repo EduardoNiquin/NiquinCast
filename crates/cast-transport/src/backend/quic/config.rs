@@ -104,6 +104,16 @@ const REFUSED_DATAGRAM_BUFFER: usize = 4 * 1024;
 /// what nobody will ever read: on streams it never names, or to a host that
 /// has not accepted it yet.
 pub(super) fn transport(limits: ReceiveLimits) -> Arc<TransportConfig> {
+    transport_within(limits, None)
+}
+
+/// The same over a path of which it is known that it lets no more through than
+/// `ceiling` bytes a second, if it is: how much that is need not be found out
+/// by sending too much.
+pub(super) fn transport_within(
+    limits: ReceiveLimits,
+    ceiling: Option<u64>,
+) -> Arc<TransportConfig> {
     // A whole reliable message on the one stream there is. A stream that
     // holds a whole message lets it be sent at once, instead of a round
     // trip at a time while its reader makes room.
@@ -134,7 +144,7 @@ pub(super) fn transport(limits: ReceiveLimits) -> Arc<TransportConfig> {
         // burst of losses, and a message cut for them would lose every
         // datagram that waited, and every repair of it (ADR 0037).
         .mtu_discovery_config(None)
-        .congestion_controller_factory(Arc::new(RealTimeControllers));
+        .congestion_controller_factory(Arc::new(RealTimeControllers { ceiling }));
     Arc::new(transport)
 }
 

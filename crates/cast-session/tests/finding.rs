@@ -19,7 +19,7 @@ use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_rendezvous::{FindError, Presence, Server, ServerAddress};
 use cast_session::{ClientPipeline, HostPipeline, SearchError, be_found, find, pair};
 use cast_transport::backend::quic::{self, Direct, Introducer, QuicListener, connect_introduced};
-use cast_transport::{Connection, Delivery, TransportError};
+use cast_transport::{Connection, Delivery, Introduced, TransportError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio_rustls::TlsAcceptor;
 
@@ -35,7 +35,7 @@ fn nearby() -> Direct {
 }
 
 fn server(identity: &Identity) -> (Server, ServerAddress) {
-    let server = Server::start(LOCALHOST, identity, Vec::new()).unwrap();
+    let server = Server::start(LOCALHOST, identity, Vec::new(), None).unwrap();
     let at = address_of(server.local_address(), identity.fingerprint());
     (server, at)
 }
@@ -61,7 +61,7 @@ impl Host {
         let limits = HostPipeline::RECEIVE_LIMITS;
         let listener = QuicListener::bind(LOCALHOST, &identity, limits).unwrap();
         let introducer = introducer(&listener, &identity, &door.guests);
-        let meet = move |pipe| introducer.introduce(pipe);
+        let meet = move |met| introducer.introduce(met);
         let presence = be_found(server.clone(), &identity, &door.guests, meet).unwrap();
         Self {
             address: listener.local_address(),
@@ -115,8 +115,8 @@ fn search(
     client: &Identity,
 ) -> Result<Connection, SearchError> {
     let limits = ClientPipeline::RECEIVE_LIMITS;
-    find(server, host, client, |pipe| {
-        connect_introduced(pipe, host, client, limits, &nearby())
+    find(server, host, client, |met| {
+        connect_introduced(met, host, client, limits, &nearby())
     })
 }
 
@@ -165,7 +165,7 @@ fn a_client_that_is_forgotten_finds_the_host_no_more() {
 /// says that this is the one. It has the identity that its user pinned: it is
 /// the real one, taken over.
 fn lying_server(identity: &Identity, another: Introducer) -> ServerAddress {
-    let config = tls::server(identity, &[b"niquincast-signal/1"]).unwrap();
+    let config = tls::server(identity, &[b"niquincast-signal/2"]).unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = std::net::TcpListener::bind(LOCALHOST).unwrap();
     let address = listener.local_addr().unwrap();
@@ -185,7 +185,7 @@ fn lying_server(identity: &Identity, another: Introducer) -> ServerAddress {
             client.write_all(&[5, 0, 0x05, 0, 0, 0, 0]).await.unwrap();
 
             let (mut pipe, theirs) = duplex(64 * 1024);
-            another.introduce(theirs);
+            another.introduce(Introduced::Pipe(theirs));
             let mut words = Words::default();
             let _ = words.pass(&mut client, &mut pipe).await;
         });
@@ -267,11 +267,17 @@ fn a_server_that_lies_about_who_asks_does_not_get_anybody_in() {
     let introducer = introducer(&listener, &host, &door.guests);
     // What a host is given whose server says that its friend asks for it.
     let (theirs, pipe) = duplex(64 * 1024);
-    introducer.introduce(pipe);
+    introducer.introduce(Introduced::Pipe(pipe));
 
     let stranger = Identity::generate().unwrap();
     let limits = ClientPipeline::RECEIVE_LIMITS;
-    let refused = connect_introduced(theirs, host.fingerprint(), &stranger, limits, &nearby());
+    let refused = connect_introduced(
+        Introduced::Pipe(theirs),
+        host.fingerprint(),
+        &stranger,
+        limits,
+        &nearby(),
+    );
 
     assert!(matches!(refused, Err(TransportError::Connect(_))));
     let listener: &mut dyn cast_transport::Listener = &mut listener;

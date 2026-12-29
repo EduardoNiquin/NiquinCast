@@ -18,6 +18,7 @@ fn fingerprint(number: u8) -> Fingerprint {
 #[derive(Default)]
 struct Pretended {
     client: Mutex<Option<(Fingerprint, Rights)>>,
+    is_relayed: AtomicBool,
     /// Whether its desktop says no.
     is_refused: AtomicBool,
     /// Whether nobody answers its desktop.
@@ -29,6 +30,10 @@ struct Pretended {
 impl Attended for Pretended {
     fn client(&self) -> Option<(Fingerprint, Rights)> {
         *self.client.lock().unwrap()
+    }
+
+    fn is_relayed(&self) -> bool {
+        self.is_relayed.load(Ordering::SeqCst)
     }
 
     fn allow_control(&self) -> Result<(), Trouble> {
@@ -268,6 +273,10 @@ fn a_host_says_whom_it_streams_to() {
         may: Rights::Watch,
     };
     assert_eq!(served, Some(expected));
+    scene.host.is_relayed.store(true, Ordering::SeqCst);
+    scene.says(|status| status.is_relayed);
+    scene.host.is_relayed.store(false, Ordering::SeqCst);
+    scene.says(|status| !status.is_relayed);
     *scene.host.client.lock().unwrap() = None;
     scene.says(|status| status.client.is_none());
 }

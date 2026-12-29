@@ -13,6 +13,7 @@ use crate::address::ServerAddress;
 use crate::line::{CHUNK, Line, LineError};
 use crate::message::{LENGTH_LEN, MOST_LEN, Message};
 use crate::reach::runtime;
+use crate::relay::{KEY_LEN, Pass, SEALED_LEN};
 
 /// How many of each kind are made up.
 pub(crate) const EACH: usize = 20_000;
@@ -54,7 +55,7 @@ impl Numbers {
     /// Any message, about one of a few visits.
     pub(crate) fn message(&mut self) -> Message {
         let visit = u32::try_from(self.below(4)).unwrap();
-        match self.below(8) {
+        match self.below(12) {
             0 => Message::Here,
             1 => Message::Beat,
             2 => Message::Ask(self.machine()),
@@ -65,7 +66,20 @@ impl Numbers {
                 Message::Words(visit, self.bytes(len))
             }
             6 => Message::Over(visit),
+            7 => Message::Relay(visit, self.pass()),
+            8 => Message::Enter(self.pass().sealed),
+            9 => Message::Ready,
+            10 => Message::Closed,
             _ => Message::NotThere,
+        }
+    }
+
+    /// A pass that no server gave.
+    fn pass(&mut self) -> Pass {
+        Pass {
+            kilobits: u32::from(self.byte()),
+            key: self.bytes(KEY_LEN).try_into().unwrap(),
+            sealed: self.bytes(SEALED_LEN).try_into().unwrap(),
         }
     }
 
@@ -103,7 +117,7 @@ fn bytes_that_are_no_message_are_read_or_refused() {
         is_read(&made_up);
         // One of the kinds there are, so that what follows is looked at.
         if let Some(kind) = made_up.first_mut() {
-            *kind %= 9;
+            *kind %= 13;
             were_read += usize::from(is_read(&made_up));
         }
     }

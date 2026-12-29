@@ -13,13 +13,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 cast-core.workspace = true
 cast-identity.workspace = true
+ring.workspace = true
 rustls.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tracing-subscriber.workspace = true

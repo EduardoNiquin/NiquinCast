@@ -15,7 +15,7 @@ const LEN: usize = 32;
 /// How an identity is proved is for the transport to say. To everyone else a
 /// fingerprint is a name nobody else can take. It is written as 64
 /// hexadecimal digits.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct Fingerprint([u8; LEN]);
 

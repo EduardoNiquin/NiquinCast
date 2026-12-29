@@ -111,6 +111,10 @@ impl Attended for Host {
         self.place.holder()
     }
 
+    fn is_relayed(&self) -> bool {
+        self.place.is_relayed()
+    }
+
     fn allow_control(&self) -> Result<(), Trouble> {
         self.controls.open().map_err(|error| {
             let why = app::chain(error.as_ref());
