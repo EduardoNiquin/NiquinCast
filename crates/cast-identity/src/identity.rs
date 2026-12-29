@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::Fingerprint;
-use crate::backend::private_file;
+use crate::backend::{private_dir, private_file};
 
 const CERTIFICATE_FILE: &str = "certificate.der";
 pub(crate) const PRIVATE_KEY_FILE: &str = "private-key.der";
@@ -53,13 +53,16 @@ impl Identity {
 
         let stored = |path: &Path| path.try_exists().map_err(io_error(path));
         match (stored(&certificate_path)?, stored(&private_key_path)?) {
-            (true, true) => Ok(Self {
-                certificate: read(&certificate_path)?,
-                private_key: read(&private_key_path)?,
-            }),
+            (true, true) => {
+                private_dir::make(directory).map_err(io_error(directory))?;
+                Ok(Self {
+                    certificate: read(&certificate_path)?,
+                    private_key: read(&private_key_path)?,
+                })
+            }
             (false, false) => {
                 let identity = Self::generate()?;
-                std::fs::create_dir_all(directory).map_err(io_error(directory))?;
+                private_dir::make(directory).map_err(io_error(directory))?;
                 // The key goes first: a certificate without its key is useless.
                 store(&private_key_path, &identity.private_key)?;
                 store(&certificate_path, &identity.certificate)?;

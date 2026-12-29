@@ -2,7 +2,7 @@
 //! crash leaves the old one or the new one, and never half of either.
 
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -13,6 +13,12 @@ const UNFINISHED_EXTENSION: &str = "unfinished";
 ///
 /// The new file gets the name once all of it has reached the disk. Two that
 /// write the same file at once have to take turns.
+///
+/// # Errors
+///
+/// Returns what went wrong when the file still holds what it held. Once it
+/// holds the new contents this has done what it was asked to, also if it is
+/// not known whether they outlive a loss of power, which is logged.
 pub(crate) fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
     let unfinished = unfinished(path);
     // What an interrupted run left behind may be readable by others.
@@ -25,7 +31,23 @@ pub(crate) fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
     std::fs::rename(&unfinished, path)?;
-    keep_the_name(path)
+    if let Err(error) = keep_the_name(path) {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "the file has changed, and may be the old one again after a loss of power"
+        );
+    }
+    Ok(())
+}
+
+/// Opens the file at `path` to lock it, and makes an empty one if there is
+/// none.
+pub(crate) fn open_to_lock(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    // Windows locks no file that is opened to append to alone.
+    options.write(true).create(true).truncate(false);
+    for_the_user_alone(&mut options).open(path)
 }
 
 /// Creates a file that must not be there yet and that only the current user
@@ -33,10 +55,15 @@ pub(crate) fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
 fn create(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.write(true).create_new(true);
-    // On Windows a file in the user's profile is already private to the user.
+    for_the_user_alone(&mut options).open(path)
+}
+
+/// Has `options` create files that only the current user can read. On
+/// Windows a file in the user's profile is already private to them.
+fn for_the_user_alone(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
 }
 
 /// The name a file has while it is written.
@@ -97,6 +124,27 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert!(!unfinished(&path).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_has_changed_is_said_to_have_though_its_name_may_not_be_kept() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("paired");
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("list.json");
+        write(&path, b"old").unwrap();
+        // Names in it can be changed, and it cannot be opened to flush it.
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&directory, mode(0o300)).unwrap();
+
+        let written = write(&path, b"new");
+
+        std::fs::set_permissions(&directory, mode(0o700)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(written.is_ok(), "it was said to have failed: {written:?}");
     }
 
     #[cfg(unix)]

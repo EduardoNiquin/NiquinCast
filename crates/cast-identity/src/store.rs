@@ -1,15 +1,16 @@
 //! A list that a machine keeps in a file: of the clients or of the hosts it
 //! knows.
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::ErrorKind;
 use std::marker::PhantomData;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::backend::private_file;
+use crate::backend::{private_dir, private_file};
 
 /// The form in which this build keeps a list. One of another form is not
 /// read: what it says of who may do what could be misunderstood.
@@ -18,6 +19,13 @@ const FORM: u32 = 1;
 /// Extension of the file that is locked while a list is changed. It is not
 /// the list itself, which is another file after each change.
 const LOCK_EXTENSION: &str = "lock";
+
+/// How long a program waits for its turn to change a list. A change takes
+/// some milliseconds: one that is not over by then hangs.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long to wait before looking again whether it is its turn.
+const TURN_INTERVAL: Duration = Duration::from_millis(5);
 
 /// A list of `T` in a file.
 ///
@@ -82,9 +90,9 @@ impl<T: Serialize + DeserializeOwned> Store<T> {
         change: impl FnOnce(&mut Vec<T>) -> Result<R, E>,
     ) -> Result<R, E> {
         if let Some(directory) = self.path.parent() {
-            std::fs::create_dir_all(directory).map_err(|source| self.io_error(source))?;
+            private_dir::make(directory).map_err(|source| self.io_error(source))?;
         }
-        let _turn = self.lock()?;
+        let _turn = self.lock_within(PATIENCE)?;
         let mut known = self.read()?;
         let changed = change(&mut known)?;
         let text = serde_json::to_vec_pretty(&Kept { form: FORM, known }).map_err(|source| {
@@ -98,24 +106,25 @@ impl<T: Serialize + DeserializeOwned> Store<T> {
     }
 
     /// Waits for its turn to change the list, which ends when the file that
-    /// is returned is closed.
-    fn lock(&self) -> Result<File, StoreError> {
+    /// is returned is closed, and gives up after `patience`.
+    fn lock_within(&self, patience: Duration) -> Result<File, StoreError> {
+        let deadline = Instant::now() + patience;
         let path = self.path.with_extension(LOCK_EXTENSION);
-        let locked = || {
-            let mut options = File::options();
-            // Windows locks no file that is opened to append to alone.
-            let file = options
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)?;
-            file.lock()?;
-            Ok(file)
-        };
-        locked().map_err(|source| StoreError::Io {
+        let io_error = |source| StoreError::Io {
             path: path.clone(),
             source,
-        })
+        };
+        let file = private_file::open_to_lock(&path).map_err(io_error)?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(TURN_INTERVAL);
+                }
+                Err(TryLockError::WouldBlock) => return Err(StoreError::Locked { path }),
+                Err(TryLockError::Error(source)) => return Err(io_error(source)),
+            }
+        }
     }
 
     fn io_error(&self, source: std::io::Error) -> StoreError {
@@ -142,6 +151,16 @@ pub enum StoreError {
         /// Underlying I/O failure.
         #[source]
         source: std::io::Error,
+    },
+    /// Another program has been changing the list for too long.
+    #[error(
+        "`{}` is held by another program, which is changing the list and does not finish: a \
+         `cast-host` or `cast-client` that hangs, most likely; end it and try again",
+        path.display()
+    )]
+    Locked {
+        /// The file that is locked while the list is changed.
+        path: PathBuf,
     },
     /// What the file holds is not a list.
     #[error(
@@ -267,6 +286,26 @@ mod tests {
         let read = store.read();
 
         assert!(matches!(read, Err(StoreError::AnotherForm { form: 2, .. })));
+    }
+
+    #[test]
+    fn a_program_that_never_finishes_its_change_is_not_waited_for_without_end() {
+        let (_directory, store) = store();
+        add(&store, "one").unwrap();
+        let hanging = store.lock_within(PATIENCE).unwrap();
+        let patience = Duration::from_millis(50);
+
+        let started = Instant::now();
+        let failed = store.lock_within(patience).unwrap_err();
+
+        let waited = started.elapsed();
+        assert!(waited >= patience && waited < PATIENCE, "{waited:?}");
+        assert!(matches!(failed, StoreError::Locked { .. }), "{failed:?}");
+        let told = failed.to_string();
+        assert!(told.contains("list.lock"), "{told}");
+        assert!(told.contains("cast-host"), "{told}");
+        drop(hanging);
+        store.lock_within(patience).unwrap();
     }
 
     #[test]
