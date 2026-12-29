@@ -195,11 +195,10 @@ impl Need {
         let is_known = guests.may_be_controlled()?;
         let is_asked = options.pair == Some(Rights::Control) || !options.allow_control.is_empty();
         Ok(match source {
-            // There is nothing in it to control.
-            Source::TestPattern(_) => Self::None,
             Source::Screen(_) if is_asked => Self::Asked,
             Source::Screen(_) if is_known => Self::Known,
-            Source::Screen(_) => Self::None,
+            // There is nothing in a test pattern to control.
+            Source::Screen(_) | Source::TestPattern(_) => Self::None,
         })
     }
 }
