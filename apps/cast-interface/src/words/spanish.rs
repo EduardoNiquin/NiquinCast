@@ -1,6 +1,7 @@
 //! What the interface says in Spanish.
 
 use cast_identity::Rights;
+use cast_local::login::Obstacle;
 use cast_words::Language;
 
 use super::{AbilityWords, Words};
@@ -9,6 +10,9 @@ pub(super) const WORDS: Words = Words {
     computers: "Equipos",
     this_computer: "Este equipo",
     settings: "Ajustes",
+
+    newer_version: |version| format!("Hay una versión nueva: NiquinCast {version}"),
+    see_newer_version: "Verla en GitHub",
 
     cancel: "Cancelar",
     forget: "Olvidar",
@@ -87,6 +91,19 @@ pub(super) const WORDS: Words = Words {
     forget_client: |name| format!("¿Olvidar «{name}»?"),
     forget_client_note: "No podrá volver a entrar sin un código nuevo. Si está conectado, se le \
                          desconectará.",
+    nobody_here: "Cuando no haya nadie aquí delante",
+    at_login: "Permitir el acceso al iniciar sesión",
+    at_login_note: "Cuenta desde la próxima vez, con los ajustes que tengas entonces, y el icono \
+                    lo indicará. Si nadie ha iniciado sesión en este equipo no se puede entrar, y \
+                    en Windows tampoco con la pantalla bloqueada. Si el escritorio pregunta qué \
+                    pantalla compartir, alguien tendrá que contestar aquí.",
+    not_at_login,
+    at_login_refused: "El sistema no lo ha cambiado.",
+    keep_awake: "Que no se suspenda mientras se pueda entrar",
+    keep_awake_note: "Con alguien conectado ya no se suspende por sí solo; con esto, tampoco \
+                      mientras espera. La pantalla sí puede apagarse y bloquearse. Suspenderlo a \
+                      mano o cerrar la tapa funciona como siempre, y con batería Windows puede \
+                      suspenderlo igualmente.",
 
     picture_and_sound: "Imagen y sonido",
     sound: "Enviar y oír el sonido",
@@ -108,6 +125,13 @@ pub(super) const WORDS: Words = Words {
     megabits: "Megabits por segundo, como mucho",
     megabits_note: "Lo que envía este equipo. Si la red da menos, envía menos.",
     wrong_megabits: "Tiene que ser un número entre 1 y 4294. Se sigue usando el anterior.",
+    version: "Versión",
+    own_version: |version| format!("Tienes NiquinCast {version}."),
+    look_for_updates: "Avisar cuando haya una versión nueva",
+    look_for_updates_note: "Una vez al día, como mucho, se pregunta a GitHub cuál es la última. \
+                            GitHub ve la dirección de tu conexión, como cualquier página que \
+                            visites, y que ahí se usa NiquinCast. No se le envía nada más, y no \
+                            se instala nada.",
     from_the_next_time: "Los cambios cuentan desde la próxima vez que conectes o permitas el \
                          acceso.",
     what_it_can_do: "Qué puede hacer este equipo",
@@ -123,6 +147,30 @@ pub(super) const WORDS: Words = Words {
     show_details: "Ver los detalles técnicos (en inglés)",
     log_is_in: |place| format!("Los detalles de lo que pasa se guardan en {place}"),
 };
+
+fn not_at_login(obstacle: Obstacle) -> &'static str {
+    match obstacle {
+        Obstacle::NoSystemd => {
+            "Aquí no hay una sesión de systemd, que es lo que lo arrancaría. Puedes añadir \
+             «niquincast --allow-access» a los programas que arranca tu escritorio."
+        }
+        Obstacle::NotInstalled => {
+            "Solo se puede con NiquinCast instalado desde su paquete, que trae lo que hace falta."
+        }
+        Obstacle::SilentDesktop => {
+            "Tu escritorio no le dice a systemd que ha empezado, así que no arrancaría nunca. \
+             Puedes añadir «niquincast --allow-access» a los programas que arranca tu escritorio."
+        }
+        Obstacle::Forbidden => {
+            "Este equipo no lo permite: así lo ha decidido quien lo administra. Desde NiquinCast \
+             no se puede cambiar."
+        }
+        Obstacle::TurnedOff => {
+            "Está desactivado en la lista de Windows. Se activa en el Administrador de tareas, en \
+             «Aplicaciones de arranque»."
+        }
+    }
+}
 
 fn ability(what: &str) -> Option<AbilityWords> {
     let (name, without) = match what {

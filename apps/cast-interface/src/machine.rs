@@ -11,9 +11,11 @@ use cast_core::ability::Ability;
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost};
 use cast_local::desk::{Ask, AskId, Status};
+use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder, Program};
+use cast_updates::{Known, Version};
 
-pub(crate) use self::this::ThisMachine;
+pub(crate) use self::this::{HOST, ThisMachine};
 use crate::settings::Settings;
 
 /// A machine with the programs of NiquinCast on it.
@@ -53,6 +55,21 @@ pub(crate) trait Machine {
     /// what is returned.
     fn remedy_for_the_firewall(&self) -> Receiver<Option<String>>;
 
+    /// Asks the system, in the background, whether a host starts when its user
+    /// logs in.
+    fn at_login(&self) -> Receiver<Result<AtLogin, Trouble>>;
+    /// Has the system do that from now on, or no longer, in the background. How
+    /// it is then is what is returned.
+    fn set_at_login(&self, is_to_start: bool) -> Receiver<Result<AtLogin, Trouble>>;
+
+    /// What was kept of the versions there are, if anything that can be read.
+    fn known_versions(&self) -> Option<Known>;
+    /// Keeps `known`.
+    fn keep_known_versions(&self, known: &Known) -> Result<(), Trouble>;
+    /// Asks, in the background, for the newest version, or for none if there
+    /// is none.
+    fn newest_version(&self) -> Receiver<Newest>;
+
     /// Has both programs try what they need, in the background.
     fn check(&self) -> Receiver<Checked>;
 
@@ -64,6 +81,9 @@ pub(crate) trait Machine {
     /// What its clock reads.
     fn now(&self) -> SystemTime;
 }
+
+/// The newest version, or none if there is none.
+pub(crate) type Newest = Result<Option<Version>, Trouble>;
 
 /// A program that was started.
 pub(crate) trait Running {

@@ -2,7 +2,7 @@
 
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::SystemTime;
@@ -10,22 +10,26 @@ use std::time::SystemTime;
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_identity::{
-    Code, Fingerprint, Identity, KnownClient, KnownClients, KnownHost, KnownHosts,
+    Code, Fingerprint, Identity, KnownClient, KnownClients, KnownHost, KnownHosts, private,
 };
 use cast_local::desk::{Ask, AskId, DeskError, Status, Visitor};
-use cast_local::{ClientOrder, HostOrder, Program, check, firewall};
+use cast_local::login::AtLogin;
+use cast_local::{ClientOrder, HostOrder, Program, check, firewall, login};
 use cast_session::ClientPipeline;
 use cast_transport::backend::quic;
+use cast_updates::Known;
 
-use super::{Checked, Machine, Running};
+use super::{Checked, Machine, Newest, Running};
 use crate::settings::Settings;
 
 /// The program that shows another computer.
 const CLIENT: &str = "cast-client";
 /// The program that lets others into this one.
-const HOST: &str = "cast-host";
+pub(crate) const HOST: &str = "cast-host";
 /// File, inside the application's data directory, of the settings.
 const SETTINGS: &str = "settings.json";
+/// The same, of what is known of newer versions.
+const VERSIONS: &str = "versions.json";
 
 /// The ports to listen on where the usual one cannot be used. Windows keeps
 /// some for itself in blocks of a hundred, on each machine others and mostly
@@ -37,6 +41,7 @@ pub(crate) struct ThisMachine {
     paired: PathBuf,
     identity: PathBuf,
     settings: PathBuf,
+    versions: PathBuf,
     desk: Visitor,
 }
 
@@ -46,6 +51,7 @@ impl ThisMachine {
             paired: paths::paired_dir()?,
             identity: paths::identity_dir()?,
             settings: paths::data_dir()?.join(SETTINGS),
+            versions: paths::data_dir()?.join(VERSIONS),
             desk: Visitor::of(&paths::desk_dir()?),
         })
     }
@@ -157,6 +163,40 @@ impl Machine for ThisMachine {
         })
     }
 
+    fn at_login(&self) -> Receiver<Result<AtLogin, Trouble>> {
+        in_the_background("cast-login", || login::state().map_err(other))
+    }
+
+    fn set_at_login(&self, is_to_start: bool) -> Receiver<Result<AtLogin, Trouble>> {
+        tracing::info!(is_to_start, "whether a host starts at login is changed");
+        in_the_background("cast-login", move || login::set(is_to_start).map_err(other))
+    }
+
+    fn known_versions(&self) -> Option<Known> {
+        // One that is not understood is as good as none: it is written anew.
+        serde_json::from_slice(&std::fs::read(&self.versions).ok()?).ok()
+    }
+
+    fn keep_known_versions(&self, known: &Known) -> Result<(), Trouble> {
+        let text = serde_json::to_vec(known).map_err(files)?;
+        kept(&self.versions, &text).map_err(files)
+    }
+
+    fn newest_version(&self) -> Receiver<Newest> {
+        in_the_background("cast-updates", || {
+            let newest = cast_updates::newest().map_err(|error| {
+                // As on a computer without a network: no trouble of the user.
+                tracing::info!(error = app::chain(&error), "newer versions are not known");
+                Trouble::Other
+            })?;
+            tracing::info!(
+                newest = newest.map(tracing::field::display),
+                "asked for updates"
+            );
+            Ok(newest)
+        })
+    }
+
     fn check(&self) -> Receiver<Checked> {
         let tried = |program| check::abilities_of(program).map_err(not_started);
         in_the_background("cast-check", move || Checked {
@@ -174,18 +214,23 @@ impl Machine for ThisMachine {
     }
 
     fn keep_settings(&self, settings: &Settings) -> Result<(), Trouble> {
-        let kept = settings.written().and_then(|text| {
-            if let Some(directory) = self.settings.parent() {
-                cast_identity::private::make_dir(directory)?;
-            }
-            Ok(cast_identity::private::write(&self.settings, &text)?)
-        });
-        kept.map_err(|error| told(&*error, Trouble::Files))
+        let written = settings
+            .written()
+            .and_then(|text| Ok(kept(&self.settings, &text)?));
+        written.map_err(|error| told(&*error, Trouble::Files))
     }
 
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
+}
+
+/// Writes `text` into the file at `path`, for its user alone.
+fn kept(path: &Path, text: &[u8]) -> io::Result<()> {
+    if let Some(directory) = path.parent() {
+        private::make_dir(directory)?;
+    }
+    private::write(path, text)
 }
 
 /// Starts the program called `name`.
@@ -232,6 +277,14 @@ fn files(error: impl std::error::Error + 'static) -> Trouble {
     told(&error, Trouble::Files)
 }
 
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "it is given to `map_err` as it is"
+)]
+fn other(error: io::Error) -> Trouble {
+    told(&error, Trouble::Other)
+}
+
 /// Writes `error` to the log and returns `trouble`, which is all that the
 /// user is told.
 fn told(error: &(dyn std::error::Error + 'static), trouble: Trouble) -> Trouble {
@@ -249,6 +302,7 @@ mod tests {
             paired: PathBuf::new(),
             identity: PathBuf::new(),
             settings: PathBuf::new(),
+            versions: PathBuf::new(),
             desk: Visitor::of(std::path::Path::new("")),
         };
         let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

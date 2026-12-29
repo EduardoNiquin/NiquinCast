@@ -34,6 +34,11 @@ pub(crate) struct Settings {
     pub(crate) vsync: bool,
     /// The most megabits a second that this computer sends.
     pub(crate) megabits: NonZeroU32,
+    /// Whether this computer is kept from going to sleep while others may come
+    /// in, and not only while somebody is connected.
+    pub(crate) keep_awake: bool,
+    /// Whether to ask now and then if there is a newer version.
+    pub(crate) look_for_updates: bool,
 }
 
 impl Default for Settings {
@@ -47,6 +52,8 @@ impl Default for Settings {
             sound: true,
             vsync: true,
             megabits: MEGABITS,
+            keep_awake: false,
+            look_for_updates: true,
         }
     }
 }
@@ -70,6 +77,7 @@ impl Settings {
             server: self.server.as_ref().map(ToString::to_string),
             sound: self.sound,
             megabits: self.megabits,
+            keep_awake: self.keep_awake,
         }
     }
 
@@ -122,6 +130,8 @@ mod tests {
             sound: false,
             vsync: false,
             megabits: NonZeroU32::new(35).unwrap(),
+            keep_awake: true,
+            look_for_updates: false,
         };
 
         let text = settings.written().unwrap();

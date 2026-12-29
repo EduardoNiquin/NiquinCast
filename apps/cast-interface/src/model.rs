@@ -3,12 +3,18 @@
 
 pub(crate) mod address;
 pub(crate) mod computers;
+pub(crate) mod login;
 pub(crate) mod preferences;
 pub(crate) mod this_computer;
+mod updates;
+
+use cast_updates::Version;
 
 use self::computers::Computers;
+use self::login::Login;
 use self::preferences::Preferences;
 use self::this_computer::ThisComputer;
+use self::updates::Updates;
 use crate::machine::Machine;
 
 /// One of the pages, of which one is seen at a time.
@@ -30,7 +36,9 @@ pub(crate) struct Model {
     pub(crate) page: Page,
     pub(crate) computers: Computers,
     pub(crate) this_computer: ThisComputer,
+    pub(crate) login: Login,
     pub(crate) preferences: Preferences,
+    updates: Updates,
 }
 
 impl Model {
@@ -40,8 +48,17 @@ impl Model {
             page: Page::Computers,
             computers: Computers::of(machine),
             this_computer: ThisComputer::of(machine),
+            login: Login::default(),
             preferences: Preferences::of(machine),
+            updates: Updates::of(machine),
         }
+    }
+
+    /// The version that is newer than this one, for a user who wants to hear
+    /// of it.
+    pub(crate) fn newer_version(&self) -> Option<Version> {
+        let wants = self.preferences.settings().look_for_updates;
+        self.updates.newer(wants)
     }
 
     /// Lets others come in from now on, at a port that can be used instead of
@@ -61,7 +78,10 @@ impl Model {
         self.computers.refresh(machine);
         self.this_computer
             .refresh(machine, self.preferences.settings());
+        self.login.refresh(machine, self.page == Page::ThisComputer);
         self.preferences.refresh();
+        let wants_updates = self.preferences.settings().look_for_updates;
+        self.updates.refresh(machine, wants_updates);
     }
 }
 

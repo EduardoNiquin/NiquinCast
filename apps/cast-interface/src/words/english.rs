@@ -1,6 +1,7 @@
 //! What the interface says in English.
 
 use cast_identity::Rights;
+use cast_local::login::Obstacle;
 use cast_words::Language;
 
 use super::{AbilityWords, Words};
@@ -9,6 +10,9 @@ pub(super) const WORDS: Words = Words {
     computers: "Computers",
     this_computer: "This computer",
     settings: "Settings",
+
+    newer_version: |version| format!("There is a new version: NiquinCast {version}"),
+    see_newer_version: "See it on GitHub",
 
     cancel: "Cancel",
     forget: "Forget",
@@ -86,6 +90,19 @@ pub(super) const WORDS: Words = Words {
     forget_client: |name| format!("Forget “{name}”?"),
     forget_client_note: "It will not get in again without a new code. If it is connected, it is \
                          cut off.",
+    nobody_here: "While nobody is here",
+    at_login: "Allow access when I log in",
+    at_login_note: "From the next time on, with the settings that you have then, and the icon will \
+                    say so. Nobody can come in before somebody has logged in to this computer, nor \
+                    on Windows while its screen is locked. If the desktop asks which screen to \
+                    share, somebody has to answer here.",
+    not_at_login,
+    at_login_refused: "The system has not changed it.",
+    keep_awake: "Keep it from going to sleep while others may come in",
+    keep_awake_note: "While somebody is connected it does not go to sleep by itself; with this, \
+                      neither does it while it waits. Its screen may still turn off and be locked. \
+                      Sending it to sleep by hand or closing the lid works as ever, and on battery \
+                      Windows may do so anyway.",
 
     picture_and_sound: "Picture and sound",
     sound: "Send and play sound",
@@ -107,6 +124,13 @@ pub(super) const WORDS: Words = Words {
     megabits: "Megabits a second, at most",
     megabits_note: "What this computer sends. If the network carries less, it sends less.",
     wrong_megabits: "It has to be a number from 1 to 4294. The one before is still used.",
+    version: "Version",
+    own_version: |version| format!("You have NiquinCast {version}."),
+    look_for_updates: "Say when there is a new version",
+    look_for_updates_note: "Once a day, at most, GitHub is asked which is the latest. GitHub sees \
+                            the address of your connection, as any page that you visit does, and \
+                            that NiquinCast is used there. Nothing else is sent to it, and nothing \
+                            is installed.",
     from_the_next_time: "Changes count from the next time you connect or allow access.",
     what_it_can_do: "What this computer can do",
     what_it_can_do_note: "Tries what it takes to see other computers, and to be seen.",
@@ -121,6 +145,30 @@ pub(super) const WORDS: Words = Words {
     show_details: "Show the technical details (in English)",
     log_is_in: |place| format!("Details of what happens are kept in {place}"),
 };
+
+fn not_at_login(obstacle: Obstacle) -> &'static str {
+    match obstacle {
+        Obstacle::NoSystemd => {
+            "There is no session of systemd here, which is what would start it. You can add \
+             “niquincast --allow-access” to the programs that your desktop starts."
+        }
+        Obstacle::NotInstalled => {
+            "It takes a NiquinCast that was installed from its package, which has what is needed."
+        }
+        Obstacle::SilentDesktop => {
+            "Your desktop does not tell systemd that it has begun, so it would never start. You \
+             can add “niquincast --allow-access” to the programs that your desktop starts."
+        }
+        Obstacle::Forbidden => {
+            "This computer does not allow it, by the will of whoever administers it. NiquinCast \
+             cannot change that."
+        }
+        Obstacle::TurnedOff => {
+            "It is turned off in the list that Windows has. Turn it on in the Task Manager, under \
+             “Startup apps”."
+        }
+    }
+}
 
 fn ability(what: &str) -> Option<AbilityWords> {
     let (name, without) = match what {
