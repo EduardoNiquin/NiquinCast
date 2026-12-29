@@ -94,14 +94,17 @@ jobs:
         uses: ./.github/actions/windows-ffmpeg
       - name: Build the release binaries
         run: cargo build --release --locked -p cast-host -p cast-client -p cast-link
-      # Those that need a graphics card, to be run on a machine that has one.
-      - name: Build the tests of the encoders
+      # Those that need a graphics card or an output for sound, to be run on a
+      # machine that has them.
+      - name: Build the tests of the encoders and of the sound
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo test --release --locked --no-run -p cast-codec --all-features --message-format=json \
-            | jq --binary --raw-output 'select(.executable != null and .profile.test) | .executable' \
-            | while read -r tests; do cp "$tests" target/release/cast-codec-tests.exe; done
+          for crate in cast-codec cast-audio; do
+            cargo test --release --locked --no-run -p "$crate" --lib --all-features --message-format=json \
+              | jq --binary --raw-output 'select(.executable != null and .profile.test) | .executable' \
+              | while read -r tests; do cp "$tests" "target/release/$crate-tests.exe"; done
+          done
       - name: Upload the binaries
         uses: actions/upload-artifact@v7
         with:
@@ -114,4 +117,5 @@ jobs:
             target/release/cast-client.exe
             target/release/cast-link.exe
             target/release/cast-codec-tests.exe
+            target/release/cast-audio-tests.exe
           if-no-files-found: error
