@@ -236,6 +236,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "cast-audio"
 version = "0.1.0"
 dependencies = [
+ "cast-core",
  "cast-frame",
  "opusic-c",
  "pipewire",
@@ -281,6 +282,7 @@ dependencies = [
 name = "cast-codec"
 version = "0.1.0"
 dependencies = [
+ "cast-core",
  "cast-frame",
  "ffmpeg-sys-next",
  "libloading",
@@ -376,6 +378,7 @@ dependencies = [
 name = "cast-render"
 version = "0.1.0"
 dependencies = [
+ "cast-core",
  "cast-frame",
  "libloading",
  "sdl3",

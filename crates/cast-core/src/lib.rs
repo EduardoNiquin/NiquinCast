@@ -3,6 +3,7 @@
 //! This crate must stay small and free of platform-specific code: any crate in
 //! the workspace may depend on it.
 
+pub mod ability;
 pub mod answers;
 pub mod app;
 pub mod logging;

@@ -208,8 +208,8 @@ fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
     let device = device();
 
     assert!(NvencEncoder::of(Codec::Raw, target(1_000_000), device.clone()).is_none());
-    assert_eq!(usable(&device), CODECS);
     for codec in CODECS {
+        try_out(&device, codec).unwrap();
         let encoder = NvencEncoder::of(codec, target(1_000_000), device.clone()).unwrap();
         assert_eq!(encoder.codec(), codec);
         assert!(Encoder::takes_gpu_pictures(&encoder));
@@ -555,13 +555,13 @@ fn a_lost_frame_and_those_after_it_are_left_out_of_what_the_next_one_refers_to()
 #[ignore = "needs an NVIDIA card"]
 fn a_frame_is_left_out_only_while_one_before_it_is_still_referred_to() {
     let _alone = alone();
-    let references = usize::try_from(REFERENCES).unwrap();
     for codec in CODECS {
         let mut encoder = encoder(codec, 4_000_000);
         stream(&mut encoder, 0..40, typing);
+        let references = encoder.session.as_ref().unwrap().references;
 
         // Known, but the oldest of those it refers to: nothing before it.
-        let oldest = 40 - u32::try_from(references).unwrap();
+        let oldest = 40 - references;
         assert!(!encoder.forget(pts_of(oldest)), "{codec:?}");
         // Older than any it refers to, or never made.
         assert!(!encoder.forget(pts_of(3)), "{codec:?}");
@@ -626,14 +626,14 @@ fn closeness(decoded: &Frame, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 
 #[cfg(feature = "ffmpeg")]
 fn decoders() -> Vec<Box<dyn crate::Decoder>> {
     let found = CODECS.into_iter().filter_map(|codec| {
-        let decoder = super::super::ffmpeg::FfmpegDecoder::of(codec, None)?;
+        let decoder = super::super::ffmpeg::FfmpegDecoder::of(codec, None).ok()?;
         Some(Box::new(decoder) as Box<dyn crate::Decoder>)
     });
     #[cfg(all(target_os = "linux", feature = "nvdec"))]
     let found = {
         let card = super::super::nvdec::Card::open(None).expect("needs an NVIDIA card");
         let on_the_card = CODECS.into_iter().filter_map(move |codec| {
-            let decoder = card.decoder(codec)?;
+            let decoder = card.decoder(codec).ok()?;
             Some(Box::new(decoder) as Box<dyn crate::Decoder>)
         });
         found.chain(on_the_card)
@@ -677,6 +677,29 @@ fn what_the_card_encodes_comes_back_as_good_as_the_same_picture() {
                     "frame {index} of {name} in {codec:?} came back {closeness:.1} dB close"
                 );
             }
+        }
+    }
+}
+
+/// 1440p with 16 pictures kept is of level 6, which `OpenH264` refuses
+/// before it looks at a picture (ADR 0066).
+#[cfg(feature = "ffmpeg")]
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_stream_of_a_large_picture_is_decoded_by_whatever_decodes_its_codec() {
+    let _alone = alone();
+    for size in [Size::new(2560, 1440), Size::new(3840, 2160)] {
+        for mut decoder in decoders() {
+            let codec = decoder.codec();
+            let mut encoder = encoder(codec, 20_000_000);
+
+            let decoded = (0..3)
+                .map(|index| encoder.encode(&frame(size, index, moving)).unwrap())
+                .filter_map(|frame| decoder.decode(frame).unwrap())
+                .count();
+
+            // One is still held by a decoder that is a frame late.
+            assert!(decoded >= 2, "{decoded} pictures of {size:?} in {codec:?}");
         }
     }
 }
@@ -821,7 +844,7 @@ fn a_picture_on_the_card_comes_back_as_good_as_the_same_picture_in_memory() {
 fn frames_on_the_card_and_in_memory_take_turns_in_one_stream() {
     let _alone = alone();
     let device = device();
-    for codec in usable(&device) {
+    for codec in CODECS {
         let mut encoder = NvencEncoder::of(codec, target(8_000_000), device.clone()).unwrap();
 
         let made: Vec<EncodedFrame> = (0..6)
@@ -873,5 +896,8 @@ fn the_streams_that_decoders_are_tested_with_are_made() {
         assert!(frames[0].keyframe && !frames[1].keyframe && !frames[2].keyframe);
         let file = format!("{directory}/{}", testdata::file_of(codec));
         std::fs::write(file, testdata::kept(&frames)).unwrap();
+        // What a program tries its decoders with is the first of them.
+        let keyframe = testdata::file_of(codec).replace("quarters", "keyframe");
+        std::fs::write(format!("{directory}/../trial/{keyframe}"), &*frames[0].data).unwrap();
     }
 }
