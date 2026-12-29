@@ -8,8 +8,8 @@ use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_codec::backend::raw::RawEncoder;
 use cast_frame::Codec;
 use cast_identity::{Fingerprint, Guests, KnownClients, Rights};
-use cast_input::Injector;
-use cast_input::backend::synthetic::SyntheticInjector;
+use cast_input::backend::synthetic::{SyntheticGamepads, SyntheticInjector};
+use cast_input::{Gamepads, Injector};
 use cast_session::{HostStages, OpenError, StageFactory, StopSignal, serve};
 use cast_transport::Listener;
 
@@ -40,7 +40,8 @@ impl Factory {
         Arc::new(Self::new(open, None))
     }
 
-    /// Lets every client control `desktop`, if `open` shows part of one.
+    /// Lets every client control `desktop`, if `open` shows part of one, and
+    /// plug gamepads into it.
     pub(crate) fn controlling(
         desktop: SyntheticInjector,
         open: impl Fn() -> Result<Box<dyn Capturer>, OpenError> + Send + Sync + 'static,
@@ -97,7 +98,10 @@ impl StageFactory for Factory {
                 .desktop
                 .clone()
                 .map(|desktop| Box::new(desktop) as Box<dyn Injector>),
-            gamepads: None,
+            gamepads: self
+                .desktop
+                .is_some()
+                .then(|| Box::new(SyntheticGamepads::default()) as Box<dyn Gamepads>),
             sound: None,
         })
     }
