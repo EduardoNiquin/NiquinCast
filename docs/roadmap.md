@@ -976,6 +976,11 @@ Then:
       cannot read, by UDP or by TCP. A connection begins there and goes over to
       a direct path when one opens
       ([ADR 0072](adr/0072-a-relay-of-the-users-own.md)). What is left:
+  - [x] Tried between two machines on 2026-12-29, with the server beside the
+        host and 280 ms away from the client, twice: the picture began through
+        the server three to four seconds after the client started, one of them
+        spent on the known address, and went over to a direct path of 5 ms
+        within half a second
   - [ ] Tried by hand over the internet: from a mobile network, from one that lets
         out nothing but TCP 443, the server started again in the middle, and
         what the traffic of an hour comes to beside what the provider counts
