@@ -67,6 +67,9 @@ pub(crate) struct Words {
     pub(crate) off: &'static str,
     pub(crate) off_note: &'static str,
     pub(crate) allow: &'static str,
+    pub(crate) another_port_note: &'static str,
+    pub(crate) another_port: &'static str,
+    pub(crate) try_again: &'static str,
     pub(crate) starting: &'static str,
     pub(crate) starting_note: &'static str,
     pub(crate) on: &'static str,
@@ -76,6 +79,10 @@ pub(crate) struct Words {
     pub(crate) own_address: &'static str,
     pub(crate) copy: &'static str,
     pub(crate) only_here: &'static str,
+    /// The firewall of Windows keeps others from the address, and a command
+    /// that can be copied helps.
+    pub(crate) firewall: &'static str,
+    pub(crate) copy_command: &'static str,
     pub(crate) findable: &'static str,
     pub(crate) not_findable: &'static str,
     pub(crate) nobody_connected: &'static str,

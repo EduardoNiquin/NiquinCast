@@ -84,9 +84,12 @@ fn trouble(trouble: Trouble) -> &'static str {
             "El escritorio no deja controlar este equipo. Si te preguntó, tienes que aceptar. \
              También puedes dejar solo ver."
         }
+        Trouble::PortTaken => {
+            "No se puede usar el puerto en el que escucha este equipo: lo tiene otro programa, o el \
+             sistema se lo reserva."
+        }
         Trouble::CannotListen => {
-            "No se puede usar la dirección en la que escucha este equipo. Puede que la use otro \
-             programa: prueba con otro puerto en Ajustes."
+            "La dirección en la que escucha este equipo no es suya. Cámbiala en Ajustes."
         }
         Trouble::Files => "No se pueden leer o guardar los archivos de NiquinCast.",
         Trouble::NotInstalled => {

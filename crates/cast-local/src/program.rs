@@ -110,7 +110,7 @@ fn answer(
 }
 
 /// Where the program called `name` is that was installed with this one.
-fn beside_this_one(name: &str) -> io::Result<PathBuf> {
+pub(crate) fn beside_this_one(name: &str) -> io::Result<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     Ok(std::env::current_exe()?.with_file_name(file))
 }

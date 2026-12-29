@@ -40,6 +40,10 @@ pub(super) const WORDS: Words = Words {
     off: "Nadie puede entrar en este equipo",
     off_note: "Si lo permites, entrarán solo los equipos que tú hayas autorizado con un código.",
     allow: "Permitir el acceso",
+    another_port_note: "NiquinCast puede usar otro. La dirección de este equipo cambiará, y quien \
+                        se conecte por ella tendrá que volver a añadirlo.",
+    another_port: "Usar otro puerto",
+    try_again: "Probar otra vez",
     starting: "Preparando el acceso…",
     starting_note: "Puede que el escritorio te pregunte qué pantalla quieres compartir.",
     on: "Se puede entrar en este equipo",
@@ -49,6 +53,10 @@ pub(super) const WORDS: Words = Words {
     own_address: "Dirección de este equipo",
     copy: "Copiar",
     only_here: "A esta dirección solo llega este mismo equipo. Cámbiala en Ajustes.",
+    firewall: "El firewall de Windows no deja que nadie llegue a esa dirección. Un administrador \
+               puede cambiarlo: hay que abrir PowerShell como administrador, pegar la orden y \
+               pulsar Intro.",
+    copy_command: "Copiar la orden",
     findable: "Desde otras redes se le encuentra por tu servidor.",
     not_findable: "Tu servidor no responde, así que no se encuentra a este equipo desde otras \
                    redes. Se seguirá intentando.",

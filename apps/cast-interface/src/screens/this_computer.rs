@@ -1,5 +1,6 @@
 //! The page of who comes in to this computer.
 
+use cast_core::trouble::Trouble;
 use cast_identity::{KnownClient, Rights};
 use eframe::egui::{RichText, Ui};
 
@@ -16,11 +17,15 @@ use crate::words::Words;
 const NAME_WIDTH: f32 = 280.0;
 
 pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
+    let words = scene.words;
     let settings = model.preferences.settings();
     let this = &mut model.this_computer;
-    let words = scene.words;
+    let mut wants_another_port = false;
     match this.state(scene.machine) {
         Ok(state) => card(ui, |ui| match state {
+            State::Off if this.trouble == Some(Trouble::PortTaken) => {
+                wants_another_port = without_a_port(ui, this, settings, scene);
+            }
             State::Off => off(ui, this, settings, scene),
             State::Starting => starting(ui, this, scene),
             State::On(on) => show_on(ui, this, &on, scene),
@@ -32,6 +37,9 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     }
     ui.add_space(12.0);
     clients(ui, this, scene);
+    if wants_another_port {
+        model.start_on_another_port(scene.machine);
+    }
 }
 
 fn off(ui: &mut Ui, this: &mut ThisComputer, settings: &Settings, scene: &Scene<'_>) {
@@ -46,6 +54,32 @@ fn off(ui: &mut Ui, this: &mut ThisComputer, settings: &Settings, scene: &Scene<
     if main_button(ui, words.allow).clicked() {
         this.start(scene.machine, settings);
     }
+}
+
+/// Nobody can come in for want of a port. Says whether the user wants to use
+/// another one.
+fn without_a_port(
+    ui: &mut Ui,
+    this: &mut ThisComputer,
+    settings: &Settings,
+    scene: &Scene<'_>,
+) -> bool {
+    let words = scene.words;
+    ui.horizontal(|ui| {
+        dot(ui, colours(ui).faded, false);
+        title(ui, words.off);
+    });
+    show_trouble(ui, this, words);
+    ui.label(words.another_port_note);
+    ui.add_space(8.0);
+    let pressed = ui.horizontal_wrapped(|ui| {
+        let wants_another = main_button(ui, words.another_port).clicked();
+        if ui.button(words.try_again).clicked() {
+            this.start(scene.machine, settings);
+        }
+        wants_another
+    });
+    pressed.inner
 }
 
 fn starting(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
@@ -117,6 +151,12 @@ fn show_address(ui: &mut Ui, on: &On, words: &Words) {
     });
     if on.is_only_here {
         wrong(ui, words.only_here);
+    }
+    if let Some(remedy) = &on.remedy {
+        wrong(ui, words.firewall);
+        if ui.button(words.copy_command).clicked() {
+            ui.copy_text(remedy.clone());
+        }
     }
     match on.is_findable {
         Some(true) => note(ui, words.findable),

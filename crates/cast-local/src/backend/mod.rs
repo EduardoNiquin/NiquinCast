@@ -1,5 +1,7 @@
 //! What differs from one system to another.
 
+pub(crate) mod firewall;
+
 use std::process::Command;
 
 /// Has `program` run without a terminal of its own. Windows would open one

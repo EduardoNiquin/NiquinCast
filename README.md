@@ -41,6 +41,7 @@ administrator. It is not signed, so Windows says that it "protected your PC":
 asks about "NiquinCast host"; allow it, which takes an administrator. If you
 said no, or are not one, it stays blocked until an administrator
 [adds a rule](docs/adr/0071-installers.md#the-firewall-of-windows-is-left-to-its-user).
+*This computer* says so then, and has a button that copies what they have to run.
 To update, open the newer `.msi`; to remove it, *Settings*, *Apps*.
 
 Before an update or removing it, turn off access and close the window: a host
@@ -423,7 +424,7 @@ Two things that look like problems and are not:
   larger packets. The stream is not affected.
 - Some machines reserve ranges of UDP ports, and binding the default one
   fails with "address already in use" although nothing uses it. Choose
-  another with `--listen`.
+  another with `--listen`; the window offers one with a button.
 
 ## Documentation
 

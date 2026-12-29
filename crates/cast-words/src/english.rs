@@ -83,9 +83,12 @@ fn trouble(trouble: Trouble) -> &'static str {
             "Your desktop does not let this computer be controlled. If it asked you, you have to \
              say yes. You can also let them watch only."
         }
+        Trouble::PortTaken => {
+            "The port that this computer listens on cannot be used: another program has it, or \
+             the system keeps it for itself."
+        }
         Trouble::CannotListen => {
-            "The address that this computer listens on cannot be used. Another program may have \
-             it: try another port in Settings."
+            "The address that this computer listens on is not one of its own. Change it in Settings."
         }
         Trouble::Files => "The files of NiquinCast cannot be read or written.",
         Trouble::NotInstalled => {

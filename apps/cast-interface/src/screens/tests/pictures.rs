@@ -85,7 +85,21 @@ fn of_this_computer() -> Vec<Sight> {
         ("this-computer-failed", Pretended::default(), |window| {
             window.turn_to(Page::ThisComputer);
             window.press(window.words.allow);
-            window.machine.host_ends(Err(Trouble::CannotListen));
+            window.machine.host_ends(Err(Trouble::NoScreen));
+        }),
+        ("this-computer-port-taken", Pretended::default(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.press(window.words.allow);
+            window.machine.host_ends(Err(Trouble::PortTaken));
+        }),
+        ("this-computer-firewall", runs_a_host(), |window| {
+            window.turn_to(Page::ThisComputer);
+            *window.machine.remedy.borrow_mut() = Some("New-NetFirewallRule".to_owned());
+            window
+                .machine
+                .now
+                .set(window.machine.now.get() + Duration::from_secs(9));
+            window.settle();
         }),
         ("this-computer-starting", Pretended::default(), |window| {
             window.turn_to(Page::ThisComputer);

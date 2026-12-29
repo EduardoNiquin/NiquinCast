@@ -44,6 +44,17 @@ impl Model {
         }
     }
 
+    /// Lets others come in from now on, at a port that can be used instead of
+    /// the one that cannot.
+    pub(crate) fn start_on_another_port(&mut self, machine: &dyn Machine) {
+        let listen = self.preferences.settings().listen;
+        if let Some(address) = machine.another_port(listen) {
+            self.preferences.listen_on(address, machine);
+        }
+        self.this_computer
+            .start(machine, self.preferences.settings());
+    }
+
     /// Looks what has changed, which it may at any time and by the doing of
     /// other programs.
     pub(crate) fn refresh(&mut self, machine: &dyn Machine) {
@@ -57,4 +68,25 @@ impl Model {
 fn name_in(text: &str) -> Option<String> {
     let name = text.trim();
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{OTHER_PORT, Pretended};
+
+    #[test]
+    fn a_port_that_was_free_once_is_used_from_then_on() {
+        let machine = Pretended::default();
+        let mut model = Model::of(&machine);
+
+        model.start_on_another_port(&machine);
+
+        let started_on = machine.host_orders.borrow()[0].listen;
+        assert_eq!(started_on.port(), OTHER_PORT);
+        // Where the others find it has to stay the same.
+        let kept = Preferences::of(&machine);
+        assert_eq!(kept.settings().listen, started_on);
+        assert_eq!(kept.draft.listen, started_on.to_string());
+    }
 }

@@ -228,3 +228,42 @@ fn a_server_that_is_not_there_is_told_of_once_the_host_had_time_to_connect() {
     assert_eq!(findable(Some(true), Duration::ZERO), Some(true));
     assert_eq!(findable(Some(false), CONNECTING), None);
 }
+
+#[test]
+fn a_firewall_that_keeps_others_out_is_told_of_until_it_does_not() {
+    let (machine, mut this) = open();
+    let remedy = Some("open sesame".to_owned());
+    machine.remedy.borrow_mut().clone_from(&remedy);
+    let mut told = |later| {
+        machine.now.set(machine.now.get() + later);
+        this.refresh(&machine);
+        this.refresh(&machine);
+        on(&this, &machine).remedy
+    };
+    assert_eq!(told(Duration::ZERO), remedy);
+
+    // Nobody looks all the time.
+    *machine.remedy.borrow_mut() = None;
+    assert_eq!(told(Duration::from_secs(1)), remedy);
+    assert_eq!(told(Duration::from_secs(9)), None);
+}
+
+#[test]
+fn a_firewall_is_of_no_interest_to_a_host_for_this_computer_alone_or_that_somebody_reached() {
+    let (machine, mut this) = open();
+    *machine.remedy.borrow_mut() = Some("open sesame".to_owned());
+    let mut told = || {
+        this.refresh(&machine);
+        this.refresh(&machine);
+        on(&this, &machine).remedy
+    };
+
+    machine.host_streams_to(&a_client(1, None, Rights::Watch));
+    assert_eq!(told(), None);
+    let loopback = "127.0.0.1:5000".parse().unwrap();
+    machine.host_says(|status| {
+        status.client = None;
+        status.address = Some(loopback);
+    });
+    assert_eq!(told(), None);
+}

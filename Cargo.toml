@@ -101,6 +101,8 @@ tracing-appender = "0.2"
 # crate: nothing here installs it.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json", "smallvec"] }
 windows = { version = "0.101", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_System_Performance"] }
+# Only to read the rules of the firewall, without unsafe code (ADR 0073).
+windows-registry = "0.101"
 windows-sys = "0.101"
 # The icon and the version inside the programs for Windows (ADR 0071).
 winresource = { version = "0.1", default-features = false }

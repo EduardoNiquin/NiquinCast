@@ -10,6 +10,7 @@
 mod backend;
 pub mod check;
 pub mod desk;
+pub mod firewall;
 mod order;
 mod program;
 

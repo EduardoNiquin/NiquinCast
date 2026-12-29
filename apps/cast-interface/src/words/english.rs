@@ -40,6 +40,10 @@ pub(super) const WORDS: Words = Words {
     off: "Nobody can get into this computer",
     off_note: "If you allow it, only the computers that you have let in with a code can.",
     allow: "Allow access",
+    another_port_note: "NiquinCast can use another one. The address of this computer changes then, \
+                        and whoever connects by it has to add this computer again.",
+    another_port: "Use another port",
+    try_again: "Try again",
     starting: "Getting ready…",
     starting_note: "Your desktop may ask you which screen to share.",
     on: "This computer can be reached",
@@ -49,6 +53,9 @@ pub(super) const WORDS: Words = Words {
     own_address: "Address of this computer",
     copy: "Copy",
     only_here: "Only this very computer reaches that address. Change it in Settings.",
+    firewall: "The firewall of Windows lets nobody reach that address. An administrator can change \
+               it: open PowerShell as an administrator, paste the command and press Enter.",
+    copy_command: "Copy the command",
     findable: "On other networks it is found through your server.",
     not_findable: "Your server does not answer, so this computer is not found from other networks. \
                    It is tried again until it does.",

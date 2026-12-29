@@ -1,5 +1,7 @@
 //! Who comes in to this computer.
 
+mod firewall;
+
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 
@@ -7,6 +9,7 @@ use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, KnownClient, Rights};
 use cast_local::desk::{Ask, AskId, Status};
 
+use self::firewall::Firewall;
 use super::name_in;
 use crate::machine::{Machine, Running};
 use crate::settings::Settings;
@@ -40,6 +43,7 @@ pub(crate) struct ThisComputer {
     pub(crate) forgetting: Option<Fingerprint>,
     /// Where others on the network reach this computer.
     reached_at: Option<std::net::IpAddr>,
+    firewall: Firewall,
     /// Since when the host has been without its server, if it is.
     without_server_since: Option<SystemTime>,
 }
@@ -64,6 +68,9 @@ pub(crate) struct On {
     /// Whether the server is there through which the others find it on any
     /// network, if there is to be one and it is known by now.
     pub(crate) is_findable: Option<bool>,
+    /// What an administrator can do against the firewall, if that keeps the
+    /// others from the address.
+    pub(crate) remedy: Option<String>,
     /// The client that is connected, by its name, and what it may do.
     pub(crate) client: Option<(String, Rights)>,
     /// The code to give to the next one.
@@ -125,6 +132,7 @@ impl ThisComputer {
             outcome: None,
             forgetting: None,
             reached_at: machine.network_address(),
+            firewall: Firewall::default(),
             without_server_since: None,
         }
     }
@@ -162,6 +170,7 @@ impl ThisComputer {
             is_findable: status
                 .is_findable
                 .filter(|&is| is || self.is_long_without_server(machine)),
+            remedy: self.firewall.remedy.clone(),
             client: client.map(|client| (self.name_of(client.fingerprint), client.may)),
             code: open.map(|open| ShownCode {
                 code: open.code.clone(),
@@ -281,6 +290,12 @@ impl ThisComputer {
         let is_without = status.is_some_and(|status| status.is_findable == Some(false));
         let since = self.without_server_since.unwrap_or_else(|| machine.now());
         self.without_server_since = is_without.then_some(since);
+        // Who is connected got through it.
+        let is_reached_for = status.is_some_and(|status| {
+            let is_open = |address: SocketAddr| !address.ip().is_loopback();
+            status.address.is_some_and(is_open) && status.client.is_none()
+        });
+        self.firewall.refresh(machine, is_reached_for);
         self.hear_the_answer();
         self.look_after_the_code();
     }

@@ -12,7 +12,7 @@ pub(crate) mod canvas;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime};
@@ -28,6 +28,9 @@ use crate::settings::Settings;
 
 /// The code that its host shows.
 pub(crate) const CODE: &str = "4821-7730";
+
+/// The port that is free on it, whichever is not.
+pub(crate) const OTHER_PORT: u16 = 28_800;
 
 /// A server that finds computers, as it prints itself.
 pub(crate) const SERVER: &str =
@@ -54,6 +57,8 @@ pub(crate) struct Pretended {
     has_broken_files: Cell<bool>,
     pairing: RefCell<Option<Pairing>>,
     checking: RefCell<Option<Sender<Checked>>>,
+    /// What helps against its firewall, if that keeps others out.
+    pub(crate) remedy: RefCell<Option<String>>,
 }
 
 impl Default for Pretended {
@@ -72,6 +77,7 @@ impl Default for Pretended {
             has_broken_files: Cell::default(),
             pairing: RefCell::default(),
             checking: RefCell::default(),
+            remedy: RefCell::default(),
         }
     }
 }
@@ -314,6 +320,16 @@ impl Machine for Pretended {
 
     fn network_address(&self) -> Option<IpAddr> {
         Some(Ipv4Addr::new(192, 0, 2, 7).into())
+    }
+
+    fn another_port(&self, listen: SocketAddr) -> Option<SocketAddr> {
+        Some(SocketAddr::new(listen.ip(), OTHER_PORT))
+    }
+
+    fn remedy_for_the_firewall(&self) -> Receiver<Option<String>> {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(self.remedy.borrow().clone()).unwrap();
+        receiver
     }
 
     fn check(&self) -> Receiver<Checked> {

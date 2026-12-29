@@ -207,6 +207,22 @@ fn others_are_let_in_with_a_button_and_a_code() {
 }
 
 #[test]
+fn a_host_whose_port_is_taken_is_started_on_another_with_a_button() {
+    let mut window = Window::of(Pretended::default());
+    window.turn_to(Page::ThisComputer);
+    window.press("Allow access");
+    window.machine.host_ends(Err(Trouble::PortTaken));
+    window.settle();
+    assert!(window.says("another program has it"));
+
+    window.press("Use another port");
+
+    let orders = window.machine.host_orders.borrow().clone();
+    assert_eq!(orders.len(), 2);
+    assert_ne!(orders[1].listen.port(), orders[0].listen.port());
+}
+
+#[test]
 fn a_host_that_runs_is_told_to_stop() {
     let mut window = Window::of(runs_a_host());
     window.turn_to(Page::ThisComputer);

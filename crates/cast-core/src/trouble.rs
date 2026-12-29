@@ -87,7 +87,9 @@ troubles! {
     NoScreen,
     /// This machine cannot be controlled, or its user said no.
     NoControl,
-    /// The address to listen on is taken, or is none of this machine.
+    /// The port to listen on is taken by another program, or by the system.
+    PortTaken,
+    /// The address to listen on is none of this machine.
     CannotListen,
     /// What this machine keeps in files cannot be read or written.
     Files,

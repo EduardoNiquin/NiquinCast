@@ -1,5 +1,6 @@
 //! The settings while the user changes them, and what this computer can do.
 
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -126,6 +127,12 @@ impl Preferences {
     /// Those that count.
     pub(crate) fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// Has this computer listen on `address` from the next time on.
+    pub(crate) fn listen_on(&mut self, address: SocketAddr, machine: &dyn Machine) {
+        self.draft.listen = address.to_string();
+        self.changed(machine);
     }
 
     /// Has count what the user has changed, and keeps it.
