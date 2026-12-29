@@ -8,7 +8,7 @@
 //!   is taken in once it has shown that it receives, and nothing but its
 //!   datagrams go to the one other machine of its [pair](pairs).
 //! - What each may send has a limit, and so have the number of pairs and the
-//!   [traffic](traffic) of a month.
+//!   [traffic] of a month.
 //!
 //! What it passes on is QUIC between the two, which it cannot read. See ADR
 //! 0072.
