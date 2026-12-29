@@ -35,13 +35,17 @@ pub(crate) struct GuestOptions {
 
     /// Forget a client, by its name or by eight or more of the first digits
     /// of its fingerprint, and stop. It is not let in any more, and a host
-    /// that streams to it ends that.
+    /// that streams to it ends that. One that was started with
+    /// `--allow-control` for this client goes on letting it in until it
+    /// stops.
     #[arg(long, value_name = "CLIENT", exclusive = true)]
     forget: Option<String>,
 
     /// Let the client with this fingerprint in while this host runs, to
-    /// watch and control this machine, without pairing. A client prints its
-    /// fingerprint when it starts. Can be given more than once.
+    /// watch and control this machine, without pairing. That counts for as
+    /// long as this host runs, also for a client that is paired to watch
+    /// alone, or forgotten meanwhile. A client prints its fingerprint when
+    /// it starts. Can be given more than once.
     #[arg(long, value_name = "FINGERPRINT", conflicts_with = "test_pattern")]
     pub(crate) allow_control: Vec<Fingerprint>,
 }
@@ -66,7 +70,7 @@ impl GuestOptions {
             console::say(list(&known.all()?));
         } else if let Some(whom) = &self.forget {
             let client = known.forget(whom)?;
-            console::say(format_args!("forgotten: {}", described(&client)));
+            console::say(forgotten(&client));
         } else {
             return Ok(false);
         }
@@ -110,6 +114,17 @@ fn list(known: &[KnownClient]) -> String {
     lines.fold("paired with this host:".to_owned(), |list, client| {
         format!("{list}\n  {client}")
     })
+}
+
+/// What the user is told who had `client` forgotten. A host that was told to
+/// let it in on its command line is another program, so this one cannot know.
+fn forgotten(client: &KnownClient) -> String {
+    format!(
+        "forgotten: {}\nif a host runs that was started with `--allow-control {}`, it lets this \
+         client in, to control, until that host stops",
+        described(client),
+        client.fingerprint
+    )
 }
 
 fn described(client: &KnownClient) -> String {
@@ -157,6 +172,21 @@ mod tests {
         for said in ["laptop", &"01".repeat(32), &"02".repeat(32)] {
             assert!(list.contains(said), "{list}");
         }
+    }
+
+    #[test]
+    fn whoever_has_a_client_forgotten_hears_who_may_still_let_it_in() {
+        let fingerprint = Fingerprint::from([1; 32]);
+        let told = forgotten(&KnownClient {
+            fingerprint,
+            may: Rights::Watch,
+            name: Some("laptop".to_owned()),
+        });
+
+        assert!(told.starts_with("forgotten: "), "{told}");
+        assert!(told.contains("laptop"), "{told}");
+        let named = format!("--allow-control {fingerprint}");
+        assert!(told.contains(&named), "{told}");
     }
 
     #[test]
