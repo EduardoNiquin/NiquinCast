@@ -8,9 +8,9 @@
 //! and what it pairs with a new client through: it invites one with a
 //! [`Code`], which the user carries to the client.
 //!
-//! This crate says nothing over a network and opens no connection: how a
-//! connection proves an identity is for the transport, and which messages
-//! the two exchange for the session. See ADR 0064.
+//! How an identity is proved over TLS is in [`tls`], for whatever crate
+//! carries it. This one says nothing over a network and opens no connection:
+//! which messages two machines exchange is for the session. See ADR 0064.
 
 mod backend;
 mod code;
@@ -21,6 +21,7 @@ mod identity;
 mod known_clients;
 mod known_hosts;
 mod store;
+pub mod tls;
 
 pub use self::code::{Code, InvalidCode, NoRandomness};
 pub use self::exchange::{AwaitedProof, ClientExchange, InvalidShare, Parties, Proof, Share};

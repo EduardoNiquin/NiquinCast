@@ -350,6 +350,7 @@ dependencies = [
  "curve25519-dalek",
  "rcgen",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "spake2",
