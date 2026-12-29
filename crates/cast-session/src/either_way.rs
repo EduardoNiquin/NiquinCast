@@ -124,7 +124,11 @@ mod tests {
         let asked = Arc::clone(&was_asked);
 
         let way = first_of(
-            || Ok("address"),
+            || {
+                // Long enough for the server to be first, were it asked.
+                thread::sleep(SOON);
+                Ok("address")
+            },
             move || {
                 asked.store(true, Ordering::Release);
                 Ok("server")
