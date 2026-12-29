@@ -1,7 +1,7 @@
 //! What a user does to a picture they are shown, on its way to the machine
 //! the picture is of.
 
-use crate::Place;
+use crate::{Pad, PadSlot, Place};
 
 /// One thing a user did.
 ///
@@ -17,8 +17,12 @@ pub enum Input {
     Down(Switch),
     /// They let go of a button or a key.
     Up(Switch),
-    /// They hold nothing down any more, whatever they did before: what
-    /// they do now is meant for something else.
+    /// They hold one of their gamepads like this from now on, or it is not
+    /// there any more: unplugged, or out of reach. The first time is when
+    /// it was plugged in.
+    Pad(PadSlot, Option<Pad>),
+    /// They hold nothing down any more, whatever they did before, and their
+    /// gamepads rest: what they do now is meant for something else.
     LetGo,
 }
 

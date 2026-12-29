@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use cast_frame::{Frame, PixelFormat, Size};
+use cast_frame::{Frame, PixelFormat, Place, PointerNews, PointerShape, Size, UntoldPointer};
 
 use crate::{CaptureError, Captured, Capturer};
 
@@ -36,6 +36,16 @@ pub struct SyntheticCapturer {
     next_index: u64,
     /// When its time started, once it has.
     epoch: OnceLock<Instant>,
+    /// The pointer, if it plays one.
+    pointer: Option<PlayedPointer>,
+}
+
+/// The pointer of a [`SyntheticCapturer`].
+#[derive(Debug, Default)]
+struct PlayedPointer {
+    untold: UntoldPointer,
+    /// The frame it moves with next.
+    next_index: u64,
 }
 
 impl SyntheticCapturer {
@@ -58,7 +68,16 @@ impl SyntheticCapturer {
             config,
             next_index: 0,
             epoch: OnceLock::new(),
+            pointer: None,
         })
+    }
+
+    /// Plays a pointer too, which is no part of the frames: with each frame,
+    /// just before it, it does what [`test_pointer`] says.
+    #[must_use]
+    pub fn with_pointer(mut self) -> Self {
+        self.pointer = Some(PlayedPointer::default());
+        self
     }
 
     fn pts_of(&self, index: u64) -> Duration {
@@ -92,11 +111,93 @@ impl Capturer for SyntheticCapturer {
             std::thread::sleep(remaining);
         }
 
+        if let Some(pointer) = &mut self.pointer
+            && let Some(news) = pointer.news(index, self.config.size)
+        {
+            return Ok(Captured::Pointer(news));
+        }
+
         self.next_index += 1;
         let pixels = test_pattern(self.config.size, index);
         let frame = Frame::from_packed(self.config.size, PixelFormat::Bgra8, pixels, pts)?;
         Ok(Captured::Frame(frame))
     }
+}
+
+impl PlayedPointer {
+    /// What there is still to say of it before the frame at `index`, of
+    /// `size`.
+    fn news(&mut self, index: u64, size: Size) -> Option<PointerNews> {
+        if self.next_index == index {
+            self.next_index += 1;
+            for news in test_pointer(size, index) {
+                self.untold.add(news);
+            }
+        }
+        self.untold.take()
+    }
+}
+
+/// How many frames the pointer of the test pattern keeps each of its looks.
+pub const POINTER_KEEPS_ITS_LOOK: u64 = 60;
+
+/// What the pointer of the test pattern does with the frame at `frame_index`,
+/// of `size`.
+///
+/// It goes along the diagonal, a hundredth of it a frame, and starts over at
+/// its end. It is an arrow, then the bar of a text, then there is none to be
+/// seen, and so on, each for [`POINTER_KEEPS_ITS_LOOK`] frames.
+#[must_use]
+pub fn test_pointer(size: Size, frame_index: u64) -> Vec<PointerNews> {
+    const STEPS: u8 = 100;
+
+    let look = match frame_index / POINTER_KEEPS_ITS_LOOK % 3 {
+        0 => PointerNews::Looks(arrow()),
+        1 => PointerNews::Looks(bar()),
+        _ => PointerNews::Unseen,
+    };
+    let is_new = frame_index.is_multiple_of(POINTER_KEEPS_ITS_LOOK);
+    let step = u8::try_from(frame_index % u64::from(STEPS)).unwrap_or_default();
+    let along = |side: u32| f64::from(side) * f64::from(step) / f64::from(STEPS);
+    let place = Place::nearest(along(size.width), along(size.height), size);
+
+    let look = is_new.then_some(look);
+    look.into_iter().chain(place.map(PointerNews::At)).collect()
+}
+
+/// A white triangle with a black edge, that points with its upper left
+/// corner.
+fn arrow() -> PointerShape {
+    const SIDE: u32 = 24;
+    drawn(Size::new(SIDE, SIDE), (0, 0), |x, y| {
+        (x + y < SIDE).then_some(x == 0 || y == 0 || x + y == SIDE - 1)
+    })
+}
+
+/// An upright white bar with a black edge, that points with its middle.
+fn bar() -> PointerShape {
+    let size = Size::new(5, 24);
+    drawn(size, (2, 12), |x, y| {
+        Some(x == 0 || y == 0 || x == size.width - 1 || y == size.height - 1)
+    })
+}
+
+/// A shape of which `is_edge` says for each pixel whether it belongs to
+/// the edge, or none for one that is not part of it.
+fn drawn(
+    size: Size,
+    hotspot: (u32, u32),
+    is_edge: impl Fn(u32, u32) -> Option<bool>,
+) -> PointerShape {
+    let pixels = (0..size.height)
+        .flat_map(|y| (0..size.width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| match is_edge(x, y) {
+            Some(true) => [0, 0, 0, u8::MAX],
+            Some(false) => [u8::MAX; 4],
+            None => [0; 4],
+        })
+        .collect();
+    PointerShape::new(size, hotspot, pixels).expect("a small shape that points with a part of it")
 }
 
 /// Packed BGRA pixels of the test pattern for the frame at `frame_index`.
@@ -244,6 +345,44 @@ mod tests {
 
         assert!(matches!(nothing, Captured::TimedOut), "got {nothing:?}");
         assert!(waited >= TIMEOUT, "the wait ended after {waited:?}");
+    }
+
+    #[test]
+    fn a_pointer_does_its_part_before_each_frame_and_changes_no_frame() {
+        let mut plain = capturer(Some(3));
+        let mut with_pointer = capturer(Some(3)).with_pointer();
+
+        for index in 0..3 {
+            for expected in test_pointer(SIZE, index) {
+                let captured = with_pointer.next_frame(PATIENCE).unwrap();
+                assert!(
+                    matches!(&captured, Captured::Pointer(news) if *news == expected),
+                    "got {captured:?} instead of {expected:?}"
+                );
+            }
+            let (plain, played) = (frame(&mut plain), frame(&mut with_pointer));
+            assert_eq!(played.pts(), plain.pts());
+        }
+
+        let ended = with_pointer.next_frame(PATIENCE).unwrap();
+        assert!(matches!(ended, Captured::Ended), "got {ended:?}");
+    }
+
+    #[test]
+    fn the_pointer_goes_across_the_picture_and_changes_its_look() {
+        let size = Size::new(200, 100);
+        let look = |index| match &test_pointer(size, index)[..] {
+            [PointerNews::Looks(shape), PointerNews::At(_)] => Some(shape.size()),
+            [PointerNews::Unseen, PointerNews::At(_)] => None,
+            other => panic!("the look of the pointer is missing: {other:?}"),
+        };
+
+        assert_eq!(look(0), Some(Size::new(24, 24)));
+        assert_eq!(look(POINTER_KEEPS_ITS_LOOK), Some(Size::new(5, 24)));
+        assert_eq!(look(2 * POINTER_KEEPS_ITS_LOOK), None);
+        assert_eq!(look(3 * POINTER_KEEPS_ITS_LOOK), Some(Size::new(24, 24)));
+        let halfway = Place::at(100.0, 50.0, size).unwrap();
+        assert_eq!(test_pointer(size, 50), [PointerNews::At(halfway)]);
     }
 
     #[test]

@@ -11,23 +11,28 @@
 //! client that may control the host does: at once, whatever the first is
 //! doing.
 
+mod asked;
 mod clock;
 mod control;
 mod hearing;
 mod pace;
+mod pads;
+mod pointer;
 mod rate;
 mod recovery;
 mod report;
+mod rumbling;
 mod still;
 
 use std::num::NonZeroU16;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_frame::{Codec, Frame};
-use cast_input::Injector;
+use cast_frame::{Codec, Frame, PadSlot, PointerNews};
+use cast_input::{Gamepads, Injector};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
 
@@ -35,13 +40,17 @@ use self::clock::HostClock;
 use self::control::Control;
 use self::hearing::{Heard, Said};
 use self::pace::Pace;
+use self::pads::Pads;
+use self::pointer::ToldPointer;
 use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
 use self::report::{Stages, Window};
+use self::rumbling::Rumbling;
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
 use crate::handshake::{self, Outcome};
 use crate::messaging::VERDICT_PATIENCE;
+use crate::rumbles::Rumbles;
 use crate::{SessionError, StopSignal, farewell, messaging};
 
 /// How long the host sends nothing to a congested connection before it
@@ -78,6 +87,8 @@ pub struct HostStages {
     pub encoders: Vec<Box<dyn Encoder>>,
     /// What the client controls this machine through, if it may.
     pub injector: Option<Box<dyn Injector>>,
+    /// What such a client plugs its gamepads into, if this machine takes any.
+    pub gamepads: Option<Box<dyn Gamepads>>,
 }
 
 /// What a finished [`HostPipeline`] did.
@@ -118,6 +129,7 @@ impl HostPipeline {
             capturer,
             encoders,
             injector: None,
+            gamepads: None,
         };
         Self { stages, connection }
     }
@@ -133,6 +145,15 @@ impl HostPipeline {
     #[must_use]
     pub fn controlled_through(mut self, injector: Box<dyn Injector>) -> Self {
         self.stages.injector = Some(injector);
+        self
+    }
+
+    /// Lets a client that controls this machine plug its gamepads into it
+    /// too, through `gamepads`. What games have them do is felt in the hands
+    /// of its user. They are gone once the control ends.
+    #[must_use]
+    pub fn with_gamepads(mut self, gamepads: Box<dyn Gamepads>) -> Self {
+        self.stages.gamepads = Some(gamepads);
         self
     }
 
@@ -270,10 +291,14 @@ pub(crate) fn stream(
         mut capturer,
         encoders,
         injector,
+        gamepads,
     } = stages;
     let mut encoder = encoder_for(encoders, shown)?;
-    let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector));
+    let rumbles = Arc::new(Rumbles::default());
+    let pads = Pads::of(gamepads, Arc::clone(&rumbles));
+    let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector, pads));
     let controlled = control.is_some();
+    let pointer = ToldPointer::to(control.as_ref().map(Control::asked));
     let clock = HostClock::of(capturer.epoch(), since);
     let Connection { sender, receiver } = connection;
 
@@ -283,7 +308,9 @@ pub(crate) fn stream(
             capturer: capturer.as_mut(),
             sender: sender.as_mut(),
             said,
+            pointer,
             clock,
+            rumbling: Rumbling::of(rumbles),
         };
         if controlled && let Some(ending) = serving.tell_of_control(true)? {
             return Ok(ending);
@@ -353,7 +380,10 @@ struct Serving<'a> {
     capturer: &'a mut dyn Capturer,
     sender: &'a mut dyn MessageSender,
     said: &'a Said,
+    pointer: ToldPointer,
     clock: HostClock,
+    /// What the client is told of its gamepads.
+    rumbling: Rumbling,
 }
 
 impl Serving<'_> {
@@ -385,19 +415,7 @@ impl Serving<'_> {
         // an older picture for as long as it does.
         let mut held: Option<Held> = None;
         let ending = loop {
-            // A source may have nothing new for long: a screen that does
-            // not change. The wait is cut short so that the stop signal and
-            // the client are looked at meanwhile, shorter still while a
-            // frame waits for the connection, and so that a picture that
-            // stands is sent again in time.
-            let wait = match held {
-                Some(_) => RETRY_INTERVAL,
-                None => still
-                    .due_in(Instant::now())
-                    .map_or(StopSignal::CHECK_INTERVAL, |due| {
-                        due.min(StopSignal::CHECK_INTERVAL)
-                    }),
-            };
+            let wait = patience_with_the_source(held.is_some(), &still);
             let captured = self.capturer.next_frame(wait)?;
             let taken = Instant::now();
             // Looked at after the wait, so that a frame captured while a
@@ -424,6 +442,12 @@ impl Serving<'_> {
                         }
                     }
                     still.changed();
+                }
+                // No frame, and the picture stands as still as it did.
+                Captured::Pointer(news) => {
+                    if let Some(ending) = self.tell_of_pointer(news)? {
+                        return Ok(ending);
+                    }
                 }
                 Captured::TimedOut => {}
                 Captured::Ended => break Ending::Finished,
@@ -527,8 +551,9 @@ impl Serving<'_> {
 
     /// Serves what the client has said by now: a request for a keyframe, and
     /// a report of missing frames, go to `requests`, what it decodes to
-    /// `pace`, and a ping is answered with what the clock reads. Returns how
-    /// the stream ends, if that is what the client said.
+    /// `pace`, and a ping is answered with what the clock reads. Then tells
+    /// it how its gamepads are to rumble. Returns how the stream ends, if
+    /// that is what the client said.
     ///
     /// No more is served at once than may have waited, so that a client
     /// that never stops talking does not keep the next frame from going.
@@ -545,8 +570,14 @@ impl Serving<'_> {
                 Some(Heard::Missing { since }) => requests.recovery.ask(since),
                 Some(Heard::DecodeRate { most, arrived }) => pace.asked(most, arrived),
                 Some(Heard::ControlEnded) => {
-                    if let Some(ending) = self.tell_of_control(false)? {
-                        return Ok(Some(ending));
+                    let ending = self.tell_of_control(false)?;
+                    let watched = self.pointer.only_watched();
+                    let ending = match (ending, watched) {
+                        (None, Some(told)) => self.tell(&Message::HostPointer(told))?,
+                        (ending, _) => ending,
+                    };
+                    if ending.is_some() {
+                        return Ok(ending);
                     }
                 }
                 Some(Heard::Ping { asked, arrived }) => {
@@ -561,16 +592,44 @@ impl Serving<'_> {
                 }
             }
         }
-        Ok(None)
+        self.tell_of_rumbling()
     }
 
     /// Tells the client whether it may control this machine from now on.
     /// Returns how the stream ended, if the client has left.
     fn tell_of_control(&mut self, allowed: bool) -> Result<Option<Ending>, SessionError> {
-        match messaging::send(self.sender, &Message::Control { allowed }) {
+        self.tell(&Message::Control { allowed })
+    }
+
+    /// Tells the client what became of the pointer, unless it was the client
+    /// that has moved it. Returns how the stream ended, if the client has
+    /// left.
+    fn tell_of_pointer(&mut self, news: PointerNews) -> Result<Option<Ending>, SessionError> {
+        match self.pointer.tell(news) {
+            Some(told) => self.tell(&Message::HostPointer(told)),
+            None => Ok(None),
+        }
+    }
+
+    /// Sends `message`. Returns how the stream ended, if the client has left.
+    fn tell(&mut self, message: &Message) -> Result<Option<Ending>, SessionError> {
+        match messaging::send(self.sender, message) {
             Ok(_) => Ok(None),
             Err(failure) => self.after(failure).map(Some),
         }
+    }
+
+    /// Tells the client how strongly its gamepads are to rumble, where that
+    /// is due. Returns how the stream ended, if the client has left.
+    fn tell_of_rumbling(&mut self) -> Result<Option<Ending>, SessionError> {
+        for slot in PadSlot::ALL {
+            if let Some(rumble) = self.rumbling.due(slot, Instant::now())
+                && let Err(failure) = messaging::send(self.sender, &Message::Rumble(slot, rumble))
+            {
+                return self.after(failure).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// Closes the connection in an orderly way, and says how the stream
@@ -713,6 +772,23 @@ impl Keyframes {
         self.last = Some(now);
         self.asked = false;
     }
+}
+
+/// How long to wait for a source that may have nothing new for long: a
+/// screen that does not change.
+///
+/// The wait is cut short so that the stop signal and the client are looked
+/// at meanwhile, shorter still while a frame waits for the connection, which
+/// `is_one_held` says, and so that the picture `still` holds is sent again in
+/// time.
+fn patience_with_the_source(is_one_held: bool, still: &StillPicture) -> Duration {
+    if is_one_held {
+        return RETRY_INTERVAL;
+    }
+    let due = still.due_in(Instant::now());
+    due.map_or(StopSignal::CHECK_INTERVAL, |due| {
+        due.min(StopSignal::CHECK_INTERVAL)
+    })
 }
 
 /// The picture `still` holds, as a frame to send again, if it is due now

@@ -19,7 +19,7 @@ use cast_codec::backend::Hardware;
 use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{Codec, GpuDevice, Size};
-use cast_input::Injector;
+use cast_input::{Gamepads, Injector};
 use cast_session::{HostPipeline, HostStages, OpenError, StageFactory, StopSignal};
 use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{Direct, Identity, QuicListener};
@@ -51,8 +51,8 @@ struct Cli {
     direct: bool,
 
     /// Let the client with this fingerprint control this machine: its user
-    /// moves the pointer, clicks, scrolls and types. A client prints its
-    /// fingerprint when it starts. Can be given more than once; any other
+    /// moves the pointer, clicks, scrolls, types and plays with gamepads. A
+    /// client prints its fingerprint when it starts. Can be given more than once; any other
     /// client only watches.
     #[arg(long, value_name = "FINGERPRINT", conflicts_with = "test_pattern")]
     allow_control: Vec<Fingerprint>,
@@ -153,6 +153,7 @@ impl Source {
             ),
             Self::TestPattern(config) => {
                 let capturer = SyntheticCapturer::new(*config)
+                    .map(SyntheticCapturer::with_pointer)
                     .context("the test pattern cannot be generated")?;
                 Ok(Box::new(capturer))
             }
@@ -177,7 +178,8 @@ impl Controllers {
     }
 
     /// Asks the user of this machine for its pointer and keyboard, if any
-    /// client is to control it, so that they are asked while they are there to answer.
+    /// client is to control it, so that they are asked while they are there
+    /// to answer. Says so if there are no gamepads to go with them.
     fn ask(&self) -> anyhow::Result<()> {
         if self.allowed.is_empty() {
             return Ok(());
@@ -186,7 +188,19 @@ impl Controllers {
             .map(drop)
             .context(
                 "this machine cannot be controlled; without `--allow-control` clients only watch",
-            )
+            )?;
+        // Said now, and not to every client that comes.
+        if let Err(error) = cast_input::backend::gamepads() {
+            let error = app::chain(&error);
+            tracing::warn!(error, "clients control this machine without gamepads");
+        }
+        Ok(())
+    }
+
+    /// What a client that controls this machine plugs its gamepads into, if
+    /// this machine takes any.
+    fn gamepads() -> Option<Box<dyn Gamepads>> {
+        cast_input::backend::gamepads().ok()
     }
 
     /// What `client` controls this machine through, if it may. A desktop
@@ -273,10 +287,13 @@ impl StageFactory for Stages {
     }
 
     fn open(&self, client: Fingerprint) -> Result<HostStages, OpenError> {
+        let capturer = self.source.open(self.device.as_ref())?;
+        let injector = self.controllers.injector_for(client);
         Ok(HostStages {
-            capturer: self.source.open(self.device.as_ref())?,
+            capturer,
             encoders: self.encoders.for_a_stream(),
-            injector: self.controllers.injector_for(client),
+            gamepads: injector.as_ref().and_then(|_| Controllers::gamepads()),
+            injector,
         })
     }
 }

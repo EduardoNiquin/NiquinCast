@@ -18,6 +18,7 @@ mod backlog;
 mod continuity;
 mod journey;
 mod notices;
+mod pointer;
 mod reception;
 mod reorder;
 mod report;
@@ -32,13 +33,14 @@ use std::time::{Duration, Instant};
 
 use cast_codec::Decoder;
 use cast_core::metrics;
-use cast_frame::Frame;
+use cast_frame::{Frame, PadSlot};
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits};
 
 use self::awaiting::Awaiting;
 use self::journey::Journey;
 use self::notices::{Greeted, Waiting};
+use self::pointer::HeardPointer;
 use self::reception::Reception;
 use self::report::Meter;
 use self::steering::Steering;
@@ -139,13 +141,14 @@ impl ClientPipeline {
         let leave = StopSignal::new();
         let steering = Steering::default();
         let greeted = Greeted::default();
+        let pointer = HeardPointer::default();
 
         let (presented, renderer, received) = thread::scope(|threads| {
             let receiving = thread::Builder::new()
                 .name("cast-receive".to_owned())
                 .spawn_scoped(threads, || {
                     let _finished = Finished(&frames);
-                    reception.run(&frames, &meter, &steering, &greeted, &leave)
+                    reception.run(&frames, &meter, &steering, &pointer, &greeted, &leave)
                 })
                 .map_err(SessionError::Thread)?;
 
@@ -158,6 +161,7 @@ impl ClientPipeline {
                     frames: &frames,
                     meter: &meter,
                     steering: &steering,
+                    pointer: &pointer,
                     greeted: &greeted,
                 };
                 let presented = present(renderer.as_mut(), stream, stop, &leave);
@@ -225,6 +229,7 @@ struct Shown<'a> {
     frames: &'a Latest<Ready>,
     meter: &'a Meter,
     steering: &'a Steering,
+    pointer: &'a HeardPointer,
     greeted: &'a Greeted,
 }
 
@@ -238,10 +243,10 @@ struct Shown<'a> {
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
 /// Between frames it attends to the renderer, passes on what the user does,
-/// and once a second reports what was measured. While the first frame is a
-/// long time coming, it says so on the renderer. A frame is
-/// measured once the renderer says when it reached the screen, or that it
-/// does not know.
+/// what became of the pointer of the host and how the gamepads of the user are
+/// to rumble, and once a second reports what was measured. While the first
+/// frame is a long time coming, it says so on the renderer. A frame is measured
+/// once the renderer says when it reached the screen, or that it does not know.
 fn present(
     renderer: &mut dyn Renderer,
     stream: Shown<'_>,
@@ -252,6 +257,7 @@ fn present(
         frames,
         meter,
         steering,
+        pointer,
         greeted,
     } = stream;
     let measured = |stages| meter.presented(stages);
@@ -272,11 +278,19 @@ fn present(
             steers = !steers;
             renderer.controls_host(steers);
         }
+        while let Some(news) = pointer.next() {
+            renderer.host_pointer(news);
+        }
         if presented == 0 {
             waiting.tell_if_long(renderer, greeted, Instant::now())?;
         }
         while let Some(input) = renderer.input() {
             steering.did(input);
+        }
+        for slot in PadSlot::ALL {
+            if let Some(rumble) = steering.rumbles.take(slot) {
+                renderer.rumble(slot, rumble);
+            }
         }
         let interval = if steers {
             STEER_INTERVAL
@@ -407,6 +421,7 @@ mod tests {
             frames,
             meter: &meter,
             steering: &Steering::default(),
+            pointer: &HeardPointer::default(),
             greeted: &Greeted::default(),
         };
         present(renderer, stream, &stop, &leave).unwrap()

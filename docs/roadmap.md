@@ -192,8 +192,21 @@ Then:
   - [ ] Tried by hand too: a touchpad, back and forward, a key held while
         the connection is cut, and Alt+F4 in full screen
   - [ ] Keys that are not on the HID page of keyboards, as play and pause
-- [ ] The host's pointer drawn by the client, so that it follows the hand
-      at once instead of coming with the picture
+- [x] The host's pointer drawn by the client, so that it follows the hand
+      at once instead of coming with the picture. The desktop leaves it out
+      of the picture and says what it looks like; the client's own system
+      shows it where the hand is, and it is drawn over the picture where
+      something else moves it. One that moves over a still screen costs no
+      frame any more
+      ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md))
+  - [ ] Tried by hand on KDE and from the laptop: the shapes over a text, a
+        link and the edge of a window, their size in a window and in full
+        screen, a pointer that somebody moves at the host, and one that a
+        video player hides
+  - [ ] Seen that KDE does not ask again which screen to share, and that the
+        screen still stays on the card without the pointer in it
+  - [ ] If it is felt: a pointer that looks different without having moved,
+        which KDE tells only with the next move or picture
 - [ ] A pointer that a program holds, as games do: motion instead of places
 - [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
@@ -209,7 +222,19 @@ Then:
   - [ ] If a window beside others is still to lose that wait: a swap chain
         of our own in place of SDL's, with a waitable object, and measured
         against it
-- [ ] Gamepads
+- [x] Gamepads: up to four of the client's, plugged into a Linux host as ones
+      of the Xbox 360 through `uinput`, and rumble back. They travel in the
+      stream of the keys, of which only the newest place of a stick counts,
+      and rest and go by the same rules. On one machine a button reaches a
+      program there in 1.1 ms, and a rumble comes back in 7.9
+      ([ADR 0054](adr/0054-gamepads.md))
+  - [ ] Tried by hand from the laptop with a real one: in a game, plugged in
+        and out while the stream runs, two at once, rumble, and the window
+        without the focus
+  - [ ] What the gamepad of an Xbox 360 has no place for, once somebody
+        misses it: paddles, a touchpad, motion, motors in the triggers
+  - [ ] A gamepad the host made is not taken for one of the client's when
+        both run on one machine
 - [x] **Audio, first half: `cast-audio`.** What a Linux host plays, captured
       with PipeWire, in Opus both ways, evened out by a buffer that holds as
       little as the network allows, and played through SDL3, which is WASAPI
@@ -638,8 +663,9 @@ Then:
 ## M4 Symmetry
 
 - [ ] Windows host: capture of the screen, NVENC over D3D11, `SendInput`,
-      WASAPI capture. NVENC's own interface already loads its library
-      there; what it lacks is a device of Direct3D 11 to open a session on
+      WASAPI capture. Gamepads take a driver there. NVENC's own interface
+      already loads its library there; what it lacks is a device of Direct3D
+      11 to open a session on
       ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
   - [x] The screen of Windows: the primary display, through DXGI's
         duplication and not Windows Graphics Capture, which draws a border
@@ -728,7 +754,9 @@ Then:
 ## M6 Product
 
 - [ ] Graphical interface
-- [ ] Installers: RPM with systemd unit and udev rules; MSI
+- [ ] Installers: RPM with systemd unit and udev rules; MSI. The rule that
+      lets a host make gamepads is there already, in `packaging/linux/`
+      ([ADR 0054](adr/0054-gamepads.md))
 - [ ] Updates
 - [ ] Unattended access
 

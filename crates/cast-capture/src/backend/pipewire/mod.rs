@@ -3,10 +3,12 @@
 //! The desktop decides what a program may see. This capturer asks the
 //! portal for a screen, which makes the desktop ask its user the first
 //! time, and then follows the PipeWire stream in which the desktop shows
-//! that screen. The pointer is part of the picture.
+//! that screen. The pointer comes beside the picture where the desktop can
+//! do that, and is part of the picture elsewhere.
 //!
 //! A desktop sends a picture when the screen changes, not at a fixed rate:
-//! a screen that stands still sends nothing, and capturing it times out.
+//! a screen that stands still sends nothing, and capturing it times out. A
+//! pointer that moves over it is told, and is no picture.
 //!
 //! # Threads
 //!
@@ -17,6 +19,9 @@
 //! thread carries the few messages exchanged with the portal.
 
 mod card;
+mod cursor;
+#[cfg(test)]
+mod desktop;
 mod frames;
 mod picture;
 mod portal;
@@ -92,7 +97,10 @@ impl Capturer for PipewireCapturer {
 
 #[cfg(test)]
 mod tests {
+    use cast_frame::{Place, PointerNews, PointerShape, Size};
+
     use self::stream::Source;
+    use super::desktop::{Desktop, Sent};
     use super::*;
 
     /// Follows a video node of the session's own PipeWire, without the
@@ -119,7 +127,11 @@ mod tests {
             .parse()
             .expect("CAST_PIPEWIRE_NODE is not a node id");
         let frames = Arc::new(Frames::new());
-        let source = Source { remote: None, node };
+        let source = Source {
+            remote: None,
+            node,
+            pointer_beside: false,
+        };
         let _following =
             Following::start(source, Arc::clone(&frames), Instant::now(), None).unwrap();
 
@@ -134,6 +146,61 @@ mod tests {
             assert!(last.is_none_or(|last| frame.pts() > last));
             last = Some(frame.pts());
         }
+    }
+
+    /// Follows the screen of a desktop that the test plays, which says of
+    /// its pointer what `KWin` does, by its source, and in the same buffers.
+    ///
+    /// ```text
+    /// cargo test -p cast-capture --features pipewire -- --ignored beside_the_pictures
+    /// ```
+    #[test]
+    #[ignore = "needs a session with PipeWire and what joins its nodes"]
+    fn a_pointer_comes_beside_the_pictures_and_is_none() {
+        const PATIENCE: Duration = Duration::from_secs(5);
+        let (desktop, node) = Desktop::start();
+        let frames = Arc::new(Frames::new());
+        let source = Source {
+            remote: None,
+            node,
+            pointer_beside: true,
+        };
+        let _following =
+            Following::start(source, Arc::clone(&frames), Instant::now(), None).unwrap();
+        desktop.is_followed();
+        let next = || frames.take(PATIENCE).unwrap();
+        let size = Size::new(64, 64);
+        let at = |x, y| PointerNews::At(Place::at(x, y, size).unwrap());
+        let expect = |expected: PointerNews| {
+            let captured = next();
+            assert!(
+                matches!(&captured, Captured::Pointer(news) if *news == expected),
+                "expected {expected:?}, got {captured:?}"
+            );
+        };
+
+        desktop.sends(Sent {
+            picture: Some(7),
+            pointer: (5, 6),
+            looks: Some(24),
+        });
+        let looks = PointerShape::new(Size::new(24, 24), (0, 0), vec![0xFF; 24 * 24 * 4]);
+        expect(PointerNews::Looks(looks.unwrap()));
+        expect(at(5.0, 6.0));
+        let frame = next();
+        assert!(matches!(frame, Captured::Frame(_)), "got {frame:?}");
+
+        for x in 10..20_u8 {
+            desktop.sends(Sent {
+                picture: None,
+                pointer: (x.into(), 6),
+                looks: None,
+            });
+            expect(at(x.into(), 6.0));
+        }
+        // No picture came with any of those.
+        let nothing = frames.take(Duration::from_millis(100)).unwrap();
+        assert!(matches!(nothing, Captured::TimedOut), "got {nothing:?}");
     }
 
     /// Follows a node of the session's own PipeWire that lends its
@@ -159,7 +226,11 @@ mod tests {
             .expect("CAST_PIPEWIRE_NODE is not a node id");
         let (device, _driver) = card::tests::encoders_card();
         let frames = Arc::new(Frames::new());
-        let source = Source { remote: None, node };
+        let source = Source {
+            remote: None,
+            node,
+            pointer_beside: false,
+        };
         let following =
             Following::start(source, Arc::clone(&frames), Instant::now(), Some(device)).unwrap();
         let next = || match frames.take(PATIENCE).unwrap() {

@@ -100,7 +100,7 @@ jobs:
         shell: bash
         run: |
           cargo test --release --locked --no-run -p cast-codec --all-features --message-format=json \
-            | jq -r 'select(.executable != null and .profile.test) | .executable' \
+            | jq --binary --raw-output 'select(.executable != null and .profile.test) | .executable' \
             | while read -r tests; do cp "$tests" target/release/cast-codec-tests.exe; done
       - name: Upload the binaries
         uses: actions/upload-artifact@v7

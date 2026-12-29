@@ -21,7 +21,8 @@ window draws with, where the card takes the stream, and in software
 otherwise. Where either side lacks a codec the
 other has, the stream is sent uncompressed. A client that the host was told
 to let control it moves the pointer of a Linux desktop, clicks, scrolls and
-types from its window. Real backends replace the rest one layer at a time.
+types from its window, and plugs its gamepads into the host, where games have
+them rumble. Real backends replace the rest one layer at a time.
 
 ## Workspace layout
 
@@ -39,14 +40,14 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
-| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, and what a user does to the picture | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder on Windows, for an encoder on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, refusal |
-| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card |
+| `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder on Windows, for an encoder on Linux |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal |
+| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out (Linux) |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, and a direct path looked for between the public addresses of both sides |
-| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel | exists: synthetic, libei through the desktop's portal (Linux) |
+| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists, joined to nothing yet: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
-| `cast-render` | Presentation of decoded frames, and what the user does in the window | exists: null, SDL3 window |
+| `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
@@ -104,10 +105,13 @@ makes its first, and attends to the renderer between frames. A second thread
 receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. A third one
 sends what the user does, in order, from a queue of 1,024 in which only
-places of the pointer that follow one another are merged. See
+places of the pointer that follow one another are merged, and those of the
+sticks of a gamepad. How the host has the gamepads rumble goes the other way,
+from the second thread to the first, which has the window. See
 [ADR 0010](adr/0010-client-threads.md),
-[ADR 0047](adr/0047-the-pointer-end-to-end.md) and
-[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+[ADR 0047](adr/0047-the-pointer-end-to-end.md),
+[ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md) and
+[ADR 0054](adr/0054-gamepads.md).
 
 A client that the host refuses ends its connection and then says why in its
 window, on the thread that calls `run`, until the user closes it.
@@ -127,6 +131,12 @@ frames. What the user of the client does it does itself, at once, and it
 lets go of what they hold down when the client leaves, is lost or falls
 silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+
+Each gamepad a client plugs into a Linux host has a thread there that answers
+the games that have it rumble, and nothing else: they wait for it in the
+kernel. It leaves how strongly the gamepad rumbles for the thread that
+streams, which tells the client between two frames. See
+[ADR 0054](adr/0054-gamepads.md).
 
 The thread of a client that receives takes every frame that has arrived before it decodes the next.
 A frame that arrives before one it depends on waits for it instead of
@@ -169,6 +179,18 @@ painted again without one when the system lost what it showed, and when the
 report has changed and no frame came for 100 ms; such a picture is not
 counted as a frame. See
 [ADR 0049](adr/0049-the-window-over-the-whole-display.md).
+
+The pointer of the host comes beside the picture where its desktop can leave
+it out. The capturer wakes the thread that streams with what became of it,
+and that thread tells the client at once, without a frame. The thread of the
+client that receives leaves it in a slot of the newest, from which the one
+that presents hands it to the renderer. While the client moves the pointer,
+the system of the client draws it, with the shape it has on the host, where
+the hand is. The host does not tell the client those places: it knows them
+from what its listening thread was asked for in the last second. A pointer
+that something else moves, or that a client only watches, is drawn over the
+picture, with the next frame or after 20 ms without one. See
+[ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
 
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
@@ -307,15 +329,27 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0012](adr/0012-first-audit.md) and
   [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
 - **Control:** of a Linux desktop alone, whose portal hands out a socket for
-  libei, and with the pointer over the display that is shown. The pointer is
-  seen as late as the picture it is part of. The keys the client's system
+  libei, and with the pointer over the display that is shown. The pointer
+  follows the hand at once, and what it does is seen as late as the picture;
+  on a desktop that only draws it into the picture, it is as late too. KDE
+  says that it looks different only when it moves or the picture changes,
+  and says the same of one that a program hides and one on another display.
+  A client on a Wayland desktop that is scaled by a fraction shows it a
+  little soft. The keys the client's system
   keeps for itself reach the host in full screen alone, Ctrl+Alt+Delete
   never does, and neither do keys that are not on the HID page of keyboards,
   as play and pause. A key held through a gap in the connection of 1.5
   seconds comes up. See
   [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
-  [ADR 0047](adr/0047-the-pointer-end-to-end.md) and
-  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+  [ADR 0047](adr/0047-the-pointer-end-to-end.md),
+  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md) and
+  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
+- **Gamepads:** four at the most, on a Linux host whose user may write to
+  `/dev/uinput`; games see each as one of the Xbox 360, without paddles,
+  touchpads, motion or motors in the triggers. A game on a screen that stands
+  still has one rumble up to 50 ms late. A client on the machine of its host
+  finds the gamepads the host makes and plugs them in again, up to those
+  four. See [ADR 0054](adr/0054-gamepads.md).
 - **Host:** streams to one client at a time, because two sessions of NVENC in
   one process crash its driver now and then. Another client is told that the
   host is busy and has to try again by itself, also for the five seconds it
@@ -400,7 +434,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client can say after its greeting is that it needs a
   keyframe, which frames it lacks, how many frames a second it decodes and,
-  if it may, what its user does, and ask what the clock of its host reads.
+  if it may, what its user does, with their gamepads too, and ask what the
+  clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host, or on Windows from the moment it drew it, until a refresh of the client's display begins to
   show it, where the system says when that was: on Windows, by the

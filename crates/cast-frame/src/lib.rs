@@ -4,7 +4,9 @@
 //! This crate is the contract between layers: capture produces a [`Frame`],
 //! the encoder turns it into an [`EncodedFrame`], and the decoder turns that
 //! back into a [`Frame`] for the renderer. What the user of a client does to
-//! the picture goes the other way, as an [`Input`].
+//! the picture goes the other way, as an [`Input`]. The pointer of the
+//! machine that is captured is part of the picture, or comes beside it as
+//! [`PointerNews`].
 //!
 //! Sound travels between host and client as [`EncodedSound`].
 //!
@@ -18,8 +20,10 @@ mod backend;
 mod encoded;
 mod frame;
 mod input;
+mod pad;
 mod payload;
 mod place;
+mod pointer;
 mod sound;
 mod yuv;
 
@@ -27,7 +31,9 @@ pub use backend::{GpuDevice, GpuPicture};
 pub use encoded::{Codec, EncodedFrame};
 pub use frame::{CpuBuffer, Frame, FrameBuffer, FrameError, PixelFormat, Size};
 pub use input::{Button, Input, Key, Switch, Wheel};
+pub use pad::{Pad, PadButton, PadButtons, PadSlot, Rumble, Stick};
 pub use payload::Payload;
 pub use place::Place;
+pub use pointer::{PointerNews, PointerShape, UntoldPointer};
 pub use sound::EncodedSound;
 pub use yuv::Yuv420Buffer;
