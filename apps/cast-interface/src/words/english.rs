@@ -1,9 +1,9 @@
 //! What the interface says in English.
 
-use cast_core::trouble::Trouble;
 use cast_identity::Rights;
+use cast_words::Language;
 
-use super::Words;
+use super::{AbilityWords, Words};
 
 pub(super) const WORDS: Words = Words {
     computers: "Computers",
@@ -15,7 +15,7 @@ pub(super) const WORDS: Words = Words {
     yes_forget: "Yes, forget",
     no_keep: "No",
     name_if_any: "Name (optional)",
-    trouble,
+    trouble: Language::English.words().trouble,
 
     no_computers: "No computers yet",
     how_to_add: "On the computer you want to see, open NiquinCast, go to “This computer” and \
@@ -108,90 +108,50 @@ pub(super) const WORDS: Words = Words {
     it_can: "Yes",
     it_cannot: "No",
     ability,
+    show_details: "Show the technical details (in English)",
     log_is_in: |place| format!("Details of what happens are kept in {place}"),
 };
 
-fn trouble(trouble: Trouble) -> &'static str {
-    match trouble {
-        Trouble::Unreachable => {
-            "It does not answer, or it is no longer the same computer. See that it is on, that it \
-             allows access, and that the address is its own."
-        }
-        Trouble::BadAddress => "No computer is found at that address.",
-        Trouble::ServerUnreachable => {
-            "It does not answer at its address, and the server that finds it elsewhere does not \
-             answer either. See that this computer is on the Internet and the server is running."
-        }
-        Trouble::AnotherServer => {
-            "It does not answer at its address, and who answers as your server is another one. \
-             Copy the line that your server shows into Settings again."
-        }
-        Trouble::NotFound => {
-            "It is not found. It has to be on, allow access and have the same server in its \
-             settings. If it does, it no longer knows this computer: add it again with a new code."
-        }
-        Trouble::NoPath => {
-            "It is there, but the networks between the two let no connection through. Try from \
-             another network, or with a VPN that both are in."
-        }
-        Trouble::Unpaired => {
-            "That computer no longer knows this one. Add it again with a new code."
-        }
-        Trouble::Busy => "It is busy with somebody else. Try again once they are done.",
-        Trouble::HostHasNoScreen => {
-            "It could not show its screen. Its desktop may be waiting for somebody to allow it."
-        }
-        Trouble::Replaced => "You connected to it from another window, and it goes on there.",
-        Trouble::NotInviting => {
-            "It shows no code. Ask for a new one there: each is good for one computer and a few \
-             minutes."
-        }
-        Trouble::WrongCode => {
-            "That is not its code. Look at it again. If you typed it right, somebody may be \
-             between the two computers."
-        }
-        Trouble::Unproven => {
-            "Whoever answered is not the computer that shows the code. Somebody may be between \
-             the two."
-        }
-        Trouble::OtherIsOlder => "The other computer has an older version. Update it there.",
-        Trouble::ThisIsOlder => "This computer has an older version. Update it here.",
-        Trouble::NoCommonCodec => "The two computers share no video format.",
-        Trouble::Lost => "The connection was lost.",
-        Trouble::NoWindow => "The window to show it could not be opened.",
-        Trouble::NoScreen => {
-            "The screen of this computer cannot be shared. If your desktop asked you, you have to \
-             say yes."
-        }
-        Trouble::NoControl => {
-            "Your desktop does not let this computer be controlled. If it asked you, you have to \
-             say yes. You can also let them watch only."
-        }
-        Trouble::CannotListen => {
-            "The address that this computer listens on cannot be used. Another program may have \
-             it: try another port in Settings."
-        }
-        Trouble::Files => "The files of NiquinCast cannot be read or written.",
-        Trouble::NotInstalled => {
-            "A part of NiquinCast is missing. All of its programs have to be in the same folder."
-        }
-        Trouble::Crashed => "The program closed all of a sudden. Try again.",
-        Trouble::Other => "Something went wrong. The log has the details.",
-    }
-}
-
-fn ability(what: &str) -> Option<&'static str> {
-    Some(match what {
-        "show the stream in a window" => "Show them in a window",
-        "decode HEVC" => "Decompress HEVC video",
-        "decode H.264" => "Decompress H.264 video",
-        "play sound" => "Play their sound",
-        "capture the screen" => "Capture the screen",
-        "encode HEVC" => "Compress HEVC video",
-        "encode H.264" => "Compress H.264 video",
-        "capture what is played" => "Capture the sound",
-        "use the pointer and the keyboard" => "Use the mouse and the keyboard",
-        "plug in gamepads" => "Plug in gamepads",
+fn ability(what: &str) -> Option<AbilityWords> {
+    let (name, without) = match what {
+        "show the stream in a window" => (
+            "Show them in a window",
+            "No other computer can be seen from here.",
+        ),
+        "decode HEVC" => (
+            "Decompress HEVC video",
+            "H.264 takes its place. Without either, only a very fast network will do.",
+        ),
+        "decode H.264" => (
+            "Decompress H.264 video",
+            "HEVC takes its place. Without either, only a very fast network will do.",
+        ),
+        "play sound" => (
+            "Play their sound",
+            "You will see them without hearing them.",
+        ),
+        "capture the screen" => ("Capture the screen", "Nobody can see this computer."),
+        "encode HEVC" => (
+            "Compress HEVC video",
+            "H.264 takes its place. Without either, only a very fast network will do.",
+        ),
+        "encode H.264" => (
+            "Compress H.264 video",
+            "HEVC takes its place. Without either, only a very fast network will do.",
+        ),
+        "capture what is played" => (
+            "Capture the sound",
+            "The others will see this computer without hearing it.",
+        ),
+        "use the pointer and the keyboard" => (
+            "Use the mouse and the keyboard",
+            "The others can watch this computer, and not control it.",
+        ),
+        "plug in gamepads" => (
+            "Plug in gamepads",
+            "The others cannot play here with a gamepad.",
+        ),
         _ => return None,
-    })
+    };
+    Some(AbilityWords { name, without })
 }

@@ -3,6 +3,7 @@ use std::rc::Rc;
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
 use cast_local::desk::{Ask, Status};
+use cast_words::Language;
 use eframe::egui::{Key, Theme, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -11,7 +12,7 @@ use super::*;
 use crate::look;
 use crate::testing::canvas::Textures;
 use crate::testing::{Pretended, SERVER, a_client, a_host};
-use crate::words::Language;
+use crate::words;
 
 mod pictures;
 
@@ -35,7 +36,7 @@ impl Window {
     fn drawn(machine: Pretended, language: Language, theme: Theme, size: Vec2, scale: f32) -> Self {
         let machine = Rc::new(machine);
         let textures = Textures::default();
-        let words = language.words();
+        let words = words::of(language);
         let model = Model::of(machine.as_ref());
         let harness = Harness::builder()
             .with_size(size)
@@ -260,6 +261,27 @@ fn a_server_is_checked_while_it_is_typed_and_finds_computers_from_then_on() {
     window.press("Connect: Desk");
     let orders = window.machine.client_orders.borrow();
     assert_eq!(orders[0].server.as_deref(), Some(SERVER));
+}
+
+#[test]
+fn what_a_computer_can_do_is_said_plainly_and_in_the_words_of_the_programs_when_asked() {
+    // Nothing is pressed that would have to be scrolled to.
+    let high = Vec2::new(SIZE.x, 2.0 * SIZE.y);
+    let machine = Pretended::default();
+    let mut window = Window::drawn(machine, Language::English, Theme::Light, high, 1.0);
+    window.turn_to(Page::Settings);
+    window.press("Check");
+    window.machine.finishes_the_check();
+    window.settle();
+    assert!(window.says("Compress H.264 video"));
+    assert!(window.says("HEVC takes its place"));
+    // It can do that, whatever else could not.
+    assert!(!window.says("H.264 takes its place"));
+    assert!(!window.says("NVIDIA"));
+
+    window.press("Show the technical details (in English)");
+
+    assert!(window.says("nvdec: no NVIDIA driver is installed"));
 }
 
 #[test]

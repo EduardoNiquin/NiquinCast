@@ -27,11 +27,11 @@ cast-local.workspace = true
 cast-rendezvous.workspace = true
 cast-session.workspace = true
 cast-transport.workspace = true
+cast-words.workspace = true
 dark-light.workspace = true
 eframe.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sys-locale.workspace = true
 tracing.workspace = true
 
 [build-dependencies]

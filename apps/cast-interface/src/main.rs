@@ -23,13 +23,13 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use cast_core::{app, paths};
+use cast_words::Language;
 use eframe::NativeOptions;
 use eframe::egui::ViewportBuilder;
 use eframe::icon_data;
 
 use crate::interface::Interface;
 use crate::machine::ThisMachine;
-use crate::words::Language;
 
 /// What the title bar says, and how the desktop knows the window.
 const TITLE: &str = "NiquinCast";
@@ -64,7 +64,7 @@ fn run() -> anyhow::Result<()> {
     };
     let make = |cc: &eframe::CreationContext<'_>| {
         let themes = theme::follow(&cc.egui_ctx);
-        let words = language.words();
+        let words = words::of(language);
         let interface = Interface::of(machine, words, logs, themes, &cc.egui_ctx);
         Ok(Box::new(interface) as Box<dyn eframe::App>)
     };

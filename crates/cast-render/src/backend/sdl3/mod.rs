@@ -140,6 +140,8 @@ pub struct Sdl3Renderer {
     report: Report,
     /// What the user has to know, until there is a picture again.
     notice: Option<Notice>,
+    /// What every notice ends with.
+    way_out: &'static str,
 }
 
 /// How a window opens.
@@ -151,6 +153,10 @@ pub struct Opening {
     pub full_screen: bool,
     /// Whether it shows the caption over the picture.
     pub report: bool,
+    /// What a notice ends with: that Ctrl+Alt+Shift+Q closes the window, in
+    /// the language of its user. In one that covers the display nothing else
+    /// says so.
+    pub way_out: &'static str,
 }
 
 /// When a frame that is presented reaches the screen.
@@ -275,6 +281,7 @@ impl Sdl3Renderer {
             system_keys: SystemKeys::default(),
             report: Report::new(opening.report),
             notice: None,
+            way_out: opening.way_out,
         };
         renderer.draw()?;
         Ok(renderer)
@@ -506,7 +513,7 @@ impl Renderer for Sdl3Renderer {
     }
 
     fn notice(&mut self, notice: &str) -> Result<bool, RenderError> {
-        self.notice = Some(Notice::saying(notice));
+        self.notice = Some(Notice::saying(notice, self.way_out));
         self.repaint()?;
         Ok(true)
     }
@@ -682,6 +689,7 @@ mod tests {
         pacing: Pacing::Immediate,
         full_screen: false,
         report: false,
+        way_out: "",
     };
 
     /// The vendor and the product of the gamepads that tests make up, which

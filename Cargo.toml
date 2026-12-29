@@ -27,6 +27,7 @@ cast-render = { path = "crates/cast-render" }
 cast-rendezvous = { path = "crates/cast-rendezvous" }
 cast-session = { path = "crates/cast-session" }
 cast-transport = { path = "crates/cast-transport" }
+cast-words = { path = "crates/cast-words" }
 
 # External crates
 anyhow = "1"

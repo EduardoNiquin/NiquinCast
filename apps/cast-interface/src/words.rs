@@ -7,39 +7,21 @@ mod spanish;
 
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
+use cast_words::Language;
 
-/// A language that the interface speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Language {
-    English,
-    Spanish,
+/// What is said of something that a computer can do or not.
+pub(crate) struct AbilityWords {
+    /// What it is called.
+    pub(crate) name: &'static str,
+    /// What it means that a computer cannot.
+    pub(crate) without: &'static str,
 }
 
-impl Language {
-    /// The first of the languages of the system that the interface speaks,
-    /// or else English.
-    pub(crate) fn of_the_system() -> Self {
-        Self::first_of(sys_locale::get_locales())
-    }
-
-    /// The first that is spoken of `locales`, as in "es-ES".
-    fn first_of(locales: impl IntoIterator<Item = String>) -> Self {
-        let mut spoken = locales.into_iter().filter_map(|locale| {
-            let language = locale.split(['-', '_', '.']).next()?;
-            match language.to_ascii_lowercase().as_str() {
-                "en" => Some(Self::English),
-                "es" => Some(Self::Spanish),
-                _ => None,
-            }
-        });
-        spoken.next().unwrap_or(Self::English)
-    }
-
-    pub(crate) fn words(self) -> &'static Words {
-        match self {
-            Self::English => &english::WORDS,
-            Self::Spanish => &spanish::WORDS,
-        }
+/// What the interface says in `language`.
+pub(crate) fn of(language: Language) -> &'static Words {
+    match language {
+        Language::English => &english::WORDS,
+        Language::Spanish => &spanish::WORDS,
     }
 }
 
@@ -144,44 +126,16 @@ pub(crate) struct Words {
     pub(crate) as_host: &'static str,
     pub(crate) it_can: &'static str,
     pub(crate) it_cannot: &'static str,
-    /// What the programs call something that they do, in this language. They
-    /// may do things that this does not know.
-    pub(crate) ability: fn(&str) -> Option<&'static str>,
+    /// Something that the programs do, by what they call it. They may do
+    /// things that this does not know.
+    pub(crate) ability: fn(&str) -> Option<AbilityWords>,
+    pub(crate) show_details: &'static str,
     pub(crate) log_is_in: fn(&str) -> String,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_language_is_the_first_of_the_system_that_is_spoken() {
-        for (locales, language) in [
-            (&["es-ES"][..], Language::Spanish),
-            (&["es_AR.UTF-8", "en-US"], Language::Spanish),
-            (&["fr-FR", "es"], Language::Spanish),
-            (&["en-GB", "es-ES"], Language::English),
-            (&["de-DE"], Language::English),
-            (&["C"], Language::English),
-            (&[], Language::English),
-        ] {
-            let locales = locales.iter().map(|&locale| locale.to_owned());
-            assert_eq!(Language::first_of(locales), language);
-        }
-    }
-
-    #[test]
-    fn every_trouble_is_said_in_a_sentence_of_its_own() {
-        for words in [Language::English.words(), Language::Spanish.words()] {
-            let mut said = Vec::new();
-            for &trouble in Trouble::ALL {
-                let sentence = (words.trouble)(trouble);
-                assert!(sentence.ends_with('.'), "{sentence}");
-                assert!(!said.contains(&sentence), "said twice: {sentence}");
-                said.push(sentence);
-            }
-        }
-    }
 
     #[test]
     fn what_the_programs_do_has_a_name_in_every_language() {
@@ -198,7 +152,7 @@ mod tests {
             "use the pointer and the keyboard",
             "plug in gamepads",
         ];
-        for words in [Language::English.words(), Language::Spanish.words()] {
+        for words in Language::ALL.map(of) {
             for ability in abilities {
                 assert!((words.ability)(ability).is_some(), "{ability}");
             }

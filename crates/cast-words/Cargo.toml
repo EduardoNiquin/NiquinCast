@@ -1,0 +1,17 @@
+[package]
+name = "cast-words"
+description = "What more than one program of NiquinCast says to its user, in their language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cast-core.workspace = true
+sys-locale.workspace = true

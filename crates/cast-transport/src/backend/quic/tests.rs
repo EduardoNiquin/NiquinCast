@@ -427,9 +427,10 @@ fn a_host_with_another_identity_is_refused() {
     let outcome = connect(listener.local_address(), expected, ROOMY);
 
     // The failure names both identities, so the user can tell what happened.
-    let Err(TransportError::Connect(reason)) = outcome else {
+    let Err(failure @ TransportError::AnotherHost { .. }) = outcome else {
         panic!("connecting gave {outcome:?}");
     };
+    let reason = failure.to_string();
     assert!(
         reason.contains(&actual.fingerprint().to_string())
             && reason.contains(&expected.to_string()),

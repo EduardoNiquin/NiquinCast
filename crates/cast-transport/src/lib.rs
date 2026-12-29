@@ -255,6 +255,14 @@ pub enum TransportError {
     /// The connection to the peer could not be established.
     #[error("could not connect: {0}")]
     Connect(String),
+    /// Whoever answered is not the host that was called.
+    #[error("the host proved the identity {proved}, not {expected}")]
+    AnotherHost {
+        /// The identity it proved.
+        proved: Fingerprint,
+        /// That of the host.
+        expected: Fingerprint,
+    },
     /// The transport itself could not be set up.
     #[error("the transport could not be set up")]
     Setup(#[source] Box<dyn std::error::Error + Send + Sync>),

@@ -265,6 +265,9 @@ it in the title of its window:
 NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8) · sound 41 ms
 ```
 
+Its window speaks Spanish on a system that does, there and where it says why there
+is no picture; the log is in English.
+
 The window takes the size of the stream when the first frame arrives, or the
 largest of its shape that the display has room for. With Ctrl, Alt and Shift
 held, three keys are the client's own, and no other key reaches the host:

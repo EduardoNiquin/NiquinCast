@@ -251,10 +251,10 @@ fn a_server_that_lies_about_who_is_there_does_not_pass_another_for_the_host() {
 
     let refused = search(&at, real, &Identity::generate().unwrap()).unwrap_err();
 
-    let SearchError::NotReached(TransportError::Connect(why)) = refused else {
+    let SearchError::NotReached(TransportError::AnotherHost { proved, .. }) = refused else {
         panic!("it ended with {refused:?}");
     };
-    assert!(why.contains(&theirs.fingerprint().to_string()), "{why}");
+    assert_eq!(proved, theirs.fingerprint());
     let listener: &mut dyn cast_transport::Listener = &mut listener;
     assert!(listener.accept(Duration::from_millis(100)).is_none());
 }

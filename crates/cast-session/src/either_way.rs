@@ -24,7 +24,7 @@ const HEAD_START: Duration = Duration::from_secs(1);
 #[error("the host was not reached at its address ({at_its_address}), nor through the server")]
 pub struct NeitherWay {
     /// What came of its address.
-    pub at_its_address: TransportError,
+    pub at_its_address: Box<TransportError>,
     /// What came of the server.
     #[source]
     pub through_the_server: SearchError,
@@ -83,7 +83,7 @@ fn first_of<T: Send + 'static>(
         let Ok(more) = came.recv() else {
             let gone = || TransportError::Connect("it was not tried to the end".to_owned());
             return Err(NeitherWay {
-                at_its_address: no_address.unwrap_or_else(gone),
+                at_its_address: Box::new(no_address.unwrap_or_else(gone)),
                 through_the_server: no_server.unwrap_or_else(|| gone().into()),
             });
         };

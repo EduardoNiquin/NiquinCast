@@ -758,6 +758,7 @@ dependencies = [
  "cast-rendezvous",
  "cast-session",
  "cast-transport",
+ "cast-words",
  "clap",
  "tempfile",
  "thiserror 2.0.21",
@@ -875,13 +876,13 @@ dependencies = [
  "cast-rendezvous",
  "cast-session",
  "cast-transport",
+ "cast-words",
  "dark-light",
  "eframe",
  "egui_kittest",
  "image",
  "serde",
  "serde_json",
- "sys-locale",
  "tracing",
  "winresource",
 ]
@@ -962,6 +963,7 @@ dependencies = [
  "cast-render",
  "cast-rendezvous",
  "cast-transport",
+ "cast-words",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1002,6 +1004,14 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "cast-words"
+version = "0.1.0"
+dependencies = [
+ "cast-core",
+ "sys-locale",
 ]
 
 [[package]]

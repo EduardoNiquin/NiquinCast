@@ -106,8 +106,8 @@ const SERVER_NAME: &str = "niquincast";
 /// # Errors
 ///
 /// Returns [`TransportError::Connect`] when the host cannot be reached at
-/// any of the addresses or is not the expected one, with what went wrong at
-/// each, and [`TransportError::Setup`] when no local socket can be opened.
+/// any of the addresses, with what went wrong at each,
+/// [`TransportError::AnotherHost`] when another one is there, and [`TransportError::Setup`] when no local socket can be opened.
 pub fn connect(
     addresses: impl IntoIterator<Item = SocketAddr>,
     host: Fingerprint,
@@ -176,21 +176,27 @@ pub fn connect_directly(
 }
 
 /// Tries `connect` on each of `addresses` in turn and returns the first
-/// connection made, or what every one of them failed with.
+/// connection made, or what every one of them failed with. That another host
+/// is at one of them says more than that nobody is at the others.
 fn first_reachable<T>(
     addresses: impl IntoIterator<Item = SocketAddr>,
     mut connect: impl FnMut(SocketAddr) -> Result<T, TransportError>,
 ) -> Result<T, TransportError> {
     let mut failures = Vec::new();
+    let mut another = None;
     for address in addresses {
         match connect(address) {
             Ok(connection) => return Ok(connection),
             Err(TransportError::Connect(reason)) => failures.push(format!("{address}: {reason}")),
+            Err(refused @ TransportError::AnotherHost { .. }) => another = Some(refused),
             // Not about this address: the next one would fare no better.
             Err(other) => return Err(other),
         }
     }
 
+    if let Some(refused) = another {
+        return Err(refused);
+    }
     if failures.is_empty() {
         failures.push("there is no address to connect to".to_owned());
     }
@@ -225,8 +231,8 @@ fn connect_to(
     direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
     let (config, refused) = tls::client(Some(host), identity, limits, direct.is_some())?;
-    let (endpoint, connection) = reach(address, config)
-        .map_err(|error| refusal_of(&refused, host).map_or(error, TransportError::Connect))?;
+    let (endpoint, connection) =
+        reach(address, config).map_err(|error| refusal_of(&refused, host).unwrap_or(error))?;
 
     if let Some(direct) = direct {
         if direct::is_wanted_by_both(&connection) {
@@ -252,11 +258,11 @@ fn connect_to(
     ))
 }
 
-/// What is said of a host that was `refused` because it is not `host`, if it
-/// was.
-fn refusal_of(refused: &RefusedIdentity, host: Fingerprint) -> Option<String> {
-    let proved = refused.get()?;
-    Some(format!("the host proved the identity {proved}, not {host}"))
+/// What becomes of a host that was `refused` because it is not the one that
+/// was `expected`, if it was.
+fn refusal_of(refused: &RefusedIdentity, expected: Fingerprint) -> Option<TransportError> {
+    let proved = *refused.get()?;
+    Some(TransportError::AnotherHost { proved, expected })
 }
 
 #[cfg(test)]
@@ -309,6 +315,24 @@ mod reaching {
             reasons,
             format!("{FIRST}: nobody home; {SECOND}: nobody home")
         );
+    }
+
+    #[test]
+    fn another_host_at_one_address_is_told_rather_than_silence_at_the_next() {
+        let [proved, expected] = [1, 2].map(|number| Fingerprint::from([number; 32]));
+
+        let reached = first_reachable([FIRST, SECOND], |address| {
+            if address == FIRST {
+                Err(TransportError::AnotherHost { proved, expected })
+            } else {
+                nobody_home::<()>()
+            }
+        });
+
+        let Err(TransportError::AnotherHost { proved: by, .. }) = reached else {
+            panic!("connecting gave {reached:?}");
+        };
+        assert_eq!(by, proved);
     }
 
     #[test]

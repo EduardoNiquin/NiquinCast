@@ -36,8 +36,8 @@ use crate::{Connection, ReceiveLimits, TransportError};
 ///
 /// # Errors
 ///
-/// Returns [`TransportError::Connect`] when it is not the host that is there,
-/// or no path to it opens, and [`TransportError::Setup`] when this side cannot
+/// Returns [`TransportError::AnotherHost`] when it is not the host that is
+/// there, [`TransportError::Connect`] when no path to it opens, and [`TransportError::Setup`] when this side cannot
 /// begin.
 pub fn connect_introduced(
     pipe: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -64,8 +64,7 @@ pub fn connect_introduced(
                 Ok(Err(error)) => error.to_string(),
                 _ => "the host did not go on".to_owned(),
             };
-            let failed = refusal_of(&refused, host).unwrap_or(failed);
-            return Err(TransportError::Connect(failed));
+            return Err(refusal_of(&refused, host).unwrap_or(TransportError::Connect(failed)));
         }
     };
 

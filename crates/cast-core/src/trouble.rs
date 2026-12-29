@@ -43,8 +43,10 @@ macro_rules! troubles {
 }
 
 troubles! {
-    /// Nobody answers at the address, or not the host that is known there.
+    /// Nobody answers at the address.
     Unreachable,
+    /// Who answers at the address is not the host that is known there.
+    AnotherComputer,
     /// The address is none, or no machine has that name.
     BadAddress,
     /// The server that finds hosts cannot be reached.

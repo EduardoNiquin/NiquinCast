@@ -20,6 +20,8 @@ pub(crate) struct Preferences {
     /// Why they could not be read or kept.
     pub(crate) trouble: Option<Trouble>,
     pub(crate) check: Check,
+    /// Whether the user wants to see what the programs say of it themselves.
+    pub(crate) shows_details: bool,
 }
 
 /// The settings as the user sees them.
@@ -117,6 +119,7 @@ impl Preferences {
             settings,
             trouble,
             check: Check::NotAsked,
+            shows_details: false,
         }
     }
 

@@ -30,6 +30,8 @@ pub(crate) fn of(error: &anyhow::Error) -> Trouble {
             || cause.is::<NoHomeDirectory>()
         {
             Some(Trouble::Files)
+        } else if let Some(TransportError::AnotherHost { .. }) = cause.downcast_ref() {
+            Some(Trouble::AnotherComputer)
         } else if cause.is::<TransportError>() {
             // One that breaks later is an error of the session.
             Some(Trouble::Unreachable)
@@ -56,11 +58,19 @@ mod tests {
         let lost = || TransportError::Lost("gone".to_owned());
         for (error, trouble) in [
             (anyhow::Error::new(lost()), Trouble::Unreachable),
+            (
+                TransportError::AnotherHost {
+                    proved: [1; 32].into(),
+                    expected: [2; 32].into(),
+                }
+                .into(),
+                Trouble::AnotherComputer,
+            ),
             (SessionError::Transport(lost()).into(), Trouble::Lost),
             (SessionError::Refused(Refusal::Busy).into(), Trouble::Busy),
             (
                 NeitherWay {
-                    at_its_address: lost(),
+                    at_its_address: Box::new(lost()),
                     through_the_server: FindError::NotThere.into(),
                 }
                 .into(),

@@ -9,7 +9,7 @@ use crate::model::computers::Form;
 use crate::testing::canvas;
 
 /// High enough for all of a page that would have to be scrolled.
-const HIGH: f32 = 1_360.0;
+const HIGH: f32 = 1_520.0;
 /// As narrow as the window gets.
 const NARROW: Vec2 = Vec2::new(crate::LEAST_SIZE[0], HIGH);
 
@@ -139,6 +139,13 @@ fn of_the_settings() -> Vec<Sight> {
     vec![
         ("settings", Pretended::default(), |window| {
             window.turn_to(Page::Settings);
+        }),
+        ("settings-details", Pretended::default(), |window| {
+            window.turn_to(Page::Settings);
+            window.press(window.words.try_it);
+            window.machine.finishes_the_check();
+            window.settle();
+            window.press(window.words.show_details);
         }),
         ("settings-checked", Pretended::default(), |window| {
             window.turn_to(Page::Settings);

@@ -13,12 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cast_codec::backend::raw::RawDecoder;
+use cast_core::trouble::Trouble;
 use cast_frame::{Codec, Frame};
 use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
 use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_session::{ClientPipeline, SessionError, StopSignal};
 use cast_transport::backend::loopback;
 use cast_transport::{Connection, Delivery, Received};
+use cast_words::Language;
 
 use crate::common::{
     PATIENCE, eventually, in_background, next_message, start_client, start_stoppable_client,
@@ -153,9 +155,33 @@ fn a_client_that_is_refused_says_why_in_its_window_until_the_user_closes_it() {
         matches!(ended, Err(SessionError::Refused(Refusal::Busy))),
         "the client ended with {ended:?}"
     );
-    let expected = "The host refused this client: it is streaming to another client, and \
-                    serves one at a time; try again once that one has left.";
+    let expected = (Language::English.words().trouble)(Trouble::Busy);
     assert_eq!(watched.notices(), [expected]);
+}
+
+#[test]
+fn a_window_speaks_the_language_of_its_user() {
+    let (mut host, connection) = loopback::pair(ROOMY);
+    let watched = Watched::default();
+    let window = watched.window();
+    let client = in_background(move || {
+        ClientPipeline::new(connection, vec![Box::new(RawDecoder)], Box::new(window))
+            .speaking(Language::Spanish)
+            .run(&StopSignal::new())
+    });
+    greet(&mut host, PROTOCOL_VERSION);
+    let words = Language::Spanish.words();
+    assert!(eventually(|| watched.notices() == [words.stream.waiting]));
+
+    say(&mut host, &Message::Refused(Refusal::NoScreen));
+
+    let why = (words.trouble)(Trouble::HostHasNoScreen);
+    assert!(eventually(|| watched
+        .notices()
+        .last()
+        .is_some_and(|said| said == why)));
+    watched.closed.store(true, Ordering::Relaxed);
+    client.finished().unwrap_err();
 }
 
 #[test]
@@ -192,9 +218,9 @@ fn a_client_of_another_version_than_its_host_says_so_in_its_window() {
     watched.closed.store(true, Ordering::Relaxed);
     client.finished().unwrap_err();
     let notice = &watched.notices()[0];
-    assert!(
-        notice.contains("update the program on this machine"),
-        "{notice}"
+    assert_eq!(
+        notice,
+        (Language::English.words().trouble)(Trouble::ThisIsOlder)
     );
 }
 

@@ -66,16 +66,21 @@ impl From<&SearchError> for Trouble {
                 FindError::Setup(_) => Self::Other,
             },
             SearchError::NotReached(TransportError::Connect(_)) => Self::NoPath,
+            SearchError::NotReached(TransportError::AnotherHost { .. }) => Self::AnotherComputer,
             SearchError::NotReached(_) => Self::Other,
         }
     }
 }
 
 impl From<&NeitherWay> for Trouble {
-    /// That the address does not answer is no news to who is away from it.
-    /// What came of the server is.
+    /// That nobody answers at the address is no news to who is away from it.
+    /// What came of the server is, unless it found nobody and somebody else
+    /// is at the address.
     fn from(error: &NeitherWay) -> Self {
-        (&error.through_the_server).into()
+        match (&*error.at_its_address, &error.through_the_server) {
+            (TransportError::AnotherHost { .. }, SearchError::NotFound(_)) => Self::AnotherComputer,
+            (_, by_server) => by_server.into(),
+        }
     }
 }
 
@@ -133,10 +138,28 @@ mod tests {
         ] {
             assert_eq!(Trouble::from(&error), trouble);
             let neither = NeitherWay {
-                at_its_address: TransportError::Connect("nobody there".to_owned()),
+                at_its_address: Box::new(TransportError::Connect("nobody there".to_owned())),
                 through_the_server: error,
             };
             assert_eq!(Trouble::from(&neither), trouble);
         }
+    }
+
+    #[test]
+    fn a_host_that_was_set_up_anew_is_told_apart_from_one_that_is_off() {
+        let neither = |through_the_server| NeitherWay {
+            at_its_address: Box::new(TransportError::AnotherHost {
+                proved: [1; 32].into(),
+                expected: [2; 32].into(),
+            }),
+            through_the_server,
+        };
+        let no_way = TransportError::Connect("no way opened".to_owned());
+
+        let off = Trouble::from(&neither(FindError::NotThere.into()));
+        assert_eq!(off, Trouble::AnotherComputer);
+        // The one that was meant is somewhere else.
+        let away = Trouble::from(&neither(no_way.into()));
+        assert_eq!(away, Trouble::NoPath);
     }
 }

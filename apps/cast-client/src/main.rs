@@ -26,6 +26,7 @@ use cast_audio::backend::opus::OpusDecoder;
 use cast_audio::backend::sdl3::Sdl3Player;
 use cast_codec::Decoder;
 use cast_codec::backend::raw::RawDecoder;
+use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_frame::GpuDevice;
 use cast_identity::{Fingerprint, Identity, KnownHosts};
@@ -36,6 +37,7 @@ use cast_rendezvous::ServerAddress;
 use cast_session::{ClientPipeline, ClientSound, StopSignal};
 use cast_transport::Connection;
 use cast_transport::backend::quic::{self, Direct};
+use cast_words::Language;
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 use crate::hosts::{HostOptions, NotPaired};
@@ -125,7 +127,7 @@ impl WindowOptions {
     /// refresh on average where the system says when the display refreshes,
     /// and elsewhere up to two more in `show` when frames come faster than
     /// the display; a torn picture is a fault anyone sees.
-    fn opening(&self) -> Opening {
+    fn opening(&self, language: Language) -> Opening {
         Opening {
             pacing: if self.no_vsync {
                 Pacing::Immediate
@@ -134,6 +136,7 @@ impl WindowOptions {
             },
             full_screen: self.full_screen,
             report: self.report,
+            way_out: language.words().stream.way_out,
         }
     }
 }
@@ -162,6 +165,7 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// Presents the stream of `host` until the host ends it, the window is
 /// closed or the process is asked to stop.
 fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
+    let language = Language::of_the_system();
     // With a server it need not lead anywhere from here.
     let addresses = if cli.signal.is_some() {
         Vec::new()
@@ -173,12 +177,13 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     tracing::info!(fingerprint = %identity.fingerprint(), "this machine proves this identity");
     let expected = cli.which.expected_of(host, &addresses, &identity, known)?;
     let Some(expected) = expected else {
-        let why = NotPaired(host.to_owned());
         if !cli.no_explaining {
-            let (mut renderer, _) = renderer(cli)?;
-            cast_session::explain(renderer.as_mut(), &why.to_string(), &stop_on_interrupt()?)?;
+            let (mut renderer, _) = renderer(cli, language)?;
+            let stop = stop_on_interrupt()?;
+            let words = language.words();
+            cast_session::explain(renderer.as_mut(), Trouble::Unpaired, words, &stop)?;
         }
-        return Err(why.into());
+        return Err(NotPaired(host.to_owned()).into());
     };
     let connection = connect(cli, host, addresses, expected, &identity)
         .with_context(|| format!("could not reach `{host}`"))?;
@@ -187,8 +192,9 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     // request to stop ends the process at once.
     let stop = stop_on_interrupt()?;
     // Opened last, so that a host that cannot be reached shows no window.
-    let (renderer, device) = renderer(cli)?;
-    let mut client = ClientPipeline::new(connection, decoders(device.as_ref()), renderer);
+    let (renderer, device) = renderer(cli, language)?;
+    let mut client =
+        ClientPipeline::new(connection, decoders(device.as_ref()), renderer).speaking(language);
     if cli.no_explaining {
         client = client.without_explaining();
     }
@@ -263,13 +269,16 @@ fn stop_on_interrupt() -> anyhow::Result<StopSignal> {
     Ok(stop)
 }
 
-/// What the user sees the stream on, and the graphics card it draws with if
+/// What the user sees the stream on, who speaks `language`, and the graphics card it draws with if
 /// there is one that decoders can share.
-fn renderer(cli: &Cli) -> anyhow::Result<(Box<dyn Renderer>, Option<GpuDevice>)> {
+fn renderer(
+    cli: &Cli,
+    language: Language,
+) -> anyhow::Result<(Box<dyn Renderer>, Option<GpuDevice>)> {
     if cli.no_window {
         return Ok((Box::new(NullRenderer), None));
     }
-    let window = Sdl3Renderer::open(WINDOW_TITLE, cli.window.opening())
+    let window = Sdl3Renderer::open(WINDOW_TITLE, cli.window.opening(language))
         .context("could not open a window; `--no-window` runs without one")?;
     let device = window.gpu_device();
     Ok((Box::new(window), device))
@@ -340,8 +349,11 @@ mod tests {
         assert_eq!(cli.host.as_deref(), Some("--forget:1"));
         assert!(cli.no_explaining && cli.plays_sound() && !cli.direct);
         assert!(cli.signal.is_none());
-        assert_eq!(cli.window.opening().pacing, Pacing::Display);
-        assert!(!cli.window.opening().full_screen);
+        assert_eq!(
+            cli.window.opening(Language::English).pacing,
+            Pacing::Display
+        );
+        assert!(!cli.window.opening(Language::English).full_screen);
 
         let server = format!("find.example:443/{}", "ab".repeat(32));
         let cli = parse(&ClientOrder {
@@ -354,8 +366,11 @@ mod tests {
         });
         assert!(cli.direct && !cli.plays_sound());
         assert_eq!(cli.signal.unwrap().to_string(), server);
-        assert_eq!(cli.window.opening().pacing, Pacing::Immediate);
-        assert!(cli.window.opening().full_screen);
+        assert_eq!(
+            cli.window.opening(Language::English).pacing,
+            Pacing::Immediate
+        );
+        assert!(cli.window.opening(Language::English).full_screen);
     }
 
     #[test]
@@ -392,7 +407,7 @@ mod tests {
             Cli::try_parse_from(arguments.iter().chain(extra))
                 .unwrap()
                 .window
-                .opening()
+                .opening(Language::Spanish)
         };
 
         // It waits for the display, beside other windows, with its report
@@ -401,6 +416,7 @@ mod tests {
             pacing: Pacing::Display,
             full_screen: false,
             report: false,
+            way_out: "Ctrl+Alt+Mayús+Q cierra esta ventana.",
         };
         assert_eq!(parse(&[]), plain);
         assert_eq!(

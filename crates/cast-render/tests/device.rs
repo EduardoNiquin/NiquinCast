@@ -20,6 +20,7 @@ fn a_device_may_be_let_go_of_after_the_window_it_came_from() {
         pacing: Pacing::Immediate,
         full_screen: false,
         report: false,
+        way_out: "",
     };
     let window = Sdl3Renderer::open("test", opening).unwrap();
     let device = window.gpu_device();
