@@ -48,6 +48,8 @@ pub(crate) struct Lane {
     /// The only one whose datagrams are taken from the host's side.
     pub(crate) host: SocketAddr,
     pub(crate) filter: Arc<Filter>,
+    /// Whether this way is cut, which may change while it runs.
+    pub(crate) cut: Arc<AtomicBool>,
     pub(crate) counters: Arc<Counters>,
     pub(crate) stopped: Arc<AtomicBool>,
 }
@@ -78,6 +80,7 @@ impl Lane {
             client,
             host,
             filter,
+            cut,
             counters,
             stopped,
         } = self;
@@ -97,7 +100,10 @@ impl Lane {
                     Way::ToHost => Source::Clients(&client),
                     Way::ToClient => Source::Host(host),
                 };
-                receive(&entrance, &from, &*filter, &queue, &counters, &stopped);
+                let carried = |datagram: &[u8]| {
+                    !cut.load(Ordering::Relaxed) && filter(way, datagram)
+                };
+                receive(&entrance, &from, carried, &queue, &counters, &stopped);
             }
         };
         threads.push(thread::Builder::new().name(name("in")).spawn(receiving)?);
@@ -276,12 +282,12 @@ struct InTransit {
     datagram: Vec<u8>,
 }
 
-/// Queues every datagram that arrives at `entrance`, or drops it when the
-/// queue is full.
+/// Queues every datagram that arrives at `entrance` and is `carried`, or
+/// drops it when the queue is full.
 fn receive(
     entrance: &UdpSocket,
     from: &Source<'_>,
-    filter: &Filter,
+    carried: impl Fn(&[u8]) -> bool,
     queue: &Queue,
     counters: &Counters,
     stopped: &AtomicBool,
@@ -305,7 +311,7 @@ fn receive(
             }
         };
         let datagram = &buffer[..len];
-        if !from.takes(sender) || !filter(way, datagram) {
+        if !from.takes(sender) || !carried(datagram) {
             continue;
         }
         counters.taken();
