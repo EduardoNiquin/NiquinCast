@@ -79,6 +79,8 @@ troubles! {
     CannotListen,
     /// What this machine keeps in files cannot be read or written.
     Files,
+    /// A program that is to do it is not beside this one.
+    NotInstalled,
     /// The program ended without a word: it crashed, or was ended.
     Crashed,
     /// Anything else. The log says what.

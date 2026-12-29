@@ -1,0 +1,228 @@
+//! The page of who comes in to this computer.
+
+use cast_identity::{KnownClient, Rights};
+use eframe::egui::{RichText, Ui};
+
+use super::Scene;
+use super::parts::{
+    begin_in, card, colours, dot, field, known_as, main_button, note, title, was_entered, wrong,
+};
+use crate::look::strong;
+use crate::model::Model;
+use crate::model::this_computer::{Inviting, On, Outcome, ShownCode, State, ThisComputer, called};
+use crate::settings::Settings;
+use crate::words::Words;
+
+const NAME_WIDTH: f32 = 280.0;
+
+pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
+    let settings = model.preferences.settings();
+    let this = &mut model.this_computer;
+    let words = scene.words;
+    match this.state(scene.machine) {
+        Ok(state) => card(ui, |ui| match state {
+            State::Off => off(ui, this, settings, scene),
+            State::Starting => starting(ui, this, scene),
+            State::On(on) => show_on(ui, this, &on, scene),
+            State::Stopping => {
+                ui.label(words.stopping);
+            }
+        }),
+        Err(trouble) => wrong(ui, (words.trouble)(trouble)),
+    }
+    ui.add_space(12.0);
+    clients(ui, this, scene);
+}
+
+fn off(ui: &mut Ui, this: &mut ThisComputer, settings: &Settings, scene: &Scene<'_>) {
+    let words = scene.words;
+    ui.horizontal(|ui| {
+        dot(ui, colours(ui).faded, false);
+        title(ui, words.off);
+    });
+    ui.label(words.off_note);
+    show_trouble(ui, this, words);
+    ui.add_space(8.0);
+    if main_button(ui, words.allow).clicked() {
+        this.start(scene.machine, settings);
+    }
+}
+
+fn starting(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
+    title(ui, scene.words.starting);
+    ui.label(scene.words.starting_note);
+    ui.add_space(8.0);
+    if ui.button(scene.words.cancel).clicked() {
+        this.stop(scene.machine);
+    }
+}
+
+/// Others may come in.
+fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
+    let words = scene.words;
+    ui.horizontal(|ui| {
+        dot(ui, colours(ui).open, true);
+        title(ui, words.on);
+    });
+    match &on.client {
+        Some((name, may)) => ui.label((words.connected)(name, *may)),
+        None => ui.label(words.nobody_connected),
+    };
+    note(ui, words.on_note);
+    ui.add_space(8.0);
+
+    if let Some(code) = &on.code {
+        show_code(ui, this, on, code, scene);
+    } else if this.inviting.is_some() {
+        invite(ui, this, scene);
+    } else {
+        match &this.outcome {
+            Some(Outcome::Paired(name)) => {
+                let open = colours(ui).open;
+                ui.label(RichText::new((words.paired)(name)).color(open));
+            }
+            Some(Outcome::Unused) => {
+                ui.label(words.code_unused);
+            }
+            None => {}
+        }
+        show_trouble(ui, this, words);
+        show_address(ui, on, words);
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if main_button(ui, words.let_in).clicked() {
+                this.begin_inviting();
+            }
+            if ui.button(words.stop).clicked() {
+                this.stop(scene.machine);
+            }
+        });
+    }
+}
+
+/// What the other computer is told to connect to.
+fn show_address(ui: &mut Ui, on: &On, words: &Words) {
+    let address = on.address.to_string();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(words.own_address);
+        ui.label(RichText::new(&address).font(strong(15.0)));
+        if known_as(
+            ui.button(words.copy),
+            &(words.of_computer)(words.copy, &address),
+        )
+        .clicked()
+        {
+            ui.copy_text(address);
+        }
+    });
+    if on.is_only_here {
+        wrong(ui, words.only_here);
+    }
+}
+
+/// What the user says of whom they want to let in.
+fn invite(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
+    let words = scene.words;
+    let Some(inviting) = &mut this.inviting else {
+        return;
+    };
+    let is_waiting = inviting.is_waiting();
+    let entered = ui.add_enabled_ui(!is_waiting, |ui| {
+        let Inviting { may, name, .. } = inviting;
+        title(ui, words.let_in);
+        ui.label(words.let_in_to);
+        for each in [Rights::Watch, Rights::Control] {
+            ui.radio_value(may, each, (words.may)(each));
+        }
+        note(ui, words.control_note);
+        ui.add_space(4.0);
+        let name = field(ui, words.name_if_any, name, NAME_WIDTH);
+        begin_in(ui, &name);
+        was_entered(ui, &name)
+    });
+    if is_waiting {
+        ui.label(words.asking_for_code);
+    }
+    show_trouble(ui, this, words);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        let show = ui.add_enabled_ui(!is_waiting, |ui| main_button(ui, words.show_code).clicked());
+        if show.inner || entered.inner {
+            this.invite(scene.machine);
+        }
+        if ui.button(words.cancel).clicked() {
+            this.uninvite(scene.machine);
+        }
+    });
+}
+
+/// The code, big enough to be read from the other computer.
+fn show_code(ui: &mut Ui, this: &mut ThisComputer, on: &On, shown: &ShownCode, scene: &Scene<'_>) {
+    let words = scene.words;
+    title(ui, words.type_this_code);
+    show_address(ui, on, words);
+    ui.label(RichText::new(&shown.code).font(strong(44.0)));
+    let left = shown.left.as_secs();
+    let time = (words.time_left)(left / 60, left % 60);
+    ui.label(format!("{time} · {}", (words.may)(shown.may)));
+    ui.add_space(8.0);
+    if ui.button(words.take_code_back).clicked() {
+        this.uninvite(scene.machine);
+    }
+}
+
+fn show_trouble(ui: &mut Ui, this: &ThisComputer, words: &Words) {
+    if let Some(trouble) = this.trouble {
+        wrong(ui, (words.trouble)(trouble));
+    }
+}
+
+/// Those that are let in.
+fn clients(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
+    let words = scene.words;
+    title(ui, words.who_may_come_in);
+    let clients = match this.clients() {
+        Ok(clients) => clients.to_vec(),
+        Err(trouble) => return wrong(ui, (words.trouble)(trouble)),
+    };
+    if clients.is_empty() {
+        note(ui, words.nobody_may);
+        return;
+    }
+    for client in &clients {
+        ui.push_id(client.fingerprint.to_string(), |ui| {
+            card(ui, |ui| show_client(ui, this, client, scene));
+        });
+    }
+}
+
+fn show_client(ui: &mut Ui, this: &mut ThisComputer, client: &KnownClient, scene: &Scene<'_>) {
+    let words = scene.words;
+    let name = called(client.name.as_deref(), client.fingerprint);
+    if this.forgetting == Some(client.fingerprint) {
+        title(ui, &(words.forget_client)(&name));
+        note(ui, words.forget_client_note);
+        ui.horizontal(|ui| {
+            if ui.button(words.yes_forget).clicked() {
+                this.forget(scene.machine);
+            }
+            if ui.button(words.no_keep).clicked() {
+                this.forgetting = None;
+            }
+        });
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            title(ui, &name);
+            note(ui, (words.may)(client.may));
+        });
+        let at_the_end = eframe::egui::Layout::right_to_left(eframe::egui::Align::Center);
+        ui.with_layout(at_the_end, |ui| {
+            let full = (words.of_computer)(words.forget, &name);
+            if known_as(ui.button(words.forget), &full).clicked() {
+                this.forgetting = Some(client.fingerprint);
+            }
+        });
+    });
+}

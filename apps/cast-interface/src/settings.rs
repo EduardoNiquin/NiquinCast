@@ -1,0 +1,110 @@
+//! The few things that the user sets, and how they are kept.
+
+use std::error::Error;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::num::NonZeroU32;
+
+use cast_local::{ClientOrder, HostOrder, PORT};
+use serde::{Deserialize, Serialize};
+
+/// The most megabits a second that the programs take without being told.
+const MEGABITS: NonZeroU32 = NonZeroU32::new(20).unwrap();
+
+/// What the user sets. One that the file does not name is as on a first
+/// start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a setting of its own"
+)]
+pub(crate) struct Settings {
+    /// Where this computer listens while others may come in.
+    pub(crate) listen: SocketAddr,
+    /// Whether both sides look for a shorter way to each other.
+    pub(crate) direct: bool,
+    /// Whether sound goes with the picture.
+    pub(crate) sound: bool,
+    /// Whether each frame waits for the display.
+    pub(crate) vsync: bool,
+    /// The most megabits a second that this computer sends.
+    pub(crate) megabits: NonZeroU32,
+}
+
+impl Default for Settings {
+    /// Unlike `cast-host`, it listens on the network: its user has said with
+    /// a button that others may come in.
+    fn default() -> Self {
+        Self {
+            listen: (Ipv4Addr::UNSPECIFIED, PORT).into(),
+            direct: false,
+            sound: true,
+            vsync: true,
+            megabits: MEGABITS,
+        }
+    }
+}
+
+impl Settings {
+    /// Those in the file that holds `text`.
+    pub(crate) fn read(text: &[u8]) -> serde_json::Result<Self> {
+        serde_json::from_slice(text)
+    }
+
+    /// What a file with them holds.
+    pub(crate) fn written(&self) -> Result<Vec<u8>, Box<dyn Error + Send + Sync>> {
+        Ok(serde_json::to_vec_pretty(self)?)
+    }
+
+    /// How a host is to run with them.
+    pub(crate) fn host_order(&self) -> HostOrder {
+        HostOrder {
+            listen: self.listen,
+            direct: self.direct,
+            sound: self.sound,
+            megabits: self.megabits,
+        }
+    }
+
+    /// How a client is to show the host at `address` with them.
+    pub(crate) fn client_order(&self, address: &str, full_screen: bool) -> ClientOrder {
+        ClientOrder {
+            address: address.to_owned(),
+            direct: self.direct,
+            sound: self.sound,
+            vsync: self.vsync,
+            full_screen,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_are_read_as_they_were_written() {
+        let settings = Settings {
+            listen: "192.0.2.1:5000".parse().unwrap(),
+            direct: true,
+            sound: false,
+            vsync: false,
+            megabits: NonZeroU32::new(35).unwrap(),
+        };
+
+        let text = settings.written().unwrap();
+
+        assert_eq!(Settings::read(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_setting_that_the_file_does_not_name_is_as_on_a_first_start() {
+        let read = Settings::read(br#"{"sound": false, "of a later version": 1}"#).unwrap();
+
+        let expected = Settings {
+            sound: false,
+            ..Settings::default()
+        };
+        assert_eq!(read, expected);
+    }
+}
