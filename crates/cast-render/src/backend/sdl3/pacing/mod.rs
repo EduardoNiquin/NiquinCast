@@ -44,6 +44,8 @@ pub(super) struct Handovers {
     /// The last frame handed over when one was found to be late. What became
     /// of those up to it was settled before anything was done about it.
     settled: u64,
+    /// The refresh the last frame was for.
+    taken: Option<Instant>,
     /// The moment after which refreshes are for a frame again.
     left_out_until: Option<Instant>,
 }
@@ -71,7 +73,9 @@ impl Handovers {
     /// it is not known when the display refreshes.
     ///
     /// At most a refresh before it: a frame handed over earlier would wait
-    /// in the system for the one before it.
+    /// in the system for the one before it. And no refresh is named for two
+    /// frames, as it would be when the second is given less than the first:
+    /// the system would show one of them at most.
     pub(super) fn next(&mut self, now: Instant, refreshes: Refreshes) -> Option<Instant> {
         self.named = None;
         if !refreshes.are_known_at(now) {
@@ -79,8 +83,12 @@ impl Handovers {
         }
         let every = refreshes.every();
         let ahead = self.drawing.allowance(every) + self.margin.given(self.most(every));
-        let soonest = now.checked_add(ahead)?;
-        let refresh = refreshes.first_after(soonest.max(self.left_out_until.unwrap_or(soonest)))?;
+        let free = self.taken.map(|taken| taken + every / 2);
+        let soonest = now
+            .checked_add(ahead)?
+            .max(free.unwrap_or(now))
+            .max(self.left_out_until.unwrap_or(now));
+        let refresh = refreshes.first_after(soonest)?;
         let handover = refresh.checked_sub(ahead)?;
         self.named = Some(Named { handover, refresh });
         Some(handover)
@@ -98,6 +106,7 @@ impl Handovers {
         let Some(named) = self.named.take() else {
             return;
         };
+        self.taken = Some(named.refresh);
         if self.handed.len() == HANDED_AT_MOST {
             self.handed.pop_front();
         }

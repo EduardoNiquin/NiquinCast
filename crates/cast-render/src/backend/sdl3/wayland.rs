@@ -417,8 +417,10 @@ mod tests {
             window.present(&picture.unwrap()).unwrap();
         }
 
-        // Some are still on their way, and a busy machine leaves some out.
-        assert!(told.len() > 60, "told of {} frames", told.len());
+        // Some are still on their way, and a busy machine leaves some out. It
+        // is far more than the half there was when two frames were handed over
+        // for the same refresh.
+        assert!(told.len() > 80, "told of {} frames", told.len());
         assert!(told.is_sorted_by(|a, b| a.frame < b.frame && a.at < b.at));
         assert!(told.iter().all(|shown| shown.at > started));
         assert!(window.next_handover(Instant::now()).is_some());

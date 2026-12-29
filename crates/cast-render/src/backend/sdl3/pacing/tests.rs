@@ -255,3 +255,31 @@ fn no_moment_is_named_once_it_is_long_ago_that_the_display_was_seen_to_refresh()
     assert!(handovers.next(start + 500 * MS, refreshes).is_some());
     assert_eq!(handovers.next(start + 5_000 * MS, refreshes), None);
 }
+
+#[test]
+fn no_refresh_is_named_for_two_frames() {
+    let start = Instant::now();
+    let refreshes = Refreshes::new(start, REFRESH).unwrap();
+    let mut handovers = Handovers::default();
+    let mut now = start;
+    let mut last = start;
+    // There is always a newer frame, and every one is given
+    // less than the one before.
+    for frame in 1..=20 {
+        let handover = handovers.next(now, refreshes).unwrap();
+        let named = handovers.named.unwrap().refresh;
+        assert_eq!(refreshes.between(last, named), 1, "frame {frame}");
+        last = named;
+
+        now = handover;
+        handovers.handed_over(frame, now);
+        handovers.reached(
+            Shown {
+                frame,
+                at: named,
+                every: Some(REFRESH),
+            },
+            refreshes,
+        );
+    }
+}
