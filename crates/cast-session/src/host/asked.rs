@@ -67,7 +67,15 @@ impl Asked {
         }
     }
 
-    /// Forgets all of it: the client moves the pointer no more.
+    /// When the client asked for a place for the first time at `start` or
+    /// after, if it did, as far as is remembered.
+    pub(super) fn first_since(&self, start: Instant) -> Option<Instant> {
+        let state = self.state();
+        let mut asked = state.places.iter().map(|&(asked, _)| asked);
+        asked.find(|&asked| asked >= start)
+    }
+
+    /// Forgets all of it: the client moves the pointer to no place any more.
     pub(super) fn forget(&self) {
         *self.state() = State::default();
     }

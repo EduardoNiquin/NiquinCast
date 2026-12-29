@@ -14,10 +14,12 @@ const MOST: usize = 1_024;
 /// Nothing is left out but the way to where things are: of places of the
 /// pointer that follow one another with nothing done between them only the
 /// newest counts, since a pointer is wanted where it is and not where it
-/// was. The same goes for the sticks and triggers of a gamepad, for as long
-/// as the same buttons are down on it: one that is pressed and let go of is
-/// told as both. Neither the pointer nor another gamepad counts as something
-/// done in between: they have no part in each other.
+/// was. Motions of the mouse that follow one another so are one, as far as
+/// all of them together. Of the sticks and triggers of a gamepad the newest
+/// counts too, for as long as the same buttons are down on it: one that is
+/// pressed and let go of is told as both. The pointer and the gamepads do
+/// not count as something done in between for one another: they have no part
+/// in each other.
 ///
 /// When more would wait than may, all of it is given up, and the host is
 /// told to let go of what it holds down instead: keys that are pressed long
@@ -30,8 +32,11 @@ pub(super) struct Unsaid(VecDeque<Input>);
 impl Unsaid {
     /// Adds that the user did `input`.
     pub(super) fn add(&mut self, input: Input) {
-        if let Some(waiting) = self.outdated_by(input) {
-            *waiting = input;
+        if let Some(waiting) = self.one_with(input) {
+            *waiting = match (*waiting, input) {
+                (Input::Motion(before), Input::Motion(next)) => Input::Motion(before.and(next)),
+                _ => input,
+            };
             return;
         }
         if self.0.len() == MOST {
@@ -43,22 +48,32 @@ impl Unsaid {
         self.0.push_back(input);
     }
 
-    /// What waits and need not be told any more once `input` is.
-    fn outdated_by(&mut self, input: Input) -> Option<&mut Input> {
+    /// What waits and is told as one with `input`.
+    fn one_with(&mut self, input: Input) -> Option<&mut Input> {
         let of_the_same = |waiting: &Input| match (waiting, input) {
-            (Input::Pointer(_), Input::Pointer(_)) => true,
             (Input::Pad(waiting, _), Input::Pad(slot, _)) => *waiting == slot,
+            (Input::Pointer(_) | Input::Motion(_), Input::Pointer(_) | Input::Motion(_)) => true,
             _ => false,
         };
         self.0
             .iter_mut()
             .rev()
-            .take_while(|waiting| matches!(waiting, Input::Pointer(_) | Input::Pad(..)))
+            .take_while(|waiting| {
+                matches!(
+                    waiting,
+                    Input::Pointer(_) | Input::Motion(_) | Input::Pad(..)
+                )
+            })
             .find(|waiting| of_the_same(waiting))
             .filter(|waiting| match (waiting, input) {
                 (Input::Pad(_, before), Input::Pad(_, now)) => {
                     let buttons = |held: &Option<Pad>| held.map(|pad| pad.buttons);
                     buttons(before) == buttons(&now)
+                }
+                // A motion starts at the place before it, and ends at the
+                // one after it.
+                (Input::Pointer(_), Input::Motion(_)) | (Input::Motion(_), Input::Pointer(_)) => {
+                    false
                 }
                 _ => true,
             })
@@ -75,7 +90,11 @@ impl Unsaid {
                         *pad = Pad::default();
                     }
                 }
-                Input::Pointer(_) | Input::Wheel(_) | Input::Down(_) | Input::Up(_) => {}
+                Input::Pointer(_)
+                | Input::Motion(_)
+                | Input::Wheel(_)
+                | Input::Down(_)
+                | Input::Up(_) => {}
             }
         }
         let known = PadSlot::ALL.into_iter().zip(pads);
@@ -98,7 +117,7 @@ impl Unsaid {
 
 #[cfg(test)]
 mod tests {
-    use cast_frame::{Button, Key, PadButton, PadButtons, Place, Stick, Switch, Wheel};
+    use cast_frame::{Button, Key, Motion, PadButton, PadButtons, Place, Stick, Switch, Wheel};
 
     use super::*;
 
@@ -128,7 +147,32 @@ mod tests {
     }
 
     #[test]
-    fn only_places_are_merged() {
+    fn motions_add_up_between_what_else_is_done_and_none_is_lost() {
+        let by = |right| Input::Motion(Motion { right, down: 1 });
+        let twice = |right| Input::Motion(Motion { right, down: 2 });
+        let mut unsaid = Unsaid::default();
+
+        for input in [by(300), by(-1), Input::Down(LEFT), by(5), by(6)] {
+            unsaid.add(input);
+        }
+        // Where the pointer is once it is let go, and what comes after.
+        for input in [Input::Up(LEFT), at(9), by(7)] {
+            unsaid.add(input);
+        }
+
+        let expected = [
+            twice(299),
+            Input::Down(LEFT),
+            twice(11),
+            Input::Up(LEFT),
+            at(9),
+            by(7),
+        ];
+        assert_eq!(all_of(unsaid), expected);
+    }
+
+    #[test]
+    fn only_the_way_of_the_pointer_is_merged() {
         let turned = Input::Wheel(Wheel { right: 0, down: 5 });
         let key = Switch::Key(Key(4));
         let mut unsaid = Unsaid::default();
@@ -208,6 +252,24 @@ mod tests {
         }
 
         let expected = [pad(FIRST, 99, false), at(99), pad(SECOND, -99, false)];
+        assert_eq!(all_of(unsaid), expected);
+    }
+
+    #[test]
+    fn a_motion_and_a_place_keep_their_order_whatever_a_pad_does_between() {
+        let by = |right| Input::Motion(Motion { right, down: 0 });
+        let mut unsaid = Unsaid::default();
+
+        // Moved from the first place, and then put at the second.
+        for input in [at(1), pad(PadSlot::ALL[0], 1, false), by(2), at(3)] {
+            unsaid.add(input);
+        }
+        // Moved from there, with the stick still on its way.
+        for input in [by(4), pad(PadSlot::ALL[0], 5, false), by(6)] {
+            unsaid.add(input);
+        }
+
+        let expected = [at(1), pad(PadSlot::ALL[0], 5, false), by(2), at(3), by(10)];
         assert_eq!(all_of(unsaid), expected);
     }
 

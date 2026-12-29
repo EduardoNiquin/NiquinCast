@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::time::Instant;
 
-use cast_frame::{Button, Key, Wheel};
+use cast_frame::{Button, Key, Motion, Wheel};
 use reis::eis;
 use reis::handshake::EisHandshaker;
 use reis::request::{self, EisRequest, EisRequestConverter, Seat};
@@ -13,7 +13,8 @@ use super::*;
 use crate::Point;
 
 /// What a desktop calls the same as [`WANTED`].
-const ASKED: [request::DeviceCapability; 4] = [
+const ASKED: [request::DeviceCapability; 5] = [
+    request::DeviceCapability::Pointer,
     request::DeviceCapability::PointerAbsolute,
     request::DeviceCapability::Button,
     request::DeviceCapability::Scroll,
@@ -46,10 +47,7 @@ impl PlayedDesktop {
         assert_eq!(greeted.name.as_deref(), Some(NAME));
         assert_eq!(greeted.context_type, eis::handshake::ContextType::Sender);
         let requests = EisRequestConverter::new(&context, greeted, 1);
-        let offered = ASKED.into_iter().chain([
-            request::DeviceCapability::Pointer,
-            request::DeviceCapability::Touch,
-        ]);
+        let offered = ASKED.into_iter().chain([request::DeviceCapability::Touch]);
         let seat = requests.handle().add_seat(Some("seat"), offered.collect());
         let mut desktop = Self {
             context,
@@ -101,14 +99,21 @@ impl PlayedDesktop {
         (device, uses)
     }
 
-    /// Offers a pointer with its buttons and its wheel, as KDE does.
+    /// Offers a pointer that is told where to go, with buttons and a wheel,
+    /// as KDE does.
     fn offers_a_pointer(&mut self) -> request::Device {
-        self.offers(&ASKED[..3]).0
+        self.offers(&ASKED[1..4]).0
+    }
+
+    /// Offers one that is told how far to go, which KDE gives buttons and a
+    /// wheel of its own.
+    fn offers_a_mouse(&mut self) -> request::Device {
+        self.offers(&[ASKED[0], ASKED[2], ASKED[3]]).0
     }
 
     /// Offers a keyboard, which KDE makes a device of its own.
     fn offers_a_keyboard(&mut self) -> request::Device {
-        self.offers(&ASKED[3..]).0
+        self.offers(&ASKED[4..]).0
     }
 
     /// Accepts input from `device`, and returns the number of this use.
@@ -138,6 +143,7 @@ impl PlayedDesktop {
                 x: moved.dx_absolute,
                 y: moved.dy_absolute,
             }),
+            EisRequest::PointerMotion(moved) => Seen::MoveBy(moved.dx, moved.dy),
             EisRequest::Button(turned) => Seen::Button(
                 turned.button,
                 turned.state == eis::button::ButtonState::Press,
@@ -161,6 +167,7 @@ impl PlayedDesktop {
 #[derive(Debug, PartialEq)]
 enum Seen {
     MoveTo(Point),
+    MoveBy(f32, f32),
     Scroll(i32, i32),
     /// A button of Linux, and whether it goes down.
     Button(u32, bool),
@@ -183,8 +190,8 @@ fn next_request(context: &eis::Context) -> Option<eis::Request> {
     }
 }
 
-/// A program that holds what a desktop offered, the desktop, its pointer
-/// and its keyboard.
+/// A program that holds what a desktop offered, the desktop, its pointer,
+/// the one that is told where to go, and its keyboard.
 ///
 /// A test that keeps them in this order lets the desktop go first at its
 /// end, which ends the connection: nothing the program gets wrong about its
@@ -193,6 +200,8 @@ fn a_desk() -> (Desk, PlayedDesktop, request::Device, request::Device) {
     let (near, far) = UnixStream::pair().unwrap();
     let reaching = thread::spawn(move || Desk::reached_through(near));
     let mut desktop = PlayedDesktop::asked_through(far);
+    // First, so that what is done on the other is not done there by chance.
+    desktop.offers_a_mouse();
     let pointer = desktop.offers_a_pointer();
     let keyboard = desktop.offers_a_keyboard();
     let desk = reaching.join().unwrap().unwrap();
@@ -273,6 +282,39 @@ fn a_notch_of_the_wheel_is_a_notch_and_a_part_of_one_that_part() {
 }
 
 #[test]
+fn a_motion_is_as_far_as_the_mouse_was_moved_parts_of_a_count_too() {
+    let (near, far) = UnixStream::pair().unwrap();
+    let reaching = thread::spawn(move || Desk::reached_through(near));
+    let mut desktop = PlayedDesktop::asked_through(far);
+    let mouse = desktop.offers_a_mouse();
+    let pointer = desktop.offers_a_pointer();
+    desktop.offers_a_keyboard();
+    let desk = reaching.join().unwrap().unwrap();
+
+    for action in [
+        Action::MoveTo(HERE),
+        Action::Press(LEFT),
+        Action::MoveBy(Motion {
+            right: 3 * 256,
+            down: -64,
+        }),
+        // Let go of where it was pressed, not where it was moved.
+        Action::Release(LEFT),
+    ] {
+        assert!(desk.inject(action).unwrap(), "{action:?} was left out");
+    }
+
+    for (device, expected) in [
+        (&pointer, Seen::MoveTo(HERE)),
+        (&pointer, Seen::Button(BTN_LEFT, true)),
+        (&mouse, Seen::MoveBy(3.0, -0.25)),
+        (&pointer, Seen::Button(BTN_LEFT, false)),
+    ] {
+        assert_eq!(desktop.sees(), (device.clone(), expected));
+    }
+}
+
+#[test]
 fn every_button_is_the_one_linux_knows_it_as() {
     let (desk, mut desktop, pointer, _) = a_desk();
 
@@ -328,6 +370,7 @@ fn a_desktop_whose_messages_arrive_in_pieces_is_understood() {
 
     let mut desktop = PlayedDesktop::asked_through(far);
     let pointer = desktop.offers_a_pointer();
+    desktop.offers_a_mouse();
     desktop.offers_a_keyboard();
     let desk = reaching.join().unwrap().unwrap();
     desk.inject(Action::MoveTo(HERE)).unwrap();
@@ -345,12 +388,12 @@ fn a_pointer_that_is_held_back_stays_where_it_is_until_it_is_let_go() {
     desktop.holds_back(&pointer, &desk);
     assert!(!desk.inject(Action::MoveTo(HERE)).unwrap());
     let uses = desktop.accepts(&pointer);
-    wait_until_in_use(&desk, 2);
+    wait_until_in_use(&desk, 3);
     assert!(desk.inject(Action::MoveTo(THERE)).unwrap());
 
     // Told apart from the uses before, the first of each device, and the
     // move in between is left out.
-    assert_eq!(uses, 3);
+    assert_eq!(uses, 4);
     assert_eq!(desktop.sees(), (pointer, Seen::MoveTo(THERE)));
 }
 
@@ -367,7 +410,7 @@ fn a_device_that_is_held_back_does_not_hold_back_the_other() {
     );
 
     desktop.accepts(&keyboard);
-    wait_until_in_use(&desk, 2);
+    wait_until_in_use(&desk, 3);
     desktop.holds_back(&pointer, &desk);
     assert!(!desk.inject(Action::MoveTo(HERE)).unwrap());
     assert!(desk.inject(Action::Press(CONTROL)).unwrap());
@@ -384,11 +427,11 @@ fn what_is_let_go_of_while_there_is_no_device_for_it_comes_up_on_the_next_one() 
     // button on the new one.
     old.remove();
     desktop.context.flush().unwrap();
-    wait_until_in_use(&desk, 1);
+    wait_until_in_use(&desk, 2);
     assert!(!desk.inject(Action::Release(LEFT)).unwrap());
     let new = desktop.offers_a_pointer();
     let seen = desktop.sees();
-    wait_until_in_use(&desk, 2);
+    wait_until_in_use(&desk, 3);
     desk.inject(Action::MoveTo(HERE)).unwrap();
 
     assert_ne!(old, new);

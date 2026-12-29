@@ -76,6 +76,7 @@ impl Control {
                 self.asked.add(place, Instant::now());
                 injector.inject(Action::MoveTo(point)).map(drop)
             }
+            Input::Motion(motion) => injector.inject(Action::MoveBy(motion)).map(drop),
             Input::Wheel(wheel) => injector.inject(Action::Scroll(wheel)).map(drop),
             Input::Down(switch) if self.held.contains(&switch) => Ok(()),
             Input::Down(switch) => injector.inject(Action::Press(switch)).map(|pressed| {
@@ -142,7 +143,7 @@ fn on_desktop(screen: Region, place: Place) -> Point {
 mod tests {
     use std::sync::Arc;
 
-    use cast_frame::{Button, Key, Pad, PadSlot, Size, Wheel};
+    use cast_frame::{Button, Key, Motion, Pad, PadSlot, Size, Wheel};
 
     use super::*;
     use crate::testing::{PlayedDesktop, PlayedPads};
@@ -166,10 +167,12 @@ mod tests {
     fn what_a_client_does_is_done_in_order() {
         let place = Place { x: 0x8000, y: 0 };
         let wheel = Wheel { right: 0, down: 60 };
+        let motion = Motion { right: -9, down: 1 };
 
         let done = done_for(&[
             Input::Pointer(place),
             Input::Down(LEFT),
+            Input::Motion(motion),
             Input::Up(LEFT),
             Input::Wheel(wheel),
         ]);
@@ -177,6 +180,7 @@ mod tests {
         let expected = [
             Action::MoveTo(Point { x: 1_280.0, y: 0.0 }),
             Action::Press(LEFT),
+            Action::MoveBy(motion),
             Action::Release(LEFT),
             Action::Scroll(wheel),
         ];

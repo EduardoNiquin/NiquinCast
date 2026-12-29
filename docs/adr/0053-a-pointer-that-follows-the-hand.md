@@ -1,6 +1,7 @@
 # 0053. A pointer that follows the hand at once
 
-- Status: accepted
+- Status: accepted; refined by 0059 (which pointer that is not to be seen a
+  program holds)
 - Date: 2026-12-28
 - Refines: 0011 (the pointer is no part of the picture where the desktop can
   leave it out), 0021 (a pointer that moves is no change of the screen),

@@ -35,6 +35,7 @@ impl HeardPointer {
         let mut state = self.state();
         let news = match said {
             HostPointer::Unseen => PointerNews::Unseen,
+            HostPointer::Held => PointerNews::Held,
             HostPointer::At(place) => PointerNews::At(place),
             HostPointer::Following => PointerNews::Following,
             HostPointer::Looks { number } => {
@@ -106,12 +107,12 @@ mod tests {
         let pointer = HeardPointer::default();
         let at = |x| Place { x, y: 0 };
 
+        pointer.heard(HostPointer::Held).unwrap();
         for x in 0..10 {
             pointer.heard(HostPointer::At(at(x))).unwrap();
         }
-        pointer.heard(HostPointer::Unseen).unwrap();
 
-        assert_eq!(pointer.next(), Some(PointerNews::Unseen));
+        assert_eq!(pointer.next(), Some(PointerNews::Held));
         assert_eq!(pointer.next(), Some(PointerNews::At(at(9))));
         assert_eq!(pointer.next(), None);
     }

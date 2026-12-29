@@ -4,7 +4,7 @@
 pub mod backend;
 mod gamepads;
 
-use cast_frame::{Switch, Wheel};
+use cast_frame::{Motion, Switch, Wheel};
 
 pub use self::gamepads::{Gamepads, OnRumble};
 
@@ -24,6 +24,10 @@ pub struct Point {
 pub enum Action {
     /// Moves the pointer there.
     MoveTo(Point),
+    /// Moves the pointer by so many units of the desktop, or tells a program
+    /// that holds it how far the hand has gone. The desktop makes nothing
+    /// more of it when the hand is fast.
+    MoveBy(Motion),
     /// Turns the wheel, over what the pointer points at.
     Scroll(Wheel),
     /// Presses a button or a key, which stays down until it is let go of.

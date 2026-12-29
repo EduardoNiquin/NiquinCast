@@ -17,9 +17,14 @@ pub enum PointerNews {
     /// There is none to be seen over the picture: a program has hidden it,
     /// or it is somewhere else. Not every desktop says which.
     Unseen,
+    /// A program has hidden it, and moving it does not bring it back: it is
+    /// held where it is, as games do, until it is said to be at a place.
+    /// Only those who can move it are told so: it takes a move to know.
+    Held,
     /// There is one to be seen, and it looks like this from now on.
     Looks(PointerShape),
-    /// It is at this place in the picture.
+    /// It is to be seen at this place in the picture. That is said again of
+    /// one that was not seen, also where it was before.
     At(Place),
     /// It is where the one who is told has moved it. Only those who can move
     /// it are told so: a source of pictures does not know who did.
@@ -134,10 +139,11 @@ impl fmt::Debug for PointerShape {
 }
 
 /// The newest there is to say of a pointer, until somebody asks: how it
-/// looks and where it is each replace what was said of it before.
+/// looks and where it is each replace what was said of it before, and one
+/// that is not seen is at no place.
 #[derive(Debug, Default)]
 pub struct UntoldPointer {
-    /// That it is unseen, or how it looks.
+    /// That it is unseen or held, or how it looks.
     look: Option<PointerNews>,
     /// Where it is.
     place: Option<PointerNews>,
@@ -148,7 +154,11 @@ impl UntoldPointer {
     pub fn add(&mut self, news: PointerNews) {
         match news {
             place @ (PointerNews::At(_) | PointerNews::Following) => self.place = Some(place),
-            look @ (PointerNews::Unseen | PointerNews::Looks(_)) => self.look = Some(look),
+            look @ PointerNews::Looks(_) => self.look = Some(look),
+            unseen @ (PointerNews::Unseen | PointerNews::Held) => {
+                self.look = Some(unseen);
+                self.place = None;
+            }
         }
     }
 
@@ -377,7 +387,7 @@ mod tests {
         let mut untold = UntoldPointer::default();
         assert!(untold.is_empty());
 
-        for news in [at(1), PointerNews::Unseen, at(2), looks.clone()] {
+        for news in [PointerNews::Unseen, at(1), looks.clone(), at(2)] {
             untold.add(news);
         }
 
@@ -386,5 +396,18 @@ mod tests {
         assert_eq!(untold.take(), Some(at(2)));
         assert_eq!(untold.take(), None);
         assert!(untold.is_empty());
+    }
+
+    #[test]
+    fn a_pointer_that_is_seen_no_more_is_not_told_to_be_somewhere() {
+        for unseen in [PointerNews::Unseen, PointerNews::Held] {
+            let mut untold = UntoldPointer::default();
+
+            untold.add(PointerNews::At(Place { x: 1, y: 0 }));
+            untold.add(unseen.clone());
+
+            assert_eq!(untold.take(), Some(unseen));
+            assert_eq!(untold.take(), None);
+        }
     }
 }

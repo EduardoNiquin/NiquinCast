@@ -207,7 +207,22 @@ Then:
         screen still stays on the card without the pointer in it
   - [ ] If it is felt: a pointer that looks different without having moved,
         which KDE tells only with the next move or picture
-- [ ] A pointer that a program holds, as games do: motion instead of places
+- [x] A pointer that a program holds, as games do: motion instead of places.
+      The host finds out by itself: a pointer that stays hidden when the
+      client moves it is held. The window then holds the mouse, and gives
+      the pointer back where the program shows it again
+      ([ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
+  - [ ] Tried by hand on KDE, in a window and in full screen: a game that
+        turns its view, with a button held as it takes the pointer and as it
+        gives it back, its menu, and one that runs before the client comes;
+        a video player that hides the pointer; and leaving a game with
+        Alt+Tab and coming back
+  - [ ] Seen that KDE does not ask again for the pointer and the keyboard
+  - [ ] Tried by hand with a client on Windows: that the motion is the plain
+        one of the mouse, and that the pointer comes out where the game has
+        left it
+  - [ ] If it is felt: a pointer that a program hides without holding it, and
+        that goes to another display of the host
 - [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
       a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
@@ -718,6 +733,10 @@ Then:
   - [ ] Whether an encoder that works on threads of its own is held up by
         the capture, which keeps the device while it waits for a picture.
         If it is, the wait has to be cut in short ones with pauses between
+  - [ ] What the pointer of Windows looks like and where it is, for the
+        client to draw, and to find out when a game holds it
+        ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
+        [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
   - [ ] The display chosen by the user, and not the primary one alone
   - [ ] The region that control goes by follows a display that changes its
         size or place while it is streamed: it is read once, when the

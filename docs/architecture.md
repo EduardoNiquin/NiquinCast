@@ -21,8 +21,9 @@ NVIDIA card of a Linux one and takes the stream, and in software otherwise.
 Where either side lacks a codec the other has, the stream is sent
 uncompressed. A client that the host was told
 to let control it moves the pointer of a Linux desktop, clicks, scrolls and
-types from its window, and plugs its gamepads into the host, where games have
-them rumble. Real backends replace the rest one layer at a time.
+types from its window, turns the view of its games, and plugs its gamepads
+into the host, where games have them rumble. Real backends replace the rest
+one layer at a time.
 
 ## Workspace layout
 
@@ -106,8 +107,9 @@ receives and decodes, and leaves each frame in a slot that holds only the
 newest: a renderer that falls behind is handed what is current. A third one
 sends what the user does, in order, from a queue of 1,024 in which only
 places of the pointer that follow one another are merged, and those of the
-sticks of a gamepad. How the host has the gamepads rumble goes the other way,
-from the second thread to the first, which has the window. See
+sticks of a gamepad; motions of the mouse that do are added up. How the host
+has the gamepads rumble goes the other way, from the second thread to the
+first, which has the window. See
 [ADR 0010](adr/0010-client-threads.md),
 [ADR 0047](adr/0047-the-pointer-end-to-end.md),
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md) and
@@ -191,6 +193,13 @@ from what its listening thread was asked for in the last second. A pointer
 that something else moves, or that a client only watches, is drawn over the
 picture, with the next frame or after 20 ms without one. See
 [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
+
+A pointer that is not to be seen, and that the client moves to a place
+without it being seen within 100 ms, is held by a program, as games do. The
+thread that streams finds that out from the same places, and tells the
+client. The window then holds the mouse, and what the user does with it goes
+to the host as motion, until the host says where the pointer is to be seen
+again. See [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md).
 
 On Windows both threads use the graphics card the window draws with: the
 second one decodes on it, and the first copies each picture from there
@@ -357,8 +366,11 @@ These gaps are deliberate and are closed by the step that first needs them.
   libei, and with the pointer over the display that is shown. The pointer
   follows the hand at once, and what it does is seen as late as the picture;
   on a desktop that only draws it into the picture, it is as late too. KDE
-  says that it looks different only when it moves or the picture changes,
-  and says the same of one that a program hides and one on another display.
+  says that it looks different only when it moves or the picture changes.
+  A game that holds the pointer does not turn for the first 100 ms and a
+  round trip of a move, and not at all on a desktop that only draws the
+  pointer into the picture. A program that hides it without holding it lets
+  it go to another display, where the client does not see it.
   A client on a Wayland desktop that is scaled by a fraction shows it a
   little soft. The keys the client's system
   keeps for itself reach the host in full screen alone, Ctrl+Alt+Delete
@@ -367,8 +379,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   seconds comes up. See
   [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
   [ADR 0047](adr/0047-the-pointer-end-to-end.md),
-  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md) and
-  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
+  [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md),
+  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md) and
+  [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md).
 - **Gamepads:** four at the most, on a Linux host whose user may write to
   `/dev/uinput`; games see each as one of the Xbox 360, without paddles,
   touchpads, motion or motors in the triggers. A game on a screen that stands

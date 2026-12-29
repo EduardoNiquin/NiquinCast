@@ -123,6 +123,12 @@ sudo cp packaging/linux/60-niquincast-uinput.rules /etc/udev/rules.d/
 sudo udevadm control --reload && sudo udevadm trigger /dev/uinput
 ```
 
+A game that takes the mouse to turn its view gets it: the window holds the
+mouse for as long as the game does, and gives the pointer back where the game
+shows it again. To leave a game that goes on, use Alt+Tab in a window; in
+full screen, press Ctrl+Alt+Shift+F first. This too needs a desktop that can
+leave the pointer out of the picture.
+
 When it starts, the host says which codecs the hardware of the machine
 encodes, and where the desktop puts the screen it shares: `place=Card {…}`,
 or `place=Card` on Windows, when it stays on the graphics card,

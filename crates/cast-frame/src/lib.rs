@@ -31,7 +31,7 @@ mod yuv;
 pub use backend::*;
 pub use encoded::{Codec, EncodedFrame};
 pub use frame::{CpuBuffer, Frame, FrameBuffer, FrameError, PixelFormat, Size};
-pub use input::{Button, Input, Key, Switch, Wheel};
+pub use input::{Button, Input, Key, Motion, Switch, Wheel};
 pub use pad::{Pad, PadButton, PadButtons, PadSlot, Rumble, Stick};
 pub use payload::Payload;
 pub use place::Place;

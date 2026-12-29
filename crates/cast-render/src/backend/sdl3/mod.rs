@@ -28,6 +28,7 @@ mod d3d11;
 mod drawn_pointer;
 mod fit;
 mod full_screen;
+mod held_mouse;
 mod input;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod no_gpu;
@@ -66,6 +67,7 @@ use self::d3d11 as gpu;
 use self::drawn_pointer::DrawnPointer;
 use self::fit::Fit;
 use self::full_screen::SystemKeys;
+use self::held_mouse::HeldMouse;
 use self::input::Doings;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use self::no_gpu as gpu;
@@ -122,6 +124,8 @@ pub struct Sdl3Renderer {
     pads: Pads,
     /// Which pointer is shown.
     pointer: Pointer,
+    /// The mouse, which the window may hold for a program of the host.
+    held_mouse: HeldMouse,
     /// Whether the window has taken the size of the stream.
     fit: Fit,
     /// The keys of the system, which the window may take for the host.
@@ -244,6 +248,7 @@ impl Sdl3Renderer {
             doings: Doings::default(),
             pads: Pads::of(gamepads.ok()),
             pointer: Pointer::default(),
+            held_mouse: HeldMouse::new(sdl.mouse()),
             fit: Fit::default(),
             system_keys: SystemKeys::default(),
             report: Report::new(opening.report),
@@ -306,6 +311,25 @@ impl Sdl3Renderer {
         if let Some(picture) = &self.picture {
             let scale = Scale::of(self.canvas.window(), picture.size);
             self.cursor.follow(&self.pointer.own(), scale);
+        }
+    }
+
+    /// Holds the mouse in the window, or lets go of it, by whether a program
+    /// of the host holds the pointer there now. The pointer comes out where
+    /// the host says its own is, and is that of the hand from there on.
+    fn hold_the_mouse(&mut self) {
+        let Some(picture) = &self.picture else { return };
+        let wanted = self.pointer.wants_the_mouse();
+        let place = self
+            .pointer
+            .place()
+            .filter(|_| self.held_mouse.is_held() && !wanted);
+        let comes_out = place.is_some_and(|place| {
+            self.held_mouse
+                .comes_out_at(place, picture.size, &self.canvas)
+        });
+        if self.held_mouse.follow(wanted, &self.canvas) && comes_out {
+            self.pointer.moved(true, Instant::now());
         }
     }
 
@@ -426,7 +450,9 @@ impl Renderer for Sdl3Renderer {
                     }
                     self.pads.learn(&event, &mut self.doings);
                     let size = self.picture.as_ref().map(|picture| picture.size);
-                    if let Some(is_over) = self.doings.learn(&event, &self.canvas, size) {
+                    let is_held = self.held_mouse.is_held();
+                    let is_over = self.doings.learn(&event, &self.canvas, size, is_held);
+                    if let Some(is_over) = is_over {
                         self.pointer.moved(is_over, Instant::now());
                     }
                 }
@@ -436,6 +462,7 @@ impl Renderer for Sdl3Renderer {
             self.fit.follow(self.canvas.window_mut(), picture.size);
         }
         self.system_keys.follow(self.canvas.window_mut());
+        self.hold_the_mouse();
         self.show_pointer();
         let now = Instant::now();
         if stale || self.pointer.is_overdue(now) || self.report.is_overdue(now) {
@@ -468,6 +495,7 @@ impl Renderer for Sdl3Renderer {
 
     fn controls_host(&mut self, controls: bool) {
         self.pointer.controls_host(controls);
+        self.hold_the_mouse();
         self.show_pointer();
         self.system_keys.reach_the_host(controls);
         self.pads.follow(controls, &mut self.doings);
@@ -479,6 +507,7 @@ impl Renderer for Sdl3Renderer {
 
     fn host_pointer(&mut self, news: PointerNews) {
         self.pointer.host(news, Instant::now());
+        self.hold_the_mouse();
         self.show_pointer();
     }
 

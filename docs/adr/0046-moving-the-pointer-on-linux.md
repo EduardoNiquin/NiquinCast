@@ -1,8 +1,8 @@
 # 0046. Moving the pointer on Linux
 
 - Status: accepted; refined by 0048 (buttons, the wheel and the keyboard,
-  on devices of their own) and 0054 (`uinput` for gamepads, in which a
-  desktop has no part)
+  on devices of their own), 0054 (`uinput` for gamepads, in which a
+  desktop has no part) and 0059 (one more device, for motion)
 - Date: 2026-12-24
 - Refines: 0001 (input on Linux hosts: libei instead of `uinput`), 0009
   (a backend that links no library)
