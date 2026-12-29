@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::assembly::MALFORMED;
-use super::line::Violation;
+use super::line::{Loss, Violation};
 use super::queue::{Event, Queue};
 use super::ways::Ways;
 
@@ -15,10 +15,10 @@ pub(super) enum End {
     InOrder,
     /// One of the two sides closed it for good, for the reason given: its peer
     /// broke the rules, or it is gone.
-    Broken(String),
+    Broken(Loss),
     /// Nobody closed it, or not because of the connection but of its path,
     /// for the reason given.
-    Lost(String),
+    Lost(Loss),
 }
 
 /// Where a QUIC connection leaves what it reads.
@@ -89,7 +89,7 @@ impl Inbox {
             Self::Alone(queue) => {
                 let event = match end {
                     End::InOrder => Event::Ended,
-                    End::Broken(reason) | End::Lost(reason) => Event::Lost(reason),
+                    End::Broken(loss) | End::Lost(loss) => Event::Lost(loss),
                 };
                 queue.say(event).await;
             }

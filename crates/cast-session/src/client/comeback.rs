@@ -66,8 +66,9 @@ impl Comeback {
 
     /// Connects to the host again, as often as it takes and for as long as it
     /// is reasonable, given that a stream has just ended with `error`, which
-    /// began when the host had `greeted` this client, if it did. Meanwhile `renderer` is attended to. `failed`
-    /// hears of each attempt that was in vain.
+    /// began when the host had `greeted` this client, if it did. Meanwhile
+    /// `renderer` is attended to. `failed` hears of each attempt that was in
+    /// vain.
     pub(super) fn connect(
         &mut self,
         mut error: SessionError,
@@ -77,20 +78,8 @@ impl Comeback {
         mut failed: impl FnMut(&mut dyn Renderer) -> Result<(), SessionError>,
     ) -> Result<Back, SessionError> {
         let lost = Instant::now();
-        let patience = match &mut self.patience {
-            Some(patience) => {
-                patience.lost_again(greeted, lost);
-                patience
-            }
-            first => first.insert(Patience::from(lost)),
-        };
-        // What was lost was no stream, if nobody has greeted: the host was
-        // tried a moment ago.
-        let mut next = if greeted.is_some() {
-            lost
-        } else {
-            patience.next_attempt(lost)
-        };
+        let patience = self.patience.get_or_insert(Patience::from(lost));
+        let mut next = patience.lost(greeted, lost);
         loop {
             let attempt = loop {
                 if is_left(renderer, stop)? {
@@ -202,6 +191,16 @@ mod tests {
             Ok(Back::Gone(SessionError::NotReachedAgain(_)))
         ));
         assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_host_that_broke_the_rules_is_not_connected_to_again() {
+        let comeback = Comeback::by(|| panic!("nobody asked for a connection"));
+        let greeted = Some(Instant::now());
+        let is_for = |error: TransportError| comeback.is_for(&error.into(), greeted);
+
+        assert!(is_for(TransportError::Lost("timed out".to_owned())));
+        assert!(!is_for(TransportError::BrokenRules("no such message")));
     }
 
     #[test]

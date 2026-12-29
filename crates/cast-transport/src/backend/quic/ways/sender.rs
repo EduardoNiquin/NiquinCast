@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
+use super::super::line::Loss;
 use super::super::patience::{NOT_TAKING, while_acknowledging};
 use super::super::prompt;
 use super::super::sender::length_of;
@@ -120,7 +121,7 @@ impl Ways {
                 Ok(Ok(true)) => break,
                 Ok(Ok(false)) => {}
                 Ok(Err(error)) => return Err(error),
-                Err(_) => return Err(self.current()?.line.give_up(NOT_TAKING)),
+                Err(_) => return Err(self.current()?.line.give_up(Loss::gone(NOT_TAKING))),
             }
         }
         self.tell();
@@ -162,7 +163,7 @@ impl Ways {
             while_acknowledging(&way.line, done).await?;
         }
         match self.state().ended.clone() {
-            Some(Err(reason)) => Err(TransportError::Lost(reason)),
+            Some(Err(loss)) => Err(loss.into()),
             Some(Ok(())) | None => Ok(()),
         }
     }

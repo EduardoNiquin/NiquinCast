@@ -10,6 +10,7 @@ use std::time::Instant;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use super::config::RECEIVE_QUEUE_CAPACITY;
+use super::line::Loss;
 use crate::ReceiveLimits;
 
 /// What the receiving half of a connection is told.
@@ -19,7 +20,7 @@ pub(super) enum Event {
     /// The connection ended in an orderly way.
     Ended,
     /// The connection ended any other way, for the reason given.
-    Lost(String),
+    Lost(Loss),
 }
 
 /// A message that has waited for the receiver.

@@ -26,12 +26,8 @@ impl From<&SessionError> for Trouble {
             SessionError::Unproven => Self::Unproven,
             SessionError::Render(_) => Self::NoWindow,
             SessionError::NotReachedAgain(why) => why.into(),
-            SessionError::Transport(_)
-            | SessionError::ClosedBeforeHandshake
-            | SessionError::HandshakeTimedOut(_)
-            | SessionError::ClosedWhilePairing
-            | SessionError::PairingTimedOut(_) => Self::Lost,
-            SessionError::Capture(_)
+            SessionError::Transport(TransportError::BrokenRules(_))
+            | SessionError::Capture(_)
             | SessionError::Codec(_)
             | SessionError::Protocol(_)
             | SessionError::TooMuchBeforeHandshake(_)
@@ -39,6 +35,11 @@ impl From<&SessionError> for Trouble {
             | SessionError::Pairing(_)
             | SessionError::UnexpectedMessage(_)
             | SessionError::Thread(_) => Self::Other,
+            SessionError::Transport(_)
+            | SessionError::ClosedBeforeHandshake
+            | SessionError::HandshakeTimedOut(_)
+            | SessionError::ClosedWhilePairing
+            | SessionError::PairingTimedOut(_) => Self::Lost,
         }
     }
 }

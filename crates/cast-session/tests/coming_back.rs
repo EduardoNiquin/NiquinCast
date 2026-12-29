@@ -10,6 +10,7 @@ mod common;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_codec::backend::raw::RawDecoder;
@@ -279,6 +280,45 @@ fn a_host_that_never_greeted_is_not_connected_to_again() {
     watched.closed.store(true, Ordering::Relaxed);
     client.finished().unwrap_err();
     assert_eq!(way.attempts(), 0);
+}
+
+#[test]
+fn a_host_that_greets_and_goes_is_not_connected_to_at_once_each_time() {
+    let watched = Watched::default();
+    let attempts = Arc::<AtomicUsize>::default();
+    // Each connection is to a host that has greeted already, and is gone.
+    let greets_and_goes = || {
+        let (mut host, connection) = loopback::pair(ROOMY);
+        let codecs = vec![Codec::Raw];
+        let version = PROTOCOL_VERSION;
+        say(&mut host, &Message::Hello { version, codecs });
+        thread::spawn(move || {
+            // The client says its greeting first.
+            next_message(&mut host);
+        });
+        connection
+    };
+    let connection = greets_and_goes();
+    let client = in_background({
+        let (window, attempts) = (watched.window(), Arc::clone(&attempts));
+        move || {
+            ClientPipeline::new(connection, vec![Box::new(RawDecoder)], Box::new(window))
+                .coming_back_by(move || {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Ok(greets_and_goes())
+                })
+                .run(&StopSignal::new())
+        }
+    });
+
+    assert!(eventually(|| attempts.load(Ordering::SeqCst) > 0));
+    thread::sleep(2 * SETTLE);
+    watched.closed.store(true, Ordering::Relaxed);
+
+    client.finished().unwrap();
+    // Half a second, one, and two between them.
+    let made = attempts.load(Ordering::SeqCst);
+    assert!(made <= 3, "{made} attempts");
 }
 
 #[test]

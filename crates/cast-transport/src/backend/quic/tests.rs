@@ -526,7 +526,7 @@ fn a_peer_that_sends_a_message_over_the_limit_of_its_class_is_disconnected() {
 
         let at_host = recv(&mut host);
         assert!(
-            matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
+            matches!(&at_host, Err(TransportError::BrokenRules(rule)) if rule.contains("size limit")),
             "the host received {at_host:?}"
         );
         let at_client = recv(&mut client);
@@ -552,7 +552,7 @@ fn a_side_that_accepts_nothing_of_a_class_still_takes_the_other() {
 
     let at_host = recv(&mut host);
     assert!(
-        matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
+        matches!(&at_host, Err(TransportError::BrokenRules(rule)) if rule.contains("size limit")),
         "the host received {at_host:?}"
     );
 }
@@ -585,7 +585,7 @@ fn a_side_that_accepts_nothing_of_a_class_does_not_take_an_empty_message_either(
 
         let at_host = recv(&mut host);
         assert!(
-            matches!(&at_host, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
+            matches!(&at_host, Err(TransportError::BrokenRules(rule)) if rule.contains("size limit")),
             "the host received {at_host:?} of a message sent as {refused:?}"
         );
     }

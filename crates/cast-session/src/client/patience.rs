@@ -3,28 +3,28 @@
 
 use std::time::{Duration, Instant};
 
-/// How long a client goes without a stream, in all, before it gives up: long
-/// enough for a router or a host to start again, and for a user to walk from
-/// one network to another. After that whoever sat there has left, or knows.
-const MOST_WITHOUT: Duration = Duration::from_mins(5);
+/// How long after it lost its stream a client goes on trying to get one that
+/// lasts: long enough for a router or a host to start again, and for a user to
+/// walk from one network to another. After that whoever sat there has left, or
+/// knows.
+const MOST: Duration = Duration::from_mins(5);
 
-/// The wait after the first attempt that failed. Each after it is twice as
-/// long, up to the longest.
+/// The wait before the first attempt, unless it is made at once, or after it.
+/// Each after it is twice as long, up to the longest.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 
-/// How long a stream has to last for what went before it to be forgotten. A
-/// host that loses every stream again within seconds would otherwise have
-/// its client come back for ever.
+/// How long a stream has to last for what went before it to be forgotten. One
+/// that is lost sooner is no better than an attempt that failed: a host that
+/// greets and falls over, or whoever lets the greeting through and nothing
+/// after it, would otherwise have the client come back at once, and for ever.
 const LASTED: Duration = Duration::from_mins(1);
 
 /// What is left of the patience of a client whose connection was lost.
 #[derive(Debug)]
 pub(super) struct Patience {
-    /// Since when there has been no stream.
+    /// Since when there has been no stream that lasted.
     since: Instant,
-    /// How long there was none before that.
-    before: Duration,
     /// How long to wait after the next attempt, if it fails.
     wait: Duration,
 }
@@ -34,7 +34,6 @@ impl Patience {
     pub(super) const fn from(now: Instant) -> Self {
         Self {
             since: now,
-            before: Duration::ZERO,
             wait: FIRST_WAIT,
         }
     }
@@ -43,26 +42,26 @@ impl Patience {
     #[cfg(test)]
     pub(super) fn used_up(now: Instant) -> Self {
         Self {
-            before: MOST_WITHOUT,
+            since: now.checked_sub(MOST).unwrap(),
             ..Self::from(now)
         }
     }
 
-    /// Takes note that the connection was lost again at `now`. `greeted` says
-    /// since when there was a stream, if there was one since.
-    pub(super) fn lost_again(&mut self, greeted: Option<Instant>, now: Instant) {
-        let Some(greeted) = greeted else { return };
-        if now.saturating_duration_since(greeted) >= LASTED {
+    /// Takes note that a connection was lost at `now`, and says when to try to
+    /// get another: at once if there was a stream on it that lasted, since the
+    /// host had `greeted` the client.
+    pub(super) fn lost(&mut self, greeted: Option<Instant>, now: Instant) -> Instant {
+        if greeted.is_some_and(|at| now.saturating_duration_since(at) >= LASTED) {
             *self = Self::from(now);
+            now
         } else {
-            self.before += greeted.saturating_duration_since(self.since);
-            self.since = now;
+            self.next_attempt(now)
         }
     }
 
     /// Whether it is over at `now`.
     pub(super) fn is_over(&self, now: Instant) -> bool {
-        self.before + now.saturating_duration_since(self.since) >= MOST_WITHOUT
+        now.saturating_duration_since(self.since) >= MOST
     }
 
     /// Until when to wait after an attempt that failed at `now`.
@@ -95,29 +94,30 @@ mod tests {
         let lost = Instant::now();
         let mut patience = Patience::from(lost);
         // Connected to and lost again before it was greeted: no stream.
-        patience.lost_again(None, lost + 100 * SECOND);
+        patience.lost(None, lost + 100 * SECOND);
 
         assert!(!patience.is_over(lost + 299 * SECOND));
         assert!(patience.is_over(lost + 300 * SECOND));
     }
 
     #[test]
-    fn streams_that_are_lost_again_at_once_use_the_patience_up() {
-        let mut now = Instant::now();
+    fn streams_that_do_not_last_are_waited_for_ever_longer_and_use_the_patience_up() {
+        let first = Instant::now();
+        let mut now = first;
         let mut patience = Patience::from(now);
-        let mut streams = 0;
+        let mut waits = Vec::new();
 
         while !patience.is_over(now) {
-            now += 10 * SECOND;
             let greeted = now;
-            now += 5 * SECOND;
-            patience.lost_again(Some(greeted), now);
-            streams += 1;
+            now += 59 * SECOND;
+            let next = patience.lost(Some(greeted), now);
+            waits.push(next - now);
+            now = next;
         }
 
-        // What counts is the time without one: ten seconds each time.
-        assert_eq!(streams, 30);
-        assert_eq!(patience.next_attempt(now), now + FIRST_WAIT);
+        assert_eq!(waits[..4], [1, 2, 4, 8].map(|times| times * FIRST_WAIT));
+        // As long as they were, they count as time without one.
+        assert_eq!(waits.len(), 5);
     }
 
     #[test]
@@ -128,8 +128,9 @@ mod tests {
 
         let greeted = lost + 290 * SECOND;
         let again = greeted + LASTED;
-        patience.lost_again(Some(greeted), again);
+        let next = patience.lost(Some(greeted), again);
 
+        assert_eq!(next, again, "it goes at once");
         assert!(!patience.is_over(again + 299 * SECOND));
         assert_eq!(patience.next_attempt(again), again + FIRST_WAIT);
     }

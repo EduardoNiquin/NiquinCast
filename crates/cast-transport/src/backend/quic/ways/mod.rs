@@ -50,7 +50,7 @@ use self::watch::Watch;
 use super::datagrams::Datagrams;
 use super::direct::Found;
 use super::inbox::{End, Inbox};
-use super::line::{CLOSE_MOVED, Line, Violation};
+use super::line::{CLOSE_MOVED, Line, Loss, Violation};
 use super::link::{self, Aside, Endpoint};
 use super::outgoing::Outgoing;
 use super::queue::{Event, Queue};
@@ -111,7 +111,7 @@ struct State {
     farewell: Farewell,
     /// How the whole connection ended, once it has: in order, or for the
     /// reason given.
-    ended: Option<Result<(), String>>,
+    ended: Option<Result<(), Loss>>,
     /// Whether the receiving half was told that it did.
     end_told: bool,
 }
@@ -217,7 +217,7 @@ struct WaysHangUp(Arc<Ways>);
 
 impl HangUp for WaysHangUp {
     fn hang_up(&self) {
-        self.0.finish(Err(DROPPED.to_owned()));
+        self.0.finish(Err(Loss::gone(DROPPED)));
     }
 }
 
@@ -348,7 +348,7 @@ impl Ways {
         if works {
             self.route.set_relayed(self.begins_by_a_relay);
         } else {
-            state.end(Err(why.to_owned()));
+            state.end(Err(Loss::gone(why)));
         }
         drop(state);
         path.leave();
@@ -389,7 +389,7 @@ impl Ways {
 
     /// Ends the whole connection as `end` says, unless it has ended, and closes
     /// its ways.
-    fn finish(&self, end: Result<(), String>) {
+    fn finish(&self, end: Result<(), Loss>) {
         {
             // At once: a task that hears of the end lets go of its stream, and
             // on a way that is still open that says that all is in order.
@@ -467,9 +467,9 @@ impl Ways {
         self.state().read_out(number);
         match end {
             End::InOrder => self.finish(Ok(())),
-            End::Broken(reason) => self.finish(Err(reason)),
-            End::Lost(reason) if number == FIRST => self.first_way_ended(reason),
-            End::Lost(reason) => self.give_up(number, &reason),
+            End::Broken(loss) => self.finish(Err(loss)),
+            End::Lost(loss) if number == FIRST => self.first_way_ended(loss),
+            End::Lost(loss) => self.give_up(number, &loss.to_string()),
         }
         let told = {
             let mut state = self.state();
@@ -481,15 +481,15 @@ impl Ways {
         }
     }
 
-    /// The first way ended for `reason`: the connection goes on for as long
+    /// The first way ended as `loss` says: the connection goes on for as long
     /// as the direct path works, if there is one.
-    fn first_way_ended(&self, reason: String) {
+    fn first_way_ended(&self, loss: Loss) {
         let mut state = self.state();
         if state.direct.is_none() {
-            state.end(Err(reason));
+            state.end(Err(loss));
         } else if state.ended.is_none() {
             tracing::warn!(
-                reason,
+                reason = %loss,
                 "the first way is gone: if the direct path stops working too, the connection ends"
             );
         }
@@ -528,7 +528,7 @@ impl State {
         None
     }
 
-    fn end(&mut self, end: Result<(), String>) {
+    fn end(&mut self, end: Result<(), Loss>) {
         self.ended.get_or_insert(end);
     }
 
@@ -563,7 +563,7 @@ impl State {
         }
         let event = match end {
             Ok(()) => Event::Ended,
-            Err(reason) => Event::Lost(reason.clone()),
+            Err(loss) => Event::Lost(loss.clone()),
         };
         self.end_told = true;
         Some(event)
@@ -574,7 +574,7 @@ impl State {
         let end = self.ended.as_ref()?;
         Some(match end {
             Ok(()) => TransportError::Closed,
-            Err(reason) => TransportError::Lost(reason.clone()),
+            Err(loss) => loss.clone().into(),
         })
     }
 }
@@ -617,7 +617,7 @@ impl Owner {
     /// Closes every way, and waits until their last packets have left, but
     /// for those of the first, whose endpoint does.
     fn let_go(&self) {
-        self.ways.finish(Err(DROPPED.to_owned()));
+        self.ways.finish(Err(Loss::gone(DROPPED)));
         let (direct, first) = {
             let mut state = self.ways.state();
             (state.direct.take(), state.first.take())

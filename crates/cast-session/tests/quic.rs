@@ -296,7 +296,7 @@ fn a_host_takes_no_video_from_its_client() {
     assert!(
         matches!(
             &outcome,
-            Err(SessionError::Transport(TransportError::Lost(reason)))
+            Err(SessionError::Transport(TransportError::BrokenRules(reason)))
                 if reason.contains("size limit")
         ),
         "the stream ended with {outcome:?}"

@@ -153,6 +153,7 @@ impl SessionError {
         matches!(
             self,
             Self::Protocol(_)
+                | Self::Transport(TransportError::BrokenRules(_))
                 | Self::ClosedBeforeHandshake
                 | Self::HandshakeTimedOut(_)
                 | Self::TooMuchBeforeHandshake(_)
