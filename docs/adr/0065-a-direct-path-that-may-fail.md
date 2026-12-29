@@ -125,7 +125,37 @@ half a second.
 
 ## Measured
 
-MEASURED
+On 2026-12-29, on one machine, with both programs' pipelines in one process
+and a UDP relay for each way: the test pattern of 1080p60, encoded and
+decoded on the card, 5 Mbit/s of the 20 it was allowed. The path took 7 ms
+there and back, and was cut both ways, or one, five times in each run. The
+times are from the last picture before the cut to the next one.
+
+| First connection | What was cut | Picture stood still: least, median, most | Cuts |
+|---|---|---|---|
+| 260 ms | Both ways | 470, 511, 526 ms | 20 |
+| 260 ms | To the client | 490, 513, 523 ms | 5 |
+| 260 ms | To the host | 255, 396, 475 ms | 5 |
+| 20 ms | Both ways | 275, 300, 350 ms | 10 |
+
+- Of the half second with the longer way, 250 ms are the five beats, 127 is
+  how much later the first connection brings them, and 130 is the way of the
+  keyframe.
+- 14 to 22 of the pictures of the source were never shown at a cut of both
+  ways. The client counted 29 to 33 frames lost in five cuts, six a cut; the
+  rest were never sent, because the path had no more room. With the way to
+  the host cut alone, 0 to 19 were not shown and 10 lost in five cuts.
+- From the second second on, 57 to 61 pictures a second were shown over the
+  first connection.
+- When the path was mended the stream was back on it after 0.4 to 1.1
+  seconds, and after 5 and 13 at the fourth and fifth cut, for the waits
+  that double. The longest time between two pictures while it moved was 27
+  to 47 ms, and up to 2 pictures of the source were not shown.
+- Without a cut, for a minute each: with nothing lost, one packet in 50 and
+  one in 10 of the path lost, and a first connection of 260 ms, and with one
+  in 10 and one of 20 ms: NONE
+- The first connection carried 1.1 to 1.3 kB a second to the client while it
+  was not used.
 
 ## Consequences
 
@@ -141,7 +171,8 @@ MEASURED
   again. The first connection, which was all but idle, goes on at once.
   Waiting for the path would have the picture stand still for longer than
   leaving it does. This was tried: the path was given as long again as both
-  had been silent, and a test saw it silent for half a second beyond that.
+  had been silent, and after that second a test saw a first probe come
+  through and the path say nothing more for another quarter of a second.
 - The first connection is not made again when it is lost while the path
   works. The stream goes on by the path, and ends with it. The roadmap has
   it.
