@@ -19,6 +19,7 @@ workspace = true
 sdl3 = ["dep:libloading", "dep:sdl3", "dep:tracing", "dep:windows"]
 
 [dependencies]
+cast-core.workspace = true
 cast-frame.workspace = true
 sdl3 = { workspace = true, optional = true }
 thiserror.workspace = true

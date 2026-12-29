@@ -10,6 +10,8 @@ use std::time::Instant;
 use ::sdl3::audio::{AudioCallback, AudioFormat, AudioSpec, AudioStream, AudioStreamWithCallback};
 use ::sdl3::{AudioSubsystem, hint};
 
+use cast_core::ability::{Ability, Way};
+
 use crate::sound::{SAMPLE_RATE, SILENCE, Stereo};
 use crate::{AudioError, Player, SoundSource};
 
@@ -48,6 +50,21 @@ impl Sdl3Player {
             playing: None,
             audio,
         })
+    }
+}
+
+/// Whether this machine has an output to play sound on. Nothing is played.
+///
+/// Like a window, it belongs to the first thread of the program.
+#[must_use]
+pub fn ability() -> Ability {
+    let output = Sdl3Player::open().and_then(|player| {
+        let output = player.audio.default_playback_device();
+        output.format().map_err(backend)
+    });
+    Ability {
+        what: "play sound".to_owned(),
+        ways: vec![Way::tried("SDL3", "on the default output", output)],
     }
 }
 

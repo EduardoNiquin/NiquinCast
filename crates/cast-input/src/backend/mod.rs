@@ -12,6 +12,8 @@ mod uinput;
 
 use std::path::Path;
 
+use cast_core::ability::{Ability, Way};
+
 use crate::{Gamepads, Injector, InputError};
 
 /// Takes hold of this machine's pointer and keyboard, with the backend this
@@ -63,4 +65,42 @@ pub fn gamepads() -> Result<Box<dyn Gamepads>, InputError> {
     {
         Err(InputError::NoGamepads)
     }
+}
+
+/// Whether this machine can be controlled, and through what: its pointer and
+/// keyboard, and its gamepads.
+///
+/// Nobody is asked anything. So where a system asks its user before it hands
+/// them over, this says what the desktop offers, and not that its user will
+/// agree. Nothing is moved, pressed or plugged in.
+#[must_use]
+pub fn control_abilities() -> [Ability; 2] {
+    let pointer_and_keyboard: Vec<Way> = vec![
+        #[cfg(all(feature = "libei", target_os = "linux"))]
+        Way::tried(
+            "libei",
+            "the desktop offers both, once its user agrees",
+            libei::offered(),
+        ),
+        #[cfg(all(feature = "sendinput", target_os = "windows"))]
+        Way::tried("SendInput", "without asking", sendinput::injector()),
+    ];
+    let gamepads: Vec<Way> = vec![
+        #[cfg(all(feature = "uinput", target_os = "linux"))]
+        Way::tried(
+            "uinput",
+            "this user may make them up",
+            uinput::UinputGamepads::open(),
+        ),
+    ];
+    [
+        Ability {
+            what: "use the pointer and the keyboard".to_owned(),
+            ways: pointer_and_keyboard,
+        },
+        Ability {
+            what: "plug in gamepads".to_owned(),
+            ways: gamepads,
+        },
+    ]
 }

@@ -106,7 +106,12 @@ impl<'a> Backends<'a> {
             #[cfg(feature = "ffmpeg")]
             Candidate {
                 backend: "FFmpeg",
-                decoder: boxed(super::ffmpeg::FfmpegDecoder::of(codec, self.device)),
+                // What a card is on Linux, FFmpeg cannot share: it is for
+                // NVDEC there.
+                decoder: boxed(super::ffmpeg::FfmpegDecoder::of(
+                    codec,
+                    self.device.filter(|_| cfg!(not(target_os = "linux"))),
+                )),
             },
         ]
     }
