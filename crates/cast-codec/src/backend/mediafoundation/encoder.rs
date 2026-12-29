@@ -5,17 +5,22 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Frame, Size};
 
+use super::call::chain;
 use super::device::{Device, DeviceError};
+use super::fineness::can_be_finer;
+use super::h264::Finished;
 use super::nv12;
+use super::prompt::FineTimer;
 use super::rate::Rate;
 use super::session::{Session, SessionError};
-use super::transform::{FLOOR, Mft, MftError, Setup};
+use super::transform::{Mft, MftError, Setup};
 use crate::{CodecError, Encoder, Target};
 
 /// Encodes H.264 on a graphics card, through Media Foundation.
 ///
 /// It holds nothing of the card until its first frame, and starts a stream
-/// anew when the size of the frames changes.
+/// anew when the size of the frames changes, when the bitrate outgrows what
+/// the stream was started for, and when the card's encoder fails in it.
 pub(crate) struct MediaFoundationEncoder {
     /// The card it encodes on, whose pictures it takes where they are.
     device: Device,
@@ -24,15 +29,18 @@ pub(crate) struct MediaFoundationEncoder {
     long_term: bool,
     open: Option<Open>,
     keyframe_wanted: bool,
-    /// Whether the last frame was coarser than the floor.
+    /// Whether the picture of the last frame could be made finer.
     refinable: bool,
 }
 
 /// A stream that runs, and what it was started for.
 struct Open {
     session: Session<Mft>,
+    /// Ends with the stream, if Windows granted it.
+    _timer: Option<FineTimer>,
     size: Size,
     frame_rate: NonZeroU32,
+    rate: Rate,
 }
 
 impl MediaFoundationEncoder {
@@ -58,10 +66,11 @@ impl MediaFoundationEncoder {
             Some(open) => open,
             vacant => {
                 let frame_rate = self.target.frame_rate;
+                let rate = Rate::of(self.target, frame_rate);
                 let setup = Setup {
                     size,
                     frame_rate,
-                    rate: Rate::of(self.target, frame_rate),
+                    rate,
                     long_term: self.long_term,
                 };
                 let session = self
@@ -70,12 +79,27 @@ impl MediaFoundationEncoder {
                     .map_err(|cause| Failure::Open { size, cause })?;
                 vacant.insert(Open {
                     session,
+                    _timer: FineTimer::start(),
                     size,
                     frame_rate,
+                    rate,
                 })
             }
         };
         Ok(&mut open.session)
+    }
+
+    /// Encodes `frame` in the stream for its size, which is ended if that
+    /// fails: such an encoder is in no state to go on from.
+    fn attempt(&mut self, frame: &Frame, keyframe: bool) -> Result<Finished, Failure> {
+        let encoded = self.session_for(frame.size())?.encode(frame, keyframe);
+        encoded.map_err(|cause| {
+            self.open = None;
+            match cause {
+                SessionError::Transform(MftError::Unsupported(why)) => Failure::Unsupported(why),
+                cause => Failure::Encode(cause),
+            }
+        })
     }
 }
 
@@ -95,24 +119,19 @@ impl Encoder for MediaFoundationEncoder {
             ));
         }
         let keyframe = std::mem::take(&mut self.keyframe_wanted);
-        let encoded = self.session_for(frame.size())?.encode(frame, keyframe);
-        let finished = match encoded {
-            Ok(finished) => finished,
-            Err(cause) => {
-                // An encoder that failed is in no state to go on from.
-                self.open = None;
-                self.refinable = false;
-                return Err(match cause {
-                    SessionError::Transform(MftError::Unsupported(why)) => {
-                        CodecError::UnsupportedFrame(why)
-                    }
-                    cause => Failure::Encode(cause).into(),
-                });
-            }
-        };
-        // One that does not say how fine it is is taken for fine: sent
-        // again without end, it would never be found to be.
-        self.refinable = finished.quantizer.is_some_and(|used| used > FLOOR);
+        let was_running = self.open.is_some();
+        let mut finished = self.attempt(frame, keyframe);
+        if let Err(Failure::Encode(cause)) = &finished
+            && was_running
+        {
+            // What an encoder dies of in the middle of a stream need not be
+            // in the picture: another one is given it, once.
+            let failure = chain(cause);
+            tracing::warn!(failure, "the card's encoder failed: its stream starts anew");
+            finished = self.attempt(frame, keyframe);
+        }
+        let finished = finished.inspect_err(|_| self.refinable = false)?;
+        self.refinable = can_be_finer(&finished, frame.size());
         Ok(EncodedFrame {
             codec: Codec::H264,
             keyframe: finished.keyframe,
@@ -134,8 +153,11 @@ impl Encoder for MediaFoundationEncoder {
         let Some(open) = &mut self.open else {
             return;
         };
-        let rate = Rate::of(target, open.frame_rate);
-        if let Err(failure) = open.session.retarget(rate) {
+        let Rate { bitrate, .. } = Rate::of(target, open.frame_rate);
+        if bitrate > open.rate.highest() {
+            tracing::debug!(bitrate, "the bitrate outgrew the stream, which starts anew");
+            self.open = None;
+        } else if let Err(failure) = open.session.set_bitrate(bitrate) {
             // Started anew at the next frame, at the new rate.
             tracing::warn!(%failure, "the card did not change its rate: its stream starts anew");
             self.open = None;
@@ -162,12 +184,17 @@ enum Failure {
         #[source]
         cause: DeviceError,
     },
+    #[error("the encoder does not take {0}")]
+    Unsupported(&'static str),
     #[error("the hardware encoder failed")]
     Encode(#[source] SessionError<MftError>),
 }
 
 impl From<Failure> for CodecError {
     fn from(failure: Failure) -> Self {
-        Self::Backend(Box::new(failure))
+        match failure {
+            Failure::Unsupported(why) => Self::UnsupportedFrame(why),
+            failure => Self::Backend(Box::new(failure)),
+        }
     }
 }

@@ -33,16 +33,13 @@ use windows::core::{GUID, Interface};
 
 use super::call::{CallError, called};
 use super::events;
+use super::fineness::FLOOR;
 use super::library::Library;
 use super::pictures::{self, Pictures};
 use super::rate::Rate;
 use super::references::{Order, PLACES};
 use super::session::Transform;
 use super::turns::Event;
-
-/// The finest quantizer the encoder is let use: no finer than the eye can
-/// tell, as measured on NVENC (ADR 0021).
-pub(super) const FLOOR: u32 = 22;
 
 /// Frames from one keyframe to the next that nobody asked for: the most
 /// that every encoder can count to, 18 minutes at 60 frames a second.
@@ -203,7 +200,9 @@ impl Mft {
             self.wish("a constant rate", mode, constant);
         }
         self.wish("a bitrate", &CODECAPI_AVEncCommonMeanBitRate, bitrate);
-        self.wish("a cap", &CODECAPI_AVEncCommonMaxBitRate, bitrate);
+        // It stays when the bitrate changes, so it is above any that comes.
+        let cap = setup.rate.highest();
+        self.wish("a cap", &CODECAPI_AVEncCommonMaxBitRate, cap);
         self.wish("a buffer", &CODECAPI_AVEncCommonBufferSize, buffer);
         self.wish("low latency", &CODECAPI_AVLowLatencyMode, true);
         self.wish(
@@ -424,29 +423,17 @@ impl Transform for Mft {
         Ok(())
     }
 
-    /// The same bitrate again changes nothing.
-    fn set_rate(&mut self, rate: Rate) -> Result<(), MftError> {
-        let Rate { bitrate, buffer } = rate;
+    /// The mean alone. Intel's encoder starts its stream anew, with a
+    /// keyframe, when it is told another cap with it or another buffer.
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), MftError> {
         if bitrate == self.bitrate {
             return Ok(());
         }
-        let mean = |encoder: &Self| {
-            encoder.set(
-                "AVEncCommonMeanBitRate",
-                &CODECAPI_AVEncCommonMeanBitRate,
-                bitrate,
-            )
-        };
-        // The cap is never below the mean, on the way either.
-        let is_lower = bitrate < self.bitrate;
-        if is_lower {
-            mean(self)?;
-        }
-        self.follow("a cap", &CODECAPI_AVEncCommonMaxBitRate, bitrate);
-        if !is_lower {
-            mean(self)?;
-        }
-        self.follow("a buffer", &CODECAPI_AVEncCommonBufferSize, buffer);
+        self.set(
+            "AVEncCommonMeanBitRate",
+            &CODECAPI_AVEncCommonMeanBitRate,
+            bitrate,
+        )?;
         self.bitrate = bitrate;
         Ok(())
     }
@@ -512,20 +499,6 @@ impl Transform for Mft {
         let number = (time + self.interval / 2) / self.interval;
         let number = u64::try_from(number).map_err(|_| MftError::Empty)?;
         Ok(Some((pictures::bytes_of(&sample)?, number)))
-    }
-}
-
-impl Mft {
-    /// Changes the property `id` in the stream that runs, unless the
-    /// encoder refused it from the start. One that cannot change it goes on
-    /// with what it has.
-    fn follow(&self, what: &'static str, id: &GUID, value: u32) {
-        if self.refused.contains(&what) {
-            return;
-        }
-        if let Err(failure) = self.set(what, id, value) {
-            tracing::debug!(%failure, "an encoder does not change what it was set up with");
-        }
     }
 }
 

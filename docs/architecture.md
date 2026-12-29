@@ -272,7 +272,10 @@ On Windows an encoder of Media Foundation works on its own and says when it
 takes a picture and when it has a frame. A thread of the backend listens to
 it and passes that on; the thread that encodes gives a picture when one is
 wanted, waits for its frame, and gives up on the encoder after two seconds.
-See [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md).
+While its stream runs, the timer of Windows ticks every millisecond, because
+drivers wait by sleeping.
+See [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md) and
+[ADR 0068](adr/0068-an-encoder-served-on-time-on-windows.md).
 
 Sound has threads of its own in its layer, on both sides. PipeWire calls
 back on one of the capturer, which cuts what is played into frames of 10 ms
@@ -545,8 +548,10 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
 - **Codec:** on Linux hardware encodes on NVIDIA cards alone, through NVENC's
   own interface, which has no device on Windows yet. There Media Foundation
-  encodes, in H.264 alone, and no card has run it yet: what a driver makes of
-  what it is asked for is not known. A lost frame costs it a keyframe unless
+  encodes, in H.264 alone, and one card has run it, Intel's Iris Xe: what
+  other drivers make of what they are asked for is not known. On a machine
+  whose processors are busy, one frame in twenty takes 13 to 33 ms there
+  ([ADR 0068](adr/0068-an-encoder-served-on-time-on-windows.md)). A lost frame costs it a keyframe unless
   the host is started with `--long-term-references`, which the decoder of
   Fedora may not take. It takes no picture of odd size
   ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md)). For NVENC, a
