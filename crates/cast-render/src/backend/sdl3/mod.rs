@@ -450,7 +450,12 @@ impl Renderer for Sdl3Renderer {
     fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
         let started = Instant::now();
         let mut shown = self.show(frame);
-        if shown.is_err() && self.reset.has_come(started) {
+        let present = || {
+            self.canvas.clear();
+            // What comes of it is said by an event.
+            let _ = self.canvas.present();
+        };
+        if shown.is_err() && self.reset.is_found_by(present, started) {
             self.forget_what_the_card_held();
             shown = self.show(frame);
         }

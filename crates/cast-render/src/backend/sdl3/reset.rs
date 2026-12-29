@@ -32,7 +32,7 @@ impl Reset {
 
     /// Whether SDL has said that the card was reset, which nobody has heard
     /// yet. To be asked at `now`, when drawing failed. It is not said again.
-    pub(super) fn has_come(&mut self, now: Instant) -> bool {
+    fn has_come(&mut self, now: Instant) -> bool {
         let said: Vec<Event> = self.events.peek_events(MOST_EVENTS);
         let has_come = said
             .iter()
@@ -42,6 +42,21 @@ impl Reset {
             self.came(now);
         }
         has_come
+    }
+
+    /// Whether the card was reset, once SDL has had the chance to find out.
+    /// With Direct3D it only looks when it presents: what it draws with before
+    /// that fails without a word. So `present` is called if nothing was said,
+    /// unless a reset is why drawing fails already.
+    pub(super) fn is_found_by(&mut self, present: impl FnOnce(), now: Instant) -> bool {
+        if self.has_come(now) {
+            return true;
+        }
+        if self.excuses(now) {
+            return false;
+        }
+        present();
+        self.has_come(now)
     }
 
     /// Takes note that the card was reset, as was heard at `now`.
@@ -98,6 +113,23 @@ pub(super) mod tests {
         renderer.present(&red).unwrap();
         assert_eq!(renderer.shown().at(40, 30), RED);
         assert_eq!(renderer.shown().at(1, 1), WHITE, "the pointer");
+    }
+
+    #[test]
+    fn a_reset_that_only_presenting_finds_is_found() {
+        let renderer = InMemory::with_window(Size::new(64, 36));
+        let mut reset = Reset::new(renderer.reset.events.clone());
+        let now = Instant::now();
+
+        assert!(!reset.is_found_by(|| (), now), "nothing was wrong");
+        assert!(reset.is_found_by(|| say_so(&renderer), now));
+
+        // Those that were decoded before it fail for a while, and there is
+        // nothing more to find.
+        let nothing = || panic!("the window would flash black");
+        assert!(!reset.is_found_by(nothing, now));
+        say_so(&renderer);
+        assert!(reset.is_found_by(|| panic!("it was said"), now));
     }
 
     #[test]
