@@ -212,3 +212,158 @@ impl Step {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::process::tests::{child_that_ends, child_that_fails, child_that_hangs};
+
+    /// A step that runs the program `command` makes, which has all the time
+    /// it needs.
+    fn step(name: &'static str, command: fn() -> Command) -> Step {
+        Step {
+            name,
+            time_limit: Duration::from_secs(60),
+            need: None,
+            action: Action::Run(Box::new(move |_| Ok(command()))),
+        }
+    }
+
+    fn check(name: &'static str, check: fn(&Path) -> anyhow::Result<Vec<String>>) -> Step {
+        Step {
+            action: Action::Check(check),
+            ..step(name, child_that_ends)
+        }
+    }
+
+    fn lacking(what: &'static str) -> Need {
+        Need {
+            is_met: |_| false,
+            missing: what,
+        }
+    }
+
+    /// The report on disk of the workspace at `root`.
+    fn report_in(root: &Path) -> Value {
+        let file = root.join(OUTPUT_DIRECTORY).join(REPORT_FILE);
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    }
+
+    fn log_in(root: &Path, step: &str) -> String {
+        let file = root.join(OUTPUT_DIRECTORY).join(format!("{step}.log"));
+        std::fs::read_to_string(file).unwrap()
+    }
+
+    #[test]
+    fn every_step_runs_and_is_reported_whatever_came_of_those_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        let steps = [
+            step("bad", child_that_fails),
+            check("wrong", |_| {
+                Ok(vec!["one".to_owned(), "another".to_owned()])
+            }),
+            check("broken", |_| anyhow::bail!("no such luck")),
+            step("good", child_that_ends),
+            check("right", |_| Ok(Vec::new())),
+        ];
+
+        let report = run(root.path(), &steps, Unmet::Skip).unwrap();
+
+        assert!(!report.passed());
+        let report = report_in(root.path());
+        let statuses: Vec<(&str, &str)> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| {
+                let text = |field: &str| step[field].as_str().unwrap();
+                (text("name"), text("status"))
+            })
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                ("bad", "failed"),
+                ("wrong", "failed"),
+                ("broken", "failed"),
+                ("good", "passed"),
+                ("right", "passed"),
+            ]
+        );
+        assert_eq!(log_in(root.path(), "wrong"), "one\nanother");
+        assert!(log_in(root.path(), "broken").contains("no such luck"));
+        assert!(log_in(root.path(), "good").contains("the end"));
+    }
+
+    #[test]
+    fn a_step_that_hangs_is_stopped_and_reported_and_the_next_one_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let hangs = Step {
+            time_limit: Duration::from_millis(500),
+            ..step("hangs", child_that_hangs)
+        };
+        let steps = [hangs, step("next", child_that_ends)];
+
+        let report = run(root.path(), &steps, Unmet::Skip).unwrap();
+
+        assert!(!report.passed());
+        let report = report_in(root.path());
+        assert_eq!(report["steps"][0]["status"], "failed");
+        let note = report["steps"][0]["note"].as_str().unwrap();
+        assert!(note.starts_with("stopped after"), "{note}");
+        assert!(log_in(root.path(), "hangs").contains(note));
+        assert_eq!(report["steps"][1]["status"], "passed");
+    }
+
+    #[test]
+    fn a_step_that_lacks_what_it_needs_is_skipped_unless_it_was_asked_for_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        let steps = [Step {
+            need: Some(lacking("there is no such tool")),
+            ..step("picky", child_that_fails)
+        }];
+
+        let everything = run(root.path(), &steps, Unmet::Skip).unwrap();
+        assert!(everything.passed());
+        let step = &report_in(root.path())["steps"][0];
+        assert_eq!(step["status"], "skipped");
+        assert_eq!(step["note"], "there is no such tool");
+        assert!(step["log"].is_null());
+
+        let by_name = run(root.path(), &steps, Unmet::Fail).unwrap();
+        assert!(!by_name.passed());
+        assert_eq!(
+            report_in(root.path())["steps"][0]["note"],
+            "there is no such tool"
+        );
+    }
+
+    #[test]
+    fn a_run_leaves_nothing_of_the_one_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        run(root.path(), &[step("it", child_that_ends)], Unmet::Skip).unwrap();
+        assert!(log_in(root.path(), "it").contains("the end"));
+
+        let steps = [
+            check("report", |root| {
+                let report = root.join(OUTPUT_DIRECTORY).join(REPORT_FILE);
+                Ok(report
+                    .exists()
+                    .then(|| "the old verdict".to_owned())
+                    .into_iter()
+                    .collect())
+            }),
+            Step {
+                need: Some(lacking("nothing runs")),
+                ..step("it", child_that_ends)
+            },
+        ];
+        let report = run(root.path(), &steps, Unmet::Skip).unwrap();
+
+        assert!(report.passed(), "the old report was still there");
+        let log = root.path().join(OUTPUT_DIRECTORY).join("it.log");
+        assert!(!log.exists(), "the old output was still there");
+    }
+}

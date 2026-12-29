@@ -80,7 +80,7 @@ fn read_aside(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<io
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader, ErrorKind};
     use std::net::{TcpListener, TcpStream};
 
@@ -92,6 +92,7 @@ mod tests {
     const LINE: &str = "XTASK_TEST_LINE";
 
     const ENDS: &str = "ends";
+    const HANGS: &str = "hangs";
     /// Connects to the test and says so, then hangs.
     const HOLDS_A_LINE: &str = "holds a line";
     /// Starts one that holds a line, and hangs.
@@ -117,13 +118,18 @@ mod tests {
     }
 
     /// A child that ends at once, and well.
-    fn child_that_ends() -> Command {
+    pub(crate) fn child_that_ends() -> Command {
         child(ENDS)
     }
 
     /// A child that ends at once, and badly.
-    fn child_that_fails() -> Command {
+    pub(crate) fn child_that_fails() -> Command {
         child("a part nobody plays")
+    }
+
+    /// A child that does not end by itself.
+    pub(crate) fn child_that_hangs() -> Command {
+        child(HANGS)
     }
 
     #[test]
@@ -135,6 +141,7 @@ mod tests {
         };
         match part.as_str() {
             ENDS => println!("the end"),
+            HANGS => thread::sleep(PATIENCE),
             HOLDS_A_LINE => {
                 let _line = TcpStream::connect(std::env::var(LINE).unwrap()).unwrap();
                 println!("{HELD}");
