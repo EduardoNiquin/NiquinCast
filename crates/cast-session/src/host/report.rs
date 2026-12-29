@@ -184,9 +184,10 @@ impl Window {
     }
 
     /// Counts a frame that is sent, with [`frame`](Self::frame), as a picture
-    /// sent again if `again` says so.
-    pub(crate) fn repeated(&mut self, again: bool) {
+    /// sent again if `again` says so, and says so in turn.
+    pub(crate) fn repeated(&mut self, again: bool) -> bool {
         self.repeated += u64::from(again);
+        again
     }
 
     /// Counts what became of the `pictures` of the source, if it says.

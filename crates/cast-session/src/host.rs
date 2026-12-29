@@ -504,7 +504,8 @@ impl Serving<'_> {
             // sent by a stream that is to end by now: serving the client may
             // have taken as long as the client liked.
             let is_to_end = until.requested().is_some();
-            let shut = self.shut_for(&pace, last_sent, Instant::now());
+            let is_due = pace.allows(Instant::now());
+            let shut = shut_for(is_due, last_sent.elapsed(), || self.sender.is_congested());
             if is_to_end || shut.is_some() {
                 waits_for = shut.unwrap_or(waits_for);
                 held = Some(next);
@@ -533,8 +534,7 @@ impl Serving<'_> {
                 Err(failure) => return self.after(failure),
             };
             tally.sent += 1;
-            tally.repeated += u64::from(again);
-            window.repeated(again);
+            tally.repeated += u64::from(window.repeated(again));
             last_sent = Instant::now();
             pace.sent(last_sent);
             let sent = Sent {
@@ -573,22 +573,6 @@ impl Serving<'_> {
             sent: self.clock.told.at(encoded_at),
             frame: self.clock.stamped(compressed),
         })
-    }
-
-    /// What a frame has to wait for at `now` before it is encoded and sent:
-    /// until the client is due one by `pace`, and until the connection has
-    /// room for it, unless it has had none for so long since `last_sent` that
-    /// the frame goes anyway. None if it may go.
-    ///
-    /// A picture sent again, a keyframe that is asked for, and a frame that
-    /// answers frames the client lacks, wait for `pace` too: the decoder
-    /// has to decode them as it does any frame.
-    fn shut_for(&mut self, pace: &Pace, last_sent: Instant, now: Instant) -> Option<WaitsFor> {
-        if !pace.allows(now) {
-            return Some(WaitsFor::Client);
-        }
-        let waited_for_long = now.saturating_duration_since(last_sent) >= SKIPPING_PATIENCE;
-        (self.sender.is_congested() && !waited_for_long).then_some(WaitsFor::Connection)
     }
 
     /// Tells `encoder` what `rate` decides it should keep to now, by what
@@ -869,6 +853,21 @@ fn patience_with_the_source(is_one_held: bool, still: &StillPicture) -> Duration
     })
 }
 
+/// What a frame has to wait for before it is encoded and sent: until the
+/// client is due one, which `is_due` says, and until the connection has room
+/// for it, unless it `is_congested` while no frame has gone for so long,
+/// `idle`, that one goes anyway. None if it may go.
+///
+/// A picture sent again, a keyframe that is asked for, and a frame that
+/// answers frames the client lacks, wait for the client too: the decoder has
+/// to decode them as it does any frame.
+fn shut_for(is_due: bool, idle: Duration, is_congested: impl FnOnce() -> bool) -> Option<WaitsFor> {
+    if !is_due {
+        return Some(WaitsFor::Client);
+    }
+    (idle < SKIPPING_PATIENCE && is_congested()).then_some(WaitsFor::Connection)
+}
+
 /// The picture `still` holds, as a frame to send again, if it is due now
 /// by the time it stood or to answer what the client asked in `requests`:
 /// a client that lacks frames waits for the next one, which a screen that
@@ -902,6 +901,21 @@ pub(crate) struct Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_says_whether_it_waits_for_its_client_or_for_the_connection() {
+        let none = Duration::ZERO;
+
+        assert_eq!(shut_for(true, none, || false), None);
+        assert_eq!(shut_for(true, none, || true), Some(WaitsFor::Connection));
+        assert_eq!(shut_for(false, none, || true), Some(WaitsFor::Client));
+        // One goes now and then, however little the connection carries.
+        assert_eq!(shut_for(true, SKIPPING_PATIENCE, || true), None);
+        assert_eq!(
+            shut_for(false, SKIPPING_PATIENCE, || true),
+            Some(WaitsFor::Client)
+        );
+    }
 
     #[test]
     fn a_stream_starts_with_a_keyframe_and_gets_no_other_unasked() {

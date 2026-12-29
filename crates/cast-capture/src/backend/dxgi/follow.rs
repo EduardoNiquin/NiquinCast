@@ -538,22 +538,25 @@ mod tests {
 
     #[test]
     fn pictures_left_out_are_counted_by_why_they_were() {
-        let events = [There(8), Picture, PictureAfter(2), PictureAfter(3)];
-        let mut follower = following(&events).unwrap();
+        let mut follower = following(&[There(8), Picture]).unwrap();
+        width_of_next(&mut follower);
+        follower.pictures();
+        let due = follower.pace.due().unwrap();
 
-        // The next is asked for at once: the display has more than are taken.
-        width_of_next(&mut follower);
-        width_of_next(&mut follower);
+        // Asked for before the next was due: the display has more than are
+        // taken.
+        follower.wanted = Some(due);
+        follower.count(3);
         let faster = Pictures {
-            shown: 4,
+            shown: 3,
             beyond_rate: 2,
             missed: 0,
         };
         assert_eq!(follower.pictures(), faster);
 
-        // And then long after it was due.
-        thread::sleep(Duration::from_millis(40));
-        width_of_next(&mut follower);
+        // And after it: whoever asks was busy.
+        follower.wanted = Some(due + Duration::from_micros(1));
+        follower.count(4);
         let slower = Pictures {
             shown: 4,
             beyond_rate: 0,
@@ -561,6 +564,22 @@ mod tests {
         };
         assert_eq!(follower.pictures(), slower);
         assert_eq!(follower.pictures(), Pictures::default());
+    }
+
+    #[test]
+    fn every_picture_of_a_display_is_counted() {
+        let mut follower = following(&[There(8), Picture, PictureAfter(2), Moved(1)]).unwrap();
+
+        width_of_next(&mut follower);
+        width_of_next(&mut follower);
+        place_of_next(&mut follower);
+
+        let Pictures {
+            shown,
+            beyond_rate,
+            missed,
+        } = follower.pictures();
+        assert_eq!((shown, beyond_rate + missed), (4, 2));
     }
 
     #[test]
