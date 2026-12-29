@@ -253,3 +253,29 @@ fn a_host_knows_whether_it_may_be_controlled_and_whether_anybody_comes_in() {
     let named = Guests::new(fingerprint(0xF0), known(), vec![fingerprint(2)]);
     assert!(named.may_be_controlled().unwrap());
 }
+
+#[test]
+fn the_user_of_a_host_sees_the_invitation_until_it_is_over() {
+    let host = Home::new();
+    let now = Instant::now();
+    assert_eq!(host.guests.invited(now), None);
+
+    let code = host.invite();
+
+    let seen = host.guests.invited(now).unwrap();
+    assert_eq!(seen.code, code);
+    assert!(seen.until > now && seen.until <= Instant::now() + LASTING);
+    assert_eq!(host.guests.invited(seen.until), None);
+}
+
+#[test]
+fn an_invitation_that_was_taken_back_lets_nobody_in() {
+    let host = Home::new();
+    let code = host.invite();
+
+    host.guests.uninvite();
+
+    assert_eq!(host.guests.invited(Instant::now()), None);
+    let paired = pair(&host.guests, 1, &code, Instant::now());
+    assert!(matches!(paired, Err(TurnedAway::NotInvited)), "{paired:?}");
+}

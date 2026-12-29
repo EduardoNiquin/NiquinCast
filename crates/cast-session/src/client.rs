@@ -66,6 +66,8 @@ pub struct ClientPipeline {
     decoders: Vec<Box<dyn Decoder>>,
     renderer: Box<dyn Renderer>,
     sound: Option<ClientSound>,
+    /// Whether the renderer says why there is no stream, until it is closed.
+    explains: bool,
 }
 
 /// What a finished [`ClientPipeline`] did.
@@ -107,7 +109,16 @@ impl ClientPipeline {
             decoders,
             renderer,
             sound: None,
+            explains: true,
         }
+    }
+
+    /// Leaves it to the caller to say why there is no stream: the pipeline
+    /// ends at once then, and the error says it.
+    #[must_use]
+    pub fn without_explaining(mut self) -> Self {
+        self.explains = false;
+        self
     }
 
     /// Plays the sound of the stream through `sound`. A client without it
@@ -135,7 +146,7 @@ impl ClientPipeline {
     /// A client that the host refuses, or that shares no version or codec
     /// with it, says why on the renderer. If its user can see that, the
     /// pipeline goes on, without a connection, until they close it or `stop`
-    /// is requested.
+    /// is requested, unless it is [not to](Self::without_explaining).
     ///
     /// # Errors
     ///
@@ -148,6 +159,7 @@ impl ClientPipeline {
             decoders,
             renderer,
             sound,
+            explains,
         } = self;
         let (playing, hearing) = sound.and_then(sound::start).unzip();
         let reception = Reception::new(connection, decoders, hearing);
@@ -197,7 +209,7 @@ impl ClientPipeline {
         // A renderer that failed is why the stream ended, whatever the
         // other thread then had to say.
         let frames_presented = presented?;
-        if let (Some(mut renderer), Err(error)) = (renderer, &received)
+        if let (Some(mut renderer), Err(error)) = (renderer.filter(|_| explains), &received)
             && let Err(failed) = notices::show_until_closed(renderer.as_mut(), error, stop)
         {
             // Why there is no stream matters more, and is in the log.

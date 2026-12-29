@@ -27,7 +27,8 @@ use cast_proto::Refusal;
 use cast_transport::{Accepted, Connection, Listener};
 
 use self::attendance::Attendance;
-use self::place::{Claim, Held, Place};
+pub use self::place::Place;
+use self::place::{Claim, Held};
 use self::visit::Visit;
 use crate::handshake::{self, Outcome};
 use crate::host::{self, Ending, HostStages, Until};
@@ -79,7 +80,7 @@ pub trait StageFactory: Send + Sync {
 
 /// Serves the clients that `listener` accepts and `guests` admit until `stop`
 /// is requested, each with stages of its own that `factory` opens once it has
-/// greeted.
+/// greeted. Whoever is streamed to has `place`, which is for this host alone.
 ///
 /// A client that is not known is told so and nothing else, and nothing is
 /// opened for it. While `guests` invite somebody, one that has the code is
@@ -108,13 +109,14 @@ pub fn serve(
     listener: &mut dyn Listener,
     guests: &Guests,
     factory: &Arc<dyn StageFactory>,
+    place: &Place,
     stop: &StopSignal,
 ) {
     let reception = Reception {
         guests,
         factory,
         codecs: factory.codecs(),
-        place: Place::default(),
+        place,
         stop,
     };
     thread::scope(|threads| {
@@ -168,7 +170,7 @@ struct Reception<'a> {
     factory: &'a Arc<dyn StageFactory>,
     /// The codecs of its encoders.
     codecs: Vec<Codec>,
-    place: Place,
+    place: &'a Place,
     stop: &'a StopSignal,
 }
 

@@ -6,7 +6,11 @@ use std::path::Path;
 /// Makes the directory at `path` if it is not there, with those above it
 /// that are missing, for its user alone. One that is there, as an older
 /// version of the program made it, is closed to the others too.
-pub(crate) fn make(path: &Path) -> io::Result<()> {
+///
+/// # Errors
+///
+/// Returns what went wrong when it is not there afterwards.
+pub fn make(path: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     // On Windows what is in the user's profile is already private to them.

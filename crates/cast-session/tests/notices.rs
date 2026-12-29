@@ -12,15 +12,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use cast_codec::backend::raw::RawDecoder;
 use cast_frame::{Codec, Frame};
 use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
 use cast_render::{RenderError, Renderer, SurfaceState};
-use cast_session::{SessionError, StopSignal};
+use cast_session::{ClientPipeline, SessionError, StopSignal};
 use cast_transport::backend::loopback;
 use cast_transport::{Connection, Delivery, Received};
 
 use crate::common::{
-    PATIENCE, eventually, next_message, start_client, start_stoppable_client, video_message,
+    PATIENCE, eventually, in_background, next_message, start_client, start_stoppable_client,
+    video_message,
 };
 
 const ROOMY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
@@ -154,6 +156,28 @@ fn a_client_that_is_refused_says_why_in_its_window_until_the_user_closes_it() {
     let expected = "The host refused this client: it is streaming to another client, and \
                     serves one at a time; try again once that one has left.";
     assert_eq!(watched.notices(), [expected]);
+}
+
+#[test]
+fn a_client_whose_user_hears_why_from_another_program_ends_at_once() {
+    let (mut host, connection) = loopback::pair(ROOMY);
+    let watched = Watched::default();
+    let window = watched.window();
+    let client = in_background(move || {
+        ClientPipeline::new(connection, vec![Box::new(RawDecoder)], Box::new(window))
+            .without_explaining()
+            .run(&StopSignal::new())
+    });
+    greet(&mut host, PROTOCOL_VERSION);
+
+    say(&mut host, &Message::Refused(Refusal::Busy));
+
+    let ended = client.finished();
+    assert!(
+        matches!(ended, Err(SessionError::Refused(Refusal::Busy))),
+        "the client ended with {ended:?}"
+    );
+    assert_eq!(watched.events(), [Event::Gone]);
 }
 
 #[test]

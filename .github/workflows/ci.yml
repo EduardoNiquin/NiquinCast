@@ -110,7 +110,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: ./.github/actions/windows-ffmpeg
       - name: Build the release binaries
-        run: cargo build --release --locked -p cast-host -p cast-client -p cast-link
+        run: cargo build --release --locked -p cast-host -p cast-client -p cast-interface -p cast-link
       # Those that need a graphics card or an output for sound, to be run on a
       # machine that has them.
       - name: Build the tests of the encoders and of the sound
@@ -130,9 +130,11 @@ jobs:
             target/release/cast-host
             target/release/cast-client
             target/release/cast-link
+            target/release/niquincast
             target/release/cast-host.exe
             target/release/cast-client.exe
             target/release/cast-link.exe
+            target/release/niquincast.exe
             target/release/cast-codec-tests.exe
             target/release/cast-audio-tests.exe
           if-no-files-found: error

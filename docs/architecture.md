@@ -26,6 +26,9 @@ types from its window. On a Linux host it also turns the view of games, and
 plugs its gamepads into the host, where games have them rumble. Real backends replace the rest
 one layer at a time.
 
+A third program, `niquincast`, is the window in which a user does all this
+without a command line. It starts the other two and has no part in a stream.
+
 ## Workspace layout
 
 ```
@@ -41,7 +44,7 @@ Crates are created when their first real code is written.
 
 | Crate | Responsibility | Status |
 |---|---|---|
-| `cast-core` | Logging, metrics, paths, program start-up and the form in which a layer says what a machine can do, shared by everything | exists |
+| `cast-core` | Logging, metrics, paths, program start-up, the troubles that a program tells another by its exit code, and the form in which a layer says what a machine can do, shared by everything | exists |
 | `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, and what a client may do | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
@@ -52,6 +55,7 @@ Crates are created when their first real code is written.
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, and pairs the two | exists |
+| `cast-local` | The programs of one machine: how one starts another and learns how it ended, and the desk where a host that runs is seen and asked for something | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |
 
@@ -59,6 +63,7 @@ Crates are created when their first real code is written.
 |---|---|---|
 | `cast-host` | Streams this machine's display | streams the screen, or a test pattern |
 | `cast-client` | Displays a host's stream | shows it in a window or in full screen |
+| `cast-interface` | The window of `niquincast`: the computers that are known, whether others may come in to this one, and the settings, in English and Spanish | exists |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
 | `cast-signal` | Signaling service | planned |
 
@@ -139,6 +144,17 @@ it could when it came, and ends its stream if not. It also ends the
 connection of a client that should have left and has not, because a client
 that is slow on purpose holds the thread it is attended to on. See
 [ADR 0064](adr/0064-pairing.md).
+
+A host that runs keeps a desk: a directory that the user of its machine alone
+can look into. One more thread attends to it, ten times a second. It writes
+there where the host listens, whom it streams to and the code that is good,
+and does what is asked of it there: show a code, take it back, or stop. When
+the desktop has to agree first, a thread of its own asks it, so that a host
+can still be told to stop. The interface looks at the desk four times a
+second, and starts hosts and clients as programs of their own: a driver that
+crashes takes only those along, and a host goes on when the interface is
+closed. They say by their exit code what went wrong. Pairing alone is done in
+the interface, on a thread. See [ADR 0069](adr/0069-an-interface.md).
 
 A host streams on the thread of its client. A second one listens to the
 client all the time, so that what it says is taken as it arrives, however
@@ -408,8 +424,10 @@ These gaps are deliberate and are closed by the step that first needs them.
   time. From the address of a client, or from sixteen others, they can keep
   that client out before its handshake. A client that was paired can hold the
   only place for as long as it likes. The host listens on the loopback address by default. The
-  code is on the command line of the client, where other users of its machine
-  may read it before it is used. The exchange is by a crate that nobody has
+  code is on the command line of `cast-client`, where other users of its machine
+  may read it before it is used; the interface does not put it there. On the
+  side of the host it is in a file that its user alone can read, while it is
+  good. The exchange is by a crate that nobody has
   audited independently, in a version before its release.
   The private key of a machine and the lists of what it is paired with are
   readable by its owner alone on Linux; on
@@ -419,7 +437,15 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
   [ADR 0064](adr/0064-pairing.md).
 - **Pairing:** a client knows a host by the address it was paired at, letter
-  for letter. A new code takes a new start of the host.
+  for letter. To pair the two anew is to pair them at that address.
+- **Interface:** a Windows machine without a driver for OpenGL cannot open its
+  window. It was not opened on Windows yet, nor heard with a screen reader.
+  What a stream says in its own window, and the reasons in the check of what
+  a computer can do, are in English. Names in scripts that Noto Sans has no
+  letters for are shown as boxes. A computer that does not answer and one that
+  proves another identity are told in one sentence. What is set for the host
+  counts from its next start. Of two hosts on one machine the interface shows
+  the first. See [ADR 0069](adr/0069-an-interface.md).
 - **Control:** of a Linux desktop whose portal hands out a socket for libei,
   or of Windows 10, version 1703, or later, and with the pointer over the
   display that is shown. Nothing of it was tried on Windows yet. Windows takes

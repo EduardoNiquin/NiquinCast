@@ -1,0 +1,335 @@
+//! A machine for the tests: it has no programs, no network and no files, and
+//! does what a test says.
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::float_cmp,
+    reason = "a picture is some thousand pixels wide, and what lies on a line lies exactly on it"
+)]
+pub(crate) mod canvas;
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, SystemTime};
+
+use cast_core::ability::{Ability, Way};
+use cast_core::trouble::Trouble;
+use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
+use cast_local::desk::{Answer, Ask, AskId, Invitation, Served, Status};
+use cast_local::{ClientOrder, HostOrder};
+
+use crate::machine::{Checked, Machine, Running};
+use crate::settings::Settings;
+
+/// The code that its host shows.
+pub(crate) const CODE: &str = "4821-7730";
+
+/// See the module.
+pub(crate) struct Pretended {
+    pub(crate) hosts: RefCell<Vec<KnownHost>>,
+    pub(crate) clients: RefCell<Vec<KnownClient>>,
+    pub(crate) host: RefCell<Option<Status>>,
+    pub(crate) now: Cell<SystemTime>,
+    /// What was asked of its host.
+    pub(crate) asked: RefCell<Vec<Ask>>,
+    /// How its host was started.
+    pub(crate) host_orders: RefCell<Vec<HostOrder>>,
+    /// The clients that were started.
+    pub(crate) client_orders: RefCell<Vec<ClientOrder>>,
+    /// How each program ended that it started, by what it shows. The host has
+    /// no name.
+    ends: Rc<RefCell<BTreeMap<String, Result<(), Trouble>>>>,
+    /// Why no program can be started, if none can.
+    pub(crate) starts_nothing: Cell<Option<Trouble>>,
+    settings: RefCell<Settings>,
+    has_broken_files: Cell<bool>,
+    pairing: RefCell<Option<Pairing>>,
+    checking: RefCell<Option<Sender<Checked>>>,
+}
+
+impl Default for Pretended {
+    fn default() -> Self {
+        Self {
+            hosts: RefCell::default(),
+            clients: RefCell::default(),
+            host: RefCell::default(),
+            now: Cell::new(SystemTime::UNIX_EPOCH + Duration::from_hours(500_000)),
+            asked: RefCell::default(),
+            host_orders: RefCell::default(),
+            client_orders: RefCell::default(),
+            ends: Rc::default(),
+            starts_nothing: Cell::default(),
+            settings: RefCell::new(Settings::default()),
+            has_broken_files: Cell::default(),
+            pairing: RefCell::default(),
+            checking: RefCell::default(),
+        }
+    }
+}
+
+pub(crate) fn fingerprint(number: u8) -> Fingerprint {
+    Fingerprint::from([number; 32])
+}
+
+/// A host that is known at `address`.
+pub(crate) fn a_host(address: &str, name: Option<&str>) -> KnownHost {
+    KnownHost {
+        address: address.to_owned(),
+        fingerprint: fingerprint(1),
+        name: name.map(str::to_owned),
+    }
+}
+
+/// The client numbered `number`.
+pub(crate) fn a_client(number: u8, name: Option<&str>, may: Rights) -> KnownClient {
+    KnownClient {
+        fingerprint: fingerprint(number),
+        may,
+        name: name.map(str::to_owned),
+    }
+}
+
+impl Pretended {
+    /// Has a host run on it that listens on the network.
+    pub(crate) fn runs_a_host(&self) {
+        *self.host.borrow_mut() = Some(Status {
+            address: Some("0.0.0.0:47800".parse().unwrap()),
+            ..Status::default()
+        });
+    }
+
+    /// Changes what its host says.
+    pub(crate) fn host_says(&self, change: impl FnOnce(&mut Status)) {
+        change(self.host.borrow_mut().as_mut().unwrap());
+    }
+
+    /// Has its host answer the last thing it was asked, with a code if that
+    /// is what it was.
+    pub(crate) fn host_answers(&self, trouble: Option<Trouble>) {
+        let asked = self.asked.borrow();
+        let to = ask_id(asked.len());
+        let until = self.now.get() + Duration::from_mins(5);
+        self.host_says(|status| {
+            status.answer = Some(Answer { to, trouble });
+            match asked.last() {
+                Some(Ask::Invite { may, .. }) if trouble.is_none() => {
+                    status.invitation = Some(Invitation {
+                        code: CODE.to_owned(),
+                        may: *may,
+                        until,
+                    });
+                }
+                Some(Ask::Uninvite) => status.invitation = None,
+                _ => {}
+            }
+        });
+    }
+
+    /// Has its host stream to `client`.
+    pub(crate) fn host_streams_to(&self, client: &KnownClient) {
+        self.host_says(|status| {
+            status.client = Some(Served {
+                fingerprint: client.fingerprint,
+                may: client.may,
+            });
+        });
+    }
+
+    /// Ends the program that shows `address`.
+    pub(crate) fn client_ends(&self, address: &str, how: Result<(), Trouble>) {
+        self.ends.borrow_mut().insert(address.to_owned(), how);
+    }
+
+    /// Ends the host that it started.
+    pub(crate) fn host_ends(&self, how: Result<(), Trouble>) {
+        *self.host.borrow_mut() = None;
+        self.client_ends("", how);
+    }
+
+    /// Has the pairing that is under way come to `outcome`.
+    pub(crate) fn pairing_ends(&self, outcome: Result<(), Trouble>) {
+        let Pairing {
+            address,
+            outcome: sender,
+        } = self.pairing.borrow_mut().take().unwrap();
+        if outcome.is_ok() {
+            self.hosts.borrow_mut().push(a_host(&address, None));
+        }
+        sender.send(outcome).unwrap();
+    }
+
+    pub(crate) fn finishes_the_check(&self) {
+        let way = |backend: &'static str, outcome: Result<&str, &str>| Way {
+            backend: backend.into(),
+            outcome: outcome.map(str::to_owned).map_err(str::to_owned),
+        };
+        let ability = |what: &str, ways: Vec<Way>| Ability {
+            what: what.to_owned(),
+            ways,
+        };
+        let checked = Checked {
+            as_client: Ok(vec![
+                ability(
+                    "show the stream in a window",
+                    vec![way("sdl3", Ok("OpenGL"))],
+                ),
+                ability(
+                    "decode HEVC",
+                    vec![
+                        way("nvdec", Err("no NVIDIA driver is installed")),
+                        way("ffmpeg", Ok("on the processor")),
+                    ],
+                ),
+                ability("play sound", vec![way("sdl3", Ok("the default output"))]),
+            ]),
+            as_host: Ok(vec![
+                ability("capture the screen", vec![way("pipewire", Ok("offered"))]),
+                ability(
+                    "encode H.264",
+                    vec![way("nvenc", Err("no NVIDIA driver is installed"))],
+                ),
+            ]),
+        };
+        let checking = self.checking.borrow_mut().take().unwrap();
+        checking.send(checked).unwrap();
+    }
+
+    /// Has it neither read nor write a file from now on.
+    pub(crate) fn breaks_its_files(&self) {
+        self.has_broken_files.set(true);
+    }
+
+    fn files(&self) -> Result<(), Trouble> {
+        if self.has_broken_files.get() {
+            return Err(Trouble::Files);
+        }
+        Ok(())
+    }
+
+    fn started(&self, name: &str) -> Result<Box<dyn Running>, Trouble> {
+        if let Some(trouble) = self.starts_nothing.get() {
+            return Err(trouble);
+        }
+        self.ends.borrow_mut().remove(name);
+        Ok(Box::new(Started {
+            name: name.to_owned(),
+            ends: Rc::clone(&self.ends),
+        }))
+    }
+}
+
+/// The id of the `number`th thing that was asked.
+fn ask_id(number: usize) -> AskId {
+    serde_json::from_value(serde_json::json!(number.to_string())).unwrap()
+}
+
+/// A pairing that a test has yet to end.
+struct Pairing {
+    address: String,
+    outcome: Sender<Result<(), Trouble>>,
+}
+
+struct Started {
+    name: String,
+    ends: Rc<RefCell<BTreeMap<String, Result<(), Trouble>>>>,
+}
+
+impl Running for Started {
+    fn ended(&mut self) -> Option<Result<(), Trouble>> {
+        self.ends.borrow().get(&self.name).copied()
+    }
+}
+
+impl Machine for Pretended {
+    fn hosts(&self) -> Result<Vec<KnownHost>, Trouble> {
+        self.files()?;
+        Ok(self.hosts.borrow().clone())
+    }
+
+    fn rename_host(&self, address: &str, name: Option<String>) -> Result<(), Trouble> {
+        self.files()?;
+        for host in self.hosts.borrow_mut().iter_mut() {
+            if host.address == address {
+                host.name.clone_from(&name);
+            }
+        }
+        Ok(())
+    }
+
+    fn forget_host(&self, address: &str) -> Result<(), Trouble> {
+        self.files()?;
+        self.hosts.borrow_mut().retain(|h| h.address != address);
+        Ok(())
+    }
+
+    fn pair(&self, address: &str, _code: &Code) -> Receiver<Result<(), Trouble>> {
+        let (sender, receiver) = mpsc::channel();
+        *self.pairing.borrow_mut() = Some(Pairing {
+            address: address.to_owned(),
+            outcome: sender,
+        });
+        receiver
+    }
+
+    fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble> {
+        self.client_orders.borrow_mut().push(order.clone());
+        self.started(&order.address)
+    }
+
+    fn start_host(&self, order: &HostOrder) -> Result<Box<dyn Running>, Trouble> {
+        self.host_orders.borrow_mut().push(order.clone());
+        self.started("")
+    }
+
+    fn host(&self) -> Result<Option<Status>, Trouble> {
+        Ok(self.host.borrow().clone())
+    }
+
+    fn ask_host(&self, ask: &Ask) -> Result<AskId, Trouble> {
+        let mut asked = self.asked.borrow_mut();
+        asked.push(ask.clone());
+        Ok(ask_id(asked.len()))
+    }
+
+    fn clients(&self) -> Result<Vec<KnownClient>, Trouble> {
+        self.files()?;
+        Ok(self.clients.borrow().clone())
+    }
+
+    fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble> {
+        self.files()?;
+        let mut clients = self.clients.borrow_mut();
+        clients.retain(|known| known.fingerprint != client);
+        Ok(())
+    }
+
+    fn network_address(&self) -> Option<IpAddr> {
+        Some(Ipv4Addr::new(192, 0, 2, 7).into())
+    }
+
+    fn check(&self) -> Receiver<Checked> {
+        let (sender, receiver) = mpsc::channel();
+        *self.checking.borrow_mut() = Some(sender);
+        receiver
+    }
+
+    fn settings(&self) -> Result<Settings, Trouble> {
+        self.files()?;
+        Ok(self.settings.borrow().clone())
+    }
+
+    fn keep_settings(&self, settings: &Settings) -> Result<(), Trouble> {
+        self.files()?;
+        *self.settings.borrow_mut() = settings.clone();
+        Ok(())
+    }
+
+    fn now(&self) -> SystemTime {
+        self.now.get()
+    }
+}

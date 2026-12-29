@@ -65,6 +65,31 @@ one goes past that, a desktop may announce that the system is low on memory
 and that applications should be closed: it was the gate that ran out, and not
 the machine ([ADR 0067](docs/adr/0067-gates-that-hold.md)).
 
+## The window
+
+```bash
+cargo build --release -p cast-interface -p cast-host -p cast-client
+target/release/niquincast
+```
+
+`niquincast` is one program for both sides, in Spanish or English by the
+language of the system. It starts the two others, which have to be beside it.
+
+- **This computer** says whether others may come in. "Allow access" starts a
+  host that listens on the network, and "Let somebody in" shows an address and
+  a code, to watch or to control. The host goes on when the window is closed,
+  and is there when it is opened again. On Linux the desktop asks which screen
+  to share.
+- **Computers** has those that this one can show. "Add a computer" asks for
+  the address and the code; from then on one press connects.
+- **Settings** has the address to listen on, the direct path, the sound, how
+  frames wait for the display and the most megabits a second. "Try it" says
+  what this computer can do.
+
+UDP port 47800 has to be allowed through the firewall of the computer that is
+shown. All that follows is the same on the command line, and says more of how
+it works.
+
 ## Trying it
 
 Start the host. It streams to clients it knows, so the first time have it show
@@ -136,6 +161,7 @@ why another does not. The user is asked nothing, no window is seen and no
 sound is heard. What a desktop asks its user for, the screen and the pointer
 of a Linux host, it says is offered, not that the user will agree. A report of
 a problem best starts with these lines, which are in the log file too.
+`check --json` writes them to the output for a program to read.
 
 The client hears what the host plays, whichever output that goes to. The host
 goes on playing it too. Mute its output to hear it at the client alone: what
@@ -291,7 +317,9 @@ paired with, and logs each client it serves. `--help` lists the other options.
 A host streams to one client at a time. Another one says why there is no
 stream, in its window until you close it and in its log: the host is busy, it
 does not know the client, it has no screen to show, or the two programs are of different versions, and
-which one to update. With `--no-window` it ends at once. A client that crashed can be
+which one to update. With `--no-window` it ends at once. So it does with `--no-explaining`, for a program that started it and
+tells the user itself, by the exit code
+([ADR 0069](docs/adr/0069-an-interface.md)). A client that crashed can be
 started again at once: it takes its place back from its own old connection.
 
 If that address leads the long way round, as one of a VPN may, start both
@@ -347,4 +375,6 @@ Two things that look like problems and are not:
 ## License
 
 [MIT](LICENSE). The libraries it is built with have licences of their own;
-[deny.toml](deny.toml) lists those that are allowed.
+[deny.toml](deny.toml) lists those that are allowed. The letters of the
+interface are Noto Sans, under the
+[SIL Open Font License](apps/cast-interface/fonts/OFL.txt).

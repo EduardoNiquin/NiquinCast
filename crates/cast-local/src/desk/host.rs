@@ -1,0 +1,287 @@
+//! The side of the host.
+
+use std::fs::{File, TryLockError};
+use std::io::ErrorKind;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use cast_core::app;
+use cast_core::trouble::Trouble;
+use cast_identity::{Fingerprint, Guests, Rights, private};
+
+use super::{
+    ASK_EXTENSION, Answer, Ask, AskId, DeskError, Invitation, LOCK, STATUS, Served, Status, about,
+};
+
+/// How often a host looks whether it is asked for something, and whether
+/// what it says of itself is still so. Short enough for a button to feel
+/// answered.
+const LOOK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a host waits for a desk that somebody else has: one that looks
+/// at it has it for a moment, and another host for as long as it runs.
+const PATIENCE: Duration = Duration::from_millis(500);
+
+/// The desk of a host that runs.
+#[derive(Debug)]
+pub struct Desk {
+    directory: PathBuf,
+    said: Mutex<Status>,
+    /// Locked for as long as this is there.
+    pub(super) lock: File,
+}
+
+/// What a host does for whoever comes to its desk.
+pub trait Attended: Send + Sync {
+    /// The client it streams to, and what that one may do.
+    fn client(&self) -> Option<(Fingerprint, Rights)>;
+
+    /// Makes sure that clients can control this machine, which may take as
+    /// long as its user takes to answer the desktop.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Trouble`] when they cannot.
+    fn allow_control(&self) -> Result<(), Trouble>;
+
+    /// Has it end.
+    fn stop(&self);
+}
+
+/// An invitation that waits for the leave to control this machine.
+struct Pending {
+    id: AskId,
+    name: Option<String>,
+    leave: Receiver<Result<(), Trouble>>,
+}
+
+impl Desk {
+    /// Takes the desk in `directory`, or nothing if another host has it.
+    /// What somebody asked of a host before is not asked of this one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`DeskError`] when there can be no desk there.
+    pub fn taken_in(directory: &Path) -> Result<Option<Self>, DeskError> {
+        private::make_dir(directory).map_err(about(directory))?;
+        let Some(lock) = lock(&directory.join(LOCK))? else {
+            return Ok(None);
+        };
+        let desk = Self {
+            directory: directory.to_owned(),
+            said: Mutex::default(),
+            lock,
+        };
+        for (_, path) in desk.asks()? {
+            remove(&path);
+        }
+        desk.write(&Status::default())?;
+        Ok(Some(desk))
+    }
+
+    /// Says that the host listens on `address` from now on.
+    pub fn listens_on(&self, address: SocketAddr) {
+        self.say(|status| status.address = Some(address));
+    }
+
+    /// Does for `host` what it is asked for at the desk, and says what it
+    /// does and whom its `guests` invite, until `is_over` says so.
+    pub fn attend(&self, guests: &Guests, host: &Arc<dyn Attended>, is_over: impl Fn() -> bool) {
+        let mut pending = None;
+        while !is_over() {
+            for (id, ask) in self.asked() {
+                match ask {
+                    Ask::Stop => host.stop(),
+                    Ask::Uninvite => {
+                        pending = None;
+                        guests.uninvite();
+                        self.answer(id, Ok(()));
+                    }
+                    Ask::Invite {
+                        may: Rights::Watch,
+                        name,
+                    } => {
+                        pending = None;
+                        self.answer(id, invite(guests, Rights::Watch, name));
+                    }
+                    Ask::Invite {
+                        may: Rights::Control,
+                        name,
+                    } => {
+                        let leave = leave_to_control(host);
+                        pending = Some(Pending { id, name, leave });
+                    }
+                }
+            }
+            if let Some(Pending { id, name, leave }) = pending.take() {
+                match leave.try_recv() {
+                    Ok(leave) => {
+                        let invited = leave.and_then(|()| invite(guests, Rights::Control, name));
+                        self.answer(id, invited);
+                    }
+                    Err(TryRecvError::Empty) => pending = Some(Pending { id, name, leave }),
+                    Err(TryRecvError::Disconnected) => self.answer(id, Err(Trouble::NoControl)),
+                }
+            }
+            self.show(guests, host.as_ref());
+            thread::sleep(LOOK_INTERVAL);
+        }
+    }
+
+    /// Says whom the host streams to, and which code it shows.
+    fn show(&self, guests: &Guests, host: &dyn Attended) {
+        let client = host.client();
+        let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
+        let invited = guests.invited(Instant::now());
+        self.say(|status| {
+            status.client = client;
+            let shown = status.invitation.take();
+            status.invitation = invited.map(|invited| {
+                let code = invited.code.to_string();
+                // Its time is told once: worked out again it would differ by
+                // what the two clocks do.
+                shown
+                    .filter(|shown| shown.code == code && shown.may == invited.may)
+                    .unwrap_or_else(|| Invitation {
+                        code,
+                        may: invited.may,
+                        until: SystemTime::now()
+                            + invited.until.saturating_duration_since(Instant::now()),
+                    })
+            });
+        });
+    }
+
+    fn answer(&self, to: AskId, outcome: Result<(), Trouble>) {
+        let trouble = outcome.err();
+        self.say(|status| status.answer = Some(Answer { to, trouble }));
+    }
+
+    /// Changes what the host says of itself. Written only if it has changed.
+    fn say(&self, change: impl FnOnce(&mut Status)) {
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = said.clone();
+        change(&mut said);
+        if *said == before {
+            return;
+        }
+        if let Err(error) = self.write(&said) {
+            let error = app::chain(&error);
+            tracing::warn!(error, "the interface does not see what this host does");
+        }
+    }
+
+    fn write(&self, status: &Status) -> Result<(), DeskError> {
+        let path = self.directory.join(STATUS);
+        let text = serde_json::to_vec(status).map_err(|source| DeskError::NotUnderstood {
+            path: path.clone(),
+            source,
+        })?;
+        private::write(&path, &text).map_err(about(path))
+    }
+
+    /// What the host was asked for since the last time, in order.
+    fn asked(&self) -> Vec<(AskId, Ask)> {
+        let asks = self.asks().unwrap_or_else(|error| {
+            let error = app::chain(&error);
+            tracing::debug!(error, "it is not known what this host is asked for");
+            Vec::new()
+        });
+        asks.into_iter()
+            .filter_map(|(id, path)| {
+                let text = std::fs::read(&path);
+                remove(&path);
+                match serde_json::from_slice(&text.ok()?) {
+                    Ok(ask) => Some((id, ask)),
+                    Err(error) => {
+                        tracing::warn!(%error, "this host was asked for something it does not know");
+                        self.answer(id, Err(Trouble::Other));
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// The files with what is asked for, the oldest first.
+    pub(super) fn asks(&self) -> Result<Vec<(AskId, PathBuf)>, DeskError> {
+        let entries = std::fs::read_dir(&self.directory).map_err(about(&self.directory))?;
+        let mut asks: Vec<_> = entries
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let is_ask = path.extension()? == ASK_EXTENSION;
+                let id = AskId(path.file_stem()?.to_str()?.to_owned());
+                is_ask.then_some((id, path))
+            })
+            .collect();
+        asks.sort();
+        Ok(asks)
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        // It may have a code in it.
+        remove(&self.directory.join(STATUS));
+        // Closing the file is not enough: a program that is being started at
+        // this moment has it open too, until it runs.
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(%error, "this host may seem to run for a moment longer");
+        }
+    }
+}
+
+fn invite(guests: &Guests, may: Rights, name: Option<String>) -> Result<(), Trouble> {
+    let invited = guests.invite(may, name, Guests::CODE_LIFETIME);
+    invited.map(drop).map_err(|error| {
+        tracing::error!(%error, "no code could be made up to pair with");
+        Trouble::Other
+    })
+}
+
+/// Asks for the leave to control this machine on a thread of its own, so
+/// that the host can be asked to stop meanwhile.
+fn leave_to_control(host: &Arc<dyn Attended>) -> Receiver<Result<(), Trouble>> {
+    let (sender, receiver) = mpsc::channel();
+    let host = Arc::clone(host);
+    let asking = thread::Builder::new()
+        .name("cast-leave".to_owned())
+        .spawn(move || {
+            // Nobody may wait for it any more.
+            let _ = sender.send(host.allow_control());
+        });
+    if let Err(error) = asking {
+        // The sender is gone with it, which says that there is no leave.
+        tracing::warn!(%error, "the desktop could not be asked");
+    }
+    receiver
+}
+
+/// Locks the file at `path`, or gives up when somebody else has it for long.
+fn lock(path: &Path) -> Result<Option<File>, DeskError> {
+    let file = private::open_to_lock(path).map_err(about(path))?;
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(about(path)(error)),
+        }
+    }
+}
+
+fn remove(path: &Path) {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            tracing::warn!(path = %path.display(), %error, "a file of the desk stays behind");
+        }
+        _ => {}
+    }
+}

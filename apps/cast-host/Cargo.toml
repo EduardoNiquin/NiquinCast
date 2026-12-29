@@ -21,6 +21,7 @@ cast-core.workspace = true
 cast-frame.workspace = true
 cast-identity.workspace = true
 cast-input = { workspace = true, features = ["libei", "sendinput", "uinput"] }
+cast-local.workspace = true
 cast-session.workspace = true
 cast-transport.workspace = true
 clap.workspace = true

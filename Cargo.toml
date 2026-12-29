@@ -21,6 +21,7 @@ cast-frame = { path = "crates/cast-frame" }
 cast-identity = { path = "crates/cast-identity" }
 cast-impair = { path = "crates/cast-impair" }
 cast-input = { path = "crates/cast-input" }
+cast-local = { path = "crates/cast-local" }
 cast-proto = { path = "crates/cast-proto" }
 cast-render = { path = "crates/cast-render" }
 cast-session = { path = "crates/cast-session" }
@@ -35,12 +36,20 @@ ctrlc = { version = "3", features = ["termination"] }
 # Only to check a point that a peer sent before `spake2` takes it, which does
 # not. The same version as that of `spake2`.
 curve25519-dalek = { version = "5.1", default-features = false }
+# Whether the desktop is light or dark, and when that changes (ADR 0069).
+dark-light = "3"
 directories = "6"
+# The window of the interface (ADR 0069). Without its fonts, for which the
+# interface has its own.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
+egui_kittest = { version = "0.38", default-features = false }
 # The devices of the Linux kernel's input: makes up a gamepad through uinput,
 # and answers the games that have it rumble (ADR 0054).
 evdev = "0.13.2"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# Only to write the pictures that the tests of the interface draw.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Only to load the libraries of a graphics card's driver when a program
 # runs, so that it builds and runs where they are missing (ADR 0031).
 libloading = "0.8"
@@ -77,6 +86,8 @@ serde_json = "1"
 # code (ADR 0064). A release to come, named exactly: the last one stands on a
 # version of `curve25519-dalek` that the advisories reject.
 spake2 = { version = "=0.5.0-pre.0", default-features = false, features = ["getrandom"] }
+# The language of the system.
+sys-locale = "0.3"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

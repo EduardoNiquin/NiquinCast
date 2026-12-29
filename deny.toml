@@ -5,6 +5,15 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Version 6 of `zbus` took these three in, and nobody looks after them on
+# their own any more. No fault in them is known. AccessKit, which tells screen
+# readers what the interface shows, still uses version 5 (ADR 0069): these go
+# as soon as it does not.
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, by accesskit_unix: now in zbus 6" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, by accesskit_unix: now in zbus 6" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, by accesskit_unix: now in zbus 6" },
+]
 
 [licenses]
 version = 2
@@ -26,6 +35,16 @@ allow = [
 [[licenses.exceptions]]
 allow = ["WTFPL"]
 crate = "ffmpeg-sys-next"
+
+# The clipboard on Windows, for the interface. The Boost licence asks nothing
+# of a program that is given away compiled (ADR 0069).
+[[licenses.exceptions]]
+allow = ["BSL-1.0"]
+crate = "clipboard-win"
+
+[[licenses.exceptions]]
+allow = ["BSL-1.0"]
+crate = "error-code"
 
 [licenses.private]
 ignore = true
