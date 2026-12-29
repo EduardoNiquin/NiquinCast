@@ -59,9 +59,9 @@ struct Cli {
     direct: bool,
 
     /// Let the client with this fingerprint control this machine: its user
-    /// moves the pointer, clicks, scrolls, types and plays with gamepads. A
-    /// client prints its fingerprint when it starts. Can be given more than once; any other
-    /// client only watches.
+    /// moves the pointer, clicks, scrolls, types and, on Linux, plays with
+    /// gamepads. A client prints its fingerprint when it starts. Can be given
+    /// more than once; any other client only watches.
     #[arg(long, value_name = "FINGERPRINT", conflicts_with = "test_pattern")]
     allow_control: Vec<Fingerprint>,
 

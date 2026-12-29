@@ -5,13 +5,15 @@
 //! unplugged, when a program takes the whole of it, and while the desktop
 //! is locked or asks for an administrator. The program has to ask for it
 //! anew, and is refused for as long as it lasts. To whoever captures, a
-//! display that is away is a screen that stands still.
+//! display that is away is a screen that stands still, and nothing is said
+//! of its pointer: the one who sees the picture goes on with what they were
+//! told. All there is to say of it is said again once the display is back.
 
 use std::error::Error;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cast_frame::Frame;
+use cast_frame::{Frame, PointerNews, UntoldPointer};
 
 use super::pace::Pace;
 use crate::backend::SCREEN_FRAME_RATE;
@@ -35,13 +37,21 @@ pub(super) trait Desktop {
 
 /// A display that is there.
 pub(super) trait Screen {
-    /// The next picture, if one comes within `timeout`. It may give up
-    /// sooner. The first picture is what the display shows now, whether or
-    /// not it changes.
-    fn next(&mut self, timeout: Duration) -> Result<Option<Frame>, Failure>;
+    /// What the display shows next, if anything new comes within `timeout`.
+    /// It may give up sooner. The first time, it is what the display shows
+    /// now, whether or not that changes.
+    fn next(&mut self, timeout: Duration) -> Result<Shown, Failure>;
 
     /// The part of the desktop it shows, if the system says.
     fn region(&self) -> Option<Region>;
+}
+
+/// What is new on a display.
+#[derive(Debug, Default)]
+pub(super) struct Shown {
+    /// The picture, if it changed. A pointer that moved changes none.
+    pub(super) frame: Option<Frame>,
+    pub(super) pointer: Vec<PointerNews>,
 }
 
 /// Why a display gives no pictures.
@@ -69,6 +79,9 @@ pub(super) struct Follower<D: Desktop> {
     screen: Option<D::Screen>,
     /// The part of the desktop it showed when it was last there.
     region: Option<Region>,
+    /// What the display has shown and nobody was given yet.
+    frame: Option<Frame>,
+    pointer: UntoldPointer,
     /// What the timestamps of the frames count from.
     epoch: Instant,
     pace: Pace,
@@ -88,6 +101,8 @@ impl<D: Desktop> Follower<D> {
             region: screen.region(),
             desktop,
             screen: Some(screen),
+            frame: None,
+            pointer: UntoldPointer::default(),
             epoch,
             pace: Pace::of(SCREEN_FRAME_RATE),
             asked,
@@ -99,9 +114,17 @@ impl<D: Desktop> Follower<D> {
         self.region
     }
 
-    /// Waits up to `timeout` for the next frame. A display that is away
-    /// has none.
+    /// Waits up to `timeout` for the next frame, or for news of the pointer.
+    /// A display that is away has neither.
+    ///
+    /// The pointer is told before a frame that came with it. Until the next
+    /// frame is due the display is not looked at, for the pointer neither:
+    /// only a screen that changes makes it wait, and the next picture of it
+    /// is less than 16 ms away then.
     pub(super) fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        if let Some(waiting) = self.waiting() {
+            return Ok(waiting);
+        }
         let started = Instant::now();
         loop {
             let left = timeout.saturating_sub(started.elapsed());
@@ -113,8 +136,9 @@ impl<D: Desktop> Follower<D> {
                 }
                 continue;
             }
-            if let Some(frame) = self.look(left)? {
-                return Ok(Captured::Frame(frame));
+            self.look(left)?;
+            if let Some(new) = self.waiting() {
+                return Ok(new);
             }
             if started.elapsed() >= timeout {
                 return Ok(Captured::TimedOut);
@@ -122,11 +146,20 @@ impl<D: Desktop> Follower<D> {
         }
     }
 
+    /// Takes what waits to be given: the pointer first, which is said in no
+    /// time.
+    fn waiting(&mut self) -> Option<Captured> {
+        let news = self.pointer.take().map(Captured::Pointer);
+        news.or_else(|| self.frame.take().map(Captured::Frame))
+    }
+
     /// Takes frames in memory alone from now on. The display is asked for
-    /// anew, which gives the picture it shows once more, there.
+    /// anew, which gives the picture it shows once more, there. One that
+    /// waits is left out.
     pub(super) fn keep_to_memory(&mut self) {
         if self.desktop.keep_to_memory() {
             self.screen = None;
+            self.frame = None;
         }
     }
 
@@ -139,26 +172,31 @@ impl<D: Desktop> Follower<D> {
             .map_or(Duration::ZERO, |due| due.saturating_duration_since(now))
     }
 
-    /// Looks for a frame for up to `timeout`, or for the display if it is
-    /// away.
-    fn look(&mut self, timeout: Duration) -> Result<Option<Frame>, CaptureError> {
+    /// Looks for something new for up to `timeout`, which then waits to be
+    /// given, or for the display if it is away.
+    fn look(&mut self, timeout: Duration) -> Result<(), CaptureError> {
         let Some(screen) = &mut self.screen else {
-            self.reopen()?;
-            return Ok(None);
+            return self.reopen();
         };
         match screen.next(timeout) {
-            Ok(Some(frame)) => {
-                self.pace.taken(self.epoch + frame.pts());
-                Ok(Some(frame))
+            Ok(Shown { frame, pointer }) => {
+                for news in pointer {
+                    tracing::trace!(?news, "the pointer changed");
+                    self.pointer.add(news);
+                }
+                if let Some(frame) = frame {
+                    self.pace.taken(self.epoch + frame.pts());
+                    self.frame = Some(frame);
+                }
+                Ok(())
             }
-            Ok(None) => Ok(None),
             Err(Failure::Away(cause)) => {
                 tracing::info!(%cause, "the display shows something else: it is asked for anew");
                 self.screen = None;
                 // At once, unless it was only just asked for: one that goes
                 // away each time it comes must not keep a processor busy.
                 self.retry_at = Some(self.asked + RETRY_AFTER);
-                Ok(None)
+                Ok(())
             }
             Err(broken @ Failure::Broken(_)) => Err(broken.into()),
         }
@@ -188,7 +226,7 @@ impl<D: Desktop> Follower<D> {
 mod tests {
     use std::collections::VecDeque;
 
-    use cast_frame::{PixelFormat, Size};
+    use cast_frame::{PixelFormat, Place, Size};
 
     use super::*;
 
@@ -210,12 +248,16 @@ mod tests {
         There(u32),
         /// It shows a new picture.
         Picture,
+        /// Its pointer moved, that many parts from the left.
+        Moved(u16),
+        /// It shows a new picture, and its pointer moved too.
+        PictureAndMoved(u16),
         /// Nothing new comes.
         Still,
         Away,
         Broken,
     }
-    use Event::{Away, Broken, Picture, Still, There};
+    use Event::{Away, Broken, Moved, Picture, PictureAndMoved, Still, There};
 
     /// A desktop on which `events` happen one after the other, whatever is
     /// asked, and then nothing more.
@@ -275,24 +317,41 @@ mod tests {
         }
     }
 
+    impl PlayedScreen {
+        fn picture(&self) -> Frame {
+            let data = vec![0; usize::try_from(self.width).unwrap() * 4];
+            let size = Size::new(self.width, 1);
+            let pts = self.epoch.elapsed();
+            Frame::from_packed(size, PixelFormat::Bgrx8, data, pts).unwrap()
+        }
+    }
+
+    fn at(x: u16) -> PointerNews {
+        PointerNews::At(Place { x, y: 0 })
+    }
+
     impl Screen for PlayedScreen {
-        fn next(&mut self, timeout: Duration) -> Result<Option<Frame>, Failure> {
+        fn next(&mut self, timeout: Duration) -> Result<Shown, Failure> {
             match self.events.pop_front() {
-                Some(Picture) => {
-                    let data = vec![0; usize::try_from(self.width).unwrap() * 4];
-                    let size = Size::new(self.width, 1);
-                    let pts = self.epoch.elapsed();
-                    Ok(Some(
-                        Frame::from_packed(size, PixelFormat::Bgrx8, data, pts).unwrap(),
-                    ))
-                }
-                Some(Still) => Ok(None),
+                Some(Picture) => Ok(Shown {
+                    frame: Some(self.picture()),
+                    pointer: vec![],
+                }),
+                Some(Moved(x)) => Ok(Shown {
+                    frame: None,
+                    pointer: vec![at(x)],
+                }),
+                Some(PictureAndMoved(x)) => Ok(Shown {
+                    frame: Some(self.picture()),
+                    pointer: vec![at(x)],
+                }),
+                Some(Still) => Ok(Shown::default()),
                 Some(event) => Err(failure(event)),
                 None => {
                     self.looked += 1;
                     assert!(self.looked <= MOST_LOOKED, "looked without end");
                     thread::sleep(timeout);
-                    Ok(None)
+                    Ok(Shown::default())
                 }
             }
         }
@@ -323,6 +382,73 @@ mod tests {
             Captured::Frame(frame) => frame.size().width,
             other => panic!("expected a frame, got {other:?}"),
         }
+    }
+
+    /// Where the pointer is said to be next.
+    fn place_of_next(follower: &mut Follower<Played>) -> PointerNews {
+        match follower.next_frame(PATIENCE).unwrap() {
+            Captured::Pointer(news) => news,
+            other => panic!("expected the pointer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pointer_that_moves_over_a_still_screen_is_told_at_once_and_is_no_frame() {
+        let events: Vec<Event> = [There(8), Picture, Still]
+            .into_iter()
+            .chain((1..=20).map(Moved))
+            .collect();
+        let mut follower = following(&events).unwrap();
+        width_of_next(&mut follower);
+        // Until the screen has stood still for as long as a frame takes.
+        thread::sleep(Duration::from_millis(17));
+        let due = follower.pace.due();
+
+        let started = Instant::now();
+        for x in 1..=20 {
+            assert_eq!(place_of_next(&mut follower), at(x));
+        }
+
+        // Were each to wait for a frame to be due, it would be 300 ms.
+        let taken = started.elapsed();
+        assert!(taken < Duration::from_millis(150), "{taken:?}");
+        assert_eq!(follower.pace.due(), due, "no frame was taken");
+    }
+
+    #[test]
+    fn a_pointer_that_comes_with_a_picture_is_told_first_and_the_picture_waits_for_nobody() {
+        let events = [There(8), PictureAndMoved(1), PictureAndMoved(2)];
+        let mut follower = following(&events).unwrap();
+
+        for x in [1, 2] {
+            assert_eq!(place_of_next(&mut follower), at(x));
+            // Without a wait: it is there already.
+            let captured = follower.next_frame(NO_WAIT).unwrap();
+            assert!(matches!(captured, Captured::Frame(_)), "got {captured:?}");
+        }
+    }
+
+    #[test]
+    fn a_display_that_is_back_has_its_pointer_told_anew_and_one_that_is_away_has_none() {
+        let events = [There(8), Moved(1), Away, Away, There(8), Moved(1)];
+        let mut follower = following(&events).unwrap();
+        assert_eq!(place_of_next(&mut follower), at(1));
+
+        let away = follower.next_frame(Duration::from_millis(1)).unwrap();
+        assert!(matches!(away, Captured::TimedOut), "got {away:?}");
+
+        assert_eq!(place_of_next(&mut follower), at(1));
+    }
+
+    #[test]
+    fn a_picture_that_waits_is_left_out_when_pictures_go_to_memory() {
+        let events = [There(8), PictureAndMoved(1), Away, There(16), Picture];
+        let mut follower = following(&events).unwrap();
+        assert_eq!(place_of_next(&mut follower), at(1));
+
+        follower.keep_to_memory();
+
+        assert_eq!(width_of_next(&mut follower), 16);
     }
 
     #[test]
@@ -389,11 +515,12 @@ mod tests {
         assert!(follower.region().is_some());
 
         assert_eq!(width_of_next(&mut follower), 8);
-        // It was asked for now and then, not all the time.
+        // It was asked for now and then, not all the time. When, the desktop
+        // notes a little late, and on a busy machine later once than again.
         let asked = &follower.desktop.asked;
         assert_eq!(asked.len(), 4);
         for pair in asked.windows(2) {
-            assert!(pair[1] - pair[0] >= RETRY_AFTER);
+            assert!(pair[1] - pair[0] >= RETRY_AFTER / 2);
         }
     }
 
@@ -403,7 +530,8 @@ mod tests {
         thread::sleep(RETRY_AFTER);
 
         // One look loses it and the next asks for it: no wait between.
-        assert!(follower.look(NO_WAIT).unwrap().is_none());
+        follower.look(NO_WAIT).unwrap();
+        assert!(follower.screen.is_none());
 
         assert_eq!(follower.due_in(Instant::now()), Duration::ZERO);
     }

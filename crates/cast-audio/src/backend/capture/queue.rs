@@ -18,7 +18,7 @@ const MOST: usize = 20;
 
 /// Frames that wait, and how the stream ended once it has.
 #[derive(Debug, Default)]
-pub(super) struct Queue {
+pub(crate) struct Queue {
     state: Mutex<State>,
     /// Told when a frame is left and when the stream ends.
     changed: Condvar,
@@ -33,7 +33,7 @@ struct State {
 /// How a stream came to its end.
 #[derive(Debug)]
 enum End {
-    /// PipeWire is gone.
+    /// There is nothing to listen to any more.
     Over,
     /// The stream failed.
     Failed(Failure),
@@ -59,7 +59,7 @@ impl Error for Failure {
 impl Queue {
     /// Leaves `sound` to be taken after what waits. When too much does, the
     /// oldest goes.
-    pub(super) fn put(&self, sound: Sound) {
+    pub(crate) fn put(&self, sound: Sound) {
         let mut state = self.state();
         if state.waiting.len() == MOST {
             state.waiting.pop_front();
@@ -70,12 +70,12 @@ impl Queue {
     }
 
     /// Says that there will be no more.
-    pub(super) fn end(&self) {
+    pub(crate) fn end(&self) {
         self.finish(End::Over);
     }
 
     /// Says that the stream failed, and why.
-    pub(super) fn fail(&self, cause: impl Into<Box<dyn Error + Send + Sync>>) {
+    pub(crate) fn fail(&self, cause: impl Into<Box<dyn Error + Send + Sync>>) {
         self.finish(End::Failed(Failure(Arc::from(cause.into()))));
     }
 
@@ -83,7 +83,7 @@ impl Queue {
     ///
     /// Frames that wait are still handed out after the stream has ended.
     /// How it ended is what every call after that reports.
-    pub(super) fn take(&self, timeout: Duration) -> Result<Heard, AudioError> {
+    pub(crate) fn take(&self, timeout: Duration) -> Result<Heard, AudioError> {
         let nothing_yet = |state: &mut State| state.waiting.is_empty() && state.end.is_none();
         let (mut state, _) = self
             .changed
@@ -186,7 +186,7 @@ mod tests {
         let queue = Queue::default();
 
         queue.put(sound(1));
-        queue.fail("PipeWire went away");
+        queue.fail("the sound went away");
         queue.end();
 
         assert_eq!(waiting(&queue), [1]);

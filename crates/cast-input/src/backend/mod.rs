@@ -4,6 +4,8 @@
 // system only.
 #[cfg(all(feature = "libei", target_os = "linux"))]
 mod libei;
+#[cfg(all(feature = "sendinput", any(target_os = "windows", test)))]
+mod sendinput;
 pub mod synthetic;
 #[cfg(all(feature = "uinput", target_os = "linux"))]
 mod uinput;
@@ -29,7 +31,16 @@ pub fn injector(memory: &Path) -> Result<Box<dyn Injector>, InputError> {
     {
         Ok(Box::new(libei::LibeiInjector::open(memory)?))
     }
-    #[cfg(not(all(feature = "libei", target_os = "linux")))]
+    #[cfg(all(feature = "sendinput", target_os = "windows"))]
+    {
+        // Windows asks nobody, so there is no answer to remember.
+        let _ = memory;
+        sendinput::injector()
+    }
+    #[cfg(not(any(
+        all(feature = "libei", target_os = "linux"),
+        all(feature = "sendinput", target_os = "windows")
+    )))]
     {
         let _ = memory;
         Err(InputError::Unavailable)

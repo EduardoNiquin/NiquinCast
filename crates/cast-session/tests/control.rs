@@ -38,7 +38,8 @@ const SCREEN: Region = Region {
 
 /// A screen that stands still, and that answers as late as its test wants.
 struct StillScreen {
-    region: Option<Region>,
+    /// What it shows, which its test may change. A clone is the same.
+    region: Arc<Mutex<Option<Region>>>,
     epoch: Instant,
     /// Let go of when the source may answer again, if it is held up.
     held_up: Option<mpsc::Receiver<()>>,
@@ -48,7 +49,7 @@ struct StillScreen {
 impl StillScreen {
     fn showing(region: Option<Region>) -> Self {
         Self {
-            region,
+            region: Arc::new(Mutex::new(region)),
             epoch: Instant::now(),
             held_up: None,
             waits_left: 100_000,
@@ -62,7 +63,7 @@ impl Capturer for StillScreen {
     }
 
     fn region(&self) -> Option<Region> {
-        self.region
+        *self.region.lock().unwrap()
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
@@ -181,6 +182,34 @@ fn a_client_that_may_moves_the_pointer_over_the_display_it_sees() {
         places(&desktop),
         [(1_080.0, 0.0), (1_180.0, 200.0), (3_639.0, 1_439.0)]
     );
+}
+
+#[test]
+fn the_pointer_follows_a_display_that_changes_its_size_and_place() {
+    let desktop = SyntheticInjector::default();
+    let stop = StopSignal::new();
+    let screen = StillScreen::showing(Some(SCREEN));
+    let region = Arc::clone(&screen.region);
+    let (host, mut client) = host_of(screen, Some(Box::new(desktop.clone())), &stop);
+    let middle = seen_at(1_280.0, 720.0);
+
+    does(&mut client, Input::Pointer(middle));
+    let before = eventually(|| places(&desktop) == [(2_360.0, 720.0)]);
+    *region.lock().unwrap() = Some(Region {
+        x: -1_920,
+        y: 100,
+        size: Size::new(1_920, 1_080),
+    });
+    // The host learns of it by itself, a little later.
+    let after = eventually(|| {
+        does(&mut client, Input::Pointer(middle));
+        std::thread::sleep(Duration::from_millis(10));
+        places(&desktop).last() == Some(&(-960.0, 640.0))
+    });
+    stop.request();
+    host.finished().unwrap();
+
+    assert!(before && after, "moved to {:?}", places(&desktop));
 }
 
 #[test]

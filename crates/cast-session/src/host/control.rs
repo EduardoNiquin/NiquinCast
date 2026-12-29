@@ -9,6 +9,7 @@ use cast_input::{Action, Injector, InputError, Point};
 
 use super::asked::Asked;
 use super::pads::Pads;
+use super::shown::Shown;
 
 /// What a client controls: the pointer, over the part of the desktop that
 /// the client is shown, the keyboard, and gamepads.
@@ -18,7 +19,7 @@ use super::pads::Pads;
 pub(super) struct Control {
     /// None once the desktop takes no more input.
     injector: Option<Box<dyn Injector>>,
-    screen: Region,
+    screen: Shown,
     /// Where it has asked for the pointer.
     asked: Asked,
     /// What is down on the desktop because the client pressed it.
@@ -42,13 +43,20 @@ impl Control {
             );
             return None;
         };
+        let screen = Shown::from(screen);
         Some(Self {
             injector: Some(injector),
+            asked: Asked::on(screen.clone()),
             screen,
-            asked: Asked::on(screen.size),
             held: BTreeSet::new(),
             pads: Some(pads),
         })
+    }
+
+    /// The part of the desktop it is over, for whoever learns that it has
+    /// changed.
+    pub(super) fn screen(&self) -> Shown {
+        self.screen.clone()
     }
 
     /// Where the client asks for the pointer from now on.
@@ -72,7 +80,7 @@ impl Control {
         };
         let done = match input {
             Input::Pointer(place) => {
-                let point = on_desktop(self.screen, place);
+                let point = on_desktop(self.screen.now(), place);
                 self.asked.add(place, Instant::now());
                 injector.inject(Action::MoveTo(point)).map(drop)
             }

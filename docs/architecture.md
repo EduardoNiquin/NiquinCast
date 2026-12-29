@@ -20,9 +20,9 @@ card the window draws with, where that is the card of a Windows machine or an
 NVIDIA card of a Linux one and takes the stream, and in software otherwise.
 Where either side lacks a codec the other has, the stream is sent
 uncompressed. A client that the host was told
-to let control it moves the pointer of a Linux desktop, clicks, scrolls and
-types from its window, turns the view of its games, and plugs its gamepads
-into the host, where games have them rumble. Real backends replace the rest
+to let control it moves the pointer of its desktop, clicks, scrolls and
+types from its window. On a Linux host it also turns the view of games, and
+plugs its gamepads into the host, where games have them rumble. Real backends replace the rest
 one layer at a time.
 
 ## Workspace layout
@@ -43,11 +43,11 @@ Crates are created when their first real code is written.
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal |
-| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out (Linux) |
+| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides, with the first connection kept for when it stops working |
-| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux) |
-| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
+| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux); `SendInput` (Windows) |
+| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
@@ -133,6 +133,14 @@ frames. What the user of the client does it does itself, at once, and it
 lets go of what they hold down when the client leaves, is lost or falls
 silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+
+The thread that streams asks the source after each wait which part of the
+desktop it shows, and leaves the answer for the one that listens, so that the
+pointer goes by a display that has changed its size as it is by then. On a
+Windows host one more thread repeats the key that the client holds down, as a
+keyboard does there, and goes on letting go of what Windows would not let go
+of at first. It outlasts the client if it has to. See
+[ADR 0061](adr/0061-a-windows-host-under-control.md).
 
 Each gamepad a client plugs into a Linux host has a thread there that answers
 the games that have it rumble, and nothing else: they wait for it in the
@@ -236,8 +244,12 @@ encoder, whose video processor turns it into NV12, or through memory. While
 it waits for a picture, Direct3D keeps the device from every other thread,
 so an encoder must have finished a frame when it hands it over. A display
 that Windows keeps to itself, as while the desktop is locked, is asked for
-again every 100 ms, and is a screen that stands still meanwhile. See
-[ADR 0057](adr/0057-the-screen-of-windows.md).
+again every 100 ms, and is a screen that stands still meanwhile. The same
+wait ends when the pointer moves or looks different, which is told without a
+frame. For up to 16 ms after a frame the display is not looked at, nor is its
+pointer. See
+[ADR 0057](adr/0057-the-screen-of-windows.md) and
+[ADR 0062](adr/0062-the-pointer-of-windows.md).
 
 On Windows an encoder of Media Foundation works on its own and says when it
 takes a picture and when it has a frame. A thread of the backend listens to
@@ -247,15 +259,19 @@ See [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md).
 
 Sound has threads of its own in its layer, on both sides. PipeWire calls
 back on one of the capturer, which cuts what is played into frames of 10 ms
-that wait for the caller, 200 ms of them at most. On the client the player
+that wait for the caller, 200 ms of them at most. On Windows that thread waits
+for WASAPI to say that there is sound, plays silence so that there always is
+some, and opens the default output anew when it goes away or another takes its
+place. On the client the player
 takes samples on the thread that feeds the sound card, straight from the
 buffer that the packets are put into: it decodes there, and waits for
 nothing but the moment another thread takes to put a packet in. A third
 thread of the host waits for sound, encodes it and sends it, by a way of its
 own that no frame stands in. The thread of the client that receives puts it
 in the buffer. Sound that fails ends alone, and is said once: the pictures
-go on. See [ADR 0050](adr/0050-a-crate-for-sound.md) and
-[ADR 0055](adr/0055-sound-in-the-stream.md).
+go on. See [ADR 0050](adr/0050-a-crate-for-sound.md),
+[ADR 0055](adr/0055-sound-in-the-stream.md) and
+[ADR 0063](adr/0063-the-sound-of-windows.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -374,8 +390,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0005](adr/0005-host-identity.md),
   [ADR 0012](adr/0012-first-audit.md) and
   [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
-- **Control:** of a Linux desktop alone, whose portal hands out a socket for
-  libei, and with the pointer over the display that is shown. The pointer
+- **Control:** of a Linux desktop whose portal hands out a socket for libei,
+  or of Windows 10, version 1703, or later, and with the pointer over the
+  display that is shown. Nothing of it was tried on Windows yet. Windows takes
+  nothing from a client for a program with more rights than the host, a
+  question for an administrator or the lock screen, and does not always say
+  so. There a game that holds the pointer is not found out, and gets places. The pointer
   follows the hand at once, and what it does is seen as late as the picture;
   on a desktop that only draws it into the picture, it is as late too. KDE
   says that it looks different only when it moves or the picture changes.
@@ -392,8 +412,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
   [ADR 0047](adr/0047-the-pointer-end-to-end.md),
   [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md),
-  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md) and
-  [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md).
+  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
+  [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md) and
+  [ADR 0061](adr/0061-a-windows-host-under-control.md).
 - **Gamepads:** four at the most, on a Linux host whose user may write to
   `/dev/uinput`; games see each as one of the Xbox 360, without paddles,
   touchpads, motion or motors in the triggers. A game on a screen that stands
@@ -569,9 +590,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   or asks for an administrator, the client goes on seeing the last picture,
   and a host started or connected to then has no screen to show. A display
   on another card than the encoder's comes through memory. A pointer that
-  the card does not draw over the desktop is part of the picture. The colours
-  of a display in HDR were not looked at. See
-  [ADR 0057](adr/0057-the-screen-of-windows.md).
+  the card does not draw over the desktop is part of the picture, and as late
+  as it. One that inverts what is under it, as the beam over a text, is
+  shown black with a white edge. A computer without a mouse shows none. The
+  colours of a display in HDR were not looked at. See
+  [ADR 0057](adr/0057-the-screen-of-windows.md) and
+  [ADR 0062](adr/0062-the-pointer-of-windows.md).
 - **Capture on Linux:** one screen, picked by the user of the host,
   from a desktop that draws in BGRX or BGRA. With an NVIDIA card and its
   driver, every frame is copied once on the card, out of the DMA-BUF the
@@ -585,23 +609,28 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0011](adr/0011-screen-capture-on-linux.md),
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
   [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
-- **Sound:** it is captured on Linux only. A host whose client is there keeps
-  its output awake, at periods of 5.3 ms. Nothing was tried on a sound card or
-  on Windows: what playing adds there is known from the source of SDL3, and is
-  not in what the client reports. Losses in bursts are heard: a packet brings
-  only the piece before it. Sound takes 300 kbit/s whatever the link carries,
-  and is sent to a client that does not play it. Host and client on one
-  machine hear each other, over and over. Sound that failed comes back with
-  the next client. A stream starts unevenly, so its sound comes up to 60 ms
-  later than it has to for its first 10 to 20 seconds. A picture that is held
-  up for long, as by losses in bursts at a round trip of 260 ms, comes some
-  110 ms after its sound. On a link of 1 Mbit/s sound costs the picture nearly
-  half its frames and 170 ms: such a link is better off with `--no-sound`.
-  Sound is held for a period of the player beyond what the network calls for,
-  10 ms on most Windows machines, and three packets in ten seconds may come
-  too late for it. Opus is not told how many packets are lost. See
-  [ADR 0050](adr/0050-a-crate-for-sound.md) and
-  [ADR 0055](adr/0055-sound-in-the-stream.md).
+- **Sound:** a host whose client is there keeps its output awake, on Linux at
+  periods of 5.3 ms. Nothing was tried on a sound card or on Windows: what
+  playing adds there is known from the source of SDL3, and is not in what the
+  client reports. The capture there has not met an output yet. It needs Windows
+  10 1703 or later, hears nothing of a program that takes the output for itself,
+  and on some machines nothing of an output that is muted. An output that the
+  user chooses instead of another is heard after up to a quarter of a second.
+  Losses in bursts are heard: a packet brings only the piece before it. Sound
+  takes 300 kbit/s whatever the link carries, and is sent to a client that does
+  not play it. Host and client on one machine hear each other, over and over.
+  Sound that failed comes back by itself where a Windows host lost its output;
+  that of a Linux host, with the next client. A stream starts unevenly, so its
+  sound comes up to 60 ms later than it has to for its first 10 to 20 seconds. A
+  picture that is held up for long, as by losses in bursts at a round trip of
+  260 ms, comes some 110 ms after its sound. On a link of 1 Mbit/s sound costs
+  the picture nearly half its frames and 170 ms: such a link is better off with
+  `--no-sound`. Sound is held for a period of the player beyond what the network
+  calls for, 10 ms on most Windows machines, and three packets in ten seconds
+  may come too late for it. Opus is not told how many packets are lost. See
+  [ADR 0050](adr/0050-a-crate-for-sound.md),
+  [ADR 0055](adr/0055-sound-in-the-stream.md) and
+  [ADR 0063](adr/0063-the-sound-of-windows.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A stop while the desktop asks its user for the screen
   leaves the thread that waits for the answer behind, to end with the

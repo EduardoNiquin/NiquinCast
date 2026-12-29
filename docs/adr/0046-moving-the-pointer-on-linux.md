@@ -2,7 +2,8 @@
 
 - Status: accepted; refined by 0048 (buttons, the wheel and the keyboard,
   on devices of their own), 0054 (`uinput` for gamepads, in which a
-  desktop has no part) and 0059 (one more device, for motion)
+  desktop has no part), 0059 (one more device, for motion) and 0061 (the
+  injector of a Windows host)
 - Date: 2026-12-24
 - Refines: 0001 (input on Linux hosts: libei instead of `uinput`), 0009
   (a backend that links no library)

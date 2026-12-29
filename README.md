@@ -12,8 +12,8 @@ encoder for Media Foundation. The client decodes the stream and shows it in
 a window. On Windows, and on Linux with an NVIDIA card and its own driver, it
 decodes on the graphics card where the card takes the stream, and in software
 elsewhere. Without a card that encodes on the host, or a codec both sides
-have, the stream is sent uncompressed. What a Linux host plays is heard at
-the client, in time with the picture.
+have, the stream is sent uncompressed. What the host plays is heard at the
+client, in time with the picture.
 
 ## Requirements
 
@@ -89,28 +89,34 @@ the client says when it starts:
 cargo run --release -p cast-host -- --allow-control <client fingerprint>
 ```
 
-That client controls the host, on a Linux desktop: its user points, clicks,
-scrolls and types in the window as if they sat at the host. Keys are told by
-their place on the keyboard, so the layout that counts is the host's. The
-first time, the desktop asks its user for the pointer and the keyboard too,
-and remembers the answer. One that was asked for the pointer alone, by an
-earlier version, asks again.
+That client controls the host: its user points, clicks, scrolls and types in
+the window as if they sat at the host. Keys are told by their place on the
+keyboard, so the layout that counts is the host's. The first time, a Linux
+desktop asks its user for the pointer and the keyboard too, and remembers the
+answer. One that was asked for the pointer alone, by an earlier version, asks
+again. Windows, from Windows 10, version 1703, asks nobody. It takes nothing
+from the client for the windows of programs with more rights than the host,
+unless the host is started as an administrator, and never for the questions
+for an administrator and the lock screen; the host says so once in its log.
 
 The client hears what the host plays, whichever output that goes to. The host
 goes on playing it too. Mute its output to hear it at the client alone: what
-is captured is the sound before the volume of the output. A host that cannot
-capture sound, as on Windows, and a client without an output go on without it
-and say so. `--no-sound` turns it off, on either side. Give it to one of them
+is captured is the sound before the volume of the output. Some Windows
+machines, those with Intel's Smart Sound driver among them, are said to
+capture silence then. A Windows host needs version 1703 of Windows 10 or later
+for its sound. A host that cannot capture sound and a client without an output
+go on without it and say so; a Windows host tries again until it can.
+`--no-sound` turns it off, on either side. Give it to one of them
 when both run on one machine: the client would play into what the host
 captures, again and again.
 
 The pointer in the window follows the hand at once, and looks as that of the
 host does: the picture comes without it on a desktop that can leave it out,
-as KDE can, and is drawn with it on any other. A client that only watches
+as KDE and Windows can, and is drawn with it on any other. A client that only watches
 sees the pointer of the host in the picture, beside its own.
 
-The gamepads of that client's machine are plugged into the host too, four at
-the most, while it controls it: games there see each as one of the Xbox 360,
+The gamepads of that client's machine are plugged into a Linux host too, four
+at the most, while it controls it: games there see each as one of the Xbox 360,
 and have it rumble in the hands of the user. They rest while the window has
 not got the focus. For that the user of the host needs the right to make up
 devices, `/dev/uinput`. Steam gives it where it is installed. Without it the

@@ -273,13 +273,21 @@ Then:
   - [ ] Heard by hand at the laptop, over the network, beside a video with
         speech: whether the lips fit, and whether anything crackles
   - [ ] Host and client on one machine without hearing each other: the
-        output of the client left out of what the host captures
-  - [ ] Sound that comes back by itself when its source or the output of the
-        client failed
+        output of the client left out of what the host captures. Windows can
+        leave out a process and its children, from some version of Windows 10
+        on, through an asynchronous way of opening a stream; the host would
+        have to know which process its client is
+        ([ADR 0063](adr/0063-the-sound-of-windows.md))
+  - [x] Sound that comes back by itself on a Windows host when its output
+        goes away or fails
+        ([ADR 0063](adr/0063-the-sound-of-windows.md))
+  - [ ] The same on a Linux host whose PipeWire goes away or fails, which
+        ends the sound until the next client, and for the output of the
+        client on both
   - [ ] A client that says it plays no sound, so that none is sent to it
   - [ ] Opus told how many packets are lost, once the connection says so:
         it recovers sooner, and is 2 dB worse meanwhile
-  - [ ] What Windows plays, captured, by the loopback of WASAPI
+  - [x] What Windows plays, captured, by the loopback of WASAPI: M4
 - [x] More than one client, or a clear refusal: a `Listener` contract, with
       the serve loop moved from the app into `cast-session`. With it, the
       host greets before it opens the capture, and a greeting that is
@@ -737,19 +745,50 @@ Then:
   - [ ] Whether an encoder that works on threads of its own is held up by
         the capture, which keeps the device while it waits for a picture.
         If it is, the wait has to be cut in short ones with pauses between
-  - [ ] What the pointer of Windows looks like and where it is, for the
-        client to draw, and to find out when a game holds it
-        ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
-        [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
+  - [x] What the pointer of Windows looks like and where it is, for the
+        client to draw, and to find out when a game holds it. The three ways
+        Windows draws one become pixels, what inverts the picture black with
+        a white edge; one that Windows draws into the picture is not taken
+        for held
+        ([ADR 0062](adr/0062-the-pointer-of-windows.md))
+  - [ ] That pointer tried on the laptop, by the procedure of
+        [ADR 0062](adr/0062-the-pointer-of-windows.md): each way it is drawn,
+        a display that is scaled and one that is turned, and a game that
+        holds it
+  - [ ] How often a mouse that somebody moves at a Windows host wakes it. If
+        it is as often as the mouse reports, a client that only watches is
+        sent as many places, and one for each refresh would do
+  - [ ] A Windows host without a mouse: whether it shows a pointer once input
+        is injected. If not, its client sees none and has its mouse caught
   - [ ] The display chosen by the user, and not the primary one alone
-  - [ ] The region that control goes by follows a display that changes its
-        size or place while it is streamed: it is read once, when the
-        stream starts. With `SendInput`
+  - [x] Control of a Windows host, through `SendInput`: the pointer, its
+        buttons, the wheel and the keyboard, on displays of any scale. The
+        region that control goes by follows a display that changes its size
+        or place while it is streamed
+        ([ADR 0061](adr/0061-a-windows-host-under-control.md))
+  - [ ] Tried on the laptop, by the procedure of
+        [ADR 0061](adr/0061-a-windows-host-under-control.md): with one
+        display, with a scaled one, with two of different scales, and with
+        what Windows refuses
+  - [ ] Whether another primary display, chosen while it is streamed, ends the
+        duplication of the one before, as a change of its mode does. If not,
+        the stream and the region stay with the old one
+  - [ ] A client that clicks into the console the host runs in stops the host,
+        until a key is pressed there
+  - [ ] Gamepads on a Windows host, which take a driver
   - [ ] The display kept from going to sleep while it is streamed, and
         woken when a client connects
   - [ ] The lock screen and the questions for an administrator, which only
         a program that runs as the system may duplicate: with unattended
         access (M6)
+  - [x] What a Windows host plays: the default output through the loopback of
+        WASAPI, whichever it is and whatever its format, with silence played
+        beside it so that an idle one behaves as on Linux
+        ([ADR 0063](adr/0063-the-sound-of-windows.md))
+  - [ ] Heard by hand on the laptop, by the procedure of
+        [ADR 0063](adr/0063-the-sound-of-windows.md): speech beside the
+        picture, a pause, another output, another rate, a muted output, and
+        what `powercfg` says of a machine whose client listens to nothing
   - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
         Foundation, from memory or from textures of Direct3D 11
         ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
