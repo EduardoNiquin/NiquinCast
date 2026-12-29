@@ -150,6 +150,11 @@ An error that only one type returns lives in the file of that type.
 - Versions follow Semantic Versioning and are released as `vX.Y.Z` tags. The
   version is written once, in the `Cargo.toml` of the workspace; programs and
   installers take it from there.
+- To release: raise the version in a pull request, and once that is merged tag
+  its commit on `main` and push the tag. `release.yml` makes the installers,
+  tries them and publishes them with their checksums. A tag that is not the
+  version, or not on `main`, publishes nothing
+  ([ADR 0074](adr/0074-releases-and-newer-versions.md)).
 
 ## Decision records
 
