@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use serde::Serialize;
@@ -13,7 +13,7 @@ use serde::Serialize;
 pub(crate) enum Status {
     Passed,
     Failed,
-    /// The tool behind the step is not installed.
+    /// What the step needs is not there.
     Skipped,
 }
 
@@ -30,52 +30,31 @@ impl Status {
 /// What happened when a step ran.
 #[derive(Debug, Serialize)]
 pub(crate) struct StepResult {
-    name: &'static str,
-    status: Status,
-    duration_ms: u128,
+    pub(crate) name: &'static str,
+    pub(crate) status: Status,
+    pub(crate) duration_ms: u128,
     /// Full output of the step; absent when it was skipped.
-    log: Option<PathBuf>,
-}
-
-impl StepResult {
-    pub(crate) fn finished(
-        name: &'static str,
-        status: Status,
-        duration: Duration,
-        log: PathBuf,
-    ) -> Self {
-        Self {
-            name,
-            status,
-            duration_ms: duration.as_millis(),
-            log: Some(log),
-        }
-    }
-
-    pub(crate) fn skipped(name: &'static str) -> Self {
-        Self {
-            name,
-            status: Status::Skipped,
-            duration_ms: 0,
-            log: None,
-        }
-    }
+    pub(crate) log: Option<PathBuf>,
+    /// What else there is to say, in a few words.
+    pub(crate) note: Option<String>,
 }
 
 impl fmt::Display for StepResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{:>7}  {:<5} {:>7} ms",
+            "{:>7}  {:<13} {:>7} ms",
             self.status.label(),
             self.name,
             self.duration_ms
         )?;
-        match (&self.log, self.status) {
-            (Some(log), Status::Failed) => write!(f, "  see {}", log.display()),
-            (None, _) => write!(f, "  tool not installed"),
-            _ => Ok(()),
+        if let Some(note) = &self.note {
+            write!(f, "  {note}")?;
         }
+        if let (Some(log), Status::Failed) = (&self.log, self.status) {
+            write!(f, "  see {}", log.display())?;
+        }
+        Ok(())
     }
 }
 
@@ -139,6 +118,7 @@ mod tests {
                 status,
                 duration_ms: 1,
                 log: None,
+                note: None,
             })
             .collect();
         report
@@ -158,6 +138,21 @@ mod tests {
 
         assert!(!report.passed());
         assert_eq!(report.verdict(), "FAILED: 1 passed, 1 failed, 1 skipped");
+    }
+
+    #[test]
+    fn a_step_is_told_in_one_line() {
+        let mut step = report_with(&[Status::Failed]).steps.remove(0);
+        step.log = Some(PathBuf::from("step.log"));
+        step.note = Some("stopped after 5 s".to_owned());
+        assert_eq!(
+            step.to_string(),
+            " FAILED  step                1 ms  stopped after 5 s  see step.log"
+        );
+
+        step.status = Status::Passed;
+        step.note = None;
+        assert_eq!(step.to_string(), "     ok  step                1 ms");
     }
 
     #[test]

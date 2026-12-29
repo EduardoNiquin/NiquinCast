@@ -6,27 +6,39 @@ description: >-
 # What is built is in packages.txt: the codecs of FFmpeg alone, which leaves
 # out everything under the GPL, as a library that becomes part of the program.
 # Only the release variant: the other one doubles a build that takes long
-# enough.
+# enough. What it is built from is in vcpkg-commit.txt: the commit of vcpkg
+# whose recipes are used, whatever the runner brings along. It is that of the
+# release 2026.10.16 of vcpkg, and has FFmpeg 9.0.2. Both files are in the
+# key under which FFmpeg is kept.
 runs:
   using: composite
   steps:
     - name: Restore FFmpeg
       id: kept
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: C:\vcpkg\installed
-        key: ffmpeg-windows-${{ hashFiles('.github/actions/windows-ffmpeg/packages.txt') }}
+        key: ffmpeg-windows-${{ hashFiles('.github/actions/windows-ffmpeg/*.txt') }}
     - name: Build FFmpeg
       if: steps.kept.outputs.cache-hit != 'true'
       shell: pwsh
-      run: vcpkg install "@.github/actions/windows-ffmpeg/packages.txt"
+      # The runner has a whole clone of vcpkg, which is moved to the commit;
+      # the program that goes with that commit is then fetched.
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        $commit = (Get-Content .github/actions/windows-ffmpeg/vcpkg-commit.txt).Trim()
+        git -C C:\vcpkg fetch --quiet origin $commit
+        git -C C:\vcpkg checkout --quiet --force --detach $commit
+        C:\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+        C:\vcpkg\vcpkg.exe install "@.github/actions/windows-ffmpeg/packages.txt"
     # Kept as soon as it is built, whatever becomes of the rest of the job.
     - name: Keep FFmpeg
       if: steps.kept.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: C:\vcpkg\installed
-        key: ffmpeg-windows-${{ hashFiles('.github/actions/windows-ffmpeg/packages.txt') }}
+        key: ffmpeg-windows-${{ hashFiles('.github/actions/windows-ffmpeg/*.txt') }}
     - name: Tell the build where FFmpeg is
       shell: pwsh
       run: |

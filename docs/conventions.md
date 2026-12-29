@@ -12,8 +12,14 @@ Windows.
 | Formatting | rustfmt | `rustfmt.toml` |
 | Lints | Clippy (`all` + `pedantic`), rustc | `[workspace.lints]` in `Cargo.toml`, `clippy.toml` |
 | Dependencies | cargo-deny | `deny.toml` |
+| Unused dependencies | Cargo, in the gate `lint` | `[workspace.lints.cargo]` in `Cargo.toml` |
 | Architecture rules: dependencies, platform code, who names backends | `cargo xtask arch` | `xtask/src/architecture.rs`, `xtask/src/sources.rs` |
 | Automation | xtask | `xtask/` |
+
+Actions in `.github/` are pinned to a commit, with the tag it had in a
+comment, and vcpkg to the commit in
+`.github/actions/windows-ffmpeg/vcpkg-commit.txt`. Nothing moves them by
+itself.
 
 Warnings fail the build in `cargo xtask ci`. Silence a lint only at the
 narrowest scope and always with a reason, which Clippy requires:
@@ -97,6 +103,11 @@ An error that only one type returns lives in the file of that type.
 - Tests must pass without a GPU, a display or a network. Hardware paths are
   covered through the synthetic backends. Sockets on the loopback interface
   are allowed, bound to port 0 so that the system picks a free one.
+- A test that cannot do without hardware or a desktop is `#[ignore]`d, with
+  what it needs as the reason, and belongs to a group in
+  `xtask/src/hardware.rs`, by which `cargo xtask hardware` runs it. One that
+  the person at the machine would notice goes into a group that runs only
+  when it is named ([ADR 0067](adr/0067-gates-that-hold.md)).
 - Data a test reads is kept beside it, in a `testdata` module that says what
   it is and how it is made again.
 - A bug fix comes with a test that fails without it.
@@ -104,7 +115,8 @@ An error that only one type returns lives in the file of that type.
   thread or a channel, close the other end first.
 - What a test or its doubles record must be bounded too. A loop that never
   ends must run out of patience, not of memory: give a double a limit on how
-  often it may be called.
+  often it may be called. The gate has limits on both, which end the whole
+  run of the tests and are no substitute.
 - Prove that a new test can fail: break the code it covers once and watch it
   go red.
 
