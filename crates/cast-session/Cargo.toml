@@ -22,8 +22,10 @@ cast-identity.workspace = true
 cast-input.workspace = true
 cast-proto.workspace = true
 cast-render.workspace = true
+cast-rendezvous.workspace = true
 cast-transport.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
@@ -31,3 +33,5 @@ tracing.workspace = true
 # rate control: test equipment, which no shipped library depends on.
 cast-impair.workspace = true
 tempfile.workspace = true
+# For a server that lies, which the tests of finding a host play.
+tokio-rustls.workspace = true

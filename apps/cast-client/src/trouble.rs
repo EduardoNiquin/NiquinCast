@@ -6,7 +6,7 @@ use cast_core::paths::NoHomeDirectory;
 use cast_core::trouble::Trouble;
 use cast_identity::{IdentityError, StoreError};
 use cast_render::RenderError;
-use cast_session::{PairError, SessionError};
+use cast_session::{PairError, SearchError, SessionError};
 use cast_transport::TransportError;
 
 use crate::hosts::NotPaired;
@@ -18,6 +18,8 @@ pub(crate) fn of(error: &anyhow::Error) -> Trouble {
         if let Some(error) = cause.downcast_ref::<SessionError>() {
             Some(error.into())
         } else if let Some(error) = cause.downcast_ref::<PairError>() {
+            Some(error.into())
+        } else if let Some(error) = cause.downcast_ref::<SearchError>() {
             Some(error.into())
         } else if cause.is::<NotPaired>() {
             Some(Trouble::Unpaired)
@@ -45,6 +47,7 @@ pub(crate) fn of(error: &anyhow::Error) -> Trouble {
 mod tests {
     use anyhow::Context;
     use cast_proto::Refusal;
+    use cast_rendezvous::FindError;
 
     use super::*;
 
@@ -55,6 +58,10 @@ mod tests {
             (anyhow::Error::new(lost()), Trouble::Unreachable),
             (SessionError::Transport(lost()).into(), Trouble::Lost),
             (SessionError::Refused(Refusal::Busy).into(), Trouble::Busy),
+            (
+                SearchError::NotFound(FindError::NotThere).into(),
+                Trouble::Unreachable,
+            ),
             (NotPaired("desk".to_owned()).into(), Trouble::Unpaired),
             (io::Error::other("no such name").into(), Trouble::BadAddress),
             (anyhow::anyhow!("anything"), Trouble::Other),

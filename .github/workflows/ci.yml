@@ -155,8 +155,8 @@ jobs:
             target/package/*.rpm
             target/package/*.msi
           if-no-files-found: error
-      - name: Build the link for trying a worse network
-        run: cargo build --release --locked -p cast-link
+      - name: Build the signaling service, and the link for trying a worse network
+        run: cargo build --release --locked -p cast-signal -p cast-link
       # Those that need a graphics card or an output for sound, to be run on a
       # machine that has them.
       - name: Build the tests of the encoders and of the sound
@@ -176,10 +176,12 @@ jobs:
             target/release/cast-host
             target/release/cast-client
             target/release/cast-link
+            target/release/cast-signal
             target/release/niquincast
             target/release/cast-host.exe
             target/release/cast-client.exe
             target/release/cast-link.exe
+            target/release/cast-signal.exe
             target/release/niquincast.exe
             target/release/cast-codec-tests.exe
             target/release/cast-audio-tests.exe

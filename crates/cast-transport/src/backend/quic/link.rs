@@ -129,6 +129,11 @@ impl Aside {
         }
     }
 
+    /// The endpoint, for whoever lets go of it where that may take a while.
+    pub(super) fn into_endpoint(mut self) -> Option<Arc<Endpoint>> {
+        self.endpoint.take()
+    }
+
     /// As [`Endpoint::drain`].
     pub(super) fn drain(&self) {
         if let Some(endpoint) = &self.endpoint {
@@ -139,8 +144,9 @@ impl Aside {
 
 impl Drop for Aside {
     fn drop(&mut self) {
-        let endpoint = self.endpoint.take();
-        thread::spawn(move || drop(endpoint));
+        if let Some(endpoint) = self.endpoint.take() {
+            thread::spawn(move || drop(endpoint));
+        }
     }
 }
 

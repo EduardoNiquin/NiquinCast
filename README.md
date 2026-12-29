@@ -369,6 +369,23 @@ When that path stops working, the picture stands still for a moment and goes
 on by the address you gave; the two look for a direct path again and take it
 once there is one.
 
+Two machines that share no network at all find each other through a small server
+of yours, `cast-signal`, on a machine that both can reach. Pair them first, over
+an address that both can use. Then start both programs with what the server
+prints when it starts:
+
+```bash
+cast-host --signal signal.example:443/<fingerprint of the server>
+cast-client --signal signal.example:443/<fingerprint of the server> 192.0.2.7:47800
+```
+
+The address is the one that the host was paired at, and only names it here. The
+two connect through their routers, without an open port in either, as with
+`--direct`. The server carries what they need for that and cannot read it, sees
+nothing of the stream, and is not needed once it has begun. Where the routers let
+nothing through, the client says so: there is no relay yet. How to set the server
+up is in [packaging/signal](packaging/signal/README.md).
+
 To try a stream over a link worse than the network, put `cast-link` between
 the two. It carries what they send each way at a chosen rate, delays it, and
 loses some of what the host sends, always at the same places, which

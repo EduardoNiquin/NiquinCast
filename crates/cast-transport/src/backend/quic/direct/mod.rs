@@ -7,15 +7,22 @@
 //! [`path`] between those, and the client connects again over it. The
 //! first connection is there if none of it works, and stays there for when
 //! the path stops working (ADR 0065). See ADR 0043.
+//!
+//! Two that have no such connection say the same through a pipe that
+//! somebody else carries between them ([`introduced`](super::introduced)),
+//! and take any path that opens.
 
 mod ends;
 mod offer;
 mod path;
 mod stun;
+mod talk;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::Arc;
 use std::time::Duration;
 
+use cast_identity::Fingerprint;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use quinn::crypto::rustls::HandshakeData;
 use quinn::{RecvStream, SendStream, VarInt};
@@ -25,6 +32,8 @@ use tokio::time::timeout;
 use self::ends::{Addresses, End, Ends};
 pub(super) use self::offer::Offer;
 use self::path::{Heard, Path};
+pub(super) use self::talk::Talk;
+use self::talk::Word;
 use super::SERVER_NAME;
 use super::line::CLOSE_MOVED;
 use super::link::{Aside, Endpoint};
@@ -47,7 +56,7 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long either side waits for what the other says, which may first have
 /// to ask a server and send it by the slow way.
-const WORD_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const WORD_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long the second handshake may take.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -128,21 +137,66 @@ pub(super) fn to_the_host(
     config: quinn::ClientConfig,
 ) -> Option<Found> {
     let runtime = Endpoint::runtime().ok()?;
-    let mut talk = runtime.block_on(async {
-        let (send, receive) = timeout(WORD_TIMEOUT, first.open_bi()).await.ok()?.ok()?;
-        Some(Talk::over(send, receive))
-    })?;
+    let (send, receive) =
+        runtime.block_on(async { timeout(WORD_TIMEOUT, first.open_bi()).await.ok()?.ok() })?;
+    let number = number_of(&send)?;
+    let mut talk = Talk::over(send, receive);
+    let given = || Some(first.rtt());
+    let (endpoint, connection) = connect(runtime, &mut talk, direct, given, config).ok()?;
+    Some(Found {
+        number,
+        connection,
+        endpoint: Aside::keeping(endpoint),
+    })
+}
 
-    let number = talk.number()?;
-    let found = runtime.block_on(open_to_the_host(first, direct, &mut talk));
-    let Some((path, host)) = found else {
-        // The host waits to hear which connection the client goes on with.
-        runtime.block_on(talk.say(Word::Stay));
-        give_back(runtime);
-        return None;
+/// Which search the one on this stream is, from 1.
+fn number_of(stream: &SendStream) -> Option<u32> {
+    let before = u32::try_from(stream.id().index()).ok()?;
+    before.checked_add(1)
+}
+
+/// Why a client goes on by no direct path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum NoPath {
+    #[error("this machine could not open a socket")]
+    NoSocket,
+    #[error(
+        "no STUN server said at which address the internet sees this machine, whose network may \
+         let out no UDP"
+    )]
+    Unseen,
+    #[error("the host gave up, or does not know at which address the internet sees it")]
+    Declined,
+    #[error("the routers of the two let nothing through to each other")]
+    Unanswered,
+    #[error("the way there is no faster than the one there is already")]
+    Slower,
+}
+
+/// Opens a path to the host that `talk` leads to and connects over it with
+/// `config`, all on `runtime`. A path has to take less there and back than
+/// `given` says that the connection takes which they have, if they have one.
+pub(super) fn connect(
+    runtime: Runtime,
+    talk: &mut Talk,
+    direct: &Direct,
+    given: impl Fn() -> Option<Duration>,
+    config: quinn::ClientConfig,
+) -> Result<(Arc<Endpoint>, quinn::Connection), NoPath> {
+    let opened = runtime.block_on(open_to_the_host(given, direct, talk));
+    let (path, host) = match opened {
+        Ok(opened) => opened,
+        Err(why) => {
+            // The host waits to hear which connection the client goes on with.
+            runtime.block_on(talk.say(Word::Stay));
+            give_back(runtime);
+            return Err(why);
+        }
     };
-    let endpoint = Endpoint::on(path.into_socket().ok()?, runtime, None).ok()?;
-    let connection = endpoint.runtime.block_on(async {
+    let socket = path.into_socket().map_err(|_| NoPath::NoSocket)?;
+    let endpoint = Endpoint::on(socket, runtime, None).map_err(|_| NoPath::NoSocket)?;
+    let connected = endpoint.runtime.block_on(async {
         let connecting = endpoint
             .quic
             .connect_with(config, host.into(), SERVER_NAME)
@@ -157,35 +211,35 @@ pub(super) fn to_the_host(
             talk.say(Word::Stay).await;
         }
         connection
-    })?;
-    Some(Found {
-        number,
-        connection,
-        endpoint: Aside::keeping(endpoint),
-    })
+    });
+    Ok((endpoint, connected.ok_or(NoPath::Unanswered)?))
 }
 
 async fn open_to_the_host(
-    first: &quinn::Connection,
+    given: impl Fn() -> Option<Duration>,
     direct: &Direct,
     talk: &mut Talk,
-) -> Option<(Path, SocketAddrV4)> {
-    let mut ends = Ends::from_port(0).ok()?;
+) -> Result<(Path, SocketAddrV4), NoPath> {
+    let mut ends = Ends::from_port(0).map_err(|_| NoPath::NoSocket)?;
     for attempt in 1..=ATTEMPTS {
         if attempt > 1 {
-            ends.renew().ok()?;
+            ends.renew().map_err(|_| NoPath::NoSocket)?;
         }
-        let here = ends.addresses(&direct.servers).await?;
-        talk.say(Word::At(here)).await?;
-        let Some(Word::At(host)) = timeout(WORD_TIMEOUT, talk.hear()).await.ok()? else {
-            return None;
+        let here = ends.addresses(&direct.servers).await;
+        talk.say(Word::At(here.ok_or(NoPath::Unseen)?))
+            .await
+            .ok_or(NoPath::Declined)?;
+        let said = timeout(WORD_TIMEOUT, talk.hear()).await.ok().flatten();
+        let Some(Word::At(host)) = said else {
+            return Err(NoPath::Declined);
         };
         if !direct.takes(host) {
-            return None;
+            return Err(NoPath::Declined);
         }
 
-        let given = first.rtt();
-        let Some(answered) = first_answer(&mut ends, host, given).await else {
+        let given = given();
+        let limit = given.unwrap_or(Duration::MAX);
+        let Some(answered) = first_answer(&mut ends, host, limit).await else {
             tracing::debug!(attempt, "nobody answered on the direct path");
             continue;
         };
@@ -198,13 +252,16 @@ async fn open_to_the_host(
             attempt,
             ?end,
             round_trip_ms = round_trip.as_millis(),
-            given_round_trip_ms = given.as_millis(),
+            given_round_trip_ms = given.map(|given| given.as_millis()),
             "a direct path to the host is open"
         );
-        return (round_trip < given).then(|| (ends.into_path(end), host));
+        if round_trip >= limit {
+            return Err(NoPath::Slower);
+        }
+        return Ok((ends.into_path(end), host));
     }
     tracing::info!("no direct path to the host was found");
-    None
+    Err(NoPath::Unanswered)
 }
 
 /// An end of the client that the host answered.
@@ -292,27 +349,38 @@ pub(super) fn help_the_client(
     offer: &Offer,
 ) -> Option<Found> {
     let runtime = Endpoint::runtime().ok()?;
+    let number = number_of(&send)?;
     let mut talk = Talk::over(send, receive);
-    let number = talk.number()?;
     if !offer.is_for(first) {
         runtime.block_on(talk.say(Word::Stay));
         give_back(runtime);
         return None;
     }
+    let (endpoint, connection) = accept(runtime, &mut talk, offer, tls::proved_by(first)?)?;
+    Some(Found {
+        number,
+        connection,
+        endpoint: Aside::keeping(endpoint),
+    })
+}
 
-    let Some((path, client)) = runtime.block_on(open_to_the_client(&offer.direct, &mut talk))
-    else {
+/// Opens a path to `client`, which `talk` leads to, and accepts its
+/// connection over that, all on `runtime`, if it proves that it is the one,
+/// and the `offer` is still for it by then.
+pub(super) fn accept(
+    runtime: Runtime,
+    talk: &mut Talk,
+    offer: &Offer,
+    client: Fingerprint,
+) -> Option<(Arc<Endpoint>, quinn::Connection)> {
+    let Some((path, address)) = runtime.block_on(open_to_the_client(&offer.direct, talk)) else {
         give_back(runtime);
         return None;
     };
-    let endpoint = Endpoint::on(
-        path.into_socket().ok()?,
-        runtime,
-        Some(offer.config.clone()),
-    )
-    .ok()?;
+    let config = Some(offer.config.clone());
+    let endpoint = Endpoint::on(path.into_socket().ok()?, runtime, config).ok()?;
     let connection = endpoint.runtime.block_on(async {
-        timeout(HANDSHAKE_TIMEOUT, accept_only(&endpoint, client.into()))
+        timeout(HANDSHAKE_TIMEOUT, accept_only(&endpoint, address.into()))
             .await
             .ok()?
     });
@@ -320,7 +388,7 @@ pub(super) fn help_the_client(
         // This socket is for one client, and it is here.
         endpoint.quic.set_server_config(None);
         // What one client began no other goes on with, whoever knows how.
-        if tls::proved_by(&connection) != tls::proved_by(first) {
+        if tls::proved_by(&connection) != Some(client) {
             tracing::warn!("another client than the one that asked came by the direct path");
             return None;
         }
@@ -329,11 +397,7 @@ pub(super) fn help_the_client(
             connection.close(CLOSE_MOVED, b"not for this client");
             return None;
         }
-        return Some(Found {
-            number,
-            connection,
-            endpoint: Aside::keeping(endpoint),
-        });
+        return Some((endpoint, connection));
     }
     // It says so when it could not connect either.
     let _ = endpoint
@@ -355,7 +419,7 @@ pub(super) async fn decline(first: &quinn::Connection) {
 
 /// Ends `runtime` without waiting for what it still does: the name of a
 /// server may take the system long to look up, or for ever.
-fn give_back(runtime: Runtime) {
+pub(super) fn give_back(runtime: Runtime) {
     runtime.shutdown_background();
 }
 
@@ -416,104 +480,6 @@ async fn accept_only(endpoint: &Endpoint, client: SocketAddr) -> Option<quinn::C
         incoming.ignore();
     }
     None
-}
-
-/// What the two sides tell each other over the first connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Word {
-    /// There is no direct path: the first connection is the one.
-    Stay,
-    /// The internet sees the two ends of this side at these addresses.
-    At(Addresses),
-}
-
-/// Bytes of an IPv4 address and a port.
-const ADDRESS_LEN: usize = 4 + 2;
-/// Bytes of a [`Word`]: which one, and two addresses.
-const WORD_LEN: usize = 1 + 2 * ADDRESS_LEN;
-const STAY: u8 = 0x00;
-const AT: u8 = 0x01;
-
-impl Word {
-    fn write(self) -> [u8; WORD_LEN] {
-        let mut bytes = [0; WORD_LEN];
-        if let Self::At(Addresses { kept, new }) = self {
-            bytes[0] = AT;
-            let written = |address: SocketAddrV4| {
-                let ([a, b, c, d], [p0, p1]) =
-                    (address.ip().octets(), address.port().to_le_bytes());
-                [a, b, c, d, p0, p1]
-            };
-            let (first, second) = bytes[1..].split_at_mut(ADDRESS_LEN);
-            first.copy_from_slice(&written(kept));
-            second.copy_from_slice(&written(new));
-        } else {
-            bytes[0] = STAY;
-        }
-        bytes
-    }
-
-    fn read(bytes: [u8; WORD_LEN]) -> Option<Self> {
-        let address = |place: &[u8; ADDRESS_LEN]| {
-            let [a, b, c, d, p0, p1] = *place;
-            SocketAddrV4::new(Ipv4Addr::new(a, b, c, d), u16::from_le_bytes([p0, p1]))
-        };
-        let (kind, addresses) = bytes.split_first()?;
-        match *kind {
-            STAY => Some(Self::Stay),
-            AT => {
-                let (kept, rest) = addresses.split_first_chunk()?;
-                Some(Self::At(Addresses {
-                    kept: address(kept),
-                    new: address(rest.first_chunk()?),
-                }))
-            }
-            _ => None,
-        }
-    }
-}
-
-/// The stream the two sides talk on.
-#[derive(Debug)]
-struct Talk {
-    send: SendStream,
-    receive: RecvStream,
-    /// What has arrived of the next word.
-    heard: [u8; WORD_LEN],
-    len: usize,
-}
-
-impl Talk {
-    fn over(send: SendStream, receive: RecvStream) -> Self {
-        Self {
-            send,
-            receive,
-            heard: [0; WORD_LEN],
-            len: 0,
-        }
-    }
-
-    /// Which search this is, from 1.
-    fn number(&self) -> Option<u32> {
-        let before = u32::try_from(self.send.id().index()).ok()?;
-        before.checked_add(1)
-    }
-
-    async fn say(&mut self, word: Word) -> Option<()> {
-        self.send.write_all(&word.write()).await.ok()
-    }
-
-    /// The next word, or `None` if the peer has no more to say or says
-    /// what is none. May be dropped and called again: what had arrived is
-    /// kept.
-    async fn hear(&mut self) -> Option<Word> {
-        while self.len < WORD_LEN {
-            let read = self.receive.read(&mut self.heard[self.len..]).await;
-            self.len += read.ok()??;
-        }
-        self.len = 0;
-        Word::read(self.heard)
-    }
 }
 
 /// Whether `address` is one of the internet, and not of a private network,

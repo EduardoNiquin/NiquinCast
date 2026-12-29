@@ -1,0 +1,21 @@
+[package]
+name = "cast-signal"
+description = "Has NiquinCast hosts and clients find each other over the internet."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cast-core.workspace = true
+cast-identity.workspace = true
+cast-rendezvous.workspace = true
+clap.workspace = true
+tracing.workspace = true

@@ -37,6 +37,10 @@
 //! 0065). Whoever sends and receives sees none of it but messages that were
 //! lost, as unreliable ones may be.
 //!
+//! Two that share no address at all open such a path with the help of
+//! somebody that both reach, whom they need not trust: [`connect_introduced`]
+//! and [`Introducer`] (ADR 0070).
+//!
 //! # A peer that stalls
 //!
 //! A peer that is silent is lost after the idle timeout. One that keeps its
@@ -53,6 +57,7 @@ mod datagrams;
 mod direct;
 mod fragment;
 mod inbox;
+mod introduced;
 mod line;
 mod link;
 mod listener;
@@ -76,9 +81,11 @@ mod tests;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
+use cast_identity::tls::RefusedIdentity;
 use cast_identity::{Fingerprint, Identity};
 
 pub use self::direct::Direct;
+pub use self::introduced::{Introducer, connect_introduced};
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
 use self::ways::Search;
@@ -218,12 +225,8 @@ fn connect_to(
     direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
     let (config, refused) = tls::client(Some(host), identity, limits, direct.is_some())?;
-    let (endpoint, connection) = reach(address, config).map_err(|error| match refused.get() {
-        Some(proved) => {
-            TransportError::Connect(format!("the host proved the identity {proved}, not {host}"))
-        }
-        None => error,
-    })?;
+    let (endpoint, connection) = reach(address, config)
+        .map_err(|error| refusal_of(&refused, host).map_or(error, TransportError::Connect))?;
 
     if let Some(direct) = direct {
         if direct::is_wanted_by_both(&connection) {
@@ -247,6 +250,13 @@ fn connect_to(
         limits,
         config::STALL_TIMEOUT,
     ))
+}
+
+/// What is said of a host that was `refused` because it is not `host`, if it
+/// was.
+fn refusal_of(refused: &RefusedIdentity, host: Fingerprint) -> Option<String> {
+    let proved = refused.get()?;
+    Some(format!("the host proved the identity {proved}, not {host}"))
 }
 
 #[cfg(test)]

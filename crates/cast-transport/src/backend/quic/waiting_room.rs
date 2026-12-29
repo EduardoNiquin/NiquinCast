@@ -1,14 +1,16 @@
 //! Where clients wait between connecting and being accepted.
 
 use std::collections::VecDeque;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use cast_core::origin::Origin;
 use tokio::sync::Notify;
 
 use super::config::WAITING_FROM_ONE_ADDRESS;
 use super::direct::Found;
 use super::line::CLOSE_ABORTED;
+use super::link::Aside;
 use super::ways::Search;
 
 /// What a client is told when the listener it waited for is gone.
@@ -18,6 +20,9 @@ const NOBODY_LISTENS: &[u8] = b"the host stopped listening";
 #[derive(Debug)]
 pub(super) struct Client {
     pub(super) connection: quinn::Connection,
+    /// What it runs on, if that is not the endpoint of the listener. Declared
+    /// after the connection so that it outlives it on drop.
+    pub(super) endpoint: Option<Aside>,
     /// What it takes for the connection to go on by direct paths, if both
     /// ends look for them.
     pub(super) moves: Option<Moves>,
@@ -35,6 +40,7 @@ impl From<quinn::Connection> for Client {
     fn from(connection: quinn::Connection) -> Self {
         Self {
             connection,
+            endpoint: None,
             moves: None,
         }
     }
@@ -156,24 +162,6 @@ impl State {
     fn taken_by(&self, origin: Origin) -> usize {
         let waiting = self.waiting.iter().map(|(origin, _)| origin);
         waiting.chain(&self.held).filter(|&o| *o == origin).count()
-    }
-}
-
-/// Where a client is from, as far as its address says who shares a machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Origin(IpAddr);
-
-impl Origin {
-    /// One machine has all the addresses of its network of IPv6 for itself:
-    /// those that begin with the same 64 bits are one.
-    fn of(address: IpAddr) -> Self {
-        Self(match address.to_canonical() {
-            IpAddr::V6(address) => {
-                let network = address.to_bits() >> 64 << 64;
-                Ipv6Addr::from_bits(network).into()
-            }
-            address @ IpAddr::V4(_) => address,
-        })
     }
 }
 

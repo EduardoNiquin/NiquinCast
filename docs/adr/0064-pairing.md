@@ -1,8 +1,9 @@
 # 0064. Pairing
 
 - Status: accepted; refined by 0065 (whom the host knows is looked up for
-  every direct path, and a client is hung up on by every way) and by 0069 (a
-  code without starting the host again, and names for hosts)
+  every direct path, and a client is hung up on by every way), 0069 (a
+  code without starting the host again, and names for hosts) and 0070 (whom
+  the host knows is looked up for whoever asks for it through a server)
 - Date: 2026-12-28
 - Refines: 0005 (how a client gets to know the identity of its host), 0008
   (a host streams to nobody it does not know), 0012 (who may watch), 0043

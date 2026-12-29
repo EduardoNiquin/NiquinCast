@@ -33,7 +33,12 @@ impl Offer {
     /// as of now: a client that was known may have been forgotten. It may
     /// look into a file, so it must not be called inside an async runtime.
     pub(in super::super) fn is_for(&self, connection: &quinn::Connection) -> bool {
-        tls::proved_by(connection).is_some_and(&self.is_known)
+        tls::proved_by(connection).is_some_and(|client| self.is_for_client(client))
+    }
+
+    /// The same of the client with the fingerprint `client`.
+    pub(in super::super) fn is_for_client(&self, client: Fingerprint) -> bool {
+        (self.is_known)(client)
     }
 }
 

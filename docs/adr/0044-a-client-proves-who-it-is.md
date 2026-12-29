@@ -2,8 +2,9 @@
 
 - Status: accepted; refined by 0047 (the clients that control a host), 0051
   (the session tells clients apart by their fingerprint), 0064 (the code it
-  left for later, and who may watch) and 0065 (one client proves the same
-  identity on every connection of its stream)
+  left for later, and who may watch), 0065 (one client proves the same
+  identity on every connection of its stream) and 0070 (it proves it to the
+  server it finds its host through, too)
 - Date: 2026-12-24
 - Refines: 0005 (what a client proves), 0008 (what a listener asks of a
   client it does not know) and 0012 (what has to come before input)

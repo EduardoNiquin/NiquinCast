@@ -24,6 +24,7 @@ cast-input = { path = "crates/cast-input" }
 cast-local = { path = "crates/cast-local" }
 cast-proto = { path = "crates/cast-proto" }
 cast-render = { path = "crates/cast-render" }
+cast-rendezvous = { path = "crates/cast-rendezvous" }
 cast-session = { path = "crates/cast-session" }
 cast-transport = { path = "crates/cast-transport" }
 
@@ -90,7 +91,9 @@ spake2 = { version = "=0.5.0-pre.0", default-features = false, features = ["getr
 sys-locale = "0.3"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+# TLS over a stream of bytes: what `quinn` does for QUIC (ADR 0070).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 # Without `tracing-log`, which takes in what other crates tell the `log`

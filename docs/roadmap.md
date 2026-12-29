@@ -877,7 +877,8 @@ Then:
   - [ ] Whether a host listens on the network by default, now that it lets in
         nobody it does not know
   - [ ] A client finds a host it knows at another address, by the fingerprint
-        it proves there, instead of pairing again
+        it proves there, instead of pairing again. Through a server it does
+        ([ADR 0070](adr/0070-found-through-a-server.md))
 - [ ] A floor on the pace of a peer. One that takes or acknowledges a little
       now and then is never given up on
       ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md)). A host hangs
@@ -885,8 +886,33 @@ Then:
       ([ADR 0064](adr/0064-pairing.md)). What is left: a client that may stay
       keeps the only place while it takes next to nothing, and a client whose
       user closes it waits for a host that does the same
-- [ ] Signaling service (`cast-signal`): host and client reach it over
-      HTTPS, and it hands each the addresses of the other
+- [x] Signaling service (`cast-signal`): host and client reach it over TLS on
+      port 443, and it carries between them what they need to open a direct
+      path, which it cannot read. A host tells it nothing of whom it knows, and
+      whoever is not paired with a host does not learn that it is there
+      ([ADR 0070](adr/0070-found-through-a-server.md)). What is left:
+  - [ ] Tried by hand over the internet, with the server on a machine there:
+        found from the network that learns, the server started again, the host
+        started again, and what the client says where no path opens
+  - [ ] A stream whose path dies looks for another through the server instead
+        of ending: the server in the place of the first connection of
+        [ADR 0065](adr/0065-a-direct-path-that-may-fail.md)
+  - [ ] Pairing through the server. A client that has a code does not know whom
+        to ask for: a short name for a host while it pairs, which says nothing
+        of the code and cannot be guessed in the time there is
+  - [ ] The interface: where to enter the server, the option in the orders of
+        `cast-local`, and troubles of their own for a server that is not there,
+        a host that is not, and no way between the two. Now all are
+        `Unreachable`
+  - [ ] The address of the server handed over with the pairing, so that it is
+        entered at the host alone
+  - [ ] Two machines behind one router find each other so: their addresses
+        inside, taken only from a peer that the same router is in front of
+  - [ ] A server behind a web server that has port 443: the PROXY protocol, which
+        says where each connection came from, believed from the address of that
+        web server alone. Until then all would share the limits of one address
+  - [ ] A host and a client that try the known address and the server at once,
+        so that nobody has to say which
 - [ ] NAT traversal, as asked for by the user on 2026-12-21 after the way
       Parsec connects: each side learns its public address from a STUN
       server, the signaling service exchanges them, and both send to each
@@ -933,7 +959,9 @@ Then:
         while: it asks a public STUN server, and costs some seconds where
         no path opens
 - [ ] A relay both sides connect out to when traversal fails: symmetric
-      NAT, or a carrier's
+      NAT, or a carrier's. The two have a pipe through `cast-signal` by then, in
+      which they trust each other
+      ([ADR 0070](adr/0070-found-through-a-server.md))
 
 ## M6 Product
 

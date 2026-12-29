@@ -6,7 +6,8 @@
 //!
 //! [`serve`] makes a host of them: it streams to the clients it knows, one
 //! at a time, and has a factory open the stages of each stream. A client gets
-//! to be known with [`pair`].
+//! to be known with [`pair`]. Two that share no address find each other with
+//! [`be_found`] and [`find`].
 //!
 //! A pipeline blocks the thread that runs it. It ends when its stream does,
 //! or when the [`StopSignal`] it runs with is raised from another thread.
@@ -17,6 +18,7 @@
 mod client;
 mod clock;
 mod farewell;
+mod finding;
 mod handshake;
 mod host;
 mod latest;
@@ -41,6 +43,7 @@ use cast_render::RenderError;
 use cast_transport::TransportError;
 
 pub use self::client::{ClientPipeline, ClientSound, ClientSummary, explain};
+pub use self::finding::{SearchError, be_found, find};
 pub use self::host::{HostPipeline, HostSound, HostStages, HostSummary};
 pub use self::pairing::{PairError, pair, pair_with};
 pub use self::server::{OpenError, Place, StageFactory, serve};

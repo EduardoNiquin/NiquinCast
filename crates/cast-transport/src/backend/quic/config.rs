@@ -44,6 +44,11 @@ pub(super) const WAITING_CLIENTS: usize = 64;
 /// places from one machine.
 pub(super) const WAITING_FROM_ONE_ADDRESS: usize = 4;
 
+/// Clients that a host meets at once through a pipe that somebody else
+/// carries. Each costs it two threads, some sockets and up to 40 small packets
+/// a second for as long as it takes, which is seconds.
+pub(super) const INTRODUCED_CLIENTS: usize = 4;
+
 /// How long a client may take to connect, from when it has proved its
 /// address. One 300 ms away whose host has to answer three times, because
 /// the first two answers were lost, takes six seconds; a third loss in a

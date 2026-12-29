@@ -3,7 +3,7 @@
 use cast_core::trouble::Trouble;
 use cast_proto::Refusal;
 
-use crate::{PairError, SessionError};
+use crate::{PairError, SearchError, SessionError};
 
 impl From<&SessionError> for Trouble {
     fn from(error: &SessionError) -> Self {
@@ -46,6 +46,16 @@ impl From<&PairError> for Trouble {
             PairError::Reach(_) => Self::Unreachable,
             PairError::Pair(why) => why.into(),
             PairError::Keep(_) => Self::Files,
+        }
+    }
+}
+
+impl From<&SearchError> for Trouble {
+    fn from(error: &SearchError) -> Self {
+        match error {
+            // The server is not there, the host is not, or no way leads there:
+            // the log says which.
+            SearchError::NotFound(_) | SearchError::NotReached(_) => Self::Unreachable,
         }
     }
 }

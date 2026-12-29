@@ -9,8 +9,9 @@ use cast_identity::{Fingerprint, Identity};
 
 use super::config::{HANDSHAKE_TIMEOUT, STALL_TIMEOUT, WAITING_CLIENTS};
 use super::direct::{self, Direct, Found, Offer};
+use super::introduced::Introducer;
 use super::line::CLOSE_ABORTED;
-use super::link::{self, Endpoint, setup_error};
+use super::link::{self, Aside, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Moves, Place, WaitingRoom};
 use super::ways::{self, Search};
@@ -111,6 +112,26 @@ impl QuicListener {
         })
     }
 
+    /// What lets in clients that reach this host by nothing but a pipe that
+    /// somebody else carries, over the `direct` path that the two open. It
+    /// proves `identity` to them, which is that of the listener.
+    ///
+    /// It meets those clients alone that `is_known` says yes to, and asks it
+    /// again once their path is there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransportError::Setup`] when the identity is unusable.
+    pub fn introducer(
+        &self,
+        identity: &Identity,
+        direct: Direct,
+        is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
+    ) -> Result<Introducer, TransportError> {
+        let over_it = tls::server(identity, self.limits, false)?;
+        Introducer::into_the(&self.room, Offer::new(direct, is_known, over_it), identity)
+    }
+
     /// The address the listener is bound to, with the port actually in use.
     #[must_use]
     pub fn local_address(&self) -> SocketAddr {
@@ -143,6 +164,8 @@ impl Listener for QuicListener {
                 *stall_timeout,
             )
         } else {
+            let own = client.endpoint.and_then(Aside::into_endpoint);
+            let endpoint = own.as_ref().unwrap_or(endpoint);
             let hang_up: Box<dyn HangUp> = Box::new(client.connection.clone());
             let connection = link::establish(endpoint, client.connection, *limits, *stall_timeout);
             (connection, hang_up)
@@ -234,6 +257,7 @@ fn seat_closer(first: quinn::Connection, offer: Arc<Offer>, place: Place) {
 fn moving(first: quinn::Connection, offer: Arc<Offer>, found: Option<Found>) -> Client {
     Client {
         connection: first,
+        endpoint: None,
         moves: Some(Moves {
             search: Search::Host(offer),
             found,
