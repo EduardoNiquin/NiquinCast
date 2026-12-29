@@ -10,6 +10,7 @@ use std::time::Duration;
 use cast_frame::{Codec, EncodedFrame, Frame, GpuDevice, Size};
 
 use super::{ffi, micros};
+use crate::backend::decoding::MOST_PIXELS;
 use crate::{CodecError, Decoder};
 
 /// Decodes a video codec with FFmpeg.
@@ -26,17 +27,27 @@ impl FfmpegDecoder {
         codec: Codec,
         device: Option<&GpuDevice>,
     ) -> Result<Self, NoDecoder> {
+        Self::within(MOST_PIXELS, codec, device)
+    }
+
+    /// The same, for pictures of up to `most_pixels`.
+    fn within(
+        most_pixels: u32,
+        codec: Codec,
+        device: Option<&GpuDevice>,
+    ) -> Result<Self, NoDecoder> {
         let stream = match codec {
             Codec::Hevc => ffi::Stream::Hevc,
             Codec::H264 => ffi::Stream::H264,
             Codec::Raw => return Err(NoDecoder::NotACodec),
         };
+        let open = |device| ffi::Decoder::open(stream, device, most_pixels);
         let opened = match device {
-            Some(device) => ffi::Decoder::open(stream, Some(device)).or_else(|failure| {
+            Some(device) => open(Some(device)).or_else(|failure| {
                 tracing::warn!(?codec, %failure, "the graphics card cannot be shared with a decoder: it decodes on the processor");
-                ffi::Decoder::open(stream, None)
+                open(None)
             }),
-            None => ffi::Decoder::open(stream, None),
+            None => open(None),
         };
         Ok(Self {
             codec,

@@ -8,6 +8,16 @@ use super::in_turn::InTurn;
 use super::{name_of, trial};
 use crate::Decoder;
 
+/// The most pixels of a picture that a decoder of video makes: those of a
+/// display of 8K, 7,680 by 4,320, in whole blocks of any codec and with a
+/// little to spare.
+///
+/// A few bytes of a stream say how large its pictures are, and a decoder
+/// keeps room for up to seventeen of them. Without a limit a host could have
+/// its client ask for gigabytes with one small message.
+#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
+pub(super) const MOST_PIXELS: u32 = 8_192 * 4_352;
+
 /// The video codecs a decoder is looked for, most wanted first.
 const DECODED: [Codec; 2] = [Codec::Hevc, Codec::H264];
 

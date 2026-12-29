@@ -55,7 +55,14 @@ impl Decoder {
     /// Given a `device`, it decodes on that graphics card where the card
     /// decodes the stream, which FFmpeg finds out from the first frame,
     /// and in memory where it does not.
-    pub(crate) fn open(stream: Stream, device: Option<&GpuDevice>) -> Result<Self, Error> {
+    ///
+    /// It refuses a stream whose pictures have more than `most_pixels`,
+    /// before it makes room for any.
+    pub(crate) fn open(
+        stream: Stream,
+        device: Option<&GpuDevice>,
+        most_pixels: u32,
+    ) -> Result<Self, Error> {
         silence();
 
         // SAFETY: looks the codec up in a table, and returns null when it
@@ -80,6 +87,7 @@ impl Decoder {
         // on whole frames give each one a frame late.
         context.flags |= av::AV_CODEC_FLAG_LOW_DELAY.cast_signed();
         context.thread_type = av::FF_THREAD_SLICE;
+        context.max_pixels = i64::from(most_pixels);
         if let Some(device) = device {
             // The context owns the device context from here on, and frees
             // it with itself.

@@ -108,6 +108,26 @@ fn bytes_that_are_no_stream_are_an_error_and_the_decoder_goes_on_after_them() {
     );
 }
 
+#[test]
+fn a_stream_of_larger_pictures_than_a_decoder_is_to_make_is_refused() {
+    let stream = testdata::stream(Codec::H264).unwrap();
+    let mut decoder = decoder(Codec::H264).unwrap();
+    let size = pictures(&mut decoder)[0].1.size();
+    let within = |most_pixels| {
+        let mut decoder = FfmpegDecoder::within(most_pixels, Codec::H264, None).unwrap();
+        let frames = stream.iter().cloned();
+        let made: Vec<_> = frames.map(|frame| decoder.decode(frame)).collect();
+        made.iter()
+            .filter(|made| matches!(made, Ok(Some(_))))
+            .count()
+    };
+    let pixels = size.width * size.height;
+
+    // FFmpeg counts a little of what is around them.
+    assert!(within(2 * pixels) >= 2);
+    assert_eq!(within(pixels / 2), 0);
+}
+
 /// Windows has a graphics card that draws in software on every machine,
 /// and decodes no video. A decoder given it has to decode all the same.
 #[cfg(target_os = "windows")]
