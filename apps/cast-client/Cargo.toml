@@ -21,6 +21,7 @@ cast-frame.workspace = true
 cast-identity.workspace = true
 cast-local.workspace = true
 cast-render = { workspace = true, features = ["sdl3"] }
+cast-rendezvous.workspace = true
 cast-session.workspace = true
 cast-transport.workspace = true
 clap.workspace = true

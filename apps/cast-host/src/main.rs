@@ -31,6 +31,7 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{Codec, GpuDevice, Size};
 use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights};
+use cast_rendezvous::{Presence, ServerAddress};
 use cast_session::{
     HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory, StopSignal,
 };
@@ -64,6 +65,15 @@ struct Cli {
     /// is asked for the one of this machine.
     #[arg(long)]
     direct: bool,
+
+    /// Have the clients that are paired with this host find it through this
+    /// server, from any network: what `cast-signal` prints when it starts, as
+    /// `name:port/fingerprint`. The two then connect through their routers,
+    /// without a port opened in either, for which a public STUN server is
+    /// asked for the address of this machine. This host needs no address for
+    /// that, and `--listen` counts beside it as ever.
+    #[arg(long, value_name = "SERVER")]
+    signal: Option<ServerAddress>,
 
     /// Stream a moving test pattern instead of the screen.
     #[arg(long)]
@@ -347,6 +357,12 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     }
     .with_context(|| format!("could not listen on {}", cli.listen))?;
 
+    let _presence = cli
+        .signal
+        .as_ref()
+        .map(|server| found_through(server, &listener, &identity, &guests))
+        .transpose()?;
+
     app::on_interrupt({
         let stop = stop.clone();
         move || stop.request()
@@ -374,6 +390,28 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     });
     cast_session::serve(&mut listener, &guests, &factory, &place, &stop);
     Ok(())
+}
+
+/// Has the host behind `listener`, which proves `identity`, found by its
+/// `guests` through `server`, for as long as what is returned lives.
+fn found_through(
+    server: &ServerAddress,
+    listener: &QuicListener,
+    identity: &Identity,
+    guests: &Arc<Guests>,
+) -> anyhow::Result<Presence> {
+    let is_known = {
+        let guests = Arc::clone(guests);
+        move |client| guests.admits(client).is_some()
+    };
+    let introducer = listener.introducer(identity, Direct::default(), is_known)?;
+    let meet = move |pipe| introducer.introduce(pipe);
+    Ok(cast_session::be_found(
+        server.clone(),
+        identity,
+        guests,
+        meet,
+    )?)
 }
 
 #[cfg(test)]
@@ -419,6 +457,17 @@ mod tests {
         let cli = Cli::try_parse_from(["cast-host"]).unwrap();
 
         assert_eq!(cli.listen.port(), cast_local::PORT);
+    }
+
+    #[test]
+    fn a_host_is_found_through_a_server_beside_all_else_it_does() {
+        let server = format!("find.example:443/{}", "ab".repeat(32));
+        let arguments = ["cast-host", "--direct", "--signal", &server];
+
+        let cli = Cli::try_parse_from(arguments).unwrap();
+
+        assert_eq!(cli.signal.unwrap().to_string(), server);
+        assert!(Cli::try_parse_from(["cast-host", "--signal", "find.example:443"]).is_err());
     }
 
     #[test]

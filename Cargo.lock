@@ -755,6 +755,7 @@ dependencies = [
  "cast-local",
  "cast-proto",
  "cast-render",
+ "cast-rendezvous",
  "cast-session",
  "cast-transport",
  "clap",
@@ -812,6 +813,7 @@ dependencies = [
  "cast-identity",
  "cast-input",
  "cast-local",
+ "cast-rendezvous",
  "cast-session",
  "cast-transport",
  "clap",
@@ -826,6 +828,7 @@ dependencies = [
  "curve25519-dalek",
  "rcgen",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "spake2",
@@ -926,6 +929,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cast-rendezvous"
+version = "0.1.0"
+dependencies = [
+ "cast-core",
+ "cast-identity",
+ "rustls",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "cast-session"
 version = "0.1.0"
 dependencies = [
@@ -939,9 +956,24 @@ dependencies = [
  "cast-input",
  "cast-proto",
  "cast-render",
+ "cast-rendezvous",
  "cast-transport",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "cast-signal"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cast-core",
+ "cast-identity",
+ "cast-rendezvous",
+ "clap",
  "tracing",
 ]
 
@@ -950,6 +982,7 @@ name = "cast-transport"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "cast-core",
  "cast-identity",
  "cast-impair",
  "futures-util",
@@ -962,6 +995,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
 ]
@@ -4316,6 +4350,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
 ]
 
 [[package]]

@@ -52,10 +52,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Line<S> {
                 return Ok(message);
             }
             let mut chunk = [0; CHUNK];
-            let read = self.stream.read(&mut chunk).await?;
-            if read == 0 {
-                return Err(LineError::Ended);
-            }
+            let read = match self.stream.read(&mut chunk).await {
+                Ok(0) => return Err(LineError::Ended),
+                // One that ended without a farewell of TLS has ended too.
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    return Err(LineError::Ended);
+                }
+                read => read?,
+            };
             self.arrived.extend(&chunk[..read]);
         }
     }

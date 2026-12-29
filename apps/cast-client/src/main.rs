@@ -27,11 +27,13 @@ use cast_codec::Decoder;
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::{app, paths};
 use cast_frame::GpuDevice;
-use cast_identity::{Identity, KnownHosts};
+use cast_identity::{Fingerprint, Identity, KnownHosts};
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
+use cast_rendezvous::ServerAddress;
 use cast_session::{ClientPipeline, ClientSound, StopSignal};
+use cast_transport::Connection;
 use cast_transport::backend::quic::{self, Direct};
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
@@ -48,7 +50,8 @@ const WINDOW_TITLE: &str = "NiquinCast";
     reason = "each is a flag of its own on the command line"
 )]
 struct Cli {
-    /// Address of the host, as `ip:port` or `name:port`.
+    /// Address of the host, as `ip:port` or `name:port`. With `--signal` it is
+    /// only the name of the host in the list of `--paired`.
     #[arg(required_unless_present_any = ["paired", "forget"])]
     host: Option<String>,
 
@@ -61,6 +64,15 @@ struct Cli {
     /// has to be started with `--direct` too.
     #[arg(long)]
     direct: bool,
+
+    /// Find the host through this server instead of at its address, from any
+    /// network: what `cast-signal` prints when it starts, as
+    /// `name:port/fingerprint`. The host has to be started with the same, and
+    /// be paired with this machine. The two then connect through their
+    /// routers, for which a public STUN server is asked for the address of
+    /// this machine.
+    #[arg(long, value_name = "SERVER", conflicts_with_all = ["direct", "pair"])]
+    signal: Option<ServerAddress>,
 
     /// Receive and count the frames without showing them, as a machine
     /// without a display needs. Nothing is played either.
@@ -150,10 +162,13 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// Presents the stream of `host` until the host ends it, the window is
 /// closed or the process is asked to stop.
 fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
-    let addresses: Vec<SocketAddr> = host
-        .to_socket_addrs()
-        .with_context(|| format!("`{host}` is not a valid host address"))?
-        .collect();
+    let addresses = if cli.signal.is_some() {
+        Vec::new()
+    } else {
+        host.to_socket_addrs()
+            .with_context(|| format!("`{host}` is not a valid host address"))?
+            .collect()
+    };
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this machine")?;
     tracing::info!(fingerprint = %identity.fingerprint(), "this machine proves this identity");
@@ -166,14 +181,8 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
         }
         return Err(why.into());
     };
-    let limits = ClientPipeline::RECEIVE_LIMITS;
-    let connection = if cli.direct {
-        let direct = Direct::default();
-        quic::connect_directly(addresses, expected, &identity, limits, &direct)
-    } else {
-        quic::connect(addresses, expected, &identity, limits)
-    }
-    .with_context(|| format!("could not reach `{host}`"))?;
+    let connection = connect(cli, addresses, expected, &identity)
+        .with_context(|| format!("could not reach `{host}`"))?;
 
     // Only now is there something to end in an orderly way: until here, a
     // request to stop ends the process at once.
@@ -195,6 +204,28 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     }
     client.run(&stop)?;
     Ok(())
+}
+
+/// Connects to the host that proves `expected`, at one of `addresses` or, if
+/// the user named a server, through that.
+fn connect(
+    cli: &Cli,
+    addresses: Vec<SocketAddr>,
+    expected: Fingerprint,
+    identity: &Identity,
+) -> anyhow::Result<Connection> {
+    let limits = ClientPipeline::RECEIVE_LIMITS;
+    let direct = Direct::default();
+    Ok(if let Some(server) = &cli.signal {
+        tracing::info!("looking for the host through the server");
+        cast_session::find(server, expected, identity, |pipe| {
+            quic::connect_introduced(pipe, expected, identity, limits, &direct)
+        })?
+    } else if cli.direct {
+        quic::connect_directly(addresses, expected, identity, limits, &direct)?
+    } else {
+        quic::connect(addresses, expected, identity, limits)?
+    })
 }
 
 /// A signal that is raised when the process is asked to stop.
@@ -295,6 +326,21 @@ mod tests {
         assert!(cli.direct && !cli.plays_sound());
         assert_eq!(cli.window.opening().pacing, Pacing::Immediate);
         assert!(cli.window.opening().full_screen);
+    }
+
+    #[test]
+    fn a_host_is_looked_for_through_a_server_alone_or_at_its_address() {
+        let server = format!("find.example:443/{}", "ab".repeat(32));
+        let parse = |extra: &[&str]| {
+            let named = ["cast-client", "192.0.2.1:47800", "--signal", &server];
+            Cli::try_parse_from(named.iter().chain(extra))
+        };
+
+        let cli = parse(&[]).unwrap();
+
+        assert_eq!(cli.signal.unwrap().to_string(), server);
+        assert!(parse(&["--direct"]).is_err());
+        assert!(parse(&["--pair", "1234-5678"]).is_err());
     }
 
     #[test]
