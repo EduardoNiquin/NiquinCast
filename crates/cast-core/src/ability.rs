@@ -2,15 +2,18 @@
 //!
 //! A program has several backends for one thing, and only the machine it runs
 //! on tells which of them work. Each layer says so of its own in this form,
-//! which a program logs or shows (ADR 0066).
+//! which a program logs, or hands to another that shows it (ADR 0066).
 
+use std::borrow::Cow;
 use std::error::Error;
+
+use serde::{Deserialize, Serialize};
 
 use crate::app;
 
 /// One thing a program does through a backend, and what came of trying those
 /// it has for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ability {
     /// What it is, such as "decode HEVC".
     pub what: String,
@@ -20,10 +23,10 @@ pub struct Ability {
 }
 
 /// One backend, tried on this machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Way {
     /// What the backend is called.
-    pub backend: &'static str,
+    pub backend: Cow<'static, str>,
     /// How it does it here, or why it does not.
     pub outcome: Result<String, String>,
 }
@@ -37,7 +40,7 @@ impl Way {
         outcome: Result<T, E>,
     ) -> Self {
         Self {
-            backend,
+            backend: backend.into(),
             outcome: outcome
                 .map(|_| how.to_owned())
                 .map_err(|failure| app::chain(&failure)),
@@ -52,6 +55,7 @@ impl Ability {
         let what = self.what.as_str();
         let mut used = false;
         for Way { backend, outcome } in &self.ways {
+            let backend = backend.as_ref();
             match outcome {
                 Ok(how) if used => tracing::info!(what, backend, how, "works too"),
                 Ok(how) => {

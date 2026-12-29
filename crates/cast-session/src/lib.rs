@@ -30,6 +30,7 @@ mod server;
 mod stop;
 #[cfg(test)]
 mod testing;
+mod trouble;
 
 use std::time::Duration;
 
@@ -44,8 +45,8 @@ use cast_transport::TransportError;
 pub use self::client::{ClientPipeline, ClientSound, ClientSummary, explain};
 pub use self::finding::{SearchError, be_found, find};
 pub use self::host::{HostPipeline, HostSound, HostStages, HostSummary};
-pub use self::pairing::pair;
-pub use self::server::{OpenError, StageFactory, serve};
+pub use self::pairing::{PairError, pair, pair_with};
+pub use self::server::{OpenError, Place, StageFactory, serve};
 pub use self::stop::StopSignal;
 
 /// Reasons why a pipeline stops with a failure.

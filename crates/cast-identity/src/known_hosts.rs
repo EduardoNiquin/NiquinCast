@@ -18,6 +18,9 @@ pub struct KnownHost {
     pub address: String,
     /// What it has to prove there.
     pub fingerprint: Fingerprint,
+    /// What the user calls it, if they gave it a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The hosts a client was paired with, kept in a file.
@@ -53,18 +56,41 @@ impl KnownHosts {
     }
 
     /// Remembers that the host at `address` proves the identity
-    /// `fingerprint`, in place of any that was known there.
+    /// `fingerprint`, in place of any that was known there. It keeps the name
+    /// that the user gave to what is at that address.
     ///
     /// # Errors
     ///
     /// Returns a [`StoreError`] when the list cannot be read or kept.
     pub fn remember(&self, address: &str, fingerprint: Fingerprint) -> Result<(), StoreError> {
         self.0.change(|known| {
-            known.retain(|host| !is_same(&host.address, address));
+            let before = known.extract_if(.., |host| is_same(&host.address, address));
+            let name = before.filter_map(|host| host.name).last();
             known.push(KnownHost {
                 address: address.to_owned(),
                 fingerprint,
+                name,
             });
+            Ok(())
+        })
+    }
+
+    /// Calls the host at `address` by `name` from now on, or by its address
+    /// alone if that is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ForgetError`] when none is known there, or the list
+    /// cannot be read or kept.
+    pub fn rename(&self, address: &str, name: Option<String>) -> Result<(), ForgetError> {
+        self.0.change(|known| {
+            let mut there = known
+                .iter_mut()
+                .filter(|host| is_same(&host.address, address));
+            let host = there
+                .next()
+                .ok_or_else(|| ForgetError::Nobody(address.to_owned()))?;
+            host.name = name;
             Ok(())
         })
     }
@@ -125,6 +151,41 @@ mod tests {
 
         assert_eq!(hosts.at("192.0.2.1:47800").unwrap(), Some(host(2)));
         assert_eq!(hosts.all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_host_is_called_as_its_user_likes_also_after_it_is_paired_again() {
+        let (_directory, hosts) = hosts();
+        hosts.remember("192.0.2.1:47800", host(1)).unwrap();
+        hosts.remember("192.0.2.2:47800", host(2)).unwrap();
+        let names = || -> Vec<_> {
+            let known = hosts.all().unwrap().into_iter();
+            known.map(|host| host.name).collect()
+        };
+        assert_eq!(names(), [None, None]);
+
+        let desk = || Some("Desk".to_owned());
+        hosts.rename("192.0.2.1:47800", desk()).unwrap();
+        assert_eq!(names(), [desk(), None]);
+        hosts.remember("192.0.2.1:47800", host(3)).unwrap();
+        assert_eq!(names(), [None, desk()]);
+
+        hosts.rename("192.0.2.1:47800", None).unwrap();
+        assert_eq!(names(), [None, None]);
+        let nowhere = hosts.rename("192.0.2.3:47800", desk());
+        assert!(matches!(nowhere, Err(ForgetError::Nobody(_))));
+    }
+
+    #[test]
+    fn a_list_from_before_hosts_had_names_is_read() {
+        let (_directory, hosts) = hosts();
+        hosts.remember("192.0.2.1:47800", host(1)).unwrap();
+
+        let text = std::fs::read_to_string(hosts.0.path()).unwrap();
+
+        // As it was written then, so that such a program reads it too.
+        assert!(!text.contains("name"), "{text}");
+        assert_eq!(hosts.all().unwrap()[0].name, None);
     }
 
     #[test]

@@ -37,6 +37,17 @@ pub struct Guests {
     is_unreadable: AtomicBool,
 }
 
+/// An invitation that is open, for the user of the host to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invited {
+    /// What the client has to have.
+    pub code: Code,
+    /// What it may do from then on.
+    pub may: Rights,
+    /// When the time of the code runs out.
+    pub until: Instant,
+}
+
 /// An exchange with a client that has yet to prove that it has the code.
 #[derive(Debug)]
 pub struct Answered {
@@ -174,8 +185,19 @@ impl Guests {
 
     /// Whether somebody new may come in at `now`, if they have the code.
     pub fn is_inviting(&self, now: Instant) -> bool {
+        self.invited(now).is_some()
+    }
+
+    /// The invitation that is open at `now`, if there is one.
+    pub fn invited(&self, now: Instant) -> Option<Invited> {
         let invitation = self.invitation();
-        invitation.as_ref().is_some_and(|open| !open.is_over(now))
+        let open = invitation.as_ref().filter(|open| !open.is_over(now));
+        open.map(Invitation::to_be_seen)
+    }
+
+    /// Takes the invitation back, if there is one.
+    pub fn uninvite(&self) {
+        *self.invitation() = None;
     }
 
     /// Takes the invitation back if its time has run out by `now`, and says

@@ -1,0 +1,106 @@
+//! The page of the settings, and of what this computer can do.
+
+use cast_core::ability::Ability;
+use cast_core::trouble::Trouble;
+use eframe::egui::{RichText, Ui};
+
+use super::Scene;
+use super::parts::{card, colours, field, note, title, wrong};
+use crate::look::strong;
+use crate::model::preferences::{Check, Preferences};
+use crate::words::Words;
+
+const ADDRESS_WIDTH: f32 = 220.0;
+const NUMBER_WIDTH: f32 = 80.0;
+
+pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>) {
+    let words = scene.words;
+    if let Some(trouble) = preferences.trouble {
+        wrong(ui, (words.trouble)(trouble));
+    }
+    let draft = &mut preferences.draft;
+    card(ui, |ui| {
+        title(ui, words.picture_and_sound);
+        ui.checkbox(&mut draft.sound, words.sound);
+        ui.checkbox(&mut draft.vsync, words.vsync);
+        note(ui, words.vsync_note);
+    });
+    card(ui, |ui| {
+        title(ui, words.connection);
+        ui.checkbox(&mut draft.direct, words.direct);
+        note(ui, words.direct_note);
+        ui.add_space(4.0);
+        field(ui, words.listen, &mut draft.listen, ADDRESS_WIDTH);
+        if draft.has_an_address() {
+            note(ui, words.listen_note);
+        } else {
+            wrong(ui, words.wrong_listen);
+        }
+        ui.add_space(4.0);
+        field(ui, words.megabits, &mut draft.megabits, NUMBER_WIDTH);
+        if draft.has_a_rate() {
+            note(ui, words.megabits_note);
+        } else {
+            wrong(ui, words.wrong_megabits);
+        }
+    });
+    preferences.changed(scene.machine);
+    note(ui, words.from_the_next_time);
+    ui.add_space(12.0);
+
+    card(ui, |ui| {
+        title(ui, words.what_it_can_do);
+        note(ui, words.what_it_can_do_note);
+        match &preferences.check {
+            Check::NotAsked => {
+                if ui.button(words.try_it).clicked() {
+                    preferences.try_everything(scene.machine);
+                }
+            }
+            Check::Trying(_) => {
+                ui.label(words.trying);
+            }
+            Check::Done(checked) => {
+                for (what, abilities) in [
+                    (words.as_client, &checked.as_client),
+                    (words.as_host, &checked.as_host),
+                ] {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(what).font(strong(15.0)));
+                    show_abilities(ui, abilities, words);
+                }
+                ui.add_space(8.0);
+                if ui.button(words.try_it_again).clicked() {
+                    preferences.try_everything(scene.machine);
+                }
+            }
+        }
+        note(ui, &(words.log_is_in)(scene.logs));
+    });
+}
+
+/// What one of the programs can do, and through what.
+fn show_abilities(ui: &mut Ui, abilities: &Result<Vec<Ability>, Trouble>, words: &Words) {
+    let abilities = match abilities {
+        Ok(abilities) => abilities,
+        Err(trouble) => return wrong(ui, (words.trouble)(*trouble)),
+    };
+    let colours = colours(ui);
+    for Ability { what, ways } in abilities {
+        let used = ways.iter().find(|way| way.outcome.is_ok());
+        let (answer, colour) = match used {
+            Some(_) => (words.it_can, colours.open),
+            None => (words.it_cannot, colours.wrong),
+        };
+        let what = (words.ability)(what).unwrap_or(what);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{what}:"));
+            ui.label(RichText::new(answer).font(strong(15.0)).color(colour));
+        });
+        // In the words of the programs, for who has to find out why.
+        for way in ways {
+            let (Ok(how) | Err(how)) = &way.outcome;
+            note(ui, &format!("{}: {how}", way.backend));
+        }
+    }
+}

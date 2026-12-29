@@ -1,0 +1,80 @@
+//! What the interface wants of the machine it runs on. The tests have one of
+//! their own.
+
+mod this;
+
+use std::net::IpAddr;
+use std::sync::mpsc::Receiver;
+use std::time::SystemTime;
+
+use cast_core::ability::Ability;
+use cast_core::trouble::Trouble;
+use cast_identity::{Code, Fingerprint, KnownClient, KnownHost};
+use cast_local::desk::{Ask, AskId, Status};
+use cast_local::{ClientOrder, HostOrder, Program};
+
+pub(crate) use self::this::ThisMachine;
+use crate::settings::Settings;
+
+/// A machine with the programs of NiquinCast on it.
+///
+/// Nothing here blocks for longer than reading or writing a small file
+/// takes. What takes longer is done in the background and says so by what it
+/// returns.
+pub(crate) trait Machine {
+    /// The hosts it is paired with.
+    fn hosts(&self) -> Result<Vec<KnownHost>, Trouble>;
+    /// Calls the host at `address` by another name, or by none.
+    fn rename_host(&self, address: &str, name: Option<String>) -> Result<(), Trouble>;
+    /// Forgets the host at `address`.
+    fn forget_host(&self, address: &str) -> Result<(), Trouble>;
+    /// Pairs with the host at `address`, in the background.
+    fn pair(&self, address: &str, code: &Code) -> Receiver<Result<(), Trouble>>;
+    /// Starts a client.
+    fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble>;
+
+    /// Starts a host.
+    fn start_host(&self, order: &HostOrder) -> Result<Box<dyn Running>, Trouble>;
+    /// What the host says that runs on this machine, whoever started it.
+    fn host(&self) -> Result<Option<Status>, Trouble>;
+    /// Asks that host for something.
+    fn ask_host(&self, ask: &Ask) -> Result<AskId, Trouble>;
+    /// The clients that a host on this machine lets in.
+    fn clients(&self) -> Result<Vec<KnownClient>, Trouble>;
+    /// Forgets one of them.
+    fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble>;
+    /// The address by which others on its network reach it, if it has one.
+    fn network_address(&self) -> Option<IpAddr>;
+
+    /// Has both programs try what they need, in the background.
+    fn check(&self) -> Receiver<Checked>;
+
+    /// The settings that were kept, or those of a first start.
+    fn settings(&self) -> Result<Settings, Trouble>;
+    /// Keeps `settings`.
+    fn keep_settings(&self, settings: &Settings) -> Result<(), Trouble>;
+
+    /// What its clock reads.
+    fn now(&self) -> SystemTime;
+}
+
+/// A program that was started.
+pub(crate) trait Running {
+    /// Whether it has ended, and what trouble stopped it if any did.
+    fn ended(&mut self) -> Option<Result<(), Trouble>>;
+}
+
+impl Running for Program {
+    fn ended(&mut self) -> Option<Result<(), Trouble>> {
+        Program::ended(self)
+    }
+}
+
+/// What the machine can do, by the programs that tried it.
+#[derive(Debug, Clone)]
+pub(crate) struct Checked {
+    /// To see other computers.
+    pub(crate) as_client: Result<Vec<Ability>, Trouble>,
+    /// To be seen.
+    pub(crate) as_host: Result<Vec<Ability>, Trouble>,
+}

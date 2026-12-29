@@ -16,8 +16,10 @@ use crate::StopSignal;
 /// knows yet. The newest connection of a client is the one that counts.
 /// And the host may take the place from a client that is to have it no
 /// longer.
+///
+/// Whoever has the host serve keeps it, to see at any time who has it.
 #[derive(Debug, Default)]
-pub(super) struct Place {
+pub struct Place {
     state: Mutex<State>,
     /// Told when a stream has let go of the place, and when a claim to it
     /// gave way to a newer one.
@@ -60,6 +62,13 @@ pub(super) enum Claim<'a> {
 }
 
 impl Place {
+    /// The client that has the place, and what it may do.
+    #[must_use]
+    pub fn holder(&self) -> Option<(Fingerprint, Rights)> {
+        let state = self.state();
+        state.holder.as_ref().map(|h| (h.client, h.may))
+    }
+
     /// Whether a client other than `client` has the place.
     pub(super) fn is_taken_from(&self, client: Fingerprint) -> bool {
         let state = self.state();
@@ -235,6 +244,7 @@ mod tests {
         let (place, stop) = (Place::default(), stop_in_the_end());
         let held = granted(claim(&place, client(1), Rights::Watch, &stop));
 
+        assert_eq!(place.holder(), Some((client(1), Rights::Watch)));
         assert!(place.is_taken_from(client(2)));
         assert!(!place.is_taken_from(client(1)));
         let refused = claim(&place, client(2), Rights::Watch, &stop);
@@ -242,6 +252,7 @@ mod tests {
         assert!(!held.evicted().is_requested(), "it was pushed out");
 
         drop(held);
+        assert_eq!(place.holder(), None);
         assert!(!place.is_taken_from(client(2)));
         granted(claim(&place, client(2), Rights::Watch, &stop));
     }

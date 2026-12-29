@@ -5,9 +5,11 @@
 
 use std::time::{Duration, Instant};
 
-use cast_identity::{ClientExchange, Code, Parties, Proof, Share};
+use cast_identity::{
+    ClientExchange, Code, Fingerprint, Identity, KnownHosts, Parties, Proof, Share, StoreError,
+};
 use cast_proto::{Message, Pairing, Refusal};
-use cast_transport::Connection;
+use cast_transport::{Connection, TransportError};
 
 use crate::handshake::{self, Outcome};
 use crate::messaging::{self, Incoming};
@@ -15,6 +17,49 @@ use crate::{SessionError, StopSignal};
 
 /// How long either side may take for its next step.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Reasons why this machine is not paired with a host.
+#[derive(Debug, thiserror::Error)]
+pub enum PairError {
+    /// Nobody answers at the address.
+    #[error("could not reach the host")]
+    Reach(#[source] TransportError),
+    /// The two did not come to know each other.
+    #[error("could not pair with the host")]
+    Pair(#[source] SessionError),
+    /// The host cannot be remembered.
+    #[error("the host cannot be remembered")]
+    Keep(#[from] StoreError),
+}
+
+/// Pairs the machine that proves `own` with the host that its user calls
+/// `address`, over the `code` they read there, and remembers it among those
+/// in `known`. Returns what that host proves.
+///
+/// `meet` connects to whoever answers there, and says what they proved.
+///
+/// # Errors
+///
+/// Returns a [`PairError`] when nobody was remembered.
+pub fn pair_with(
+    address: &str,
+    code: &Code,
+    own: &Identity,
+    known: &KnownHosts,
+    meet: impl FnOnce() -> Result<(Connection, Fingerprint), TransportError>,
+) -> Result<Fingerprint, PairError> {
+    // Better said before the host has spent its code on this machine.
+    known.all()?;
+    let (connection, host) = meet().map_err(PairError::Reach)?;
+    let parties = Parties {
+        client: own.fingerprint(),
+        host,
+    };
+    pair(connection, &parties, code).map_err(PairError::Pair)?;
+    known.remember(address, host)?;
+    tracing::info!(fingerprint = %host, "paired with the host: from now on its address is enough");
+    Ok(host)
+}
 
 /// Pairs this client with the host at the other end of `connection` over
 /// `code`, which the user read there. `parties` are what each of the two

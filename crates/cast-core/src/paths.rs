@@ -13,23 +13,30 @@ const IDENTITY_DIRECTORY: &str = "identity";
 /// The same, for the lists of the machines this one was paired with.
 const PAIRED_DIRECTORY: &str = "paired";
 
+/// The same, for what a host that runs and the interface leave for each
+/// other.
+const DESK_DIRECTORY: &str = "desk";
+
+/// Directory, inside the one for what the application did, of its logs.
+const LOG_DIRECTORY: &str = "logs";
+
 /// The user's home directory is unknown, so the application has no place for
 /// its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("could not determine the user's home directory")]
 pub struct NoHomeDirectory;
 
-/// Directory for files that record what the application did, such as logs.
+/// Directory for the logs of every program of the application.
 ///
 /// # Errors
 ///
 /// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
-pub(crate) fn state_dir() -> Result<PathBuf, NoHomeDirectory> {
+pub fn log_dir() -> Result<PathBuf, NoHomeDirectory> {
     let dirs = project_dirs()?;
     Ok(dirs
         .state_dir()
         .unwrap_or_else(|| dirs.data_local_dir())
-        .to_owned())
+        .join(LOG_DIRECTORY))
 }
 
 /// Directory for files the application needs to keep, such as what its user
@@ -62,6 +69,16 @@ pub fn identity_dir() -> Result<PathBuf, NoHomeDirectory> {
 /// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
 pub fn paired_dir() -> Result<PathBuf, NoHomeDirectory> {
     Ok(data_dir()?.join(PAIRED_DIRECTORY))
+}
+
+/// Directory through which the interface and a host that runs speak to each
+/// other.
+///
+/// # Errors
+///
+/// Returns [`NoHomeDirectory`] when the user's home directory is unknown.
+pub fn desk_dir() -> Result<PathBuf, NoHomeDirectory> {
+    Ok(data_dir()?.join(DESK_DIRECTORY))
 }
 
 fn project_dirs() -> Result<ProjectDirs, NoHomeDirectory> {

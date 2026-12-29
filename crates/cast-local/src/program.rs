@@ -1,0 +1,187 @@
+//! The other programs, started from this one.
+
+use std::ffi::OsStr;
+use std::io::{self, ErrorKind, Read};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cast_core::trouble::Trouble;
+
+use crate::backend;
+
+/// How often to look whether a program that is waited for has ended.
+const LOOK_INTERVAL: Duration = Duration::from_millis(20);
+
+/// A program that was started by this one. It goes on when this is dropped,
+/// and when this program ends.
+#[derive(Debug)]
+pub struct Program {
+    child: Child,
+}
+
+impl Program {
+    /// Starts the program called `name` that lies beside this one.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the system says when it cannot be started.
+    pub fn start(name: &str, arguments: &[String]) -> io::Result<Self> {
+        Self::spawned(beside_this_one(name)?, arguments)
+    }
+
+    fn spawned(program: impl AsRef<OsStr>, arguments: &[String]) -> io::Result<Self> {
+        let mut command = Command::new(program);
+        // What it has to say is in its log. One that writes where nobody
+        // reads any more would fail.
+        command
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = backend::without_a_terminal(&mut command).spawn()?;
+        Ok(Self { child })
+    }
+
+    /// Whether it has ended, and what trouble stopped it if any did.
+    pub fn ended(&mut self) -> Option<Result<(), Trouble>> {
+        let ended = match self.child.try_wait() {
+            Ok(status) => Trouble::of_exit(status?.code()),
+            Err(error) => {
+                tracing::warn!(%error, "it is not known what became of a program");
+                Some(Trouble::Crashed)
+            }
+        };
+        Some(ended.map_or(Ok(()), Err))
+    }
+}
+
+/// What the program called `name` that lies beside this one writes to its
+/// output when it is started with `arguments`. One that has not ended after
+/// `patience` is ended.
+///
+/// # Errors
+///
+/// Returns what the system says when it cannot be started, and an error of
+/// its own when the program fails or takes too long.
+pub fn answer_of(name: &str, arguments: &[&str], patience: Duration) -> io::Result<Vec<u8>> {
+    answer(beside_this_one(name)?, arguments, patience)
+}
+
+fn answer(
+    program: impl AsRef<OsStr>,
+    arguments: &[&str],
+    patience: Duration,
+) -> io::Result<Vec<u8>> {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = backend::without_a_terminal(&mut command).spawn()?;
+    // Read while it runs: a pipe holds little, and it would wait for room.
+    let output = child.stdout.take();
+    let reading = thread::spawn(move || {
+        let mut answer = Vec::new();
+        output.map_or(Ok(0), |mut output| output.read_to_end(&mut answer))?;
+        Ok::<_, io::Error>(answer)
+    });
+
+    let deadline = Instant::now() + patience;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Err(ErrorKind::TimedOut.into());
+        }
+        thread::sleep(LOOK_INTERVAL);
+    };
+    if !status.success() {
+        return Err(io::Error::other(format!("it ended with {status}")));
+    }
+    reading
+        .join()
+        .map_err(|_| io::Error::other("its output could not be read"))?
+}
+
+/// Where the program called `name` is that was installed with this one.
+fn beside_this_one(name: &str) -> io::Result<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    Ok(std::env::current_exe()?.with_file_name(file))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Longer than any program here takes.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// This very program, which lists its tests or runs one of them.
+    fn this() -> PathBuf {
+        std::env::current_exe().unwrap()
+    }
+
+    fn end_of(mut program: Program) -> Result<(), Trouble> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(ended) = program.ended() {
+                return ended;
+            }
+            assert!(Instant::now() < deadline, "it never ended");
+            thread::sleep(LOOK_INTERVAL);
+        }
+    }
+
+    #[test]
+    fn a_program_is_known_to_have_ended_and_how() {
+        let well = Program::spawned(this(), &["--list".to_owned()]).unwrap();
+        assert_eq!(end_of(well), Ok(()));
+
+        // What a test program ends with that does not know an option.
+        let badly = Program::spawned(this(), &["--no-such-option".to_owned()]).unwrap();
+        assert!(end_of(badly).is_err());
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_not_started() {
+        let failed = Program::start("no-such-program", &[]).unwrap_err();
+
+        assert_eq!(failed.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn what_a_program_answers_is_read_whole() {
+        let answer = answer(this(), &["--list"], PATIENCE).unwrap();
+
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(answer.contains("what_a_program_answers"), "{answer}");
+    }
+
+    /// What [`a_program_that_hangs_when_told_to`] is told by.
+    const HANG: &str = "--test-threads=7";
+
+    #[test]
+    fn a_program_that_hangs_when_told_to() {
+        if std::env::args().any(|argument| argument == HANG) {
+            thread::sleep(PATIENCE);
+        }
+    }
+
+    #[test]
+    fn a_program_that_takes_too_long_is_not_waited_for() {
+        let hanging = "program::tests::a_program_that_hangs_when_told_to";
+        let arguments = ["--exact", hanging, HANG];
+        let started = Instant::now();
+
+        let failed = answer(this(), &arguments, Duration::from_millis(300));
+
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(started.elapsed() < PATIENCE / 2);
+    }
+}

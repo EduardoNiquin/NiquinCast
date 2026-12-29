@@ -20,13 +20,14 @@ mod guests;
 mod identity;
 mod known_clients;
 mod known_hosts;
+pub mod private;
 mod store;
 pub mod tls;
 
 pub use self::code::{Code, InvalidCode, NoRandomness};
 pub use self::exchange::{AwaitedProof, ClientExchange, InvalidShare, Parties, Proof, Share};
 pub use self::fingerprint::{Fingerprint, InvalidFingerprint};
-pub use self::guests::{Answered, Guests, Paired, TurnedAway};
+pub use self::guests::{Answered, Guests, Invited, Paired, TurnedAway};
 pub use self::identity::{Identity, IdentityError};
 pub use self::known_clients::{KnownClient, KnownClients, Rights};
 pub use self::known_hosts::{KnownHost, KnownHosts};

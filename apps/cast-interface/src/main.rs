@@ -1,0 +1,70 @@
+//! NiquinCast: the window from which its user sees the computers they know,
+//! and lets others see this one.
+//!
+//! It shows no stream and captures nothing. It starts `cast-client` and
+//! `cast-host` for that, which lie beside it, and goes on when one of them
+//! crashes; a host goes on when this window is closed. See ADR 0069.
+
+// Without a console behind the window. It means nothing on other systems.
+#![windows_subsystem = "windows"]
+
+mod interface;
+mod look;
+mod machine;
+mod model;
+mod screens;
+mod settings;
+#[cfg(test)]
+mod testing;
+mod theme;
+mod words;
+
+use std::process::ExitCode;
+
+use anyhow::Context;
+use cast_core::{app, paths};
+use eframe::NativeOptions;
+use eframe::egui::ViewportBuilder;
+
+use crate::interface::Interface;
+use crate::machine::ThisMachine;
+use crate::words::Language;
+
+/// What the title bar says, and how the desktop knows the window.
+const TITLE: &str = "NiquinCast";
+const APP_ID: &str = "niquincast";
+
+const SIZE: [f32; 2] = [840.0, 620.0];
+const LEAST_SIZE: [f32; 2] = [560.0, 420.0];
+
+fn main() -> ExitCode {
+    app::run(APP_ID, run)
+}
+
+fn run() -> anyhow::Result<()> {
+    let machine = Box::new(ThisMachine::of_this_user()?);
+    let logs = paths::log_dir()?.display().to_string();
+    let language = Language::of_the_system();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        ?language,
+        "the interface starts"
+    );
+    let options = NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_app_id(APP_ID)
+            .with_inner_size(SIZE)
+            .with_min_inner_size(LEAST_SIZE),
+        ..NativeOptions::default()
+    };
+    let make = |cc: &eframe::CreationContext<'_>| {
+        let themes = theme::follow(&cc.egui_ctx);
+        let words = language.words();
+        let interface = Interface::of(machine, words, logs, themes, &cc.egui_ctx);
+        Ok(Box::new(interface) as Box<dyn eframe::App>)
+    };
+    // Its error may stay on its thread alone, which one for the log may not.
+    eframe::run_native(TITLE, options, Box::new(make))
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .context("the window could not be opened")
+}

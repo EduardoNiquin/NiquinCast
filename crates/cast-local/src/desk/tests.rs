@@ -1,0 +1,297 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use cast_identity::{Guests, KnownClients};
+
+use super::*;
+
+/// Longer than anything here takes: a test that waits it out has failed.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+fn fingerprint(number: u8) -> Fingerprint {
+    Fingerprint::from([number; 32])
+}
+
+/// A host that does nothing but remember what it was asked for.
+#[derive(Default)]
+struct Pretended {
+    client: Mutex<Option<(Fingerprint, Rights)>>,
+    /// Whether its desktop says no.
+    is_refused: AtomicBool,
+    /// Whether nobody answers its desktop.
+    is_waiting: AtomicBool,
+    asked: AtomicU32,
+    is_over: AtomicBool,
+}
+
+impl Attended for Pretended {
+    fn client(&self) -> Option<(Fingerprint, Rights)> {
+        *self.client.lock().unwrap()
+    }
+
+    fn allow_control(&self) -> Result<(), Trouble> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let deadline = Instant::now() + PATIENCE;
+        while self.is_waiting.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        if self.is_refused.load(Ordering::SeqCst) {
+            return Err(Trouble::NoControl);
+        }
+        Ok(())
+    }
+
+    fn stop(&self) {
+        self.is_over.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A host at its desk, and somebody who comes to it.
+struct Scene {
+    directory: tempfile::TempDir,
+    host: Arc<Pretended>,
+    guests: Arc<Guests>,
+    visitor: Visitor,
+    attending: Option<thread::JoinHandle<()>>,
+}
+
+impl Scene {
+    fn begun() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let known = KnownClients::in_directory(&directory.path().join("paired"));
+        let guests = Arc::new(Guests::new(fingerprint(0), known, Vec::new()));
+        let host = Arc::new(Pretended::default());
+        let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+        let attending = thread::spawn({
+            let (guests, host) = (Arc::clone(&guests), Arc::clone(&host));
+            move || {
+                let attended: Arc<dyn Attended> = Arc::<Pretended>::clone(&host);
+                desk.attend(&guests, &attended, || host.is_over.load(Ordering::SeqCst));
+            }
+        });
+        Self {
+            visitor: Visitor::of(directory.path()),
+            directory,
+            host,
+            guests,
+            attending: Some(attending),
+        }
+    }
+
+    /// What the host says once that is as `wanted`.
+    fn says(&self, wanted: impl Fn(&Status) -> bool) -> Status {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let status = self.visitor.look().unwrap().expect("a host runs");
+            if wanted(&status) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "the host says {status:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// What the host says once it has answered `ask`.
+    fn asked(&self, ask: &Ask) -> (Status, Option<Trouble>) {
+        let id = self.visitor.ask(ask).unwrap();
+        let is_answered =
+            |status: &Status| status.answer.as_ref().is_some_and(|answer| answer.to == id);
+        let status = self.says(is_answered);
+        let trouble = status.answer.as_ref().and_then(|answer| answer.trouble);
+        (status, trouble)
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        self.host.stop();
+        if let Some(attending) = self.attending.take() {
+            let _ = attending.join();
+        }
+    }
+}
+
+fn invite(may: Rights) -> Ask {
+    Ask::Invite { may, name: None }
+}
+
+#[test]
+fn nobody_is_at_a_desk_without_a_host_and_somebody_is_as_soon_as_there_is_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let visitor = Visitor::of(directory.path());
+    assert_eq!(visitor.look().unwrap(), None);
+
+    let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+    assert_eq!(visitor.look().unwrap(), Some(Status::default()));
+    let address = "192.0.2.1:47800".parse().unwrap();
+    desk.listens_on(address);
+    assert_eq!(visitor.look().unwrap().unwrap().address, Some(address));
+
+    drop(desk);
+    assert_eq!(visitor.look().unwrap(), None);
+}
+
+#[test]
+fn a_host_that_crashed_is_not_taken_for_one_that_runs() {
+    let directory = tempfile::tempdir().unwrap();
+    // What it said last is still there, and nobody has the lock.
+    for file in [LOCK, STATUS] {
+        std::fs::write(directory.path().join(file), "{}").unwrap();
+    }
+
+    assert_eq!(Visitor::of(directory.path()).look().unwrap(), None);
+}
+
+#[test]
+fn a_desk_is_free_once_its_host_has_left_whoever_still_has_the_lock_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+    // As a program has it that is being started at this moment.
+    let copy = desk.lock.try_clone().unwrap();
+
+    drop(desk);
+
+    assert_eq!(Visitor::of(directory.path()).look().unwrap(), None);
+    drop(copy);
+}
+
+#[test]
+fn a_desk_is_for_one_host() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = Desk::taken_in(directory.path()).unwrap().unwrap();
+    first.listens_on("192.0.2.1:1".parse().unwrap());
+
+    assert!(Desk::taken_in(directory.path()).unwrap().is_none());
+
+    // The second one took nothing from it.
+    let said = Visitor::of(directory.path()).look().unwrap().unwrap();
+    assert!(said.address.is_some());
+    drop(first);
+    assert!(Desk::taken_in(directory.path()).unwrap().is_some());
+}
+
+#[test]
+fn what_was_asked_of_a_host_that_is_gone_is_not_asked_of_the_next_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let visitor = Visitor::of(directory.path());
+    visitor.ask(&Ask::Stop).unwrap();
+
+    let desk = Desk::taken_in(directory.path()).unwrap().unwrap();
+
+    assert_eq!(desk.asks().unwrap(), []);
+}
+
+#[test]
+fn a_host_that_is_asked_for_a_code_shows_it_until_it_is_taken_back() {
+    let scene = Scene::begun();
+
+    let (status, trouble) = scene.asked(&invite(Rights::Watch));
+
+    assert_eq!(trouble, None);
+    let shown = match status.invitation {
+        Some(shown) => shown,
+        None => scene.says(|s| s.invitation.is_some()).invitation.unwrap(),
+    };
+    let invited = scene.guests.invited(Instant::now()).unwrap();
+    assert_eq!(shown.code, invited.code.to_string());
+    assert_eq!(shown.may, Rights::Watch);
+    let lasts = shown.until.duration_since(SystemTime::now()).unwrap();
+    assert!(lasts <= Guests::CODE_LIFETIME && lasts + PATIENCE > Guests::CODE_LIFETIME);
+    // Its time is not worked out again. If it were, it would be the same now
+    // and then, but not each time.
+    let watched_until = Instant::now() + LOOKS;
+    while Instant::now() < watched_until {
+        assert_eq!(scene.says(|_| true).invitation.as_ref(), Some(&shown));
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    scene.asked(&Ask::Uninvite);
+    scene.says(|status| status.invitation.is_none());
+    assert_eq!(scene.guests.invited(Instant::now()), None);
+    assert_eq!(scene.host.asked.load(Ordering::SeqCst), 0);
+}
+
+/// Time for a host to look at its desk again, and some ten times.
+const LOOKS: Duration = Duration::from_secs(1);
+
+#[test]
+fn a_code_to_control_the_machine_is_shown_only_if_its_desktop_agrees() {
+    let scene = Scene::begun();
+    scene.host.is_refused.store(true, Ordering::SeqCst);
+
+    let (_, trouble) = scene.asked(&invite(Rights::Control));
+    assert_eq!(trouble, Some(Trouble::NoControl));
+    assert_eq!(scene.guests.invited(Instant::now()), None);
+
+    scene.host.is_refused.store(false, Ordering::SeqCst);
+    let (_, trouble) = scene.asked(&invite(Rights::Control));
+    assert_eq!(trouble, None);
+    let shown = scene.says(|status| status.invitation.is_some());
+    assert_eq!(shown.invitation.unwrap().may, Rights::Control);
+}
+
+#[test]
+fn a_host_stops_when_it_is_asked_to_also_while_its_desktop_waits_for_an_answer() {
+    let mut scene = Scene::begun();
+    scene.host.is_waiting.store(true, Ordering::SeqCst);
+    scene.visitor.ask(&invite(Rights::Control)).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while scene.host.asked.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the desktop was never asked");
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    scene.visitor.ask(&Ask::Stop).unwrap();
+
+    let attending = scene.attending.take().unwrap();
+    while !attending.is_finished() {
+        assert!(Instant::now() < deadline, "the host did not stop");
+        thread::sleep(Duration::from_millis(1));
+    }
+    scene.host.is_waiting.store(false, Ordering::SeqCst);
+    // What it said is gone with it, and with that any code.
+    assert!(!scene.directory.path().join(STATUS).exists());
+}
+
+#[test]
+fn a_host_says_whom_it_streams_to() {
+    let scene = Scene::begun();
+    assert_eq!(scene.says(|_| true).client, None);
+
+    *scene.host.client.lock().unwrap() = Some((fingerprint(7), Rights::Watch));
+
+    let served = scene.says(|status| status.client.is_some()).client;
+    let expected = Served {
+        fingerprint: fingerprint(7),
+        may: Rights::Watch,
+    };
+    assert_eq!(served, Some(expected));
+    *scene.host.client.lock().unwrap() = None;
+    scene.says(|status| status.client.is_none());
+}
+
+#[test]
+fn something_that_a_host_does_not_know_is_answered_and_does_not_stop_it() {
+    let scene = Scene::begun();
+    let ask = scene.directory.path().join("0-strange.ask");
+    std::fs::write(&ask, r#"{"Dance":{}}"#).unwrap();
+
+    let answered = scene.says(|status| status.answer.is_some());
+
+    assert_eq!(answered.answer.unwrap().trouble, Some(Trouble::Other));
+    assert!(!ask.exists());
+    scene.asked(&Ask::Uninvite);
+}
+
+#[test]
+fn a_code_never_reaches_a_log() {
+    let shown = Invitation {
+        code: "1234-5678".to_owned(),
+        may: Rights::Watch,
+        until: SystemTime::now(),
+    };
+
+    assert!(!format!("{shown:?}").contains("1234"));
+}

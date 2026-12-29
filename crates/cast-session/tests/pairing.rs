@@ -14,10 +14,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_frame::Codec;
-use cast_identity::{Code, Fingerprint, Guests, Parties, Rights};
+use cast_identity::{Code, Fingerprint, Guests, Identity, KnownHosts, Parties, Rights};
 use cast_proto::{Message, PROTOCOL_VERSION, Pairing, Refusal};
 use cast_render::backend::null::NullRenderer;
-use cast_session::{SessionError, pair};
+use cast_session::{PairError, SessionError, pair, pair_with};
 use cast_transport::backend::loopback::{self, LoopbackAddress, listen};
 use cast_transport::{Connection, Delivery, Received};
 
@@ -176,6 +176,44 @@ fn a_client_with_the_right_code_is_streamed_to_from_then_on() {
     drop(first);
     host.streams_to(NEW).unwrap();
     host.serving.stopped();
+}
+
+#[test]
+fn a_client_remembers_the_host_it_was_paired_with_and_no_other() {
+    let host = Host::serving_only(Vec::new());
+    let code = host.invite(Rights::Watch);
+    let directory = tempfile::tempdir().unwrap();
+    let known = KnownHosts::in_directory(directory.path());
+    let own = Identity::generate().unwrap();
+    let meet = || Ok((host.address.connect(own.fingerprint()), client(HOST)));
+
+    let wrong = pair_with("desk:1", &another_than(&code), &own, &known, meet);
+    assert!(
+        matches!(
+            wrong,
+            Err(PairError::Pair(SessionError::Refused(Refusal::WrongCode)))
+        ),
+        "{wrong:?}"
+    );
+    assert_eq!(known.all().unwrap(), []);
+
+    let host_met = pair_with("desk:1", &code, &own, &known, meet).unwrap();
+    assert_eq!(host_met, client(HOST));
+    assert_eq!(known.at("desk:1").unwrap(), Some(client(HOST)));
+    host.serving.stopped();
+}
+
+#[test]
+fn a_client_that_cannot_remember_a_host_does_not_spend_its_code() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("hosts.json"), "{").unwrap();
+    let known = KnownHosts::in_directory(directory.path());
+    let own = Identity::generate().unwrap();
+    let code = "12345678".parse().unwrap();
+
+    let outcome = pair_with("desk:1", &code, &own, &known, || panic!("it was met"));
+
+    assert!(matches!(outcome, Err(PairError::Keep(_))), "{outcome:?}");
 }
 
 #[test]

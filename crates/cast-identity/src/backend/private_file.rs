@@ -19,7 +19,7 @@ const UNFINISHED_EXTENSION: &str = "unfinished";
 /// Returns what went wrong when the file still holds what it held. Once it
 /// holds the new contents this has done what it was asked to, also if it is
 /// not known whether they outlive a loss of power, which is logged.
-pub(crate) fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
     let unfinished = unfinished(path);
     // What an interrupted run left behind may be readable by others.
     match std::fs::remove_file(&unfinished) {
@@ -43,7 +43,11 @@ pub(crate) fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
 
 /// Opens the file at `path` to lock it, and makes an empty one if there is
 /// none.
-pub(crate) fn open_to_lock(path: &Path) -> io::Result<File> {
+///
+/// # Errors
+///
+/// Returns what went wrong when it cannot be opened.
+pub fn open_to_lock(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     // Windows locks no file that is opened to append to alone.
     options.write(true).create(true).truncate(false);

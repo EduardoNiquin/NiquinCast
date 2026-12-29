@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use super::Invited;
 use crate::{Code, Fingerprint, KnownClient, Rights};
 
 /// How often a code may be guessed wrong: once is a slip of the finger, and
@@ -44,6 +45,15 @@ impl Invitation {
 
     pub(super) fn code(&self) -> &Code {
         &self.code
+    }
+
+    /// What the user of the host sees of it.
+    pub(super) fn to_be_seen(&self) -> Invited {
+        Invited {
+            code: self.code.clone(),
+            may: self.may,
+            until: self.until,
+        }
     }
 
     /// Whether its time has run out by `now`.

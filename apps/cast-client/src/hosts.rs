@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 
 use anyhow::Context;
 use cast_core::console;
-use cast_identity::{Code, Fingerprint, Identity, KnownHost, KnownHosts, Parties};
+use cast_identity::{Code, Fingerprint, Identity, KnownHost, KnownHosts};
 use cast_session::ClientPipeline;
 use cast_transport::backend::quic;
 use clap::Args;
@@ -64,31 +64,23 @@ impl HostOptions {
         let Some(code) = &self.pair else {
             return Ok(known.at(name)?);
         };
-        // Better said before the host has spent its code on this machine.
-        known.all()?;
-        let limits = ClientPipeline::RECEIVE_LIMITS;
-        let (connection, host) = quic::meet(addresses.iter().copied(), own, limits)
-            .with_context(|| format!("could not reach `{name}`"))?;
-        let parties = Parties {
-            client: own.fingerprint(),
-            host,
-        };
-        cast_session::pair(connection, &parties, code)
-            .with_context(|| format!("could not pair with `{name}`"))?;
-        known.remember(name, host)?;
-        tracing::info!(fingerprint = %host, "paired with the host: from now on its address is enough");
+        let host = cast_session::pair_with(name, code, own, known, || {
+            let limits = ClientPipeline::RECEIVE_LIMITS;
+            quic::meet(addresses.iter().copied(), own, limits)
+        })
+        .with_context(|| format!("no pairing with `{name}`"))?;
         Ok(Some(host))
     }
 }
 
-/// What the user is told who wants to see the host called `name` and has not
-/// been paired with it.
-pub(crate) fn how_to_pair(name: &str) -> String {
-    format!(
-        "this machine is not paired with `{name}`; start the host with `--pair`, and then this \
-         client with `--pair` and the code that the host shows"
-    )
-}
+/// The user wants to see a host by this name that this machine was not
+/// paired with.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "this machine is not paired with `{0}`; start the host with `--pair`, and then this client \
+     with `--pair` and the code that the host shows"
+)]
+pub(crate) struct NotPaired(pub(crate) String);
 
 fn list(known: &[KnownHost]) -> String {
     if known.is_empty() {
@@ -101,7 +93,13 @@ fn list(known: &[KnownHost]) -> String {
 }
 
 fn described(host: &KnownHost) -> String {
-    format!("{}  {}", host.fingerprint, host.address)
+    let KnownHost {
+        address,
+        fingerprint,
+        name,
+    } = host;
+    let name = name.as_ref().map(|name| format!("  {name}"));
+    format!("{fingerprint}  {address}{}", name.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -177,17 +175,17 @@ mod tests {
     }
 
     #[test]
-    fn a_list_says_where_each_host_is_and_what_it_proves() {
+    fn a_list_says_where_each_host_is_what_it_proves_and_what_it_is_called() {
         let host = KnownHost {
             address: HOST.to_owned(),
             fingerprint: fingerprint(1),
+            name: Some("the desk".to_owned()),
         };
 
         let list = list(&[host]);
 
-        assert!(
-            list.contains(HOST) && list.contains(&"01".repeat(32)),
-            "{list}"
-        );
+        for said in [HOST, &"01".repeat(32), "the desk"] {
+            assert!(list.contains(said), "{list}");
+        }
     }
 }
