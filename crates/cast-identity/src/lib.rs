@@ -1,0 +1,32 @@
+//! Who a machine is, which others it knows, and how two of them come to
+//! know each other.
+//!
+//! A machine proves an [`Identity`] and is known to others by the
+//! [`Fingerprint`] of it. A host keeps which clients it knows and what each
+//! may do ([`KnownClients`]); a client keeps which host it knows at which
+//! address ([`KnownHosts`]). [`Guests`] is what a host asks who may come in,
+//! and what it pairs with a new client through: it invites one with a
+//! [`Code`], which the user carries to the client.
+//!
+//! This crate says nothing over a network and opens no connection: how a
+//! connection proves an identity is for the transport, and which messages
+//! the two exchange for the session. See ADR 0064.
+
+mod backend;
+mod code;
+mod exchange;
+mod fingerprint;
+mod guests;
+mod identity;
+mod known_clients;
+mod known_hosts;
+mod store;
+
+pub use self::code::{Code, InvalidCode, NoRandomness};
+pub use self::exchange::{AwaitedProof, ClientExchange, InvalidShare, Parties, Proof, Share};
+pub use self::fingerprint::{Fingerprint, InvalidFingerprint};
+pub use self::guests::{Answered, Guests, Paired, TurnedAway};
+pub use self::identity::{Identity, IdentityError};
+pub use self::known_clients::{KnownClient, KnownClients, Rights};
+pub use self::known_hosts::{KnownHost, KnownHosts};
+pub use self::store::{ForgetError, StoreError};

@@ -3,8 +3,9 @@
 //! The host listens with a [`QuicListener`] and proves an [`Identity`]; a
 //! client calls [`connect`] with the [`Fingerprint`] of the host it expects
 //! and refuses any other. A client proves an identity of its own, and its
-//! host is told which ([`Accepted`](crate::Accepted)): what each client may do is for the
-//! program to decide (ADR 0044).
+//! host is told which ([`Accepted`](crate::Accepted)): who may come in is
+//! not for the transport to decide (ADR 0044). To pair with a host it does
+//! not know yet, a client calls [`meet`] (ADR 0064).
 //!
 //! # How messages travel
 //!
@@ -47,7 +48,6 @@ mod config;
 mod congestion;
 mod direct;
 mod fragment;
-mod identity;
 mod link;
 mod listener;
 mod loss;
@@ -65,13 +65,15 @@ mod waiting_room;
 mod tests;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::thread;
 
+use cast_identity::{Fingerprint, Identity};
+
 pub use self::direct::Direct;
-pub use self::identity::{Identity, IdentityError};
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
-use crate::{Connection, Fingerprint, ReceiveLimits, TransportError};
+use crate::{Connection, ReceiveLimits, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
 /// carries no meaning.
@@ -99,6 +101,36 @@ pub fn connect(
     first_reachable(addresses, |address| {
         tracing::info!(%address, "connecting to the host");
         connect_to(address, host, identity, limits, None)
+    })
+}
+
+/// Like [`connect`], to a host whose identity is not known: whoever answers
+/// is accepted, and the fingerprint of what they proved is returned.
+///
+/// They may be anybody, also somebody between this machine and the host.
+/// Nothing is to be said on such a connection but what finds out who it is,
+/// as [pairing](https://github.com/EduardoNiquin/NiquinCast/blob/main/docs/adr/0064-pairing.md)
+/// does.
+///
+/// # Errors
+///
+/// Those of [`connect`], but that the host is not the expected one.
+pub fn meet(
+    addresses: impl IntoIterator<Item = SocketAddr>,
+    identity: &Identity,
+    limits: ReceiveLimits,
+) -> Result<(Connection, Fingerprint), TransportError> {
+    first_reachable(addresses, |address| {
+        tracing::info!(%address, "connecting to a host that is not known yet");
+        let (config, _) = tls::client(None, identity, limits, false)?;
+        let (endpoint, connection) = reach(address, config)?;
+        let Some(proved) = tls::proved_by(&connection) else {
+            let reason = "the host proved no identity".to_owned();
+            return Err(TransportError::Connect(reason));
+        };
+        let timeout = config::STALL_TIMEOUT;
+        let connection = link::establish(&endpoint, connection, limits, timeout);
+        Ok((connection, proved))
     })
 }
 
@@ -147,6 +179,26 @@ fn first_reachable<T>(
     Err(TransportError::Connect(failures.join("; ")))
 }
 
+/// Opens an endpoint and connects it with `config` to whoever listens on
+/// `address`.
+fn reach(
+    address: SocketAddr,
+    config: quinn::ClientConfig,
+) -> Result<(Arc<Endpoint>, quinn::Connection), TransportError> {
+    let local_address: SocketAddr = match address {
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    };
+    let endpoint = Endpoint::open(local_address, None)?;
+    let connected = endpoint.runtime.block_on(async {
+        let connecting = endpoint.quic.connect_with(config, address, SERVER_NAME);
+        let connecting = connecting.map_err(|error| error.to_string())?;
+        connecting.await.map_err(|error| error.to_string())
+    });
+    let connection = connected.map_err(TransportError::Connect)?;
+    Ok((endpoint, connection))
+}
+
 fn connect_to(
     address: SocketAddr,
     host: Fingerprint,
@@ -154,25 +206,12 @@ fn connect_to(
     limits: ReceiveLimits,
     direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
-    let (config, refused) = tls::client(host, identity, limits, direct.is_some())?;
-    let local_address: SocketAddr = match address {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
-    };
-    let endpoint = Endpoint::open(local_address, None)?;
-
-    let connect_error = |error: &dyn std::fmt::Display| {
-        TransportError::Connect(match refused.get() {
-            Some(proved) => format!("the host proved the identity {proved}, not {host}"),
-            None => error.to_string(),
-        })
-    };
-    let connection = endpoint.runtime.block_on(async {
-        let connecting = endpoint
-            .quic
-            .connect_with(config, address, SERVER_NAME)
-            .map_err(|error| connect_error(&error))?;
-        connecting.await.map_err(|error| connect_error(&error))
+    let (config, refused) = tls::client(Some(host), identity, limits, direct.is_some())?;
+    let (endpoint, connection) = reach(address, config).map_err(|error| match refused.get() {
+        Some(proved) => {
+            TransportError::Connect(format!("the host proved the identity {proved}, not {host}"))
+        }
+        None => error,
     })?;
 
     if let Some(direct) = direct {
@@ -181,7 +220,7 @@ fn connect_to(
         } else if let Some((faster, over_it)) = direct::to_the_host(
             &connection,
             direct,
-            tls::client(host, identity, limits, false)?.0,
+            tls::client(Some(host), identity, limits, false)?.0,
         ) {
             connection.close(link::CLOSE_DONE, b"there is a faster way");
             // It waits for its last packets, which nobody else has to.

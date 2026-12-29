@@ -15,7 +15,10 @@ mod slow_link;
 mod socket_buffers;
 mod stalled;
 
+use cast_identity::{Fingerprint, Identity};
+
 use self::slow_link::SlowLink;
+use super::QuicListener;
 use super::assembly::{MOST_PARTIAL, MOST_REQUESTS};
 use super::config::{
     MAX_ACK_DELAY, MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, PROMPT_QUEUE_CAPACITY,
@@ -24,9 +27,8 @@ use super::config::{
 use super::fragment::{FRAGMENT, HEADER_LEN, MOST_ASKED, PROMPT, REQUEST};
 use super::link::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
 use super::repair::{KEPT_BYTES, MOST_KEPT};
-use super::{Identity, QuicListener};
 use crate::testing::{PATIENCE, bounded};
-use crate::{Connection, Delivery, Fingerprint, Listener, ReceiveLimits, Received, TransportError};
+use crate::{Connection, Delivery, Listener, ReceiveLimits, Received, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
@@ -432,6 +434,23 @@ fn a_host_with_another_identity_is_refused() {
             && reason.contains(&expected.to_string()),
         "unhelpful reason: {reason}"
     );
+}
+
+#[test]
+fn a_client_that_knows_no_host_yet_learns_which_identity_answered() {
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let own = Identity::generate().unwrap();
+
+    let met = super::meet([listener.local_address()], &own, ROOMY);
+
+    let (mut client, proved) = met.unwrap();
+    assert_eq!(proved, identity.fingerprint());
+    let mut accepted = listener.accept(PATIENCE).expect("no client arrived");
+    assert_eq!(accepted.client, own.fingerprint());
+    let sender = &mut client.sender;
+    sender.send(Delivery::Reliable, b"hello".to_vec()).unwrap();
+    assert_eq!(message(&mut accepted.connection), b"hello");
 }
 
 #[test]

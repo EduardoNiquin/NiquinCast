@@ -4,12 +4,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cast_identity::Identity;
 use quinn::{TransportConfig, VarInt};
 
 use super::raw_peer::RawPeer;
 use super::slow_link::SlowLink;
 use super::{LOCALHOST, ROOMY, SLOW_LINK_SPEED, accept, connect, pattern, receive_all, recv};
-use crate::backend::quic::{Identity, QuicListener};
+use crate::backend::quic::QuicListener;
 use crate::testing::bounded;
 use crate::{Connection, Delivery, TransportError};
 

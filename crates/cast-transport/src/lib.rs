@@ -5,14 +5,13 @@
 //! sender does choose, message by message, is a [`Delivery`] class.
 
 pub mod backend;
-mod fingerprint;
 #[cfg(test)]
 mod testing;
 
 use std::fmt;
 use std::time::{Duration, Instant};
 
-pub use self::fingerprint::{Fingerprint, InvalidFingerprint};
+use cast_identity::Fingerprint;
 
 /// How hard the transport tries to deliver a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,8 +198,8 @@ pub trait Listener: Send {
 pub struct Accepted {
     /// The connection to it.
     pub connection: Connection,
-    /// The identity it proved. Any client proves one: that it is one whose
-    /// user the host trusts is for the program to see.
+    /// The identity it proved. Any client proves one: whether it is one that
+    /// the host knows is for whoever accepts it to see.
     pub client: Fingerprint,
 }
 

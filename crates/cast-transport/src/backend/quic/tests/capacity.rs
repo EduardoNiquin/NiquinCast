@@ -4,11 +4,13 @@ use std::num::NonZeroU32;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cast_identity::Identity;
+
 use super::rate::{ATTEMPTS, Pauses};
 use super::slow_link::{Conditions, QUEUE_BYTES, SlowLink};
 use super::{LOCALHOST, ROOMY, accept, connect, next};
+use crate::backend::quic::QuicListener;
 use crate::backend::quic::congestion::QUEUE_LIMIT;
-use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, Delivery};
 
 /// A link of 2 Mbit/s, 40 ms there and back.

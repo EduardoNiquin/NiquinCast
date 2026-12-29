@@ -1,12 +1,14 @@
 use std::net::UdpSocket;
 use std::num::NonZeroU32;
 use std::thread;
+use std::time::Instant;
 
+use cast_identity::Identity;
 use cast_impair::{Conditions, Relay};
 
 use super::stun::{Message, is_stun};
 use super::*;
-use crate::backend::quic::{Identity, QuicListener, connect, connect_directly, tls};
+use crate::backend::quic::{QuicListener, connect, connect_directly, tls};
 use crate::testing::PATIENCE;
 use crate::{Connection, Delivery, Listener, ReceiveLimits, Received};
 
@@ -73,10 +75,21 @@ impl Pair {
     /// Connects a client that looks for a direct path as `client` says, or
     /// not at all, to a host that does as `host` says.
     fn connected(host: Option<Direct>, client: Option<&Direct>) -> Self {
+        Self::connected_to_a_host_that(true, host, client)
+    }
+
+    /// Like [`connected`](Self::connected), to a host that `helps` the client
+    /// to find a path or does not know it.
+    fn connected_to_a_host_that(
+        helps: bool,
+        host: Option<Direct>,
+        client: Option<&Direct>,
+    ) -> Self {
         let identity = Identity::generate().unwrap();
         let mut listener = match host {
             Some(direct) => {
-                QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, direct)
+                let is_known = move |_| helps;
+                QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, direct, is_known)
             }
             None => QuicListener::bind(LOCALHOST, &identity, LIMITS),
         }
@@ -190,6 +203,20 @@ fn an_address_inside_a_network_is_not_taken_from_a_peer() {
 }
 
 #[test]
+fn a_client_the_host_does_not_know_stays_where_it_is_and_costs_it_nothing() {
+    // Asked for an address, this server would be found out by the test
+    // having to wait for it: nobody answers there.
+    let deaf = Direct::within_this_machine(vec![NOBODY.to_string()]);
+    let started = Instant::now();
+
+    let mut pair = Pair::connected_to_a_host_that(false, Some(deaf), Some(&honest()));
+
+    let took = started.elapsed();
+    assert!(took < WORD_TIMEOUT / 2, "it was let go after {took:?}");
+    assert!(pair.talks_by_the_slow_way());
+}
+
+#[test]
 fn the_socket_of_a_direct_path_is_for_one_client_only() {
     let identity = Identity::generate().unwrap();
     let config = tls::server(&identity, LIMITS, false).unwrap();
@@ -215,10 +242,11 @@ fn the_socket_of_a_direct_path_is_for_one_client_only() {
 fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
     let identity = Identity::generate().unwrap();
     let mut listener =
-        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest()).unwrap();
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
+            .unwrap();
     let address = listener.local_address();
     let own = Identity::generate().unwrap();
-    let (config, _) = tls::client(identity.fingerprint(), &own, LIMITS, true).unwrap();
+    let (config, _) = tls::client(Some(identity.fingerprint()), &own, LIMITS, true).unwrap();
 
     // They connect, and are gone without a word about a path.
     for _ in 0..2 * super::super::config::WAITING_CLIENTS {

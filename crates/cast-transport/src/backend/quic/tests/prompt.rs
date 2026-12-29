@@ -4,14 +4,16 @@
 use std::thread;
 use std::time::Duration;
 
+use cast_identity::Identity;
+
 use super::raw_peer::RawPeer;
 use super::{
     LOCALHOST, ROOMY, SETTLE, accept, connected, eventually, message, pattern, receive_all, recv,
 };
 use super::{connect, connected_through_a_slow_link, slow_link::SlowLink};
+use crate::backend::quic::QuicListener;
 use crate::backend::quic::config::transport;
 use crate::backend::quic::fragment::PROMPT;
-use crate::backend::quic::{Identity, QuicListener};
 use crate::testing::bounded;
 use crate::{Delivery, ReceiveLimits, TransportError};
 

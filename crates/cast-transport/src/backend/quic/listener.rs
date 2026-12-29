@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use cast_identity::{Fingerprint, Identity};
+
 use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
 use super::direct::{self, Direct};
-use super::identity::Identity;
 use super::link::{self, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Place, WaitingRoom};
@@ -50,6 +51,10 @@ impl QuicListener {
     /// clients that ask for it to find a `direct` path, as
     /// [`connect_directly`](super::connect_directly) does.
     ///
+    /// It takes some seconds, and packets sent to where the client says, so
+    /// the host does it for those clients alone that `is_known` says yes to.
+    /// Any other goes on with the connection it has.
+    ///
     /// # Errors
     ///
     /// Those of [`bind`](Self::bind).
@@ -58,9 +63,11 @@ impl QuicListener {
         identity: &Identity,
         limits: ReceiveLimits,
         direct: Direct,
+        is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
     ) -> Result<Self, TransportError> {
         let offer = Offer {
             direct,
+            is_known: Arc::new(is_known),
             config: tls::server(identity, limits, false)?,
         };
         Self::start(address, identity, limits, STALL_TIMEOUT, Some(offer))
@@ -135,11 +142,25 @@ impl Listener for QuicListener {
 }
 
 /// What a listener offers the clients that look for a direct path.
-#[derive(Debug)]
 struct Offer {
     direct: Direct,
+    /// Whether it is for the client with this fingerprint.
+    is_known: Arc<dyn Fn(Fingerprint) -> bool + Send + Sync>,
     /// For the connection over that path.
     config: quinn::ServerConfig,
+}
+
+impl Offer {
+    /// Whether the offer is for the client at the other end of `connection`.
+    async fn is_for(&self, connection: &quinn::Connection) -> bool {
+        let Some(client) = tls::proved_by(connection) else {
+            return false;
+        };
+        // It may look into a file, which must not hold up the connections.
+        let is_known = Arc::clone(&self.is_known);
+        let asked = tokio::task::spawn_blocking(move || is_known(client));
+        asked.await.unwrap_or(false)
+    }
 }
 
 impl Drop for QuicListener {
@@ -178,13 +199,18 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
             match incoming.await {
                 Ok(client) => {
                     tracing::debug!(%remote, "a client connected");
+                    let offer = offer.filter(|_| direct::is_wanted_by_both(&client));
                     match offer {
-                        Some(offer) if direct::is_wanted_by_both(&client) => {
+                        Some(offer) if offer.is_for(&client).await => {
                             // It blocks, and the client holds its place
                             // while it lasts, so few of these run at once.
                             thread::spawn(move || seat_closer(client, &offer, place));
                         }
-                        _ => place.seat(client.into()),
+                        Some(_) => {
+                            place.seat(client.clone().into());
+                            direct::decline(&client).await;
+                        }
+                        None => place.seat(client.into()),
                     }
                 }
                 Err(error) => tracing::debug!(%remote, %error, "a connection attempt failed"),

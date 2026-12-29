@@ -19,6 +19,7 @@ cast-capture = { workspace = true, features = ["dxgi", "pipewire"] }
 cast-codec = { workspace = true, features = ["mediafoundation", "nvenc"] }
 cast-core.workspace = true
 cast-frame.workspace = true
+cast-identity.workspace = true
 cast-input = { workspace = true, features = ["libei", "uinput"] }
 cast-session.workspace = true
 cast-transport.workspace = true

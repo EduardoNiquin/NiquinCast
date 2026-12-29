@@ -4,8 +4,10 @@ use std::num::NonZeroUsize;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use cast_identity::Fingerprint;
+
 use super::pair;
-use crate::{Accepted, Connection, Fingerprint, Listener};
+use crate::{Accepted, Connection, Listener};
 
 /// Creates a listener and the address its clients connect to.
 ///

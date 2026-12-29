@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use cast_identity::{Fingerprint, Identity};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::client::WantsClientCert;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -15,9 +16,8 @@ use rustls::{
 };
 
 use super::config::transport;
-use super::identity::{Identity, fingerprint_of};
 use super::link::setup_error;
-use crate::{Fingerprint, ReceiveLimits, TransportError};
+use crate::{ReceiveLimits, TransportError};
 
 /// Application protocol both ends must name during the TLS handshake. The
 /// number is the version of the way messages are carried over QUIC, as
@@ -72,15 +72,16 @@ pub(super) fn server(
 pub(super) type RefusedIdentity = Arc<OnceLock<Fingerprint>>;
 
 /// Settings for the end that connects, accepts only the host with the
-/// fingerprint `host`, proves `identity` to it, takes messages within
-/// `limits` and may look for a `direct` path.
+/// fingerprint `host`, or any that proves an identity if there is none,
+/// proves `identity` to it, takes messages within `limits` and may look for
+/// a `direct` path.
 pub(super) fn client(
-    host: Fingerprint,
+    host: Option<Fingerprint>,
     identity: &Identity,
     limits: ReceiveLimits,
     direct: bool,
 ) -> Result<(quinn::ClientConfig, RefusedIdentity), TransportError> {
-    let (tls, refused) = accepting_only(host)?;
+    let (tls, refused) = accepting(host)?;
     let (certificates, private_key) = proof_of(identity);
     let tls = tls
         .with_client_auth_cert(certificates, private_key)
@@ -90,8 +91,8 @@ pub(super) fn client(
 
 /// The part of a client's settings that says which host it accepts. What is
 /// left to say is how the client proves who it is.
-fn accepting_only(
-    host: Fingerprint,
+fn accepting(
+    host: Option<Fingerprint>,
 ) -> Result<
     (
         ConfigBuilder<rustls::ClientConfig, WantsClientCert>,
@@ -134,13 +135,15 @@ fn over_quic(
 pub(super) fn proved_by(connection: &quinn::Connection) -> Option<Fingerprint> {
     let proved = connection.peer_identity()?;
     let certificates = proved.downcast::<Vec<CertificateDer<'static>>>().ok()?;
-    certificates.first().map(|proved| fingerprint_of(proved))
+    certificates
+        .first()
+        .map(|proved| Fingerprint::of_certificate(proved))
 }
 
 /// What an end shows and signs with to prove `identity`.
 fn proof_of(identity: &Identity) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
-    let certificate = CertificateDer::from(identity.certificate.clone());
-    let private_key = PrivatePkcs8KeyDer::from(identity.private_key.clone());
+    let certificate = CertificateDer::from(identity.certificate().to_vec());
+    let private_key = PrivatePkcs8KeyDer::from(identity.private_key().to_vec());
     (vec![certificate], PrivateKeyDer::Pkcs8(private_key))
 }
 
@@ -155,14 +158,15 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(provider)
 }
 
-/// Accepts exactly one certificate, recognized by its fingerprint.
+/// Accepts exactly one certificate, recognized by its fingerprint, or, when
+/// none is expected yet, any.
 ///
 /// The usual checks of a certificate (issuer, name, validity period) do not
 /// apply: the fingerprint alone says who the host is. What still has to be
 /// verified, and is, is that the host holds the certificate's private key.
 #[derive(Debug)]
 struct PinnedHost {
-    expected: Fingerprint,
+    expected: Option<Fingerprint>,
     refused: RefusedIdentity,
     algorithms: WebPkiSupportedAlgorithms,
 }
@@ -176,8 +180,8 @@ impl ServerCertVerifier for PinnedHost {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let proved = fingerprint_of(end_entity);
-        if proved == self.expected {
+        let proved = Fingerprint::of_certificate(end_entity);
+        if self.expected.is_none_or(|expected| proved == expected) {
             Ok(ServerCertVerified::assertion())
         } else {
             // Kept so the failure can say which identity was proved instead.
@@ -289,7 +293,7 @@ mod tests {
         let host = Identity::generate().unwrap();
         let localhost = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let mut listener = QuicListener::bind(localhost, &host, LIMITS).unwrap();
-        let (tls, _refused) = accepting_only(host.fingerprint()).unwrap();
+        let (tls, _refused) = accepting(Some(host.fingerprint())).unwrap();
         let config = over_quic(proving(tls), LIMITS, false).unwrap();
 
         let endpoint = Endpoint::open(localhost, None).unwrap();

@@ -18,6 +18,7 @@ cast-audio = { workspace = true, features = ["opus", "sdl3"] }
 cast-codec = { workspace = true, features = ["ffmpeg", "nvdec"] }
 cast-core.workspace = true
 cast-frame.workspace = true
+cast-identity.workspace = true
 cast-render = { workspace = true, features = ["sdl3"] }
 cast-session.workspace = true
 cast-transport.workspace = true

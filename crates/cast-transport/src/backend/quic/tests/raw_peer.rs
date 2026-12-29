@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use cast_identity::{Fingerprint, Identity};
 use quinn::{SendStream, TransportConfig, VarInt};
 use tokio::runtime::Runtime;
 
 use super::ROOMY;
-use crate::Fingerprint;
 use crate::backend::quic::link::RELIABLE_STREAM;
-use crate::backend::quic::{Identity, SERVER_NAME, tls};
+use crate::backend::quic::{SERVER_NAME, tls};
 
 pub(super) struct RawPeer {
     runtime: Runtime,
@@ -33,7 +33,7 @@ impl RawPeer {
     ) -> Self {
         // The limits only shape how QUIC runs, which `transport` replaces.
         let identity = Identity::generate().unwrap();
-        let (mut config, _refused) = tls::client(host, &identity, ROOMY, false).unwrap();
+        let (mut config, _refused) = tls::client(Some(host), &identity, ROOMY, false).unwrap();
         config.transport_config(transport);
 
         // With a thread of its own, so that what the peer does keeps
