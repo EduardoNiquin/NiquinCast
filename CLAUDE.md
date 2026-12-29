@@ -16,11 +16,14 @@ Read `docs/architecture.md` and `docs/conventions.md` before changing code.
 - It prints one line per gate and a verdict. On failure, the full output is
   printed and saved to `target/xtask/<gate>.log`; `target/xtask/report.json`
   has the machine-readable summary.
-- Single gates: `cargo xtask fmt | arch | lint | test | doc | deny`.
+- Single gates: `cargo xtask fmt | arch | lint | bare | test | doc | deny`.
+  Tests that need hardware: `cargo xtask hardware`.
 - Fix formatting with `cargo fmt --all`.
 - xtask runs with `--locked`. After changing dependencies, refresh the
   lockfile with `cargo check` first.
-- A test that hangs blocks the run. Wrap it: `timeout 600 cargo xtask ci`.
+- Each gate has a time limit: one that hangs is stopped and names the test. On
+  Linux the test gate may take 8 GiB of memory; if a desktop says the system
+  is low on memory meanwhile, it was the gate (ADR 0067).
 
 ## Rules
 
@@ -35,7 +38,8 @@ Read `docs/architecture.md` and `docs/conventions.md` before changing code.
 - Libraries return typed errors (`thiserror`); only binaries and `xtask` use
   `anyhow`. No `unwrap` outside tests.
 - No `println!`/`eprintln!` outside `xtask`: use `tracing` and
-  `cast_core::metrics`.
+  `cast_core::metrics`. The one exception is in `cast_core::app`, for an error
+  before logging has started.
 - `unsafe` is denied workspace-wide. FFI code inside a `backend/` module
   opts in with `#[allow(unsafe_code, reason = "...")]` on the smallest item
   that needs it, and a `// SAFETY:` comment on every block. Every `#[allow]`

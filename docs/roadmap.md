@@ -1034,7 +1034,7 @@ it is in the way, or between steps.
 - [x] CI actions pinned by commit instead of by tag
   - [ ] Something that says when a pinned action, or vcpkg, has fallen
         behind
-- [ ] `CLAUDE.md` says no `println!` outside `xtask`; `cast-core` has one,
+- [x] `CLAUDE.md` said no `println!` outside `xtask`; `cast-core` has one,
       justified, for errors before logging starts
 - [ ] A client that is seconds behind when its host closes ends with an
       error: it has not seen the end yet, and a ping or a request for a
