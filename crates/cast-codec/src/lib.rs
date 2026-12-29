@@ -41,7 +41,9 @@ pub trait Encoder: Send {
     ///
     /// # Errors
     ///
-    /// Returns a [`CodecError`] when the frame cannot be encoded.
+    /// Returns a [`CodecError`] when the frame cannot be encoded. The encoder
+    /// may be given it again, or another one, and starts anew for it: what
+    /// failed need not fail twice.
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError>;
 
     /// Whether the picture of the last frame would come out finer if it
