@@ -862,15 +862,17 @@ Then:
   - [ ] A host whose encoder does not take the size of its screen in the codec
         agreed on, as NVENC takes no H.264 wider than 4,096: the stream ends
         at its first frame. The codec is agreed on before the screen is open
-- [ ] All four combinations tested
+- [ ] All four combinations tested. Linux to Windows and Windows to Linux
+      are, by hand with control, on 2026-12-29
 
 ## M5 Internet
 
 - [x] Pairing: the host authenticates its clients. Identity moves out of the
       QUIC backend; its fingerprint already has
       ([ADR 0064](adr/0064-pairing.md))
-  - [ ] Pair two machines by hand, over a network, one of them with Windows,
-        and forget one while it watches
+  - [x] Two machines paired by hand over a network, one of them with Windows,
+        in both directions, on 2026-12-29
+  - [ ] One of them forgotten by hand while it watches
   - [ ] `spake2` 0.5.0 in the place of the version before it, once it is out
   - [x] A new code without starting the host again: the interface asks for it
         ([ADR 0069](adr/0069-an-interface.md))
@@ -980,8 +982,14 @@ Then:
       may come in to this one, shows them a code, and has the few settings,
       in Spanish and English. A stream and a host are programs of their own
       ([ADR 0069](adr/0069-an-interface.md)). What is left:
-  - [ ] The window opened and used on a real desktop, on Linux and on
-        Windows, with a screen reader too
+  - [x] The window opened and used on a real desktop, on Linux and on
+        Windows, by the user on 2026-12-29: pairing, and a stream each way
+        with control. They found nothing wrong. From the Linux host, 58
+        frames a second in the median, none lost, with 43 ms from capture to
+        presentation while waiting for the display. The other way, half an
+        hour the same day with the programs of the command line and without
+        that wait: 18 ms in the median, none lost in most seconds
+  - [ ] The same with a screen reader
   - [ ] What the window of a stream says to its user, in their language. It
         is in English
   - [ ] A computer that proves another identity told apart from one that does
@@ -1023,7 +1031,9 @@ it is in the way, or between steps.
       one of twenty, nothing lost. Nearly all of it took less than 1 Mbit/s,
       so it says little of a picture that moves all over
 - [ ] A picture in heavy motion for minutes, looked at and measured: a film or
-      a game that fills the bitrate
+      a game that fills the bitrate. From the Windows host the seconds with
+      most motion had 21 to 43 frames of the 60 asked for: whether its
+      screen gave no more, or the capture falls short, is not known
 - [ ] A host on Windows may not get its port: the laptop refuses those around
       47800, though `netstat` shows nobody on them; perhaps the mirrored
       network of WSL keeps them. Say in the error what else may hold it, or choose a port that is
