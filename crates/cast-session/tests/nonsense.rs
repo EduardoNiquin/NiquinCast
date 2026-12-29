@@ -10,18 +10,18 @@ mod common;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_frame::Codec;
 use cast_identity::{Guests, Rights};
 use cast_input::backend::synthetic::SyntheticInjector;
-use cast_proto::{Message, PROTOCOL_VERSION};
+use cast_proto::{Message, PROTOCOL_VERSION, Pairing};
 use cast_transport::backend::loopback::{LoopbackAddress, listen};
-use cast_transport::{Connection, Delivery};
+use cast_transport::{Connection, Delivery, Received};
 
 use crate::common::serving::{Door, Factory, ServingHost, client};
-use crate::common::{SIZE, next_message, synthetic_capturer};
+use crate::common::{PATIENCE, SIZE, next_message, synthetic_capturer};
 
 const ROOMY: NonZeroUsize = NonZeroUsize::new(16_384).unwrap();
 
@@ -86,7 +86,7 @@ impl Numbers {
 struct Display(Box<dyn Capturer>);
 
 impl Capturer for Display {
-    fn epoch(&self) -> std::time::Instant {
+    fn epoch(&self) -> Instant {
         self.0.epoch()
     }
 
@@ -175,15 +175,27 @@ fn a_client_that_controls_the_host_may_say_anything_and_is_served_on() {
     host.serves_on();
 }
 
+/// Waits until the host has nothing more to say to `client`: it hung up, or
+/// said why it will.
+fn heard_out(client: &mut Connection) {
+    let deadline = Instant::now() + PATIENCE;
+    while let Ok(Received::Message(said, _)) = client.receiver.recv(PATIENCE) {
+        assert!(Instant::now() < deadline, "the host never lets go");
+        if matches!(Message::decode(said), Ok(Message::Refused(_))) {
+            return;
+        }
+    }
+}
+
 #[test]
 fn a_host_outlives_whatever_is_said_to_it_out_of_turn() {
     let mut numbers = Numbers(2);
     let host = Host::serving();
     let guests = &host.door.guests;
-    guests
-        .invite(Rights::Watch, None, Guests::CODE_LIFETIME)
-        .unwrap();
     for time in 0..300 {
+        // Anew each time: a proof that is wrong is a guess at the code.
+        let lasting = Guests::CODE_LIFETIME;
+        guests.invite(Rights::Watch, None, lasting).unwrap();
         // Before a greeting, in the place of a step of a pairing, and while
         // it is streamed to.
         let mut client = match time % 3 {
@@ -191,14 +203,21 @@ fn a_host_outlives_whatever_is_said_to_it_out_of_turn() {
             1 => host.greeted(STRANGER, &[]),
             _ => host.greeted(FRIEND, &[Codec::Raw]),
         };
-        for _ in 0..10 {
-            let tag =
-                [0x01, 0x02, 0x11, 0x30, 0x31, numbers.byte()][usize::from(numbers.byte() % 6)];
-            let len = [0, 7, 32, 33, 60][usize::from(numbers.byte() % 5)];
-            let bytes = std::iter::once(tag).chain((0..len).map(|_| numbers.byte()));
-            let bytes = bytes.collect();
-            say(&mut client, bytes);
+        if time % 3 == 1 {
+            let share = std::array::from_fn(|_| numbers.byte());
+            say(
+                &mut client,
+                Message::Pairing(Pairing::Share(share)).encode(),
+            );
         }
+        for _ in 0..10 {
+            let tags = [0x01, 0x02, 0x11, 0x30, 0x31, numbers.byte()];
+            let tag = tags[usize::from(numbers.byte() % 6)];
+            let len = [0, 7, 32, 33, 60][usize::from(numbers.byte() % 5)];
+            let rest = (0..len).map(|_| numbers.byte());
+            say(&mut client, std::iter::once(tag).chain(rest).collect());
+        }
+        heard_out(&mut client);
     }
     host.serves_on();
 }
