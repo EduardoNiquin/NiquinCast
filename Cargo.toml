@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 cast-audio = { path = "crates/cast-audio" }
+cast-awake = { path = "crates/cast-awake" }
 cast-capture = { path = "crates/cast-capture" }
 cast-codec = { path = "crates/cast-codec" }
 cast-core = { path = "crates/cast-core" }
@@ -28,6 +29,7 @@ cast-rendezvous = { path = "crates/cast-rendezvous" }
 cast-session = { path = "crates/cast-session" }
 cast-transport = { path = "crates/cast-transport" }
 cast-tray = { path = "crates/cast-tray" }
+cast-updates = { path = "crates/cast-updates" }
 cast-words = { path = "crates/cast-words" }
 
 # External crates
@@ -44,7 +46,7 @@ dark-light = "3"
 directories = "6"
 # The window of the interface (ADR 0069). Without its fonts, for which the
 # interface has its own.
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "links", "wayland", "x11"] }
 egui_kittest = { version = "0.38", default-features = false }
 # The devices of the Linux kernel's input: makes up a gamepad through uinput,
 # and answers the games that have it rumble (ADR 0054).
@@ -101,6 +103,9 @@ tracing-appender = "0.2"
 # Without `tracing-log`, which takes in what other crates tell the `log`
 # crate: nothing here installs it.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "json", "smallvec"] }
+# One question over HTTPS (ADR 0074): with the cryptography that everything
+# else here uses, and whom the system trusts.
+ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 windows = { version = "0.101", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_System_Performance"] }
 # Only to read the rules of the firewall, without unsafe code (ADR 0073).
 windows-registry = "0.101"
