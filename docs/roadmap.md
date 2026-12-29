@@ -199,10 +199,12 @@ Then:
       something else moves it. One that moves over a still screen costs no
       frame any more
       ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md))
-  - [ ] Tried by hand on KDE and from the laptop: the shapes over a text, a
-        link and the edge of a window, their size in a window and in full
-        screen, a pointer that somebody moves at the host, and one that a
-        video player hides
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, in a
+        window: one pointer that goes with the hand, takes the shapes of the
+        host and clicks where it points; one that somebody moves at the host
+        is seen in the picture, and the client's own comes back with the hand
+  - [ ] Tried by hand too: the size of the pointer in full screen, and one
+        that a video player hides
   - [ ] Seen that KDE does not ask again which screen to share, and that the
         screen still stays on the card without the pointer in it
   - [ ] If it is felt: a pointer that looks different without having moved,
@@ -243,9 +245,11 @@ Then:
       and rest and go by the same rules. On one machine a button reaches a
       program there in 1.1 ms, and a rumble comes back in 7.9
       ([ADR 0054](adr/0054-gamepads.md))
-  - [ ] Tried by hand from the laptop with a real one: in a game, plugged in
-        and out while the stream runs, two at once, rumble, and the window
-        without the focus
+  - [x] Tried by hand from the laptop with an Xbox controller by the user, on
+        2026-12-28: every button, stick and trigger answers in the settings of
+        the host's desktop
+  - [ ] Tried by hand too: in a game, plugged in and out while the stream
+        runs, two at once, rumble, and the window without the focus
   - [ ] What the gamepad of an Xbox 360 has no place for, once somebody
         misses it: paddles, a touchpad, motion, motors in the triggers
   - [ ] A gamepad the host made is not taken for one of the client's when
