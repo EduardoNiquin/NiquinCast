@@ -7,11 +7,12 @@ use cast_frame::{Codec, EncodedFrame, Frame, Size};
 
 use super::call::chain;
 use super::device::{Device, DeviceError};
+use super::fineness::can_be_finer;
 use super::h264::Finished;
 use super::nv12;
 use super::rate::Rate;
 use super::session::{Session, SessionError};
-use super::transform::{FLOOR, Mft, MftError, Setup};
+use super::transform::{Mft, MftError, Setup};
 use crate::{CodecError, Encoder, Target};
 
 /// Encodes H.264 on a graphics card, through Media Foundation.
@@ -27,7 +28,7 @@ pub(crate) struct MediaFoundationEncoder {
     long_term: bool,
     open: Option<Open>,
     keyframe_wanted: bool,
-    /// Whether the last frame was coarser than the floor.
+    /// Whether the picture of the last frame could be made finer.
     refinable: bool,
 }
 
@@ -126,9 +127,7 @@ impl Encoder for MediaFoundationEncoder {
             finished = self.attempt(frame, keyframe);
         }
         let finished = finished.inspect_err(|_| self.refinable = false)?;
-        // One that does not say how fine it is is taken for fine: sent
-        // again without end, it would never be found to be.
-        self.refinable = finished.quantizer.is_some_and(|used| used > FLOOR);
+        self.refinable = can_be_finer(&finished, frame.size());
         Ok(EncodedFrame {
             codec: Codec::H264,
             keyframe: finished.keyframe,

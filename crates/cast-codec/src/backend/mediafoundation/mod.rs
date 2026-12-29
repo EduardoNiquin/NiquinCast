@@ -19,6 +19,7 @@ mod device;
 mod encoder;
 #[cfg(target_os = "windows")]
 mod events;
+mod fineness;
 mod h264;
 #[cfg(target_os = "windows")]
 mod library;

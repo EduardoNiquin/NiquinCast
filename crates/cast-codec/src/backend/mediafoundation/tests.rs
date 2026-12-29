@@ -395,22 +395,58 @@ fn a_card_makes_a_frame_of_every_picture_and_a_keyframe_only_when_asked() {
 #[test]
 #[ignore = "needs a graphics card that Media Foundation encodes on"]
 fn a_still_picture_costs_next_to_nothing_once_it_is_fine() {
-    let mut encoder = on_the_card(2_000_000, false);
-    assert!(!encoder.can_refine());
+    for bitrate in [2_000_000, 8_000_000] {
+        let mut encoder = on_the_card(bitrate, false);
+        assert!(!encoder.can_refine());
 
-    let first = stream(&mut encoder, 0..1, desktop);
-    let was_coarse = encoder.can_refine();
-    stream(&mut encoder, 1..120, desktop);
-    let after = stream(&mut encoder, 120..180, desktop);
+        let first = stream(&mut encoder, 0..1, desktop);
+        let was_coarse = encoder.can_refine();
+        stream(&mut encoder, 1..120, desktop);
+        let refines: Vec<bool> = (120..180)
+            .map(|index| {
+                stream(&mut encoder, index..index + 1, desktop);
+                encoder.can_refine()
+            })
+            .collect();
+        let after = stream(&mut encoder, 180..240, desktop);
 
-    assert!(
-        was_coarse || first[0].data.len() < 100_000,
-        "a first frame of {} bytes says it is as fine as any",
-        first[0].data.len()
-    );
-    assert!(!encoder.can_refine(), "never as fine as it may be");
-    let rate = megabits(&after);
-    assert!(rate < 0.5, "a still picture took {rate:.2} Mbit/s");
+        assert!(
+            was_coarse || first[0].data.len() < 100_000,
+            "a first frame of {} bytes says it is as fine as any",
+            first[0].data.len()
+        );
+        let still = refines.iter().filter(|&&refines| refines).count();
+        assert_eq!(still, 0, "frames of 60 at {bitrate} that could be finer");
+        let rate = megabits(&after);
+        assert!(rate < 0.5, "a still picture took {rate:.2} Mbit/s");
+    }
+}
+
+/// Encodes a second of a picture that costs more than a small rate, from
+/// frame `first` on, after `encoder` was asked for `asked` bits a second.
+/// It is asked for less in proportion while it spends more, each time it
+/// has made ten frames since, as `cast-session` asks one that overspends.
+fn second_at(encoder: &mut MediaFoundationEncoder, first: u32, asked: u32) -> Vec<EncodedFrame> {
+    const JUDGED_BY: u32 = 10;
+    let mut made = Vec::new();
+    let mut told = asked;
+    encoder.retarget(target(told));
+    for place in (first..first + FRAME_RATE).step_by(JUDGED_BY as usize) {
+        let few = stream(encoder, place..place + JUDGED_BY, noise_in_a_corner);
+        let over = megabits(&few) * 1e6 / f64::from(told);
+        if over > 1.0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a bitrate below the one that was asked for"
+            )]
+            let less = (f64::from(asked) / over) as u32;
+            told = less;
+            encoder.retarget(target(told));
+        }
+        made.extend(few);
+    }
+    made
 }
 
 #[test]
@@ -421,23 +457,18 @@ fn a_card_keeps_to_a_cut_in_its_rate_without_a_keyframe() {
     let mut spent = Vec::new();
 
     for (place, asked) in (1..).zip([8_000_000, 4_000_000, 2_000_000]) {
-        encoder.retarget(target(asked));
-        let after = stream(
-            &mut encoder,
-            place * 60..(place + 1) * 60,
-            noise_in_a_corner,
-        );
-        spent.push((f64::from(asked) / 1e6, megabits(&after)));
+        let after = second_at(&mut encoder, place * 60, asked);
+        let by_tens: Vec<f64> = after.chunks(10).map(megabits).collect();
+        spent.push((f64::from(asked) / 1e6, by_tens));
         made.extend(after);
     }
 
-    // All of them before any is judged: where one is off, the others say
-    // whether it is the buffer, which delays, or the rate.
     assert!(
-        spent
-            .iter()
-            .all(|(asked, spent)| (0.5 * asked..1.25 * asked).contains(spent)),
-        "asked for and spent in the second after, in Mbit/s: {spent:.2?}"
+        spent.iter().all(|(asked, by_tens)| {
+            let second = by_tens.iter().sum::<f64>() / 6.0;
+            (0.5 * asked..1.25 * asked).contains(&second)
+        }),
+        "asked for and spent, by sixths of the second after, in Mbit/s: {spent:.2?}"
     );
     assert_eq!(keyframes_among(&made), [0]);
 }

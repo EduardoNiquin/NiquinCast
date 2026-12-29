@@ -33,16 +33,13 @@ use windows::core::{GUID, Interface};
 
 use super::call::{CallError, called};
 use super::events;
+use super::fineness::FLOOR;
 use super::library::Library;
 use super::pictures::{self, Pictures};
 use super::rate::Rate;
 use super::references::{Order, PLACES};
 use super::session::Transform;
 use super::turns::Event;
-
-/// The finest quantizer the encoder is let use: no finer than the eye can
-/// tell, as measured on NVENC (ADR 0021).
-pub(super) const FLOOR: u32 = 22;
 
 /// Frames from one keyframe to the next that nobody asked for: the most
 /// that every encoder can count to, 18 minutes at 60 frames a second.
