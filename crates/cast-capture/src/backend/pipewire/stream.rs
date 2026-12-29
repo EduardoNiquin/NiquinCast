@@ -390,14 +390,14 @@ impl Watcher {
         };
         // Only memory that can be read was asked for.
         let Some(memory) = data.data() else {
-            self.frames.fail(Unusable::NotMapped);
+            self.frames.leave_out(Unusable::NotMapped);
             return;
         };
 
         let pts = self.epoch.elapsed();
         match picture::frame(layout, chunk, memory, pts) {
             Ok(frame) => self.frames.put(frame),
-            Err(unusable) => self.frames.fail(unusable),
+            Err(unusable) => self.frames.leave_out(unusable),
         }
     }
 
