@@ -5,16 +5,23 @@ use cast_core::trouble::Trouble;
 use eframe::egui::{RichText, Ui};
 
 use super::Scene;
-use super::parts::{card, colours, field, note, title, wrong};
+use super::parts::{card, colours, field, long_field, note, title, wrong};
+use super::this_computer::offer_to_restart;
 use crate::look::strong;
+use crate::model::Model;
 use crate::model::preferences::{Check, Preferences};
 use crate::words::Words;
 
 const ADDRESS_WIDTH: f32 = 220.0;
 const NUMBER_WIDTH: f32 = 80.0;
 
-pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>) {
+pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     let words = scene.words;
+    let Model {
+        preferences,
+        this_computer,
+        ..
+    } = model;
     if let Some(trouble) = preferences.trouble {
         wrong(ui, (words.trouble)(trouble));
     }
@@ -27,6 +34,13 @@ pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>
     });
     card(ui, |ui| {
         title(ui, words.connection);
+        long_field(ui, words.server, &mut draft.server);
+        if draft.has_a_server_or_none() {
+            note(ui, words.server_note);
+        } else {
+            wrong(ui, words.wrong_server);
+        }
+        ui.add_space(4.0);
         ui.checkbox(&mut draft.direct, words.direct);
         note(ui, words.direct_note);
         ui.add_space(4.0);
@@ -43,11 +57,19 @@ pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>
         } else {
             wrong(ui, words.wrong_megabits);
         }
+        note(ui, &(words.log_is_in)(scene.logs));
     });
     preferences.changed(scene.machine);
-    note(ui, words.from_the_next_time);
+    if !offer_to_restart(ui, this_computer, preferences.settings(), scene) {
+        note(ui, words.from_the_next_time);
+    }
     ui.add_space(12.0);
+    what_it_can_do(ui, preferences, scene);
+}
 
+/// What this computer can do, once the user wants to know.
+fn what_it_can_do(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>) {
+    let words = scene.words;
     card(ui, |ui| {
         title(ui, words.what_it_can_do);
         note(ui, words.what_it_can_do_note);
@@ -67,20 +89,27 @@ pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>
                 ] {
                     ui.add_space(8.0);
                     ui.label(RichText::new(what).font(strong(15.0)));
-                    show_abilities(ui, abilities, words);
+                    show_abilities(ui, abilities, preferences.shows_details, words);
                 }
                 ui.add_space(8.0);
+                let shows_details = &mut preferences.shows_details;
+                ui.checkbox(shows_details, words.show_details);
                 if ui.button(words.try_it_again).clicked() {
                     preferences.try_everything(scene.machine);
                 }
             }
         }
-        note(ui, &(words.log_is_in)(scene.logs));
     });
 }
 
-/// What one of the programs can do, and through what.
-fn show_abilities(ui: &mut Ui, abilities: &Result<Vec<Ability>, Trouble>, words: &Words) {
+/// What one of the programs can do, what it means if it cannot, and with
+/// `details` through what.
+fn show_abilities(
+    ui: &mut Ui,
+    abilities: &Result<Vec<Ability>, Trouble>,
+    details: bool,
+    words: &Words,
+) {
     let abilities = match abilities {
         Ok(abilities) => abilities,
         Err(trouble) => return wrong(ui, (words.trouble)(*trouble)),
@@ -92,13 +121,17 @@ fn show_abilities(ui: &mut Ui, abilities: &Result<Vec<Ability>, Trouble>, words:
             Some(_) => (words.it_can, colours.open),
             None => (words.it_cannot, colours.wrong),
         };
-        let what = (words.ability)(what).unwrap_or(what);
+        let known = (words.ability)(what);
+        let name = known.as_ref().map_or(what.as_str(), |known| known.name);
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{what}:"));
+            ui.label(format!("{name}:"));
             ui.label(RichText::new(answer).font(strong(15.0)).color(colour));
         });
+        if let Some(known) = known.filter(|_| used.is_none()) {
+            note(ui, known.without);
+        }
         // In the words of the programs, for who has to find out why.
-        for way in ways {
+        for way in ways.iter().filter(|_| details) {
             let (Ok(how) | Err(how)) = &way.outcome;
             note(ui, &format!("{}: {how}", way.backend));
         }

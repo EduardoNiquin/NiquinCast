@@ -18,6 +18,7 @@ pub fn ability() -> (Ability, Option<GpuDevice>) {
         pacing: Pacing::Immediate,
         full_screen: false,
         report: false,
+        way_out: "",
     };
     let window = Sdl3Renderer::open_as(Seen::No, "", INITIAL_SIZE, opening);
     let device = window.as_ref().ok().and_then(Sdl3Renderer::gpu_device);

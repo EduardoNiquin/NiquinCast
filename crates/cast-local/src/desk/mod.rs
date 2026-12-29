@@ -11,8 +11,11 @@
 //!   never taken for one that runs.
 //! - `host.json` is what it says of itself.
 //! - Each file `*.ask` is one thing asked of it. It takes them away.
+//!
+//! `window.lock` and `window.call` are between two windows of the interface.
 
 mod host;
+mod only_window;
 mod visitor;
 
 use std::io;
@@ -24,7 +27,10 @@ use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Rights};
 use serde::{Deserialize, Serialize};
 
+use crate::HostOrder;
+
 pub use self::host::{Attended, Desk};
+pub use self::only_window::OnlyWindow;
 pub use self::visitor::Visitor;
 
 /// Name of the file that the host has locked.
@@ -34,12 +40,21 @@ const STATUS: &str = "host.json";
 /// Extension of a file with something asked.
 const ASK_EXTENSION: &str = "ask";
 
-/// What a host says of itself.
+/// What a host says of itself. What it does not say, as one of an earlier
+/// version, is as in a host that has yet to begin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
+    /// How it was told to run.
+    pub order: Option<HostOrder>,
     /// Where it listens, once it does. Until then it is starting, and may
     /// wait for its user to answer the desktop.
     pub address: Option<SocketAddr>,
+    /// Whether it is connected to the server through which its clients are to
+    /// find it, if they are.
+    pub is_findable: Option<bool>,
+    /// Whether its icon is on the desktop, once that is known.
+    pub has_icon: Option<bool>,
     /// The client it streams to.
     pub client: Option<Served>,
     /// The code it shows.

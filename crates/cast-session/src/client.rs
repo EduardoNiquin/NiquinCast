@@ -37,6 +37,7 @@ use cast_core::metrics;
 use cast_frame::{Frame, PadSlot};
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits};
+use cast_words::{Language, Words};
 
 use self::awaiting::Awaiting;
 use self::journey::Journey;
@@ -66,6 +67,8 @@ pub struct ClientPipeline {
     decoders: Vec<Box<dyn Decoder>>,
     renderer: Box<dyn Renderer>,
     sound: Option<ClientSound>,
+    /// What the renderer says to its user.
+    words: &'static Words,
     /// Whether the renderer says why there is no stream, until it is closed.
     explains: bool,
 }
@@ -109,8 +112,16 @@ impl ClientPipeline {
             decoders,
             renderer,
             sound: None,
+            words: Language::English.words(),
             explains: true,
         }
+    }
+
+    /// Has the renderer speak the `language` of its user, and not English.
+    #[must_use]
+    pub fn speaking(mut self, language: Language) -> Self {
+        self.words = language.words();
+        self
     }
 
     /// Leaves it to the caller to say why there is no stream: the pipeline
@@ -159,6 +170,7 @@ impl ClientPipeline {
             decoders,
             renderer,
             sound,
+            words,
             explains,
         } = self;
         let (playing, hearing) = sound.and_then(sound::start).unzip();
@@ -195,7 +207,7 @@ impl ClientPipeline {
                     pointer: &pointer,
                     greeted: &greeted,
                 };
-                let presented = present(renderer.as_mut(), stream, stop, &leave);
+                let presented = present(renderer.as_mut(), stream, words, stop, &leave);
                 // Kept only if it was the stream that ended.
                 let is_over = presented.is_err() || leave.is_requested();
                 (presented, (!is_over).then_some(renderer))
@@ -210,7 +222,7 @@ impl ClientPipeline {
         // other thread then had to say.
         let frames_presented = presented?;
         if let (Some(mut renderer), Err(error)) = (renderer.filter(|_| explains), &received)
-            && let Err(failed) = notices::show_until_closed(renderer.as_mut(), error, stop)
+            && let Err(failed) = notices::show_until_closed(renderer.as_mut(), error, words, stop)
         {
             // Why there is no stream matters more, and is in the log.
             let failed = cast_core::app::chain(&failed);
@@ -265,7 +277,7 @@ struct Shown<'a> {
 }
 
 /// Presents every frame taken from the slot of `stream` and returns how many there
-/// were. It ends when no more frames will come, when the user closes what
+/// were. What it says to the user is in `words`. It ends when no more frames will come, when the user closes what
 /// the renderer shows them on, or when `stop` is requested.
 ///
 /// A renderer that says when to hand over the next frame is handed the
@@ -281,6 +293,7 @@ struct Shown<'a> {
 fn present(
     renderer: &mut dyn Renderer,
     stream: Shown<'_>,
+    words: &'static Words,
     stop: &StopSignal,
     leave: &StopSignal,
 ) -> Result<u64, SessionError> {
@@ -295,7 +308,7 @@ fn present(
     let mut presented = 0;
     let mut awaiting = Awaiting::default();
     let mut steers = false;
-    let mut waiting = Waiting::default();
+    let mut waiting = Waiting::saying(words);
     loop {
         awaiting.learn(renderer.on_screen(), measured);
         let closed = renderer.attend()? == SurfaceState::Closed;
@@ -334,7 +347,7 @@ fn present(
             if !report.is_still() {
                 report.publish();
             }
-            renderer.caption(&report.to_string())?;
+            renderer.caption(&report.caption(&words.stream))?;
         }
 
         let taken = match renderer.next_handover(Instant::now()) {
@@ -455,7 +468,7 @@ mod tests {
             pointer: &HeardPointer::default(),
             greeted: &Greeted::default(),
         };
-        present(renderer, stream, &stop, &leave).unwrap()
+        present(renderer, stream, Language::English.words(), &stop, &leave).unwrap()
     }
 
     #[test]

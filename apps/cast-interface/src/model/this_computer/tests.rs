@@ -21,7 +21,7 @@ fn invite(this: &mut ThisComputer, machine: &Pretended) {
     this.begin_inviting();
     this.invite(machine);
     machine.host_answers(None);
-    this.refresh(machine);
+    this.refresh(machine, &Settings::default());
 }
 
 #[test]
@@ -33,10 +33,10 @@ fn others_may_come_in_once_the_host_listens() {
     this.start(&machine, &Settings::default());
     assert_eq!(this.state(&machine), Ok(State::Starting));
     *machine.host.borrow_mut() = Some(Status::default());
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     assert_eq!(this.state(&machine), Ok(State::Starting));
     machine.runs_a_host();
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
 
     let on = on(&this, &machine);
     // Not the one it listens on, which nobody can connect to.
@@ -54,7 +54,7 @@ fn a_host_that_was_running_before_the_interface_is_shown_as_one_it_started() {
     assert_eq!(*machine.asked.borrow(), [Ask::Stop]);
     assert_eq!(this.state(&machine), Ok(State::Stopping));
     machine.host_ends(Ok(()));
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     assert_eq!(this.state(&machine), Ok(State::Off));
     assert_eq!(this.trouble, None);
 }
@@ -66,8 +66,8 @@ fn why_a_host_did_not_start_is_said_until_it_is_started_again() {
     this.start(&machine, &Settings::default());
 
     machine.host_ends(Err(Trouble::CannotListen));
-    this.refresh(&machine);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
+    this.refresh(&machine, &Settings::default());
     assert_eq!(this.state(&machine), Ok(State::Off));
     assert_eq!(this.trouble, Some(Trouble::CannotListen));
 
@@ -81,7 +81,7 @@ fn a_host_that_only_this_computer_reaches_is_said_to_be_one() {
     let loopback = "127.0.0.1:5000".parse().unwrap();
     machine.host_says(|status| status.address = Some(loopback));
 
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
 
     let on = on(&this, &machine);
     assert!(on.is_only_here);
@@ -98,7 +98,7 @@ fn a_code_is_shown_with_the_time_it_has_left() {
     this.invite(&machine);
     // A second press asks for nothing more.
     this.invite(&machine);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     assert!(this.inviting.as_ref().unwrap().is_waiting());
     let asked = Ask::Invite {
         may: Rights::Control,
@@ -107,7 +107,7 @@ fn a_code_is_shown_with_the_time_it_has_left() {
     assert_eq!(*machine.asked.borrow(), [asked]);
 
     machine.host_answers(None);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     machine.now.set(machine.now.get() + Duration::from_secs(61));
 
     assert!(this.inviting.is_none());
@@ -124,7 +124,7 @@ fn a_code_that_the_desktop_does_not_agree_to_can_be_asked_for_again() {
     this.invite(&machine);
 
     machine.host_answers(Some(Trouble::NoControl));
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
 
     assert_eq!(this.trouble, Some(Trouble::NoControl));
     assert!(!this.inviting.as_ref().unwrap().is_waiting());
@@ -135,16 +135,16 @@ fn who_came_in_with_a_code_is_welcomed_by_name() {
     let (machine, mut this) = open();
     let known = a_client(1, Some("Tablet"), Rights::Watch);
     machine.clients.borrow_mut().push(known);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     invite(&mut this, &machine);
     assert_eq!(this.outcome, None);
 
     // The list has them a moment before the code is gone.
     let new = a_client(2, Some("Laptop"), Rights::Watch);
     machine.clients.borrow_mut().push(new);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     machine.host_says(|status| status.invitation = None);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
 
     assert_eq!(this.outcome, Some(Outcome::Paired("Laptop".to_owned())));
     invite(&mut this, &machine);
@@ -156,15 +156,15 @@ fn a_code_that_ran_out_is_said_to_be_no_good_and_one_that_was_taken_back_is_not(
     let (machine, mut this) = open();
     invite(&mut this, &machine);
     machine.host_says(|status| status.invitation = None);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     assert_eq!(this.outcome, Some(Outcome::Unused));
 
     invite(&mut this, &machine);
     this.uninvite(&machine);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
     assert_eq!(on(&this, &machine).code, None);
     machine.host_answers(None);
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
 
     assert_eq!(this.outcome, None);
     assert_eq!(on(&this, &machine).code, None);
@@ -190,7 +190,7 @@ fn who_is_connected_is_called_by_name_or_by_how_its_fingerprint_begins() {
 
     for (client, name) in [(laptop, "Laptop"), (other, "abababab")] {
         machine.host_streams_to(&client);
-        this.refresh(&machine);
+        this.refresh(&machine, &Settings::default());
         let connected = on(&this, &machine).client;
         assert_eq!(connected, Some((name.to_owned(), client.may)));
     }
@@ -201,7 +201,7 @@ fn only_the_client_that_the_user_was_asked_about_is_forgotten() {
     let (machine, mut this) = open();
     let clients = [1, 2].map(|number| a_client(number, None, Rights::Watch));
     machine.clients.borrow_mut().extend(clients.clone());
-    this.refresh(&machine);
+    this.refresh(&machine, &Settings::default());
 
     this.forget(&machine);
     assert_eq!(this.clients().unwrap().len(), 2);
@@ -210,4 +210,100 @@ fn only_the_client_that_the_user_was_asked_about_is_forgotten() {
 
     assert_eq!(this.clients().unwrap(), &clients[1..]);
     assert_eq!(this.forgetting, None);
+}
+
+#[test]
+fn a_server_that_is_not_there_is_told_of_once_the_host_had_time_to_connect() {
+    let (machine, mut this) = open();
+    let mut findable = |is_findable, later| {
+        machine.host_says(|status| status.is_findable = is_findable);
+        machine.now.set(machine.now.get() + later);
+        this.refresh(&machine, &Settings::default());
+        on(&this, &machine).is_findable
+    };
+
+    assert_eq!(findable(None, CONNECTING), None);
+    assert_eq!(findable(Some(false), Duration::ZERO), None);
+    assert_eq!(findable(Some(false), CONNECTING), Some(false));
+    assert_eq!(findable(Some(true), Duration::ZERO), Some(true));
+    assert_eq!(findable(Some(false), CONNECTING), None);
+}
+
+#[test]
+fn a_firewall_that_keeps_others_out_is_told_of_until_it_does_not() {
+    let (machine, mut this) = open();
+    let remedy = Some("open sesame".to_owned());
+    machine.remedy.borrow_mut().clone_from(&remedy);
+    let mut told = |later| {
+        machine.now.set(machine.now.get() + later);
+        this.refresh(&machine, &Settings::default());
+        this.refresh(&machine, &Settings::default());
+        on(&this, &machine).remedy
+    };
+    assert_eq!(told(Duration::ZERO), remedy);
+
+    // Nobody looks all the time.
+    *machine.remedy.borrow_mut() = None;
+    assert_eq!(told(Duration::from_secs(1)), remedy);
+    assert_eq!(told(Duration::from_secs(9)), None);
+}
+
+#[test]
+fn a_firewall_is_of_no_interest_to_a_host_for_this_computer_alone_or_that_somebody_reached() {
+    let (machine, mut this) = open();
+    *machine.remedy.borrow_mut() = Some("open sesame".to_owned());
+    let mut told = || {
+        this.refresh(&machine, &Settings::default());
+        this.refresh(&machine, &Settings::default());
+        on(&this, &machine).remedy
+    };
+
+    machine.host_streams_to(&a_client(1, None, Rights::Watch));
+    assert_eq!(told(), None);
+    let loopback = "127.0.0.1:5000".parse().unwrap();
+    machine.host_says(|status| {
+        status.client = None;
+        status.address = Some(loopback);
+    });
+    assert_eq!(told(), None);
+}
+
+#[test]
+fn a_host_is_started_again_with_the_settings_that_have_changed() {
+    let (machine, mut this) = open();
+    let before = Settings::default();
+    machine.host_says(|status| status.order = Some(before.host_order()));
+    this.refresh(&machine, &before);
+    assert!(!this.runs_otherwise(&before));
+    // How this computer shows others is no matter of its host.
+    let mut settings = Settings {
+        vsync: false,
+        ..before
+    };
+    assert!(!this.runs_otherwise(&settings));
+    settings.sound = false;
+    assert!(this.runs_otherwise(&settings));
+
+    this.restart(&machine);
+    this.refresh(&machine, &settings);
+    assert_eq!(*machine.asked.borrow(), [Ask::Stop]);
+    assert_eq!(this.state(&machine), Ok(State::Stopping));
+    assert!(!this.runs_otherwise(&settings));
+    machine.host_ends(Ok(()));
+    this.refresh(&machine, &settings);
+
+    assert_eq!(*machine.host_orders.borrow(), [settings.host_order()]);
+    assert_eq!(this.state(&machine), Ok(State::Starting));
+}
+
+#[test]
+fn a_host_that_is_told_to_stop_stays_so() {
+    let (machine, mut this) = open();
+
+    this.stop(&machine);
+    machine.host_ends(Ok(()));
+    this.refresh(&machine, &Settings::default());
+
+    assert_eq!(*machine.host_orders.borrow(), []);
+    assert_eq!(this.state(&machine), Ok(State::Off));
 }

@@ -41,6 +41,7 @@ administrator. It is not signed, so Windows says that it "protected your PC":
 asks about "NiquinCast host"; allow it, which takes an administrator. If you
 said no, or are not one, it stays blocked until an administrator
 [adds a rule](docs/adr/0071-installers.md#the-firewall-of-windows-is-left-to-its-user).
+*This computer* says so then, and has a button that copies what they have to run.
 To update, open the newer `.msi`; to remove it, *Settings*, *Apps*.
 
 Before an update or removing it, turn off access and close the window: a host
@@ -116,12 +117,16 @@ language of the system. It starts the two others, which have to be beside it.
 - **This computer** says whether others may come in. "Allow access" starts a
   host that listens on the network, and "Let somebody in" shows an address and
   a code, to watch or to control. The host goes on when the window is closed,
-  and is there when it is opened again. On Linux the desktop asks which screen
-  to share.
+  and is there when it is opened again. For as long as it runs, an icon beside
+  the clock says so, and who is connected; it opens the window and stops the
+  host. Windows hides new icons behind the arrow there. A notification says when
+  somebody comes in. On Linux the desktop asks which screen to share.
 - **Computers** has those that this one can show. "Add a computer" asks for
   the address and the code; from then on one press connects.
-- **Settings** has the address to listen on, the direct path, the sound, how
-  frames wait for the display and the most megabits a second. "Try it" says
+- **Settings** has the server that finds your computers from other networks, the
+  address to listen on, the direct path, the sound, how frames wait for the
+  display and the most megabits a second. What changes for a host that runs
+  counts once it is started again, for which there is a button. "Try it" says
   what this computer can do.
 
 UDP port 47800 has to be allowed through the firewall of the computer that is
@@ -264,6 +269,9 @@ it in the title of its window:
 NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8) · sound 41 ms
 ```
 
+Its window speaks Spanish on a system that does, there and where it says why there
+is no picture; the log is in English.
+
 The window takes the size of the stream when the first frame arrives, or the
 largest of its shape that the display has room for. With Ctrl, Alt and Shift
 held, three keys are the client's own, and no other key reaches the host:
@@ -379,9 +387,11 @@ cast-host --signal signal.example:443/<fingerprint of the server>
 cast-client --signal signal.example:443/<fingerprint of the server> 192.0.2.7:47800
 ```
 
-The address is the one that the host was paired at, and only names it here. The
-two connect through their routers, without an open port in either, as with
-`--direct`. The server carries what they need for that and cannot read it, sees
+The address is the one that the host was paired at. If it does not answer there
+within a second, the client looks for it through the server as well, and goes by
+whichever is there first: so the same command works at home and away. Through the
+server the two connect through their routers, without an open port in either, as
+with `--direct`. The server carries what they need for that and cannot read it, sees
 nothing of the stream, and is not needed once it has begun. Where the routers let
 nothing through, the client says so: there is no relay yet. How to set the server
 up is in [packaging/signal](packaging/signal/README.md).
@@ -417,7 +427,7 @@ Two things that look like problems and are not:
   larger packets. The stream is not affected.
 - Some machines reserve ranges of UDP ports, and binding the default one
   fails with "address already in use" although nothing uses it. Choose
-  another with `--listen`.
+  another with `--listen`; the window offers one with a button.
 
 ## Documentation
 

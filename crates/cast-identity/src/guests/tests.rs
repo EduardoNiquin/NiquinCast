@@ -255,6 +255,21 @@ fn a_host_knows_whether_it_may_be_controlled_and_whether_anybody_comes_in() {
 }
 
 #[test]
+fn a_client_goes_by_its_name_and_one_without_by_how_its_fingerprint_begins() {
+    let host = Home::new();
+    let named = Some("Zoë".to_owned());
+    let code = host.guests.invite(Rights::Watch, named, LASTING).unwrap();
+    pair(&host.guests, 1, &code, Instant::now()).unwrap();
+    let code = host.invite();
+    pair(&host.guests, 2, &code, Instant::now()).unwrap();
+
+    assert_eq!(host.guests.name_of(fingerprint(1)), "Zoë");
+    assert_eq!(host.guests.name_of(fingerprint(2)), "02020202");
+    // One that was named when the host was started.
+    assert_eq!(host.guests.name_of(fingerprint(0xEE)), "eeeeeeee");
+}
+
+#[test]
 fn the_user_of_a_host_sees_the_invitation_until_it_is_over() {
     let host = Home::new();
     let now = Instant::now();

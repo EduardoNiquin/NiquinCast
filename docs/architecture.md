@@ -64,6 +64,8 @@ Crates are created when their first real code is written.
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, pairs the two, and has them find each other | exists |
+| `cast-tray` | The icon on the desktop by which a user sees that others may come in and who is there, its menu, and the word when somebody comes | exists: `StatusNotifierItem` (Linux), the notification area (Windows) |
+| `cast-words` | What more than one program says to its user, in English and Spanish: a sentence for each trouble, what the window of a stream says, and who is connected | exists |
 | `cast-local` | The programs of one machine: how one starts another and learns how it ended, and the desk where a host that runs is seen and asked for something | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |
@@ -165,6 +167,14 @@ crashes takes only those along, and a host goes on when the interface is
 closed. They say by their exit code what went wrong. Pairing alone is done in
 the interface, on a thread. See [ADR 0069](adr/0069-an-interface.md).
 
+From when it listens until it ends, a host shows an icon on the desktop, which
+says who is connected, opens the interface and stops the host. A thread of the
+host looks ten times a second what is to be seen, and says so to the backend:
+a runtime with a connection to the session bus on Linux, and on Windows a thread
+with a window that is never seen. Who comes is announced by a notification. Of
+the interface there is one window: a second one calls it to the front and ends.
+See [ADR 0073](adr/0073-an-interface-in-use.md).
+
 A host that is found through a server has a runtime of its own for the
 connection to it, which is made again whenever it is lost. Each client that the
 server announces is met on a thread, four at once, which opens the path to it
@@ -173,6 +183,11 @@ Neither the thread that calls `serve` nor a stream has to do with the server.
 The server itself has a task for each connection, and one lock around who is
 there and who asks for whom, under which nothing waits. See
 [ADR 0070](adr/0070-found-through-a-server.md).
+
+A client that knows a server too tries the address on one thread, and a second
+later the server on another. The first connection is used, and the other is
+dropped before a word is said on it
+([ADR 0073](adr/0073-an-interface-in-use.md)).
 
 A host streams on the thread of its client. A second one listens to the
 client all the time, so that what it says is taken as it arrives, however
@@ -457,13 +472,17 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Pairing:** a client knows a host by the address it was paired at, letter
   for letter. To pair the two anew is to pair them at that address.
 - **Interface:** a Windows machine without a driver for OpenGL cannot open its
-  window. It was not opened on Windows yet, nor heard with a screen reader.
-  What a stream says in its own window, and the reasons in the check of what
-  a computer can do, are in English. Names in scripts that Noto Sans has no
-  letters for are shown as boxes. A computer that does not answer and one that
-  proves another identity are told in one sentence. What is set for the host
-  counts from its next start. Of two hosts on one machine the interface shows
-  the first. See [ADR 0069](adr/0069-an-interface.md).
+  window. It was not heard with a screen reader yet. The details in the check
+  of what a computer can do are in English. Names in scripts that Noto Sans has
+  no letters for are shown as boxes. What is set for the host counts from its
+  next start, for which there is a button. Of two hosts on one machine the
+  interface shows the first. See [ADR 0069](adr/0069-an-interface.md).
+- **Icon:** a desktop without a place for icons, as GNOME without an
+  extension, shows a notification alone, and one without a session bus nothing.
+  On Wayland a window that is open already is marked in the task bar and does
+  not come to the front. Of the firewall of Windows, the interface knows the
+  rules of this program alone. Neither was seen by a person yet. See
+  [ADR 0073](adr/0073-an-interface-in-use.md).
 - **Control:** of a Linux desktop whose portal hands out a socket for libei,
   or of Windows 10, version 1703, or later, and with the pointer over the
   display that is shown. Nothing of it was tried on Windows yet. Windows takes

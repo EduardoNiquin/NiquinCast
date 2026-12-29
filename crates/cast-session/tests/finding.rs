@@ -51,7 +51,7 @@ struct Host {
     serving: ServingHost,
     /// Where it listens too, for clients to pair with it.
     address: SocketAddr,
-    _presence: Presence,
+    presence: Presence,
 }
 
 impl Host {
@@ -68,7 +68,7 @@ impl Host {
             serving: ServingHost::behind(&door, listener, &Factory::of_a_test_pattern()),
             identity,
             door,
-            _presence: presence,
+            presence,
         }
     }
 
@@ -132,8 +132,10 @@ fn a_paired_client_finds_its_host_and_the_stream_outlives_the_server() {
     let shown = || presented.lock().unwrap().len();
     let watching = start_client(connection, renderer);
     assert!(eventually(|| shown() > 10), "nothing is shown");
+    assert!(host.presence.is_connected());
 
     drop(server);
+    assert!(eventually(|| !host.presence.is_connected()));
     // Longer than either side needs to find out that the server is gone.
     thread::sleep(Duration::from_millis(500));
     let before = shown();
@@ -249,10 +251,10 @@ fn a_server_that_lies_about_who_is_there_does_not_pass_another_for_the_host() {
 
     let refused = search(&at, real, &Identity::generate().unwrap()).unwrap_err();
 
-    let SearchError::NotReached(TransportError::Connect(why)) = refused else {
+    let SearchError::NotReached(TransportError::AnotherHost { proved, .. }) = refused else {
         panic!("it ended with {refused:?}");
     };
-    assert!(why.contains(&theirs.fingerprint().to_string()), "{why}");
+    assert_eq!(proved, theirs.fingerprint());
     let listener: &mut dyn cast_transport::Listener = &mut listener;
     assert!(listener.accept(Duration::from_millis(100)).is_none());
 }

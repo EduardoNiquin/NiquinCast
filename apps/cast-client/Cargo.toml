@@ -26,6 +26,7 @@ cast-render = { workspace = true, features = ["sdl3"] }
 cast-rendezvous.workspace = true
 cast-session.workspace = true
 cast-transport.workspace = true
+cast-words.workspace = true
 clap.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

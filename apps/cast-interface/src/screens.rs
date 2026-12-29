@@ -68,7 +68,7 @@ fn show_page(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     match model.page {
         Page::Computers => computers::show(ui, model, scene),
         Page::ThisComputer => this_computer::show(ui, model, scene),
-        Page::Settings => settings::show(ui, &mut model.preferences, scene),
+        Page::Settings => settings::show(ui, model, scene),
     }
 }
 

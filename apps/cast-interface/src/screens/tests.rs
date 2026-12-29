@@ -1,27 +1,23 @@
-use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
 use cast_local::desk::{Ask, Status};
+use cast_words::Language;
 use eframe::egui::{Key, Theme, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::*;
-use crate::look::{self, Colours};
-use crate::model::computers::Form;
-use crate::testing::canvas::{self, Textures};
-use crate::testing::{Pretended, a_client, a_host};
-use crate::words::Language;
+use crate::look;
+use crate::testing::canvas::Textures;
+use crate::testing::{Pretended, SERVER, a_client, a_host};
+use crate::words;
+
+mod pictures;
 
 /// The window as it opens.
 const SIZE: Vec2 = Vec2::new(840.0, 620.0);
-/// High enough for all of a page that would have to be scrolled.
-const HIGH: f32 = 1_260.0;
-/// As narrow as the window gets.
-const NARROW: Vec2 = Vec2::new(crate::LEAST_SIZE[0], HIGH);
 
 /// The window, with somebody in front of it who reads and presses.
 struct Window {
@@ -40,7 +36,7 @@ impl Window {
     fn drawn(machine: Pretended, language: Language, theme: Theme, size: Vec2, scale: f32) -> Self {
         let machine = Rc::new(machine);
         let textures = Textures::default();
-        let words = language.words();
+        let words = words::of(language);
         let model = Model::of(machine.as_ref());
         let harness = Harness::builder()
             .with_size(size)
@@ -211,6 +207,39 @@ fn others_are_let_in_with_a_button_and_a_code() {
 }
 
 #[test]
+fn a_host_whose_port_is_taken_is_started_on_another_with_a_button() {
+    let mut window = Window::of(Pretended::default());
+    window.turn_to(Page::ThisComputer);
+    window.press("Allow access");
+    window.machine.host_ends(Err(Trouble::PortTaken));
+    window.settle();
+    assert!(window.says("another program has it"));
+
+    window.press("Use another port");
+
+    let orders = window.machine.host_orders.borrow().clone();
+    assert_eq!(orders.len(), 2);
+    assert_ne!(orders[1].listen.port(), orders[0].listen.port());
+}
+
+#[test]
+fn it_is_said_whether_an_icon_shows_that_others_may_come_in() {
+    let mut window = Window::of(runs_a_host());
+    window.turn_to(Page::ThisComputer);
+    let Words { icon, no_icon, .. } = window.words;
+    // Not known yet.
+    assert!(!window.says(icon) && !window.says(no_icon));
+
+    for (has_icon, said, unsaid) in [(true, icon, no_icon), (false, no_icon, icon)] {
+        window
+            .machine
+            .host_says(|status| status.has_icon = Some(has_icon));
+        window.settle();
+        assert!(window.says(said) && !window.says(unsaid));
+    }
+}
+
+#[test]
 fn a_host_that_runs_is_told_to_stop() {
     let mut window = Window::of(runs_a_host());
     window.turn_to(Page::ThisComputer);
@@ -250,6 +279,65 @@ fn a_setting_counts_as_soon_as_it_is_changed() {
 }
 
 #[test]
+fn a_server_is_checked_while_it_is_typed_and_finds_computers_from_then_on() {
+    let mut window = Window::of(knows_a_desk());
+    window.turn_to(Page::Settings);
+    let field = "Server that finds your computers (optional)";
+    let (first, rest) = SERVER.split_at(40);
+
+    window.type_in(field, first);
+    assert!(window.says("it does not count yet"));
+    window.type_in(field, rest);
+    assert!(!window.says("it does not count yet"));
+
+    window.turn_to(Page::Computers);
+    window.press("Connect: Desk");
+    let orders = window.machine.client_orders.borrow();
+    assert_eq!(orders[0].server.as_deref(), Some(SERVER));
+}
+
+#[test]
+fn what_a_computer_can_do_is_said_plainly_and_in_the_words_of_the_programs_when_asked() {
+    // Nothing is pressed that would have to be scrolled to.
+    let high = Vec2::new(SIZE.x, 2.0 * SIZE.y);
+    let machine = Pretended::default();
+    let mut window = Window::drawn(machine, Language::English, Theme::Light, high, 1.0);
+    window.turn_to(Page::Settings);
+    window.press("Check");
+    window.machine.finishes_the_check();
+    window.settle();
+    assert!(window.says("Compress H.264 video"));
+    assert!(window.says("HEVC takes its place"));
+    // It can do that, whatever else could not.
+    assert!(!window.says("H.264 takes its place"));
+    assert!(!window.says("NVIDIA"));
+
+    window.press("Show the technical details (in English)");
+
+    assert!(window.says("nvdec: no NVIDIA driver is installed"));
+}
+
+#[test]
+fn settings_that_change_while_others_may_come_in_count_with_a_button() {
+    let machine = runs_a_host();
+    let order = crate::settings::Settings::default().host_order();
+    machine.host_says(|status| status.order = Some(order));
+    let mut window = Window::of(machine);
+    window.turn_to(Page::Settings);
+    assert!(window.says("Changes count from the next time"));
+
+    window.press("Send and play sound");
+    window.turn_to(Page::ThisComputer);
+    window.press("Start it again with these");
+    window.machine.host_ends(Ok(()));
+    window.settle();
+
+    let orders = window.machine.host_orders.borrow();
+    assert_eq!(orders.len(), 1);
+    assert!(!orders[0].sound);
+}
+
+#[test]
 fn everything_is_reached_with_the_keyboard_alone() {
     let mut window = Window::of(knows_a_desk());
 
@@ -262,191 +350,4 @@ fn everything_is_reached_with_the_keyboard_alone() {
     window.press_key(Key::Enter);
 
     assert_eq!(window.machine.client_orders.borrow().len(), 1);
-}
-
-/// Something to see: its name, the machine it is on, and how it comes about.
-type Sight = (&'static str, Pretended, fn(&mut Window));
-
-fn sights() -> Vec<Sight> {
-    let some_computers = || {
-        let machine = knows_a_desk();
-        let more = [
-            a_host("192.0.2.23:47800", Some("Portátil")),
-            a_host("studio.example:47800", None),
-        ];
-        machine.hosts.borrow_mut().extend(more);
-        machine
-    };
-    let some_clients = || {
-        let machine = runs_a_host();
-        let clients = [
-            a_client(1, Some("Portátil"), Rights::Control),
-            a_client(0xAB, None, Rights::Watch),
-        ];
-        machine.host_streams_to(&clients[0]);
-        machine.clients.borrow_mut().extend(clients);
-        machine
-    };
-    vec![
-        ("computers-none", Pretended::default(), |_| {}),
-        ("computers", some_computers(), |window| {
-            let settings = crate::settings::Settings::default();
-            let machine = Rc::clone(&window.machine);
-            let computers = &mut window.harness.state_mut().computers;
-            for address in ["192.0.2.23:47800", "studio.example:47800"] {
-                computers.connect(machine.as_ref(), &settings, address, false);
-            }
-            machine.client_ends("studio.example:47800", Err(Trouble::Unreachable));
-        }),
-        ("computers-adding", some_computers(), |window| {
-            window.press(window.words.add_a_computer);
-            window.type_in(window.words.address, "192.0.2.40");
-            window.type_in(window.words.code, "4821-7731");
-            window.press(window.words.add);
-            window.machine.pairing_ends(Err(Trouble::WrongCode));
-        }),
-        ("computers-changing", some_computers(), |window| {
-            let computers = &mut window.harness.state_mut().computers;
-            let entries = computers.entries().unwrap();
-            computers.begin_editing(&entries[0]);
-        }),
-        ("computers-forgetting", some_computers(), |window| {
-            let computers = &mut window.harness.state_mut().computers;
-            let entries = computers.entries().unwrap();
-            computers.begin_editing(&entries[0]);
-            if let Form::Editing(editing) = &mut computers.form {
-                editing.is_forgetting = true;
-            }
-        }),
-        ("this-computer-off", Pretended::default(), |window| {
-            window.turn_to(Page::ThisComputer);
-        }),
-        ("this-computer-failed", Pretended::default(), |window| {
-            window.turn_to(Page::ThisComputer);
-            window.press(window.words.allow);
-            window.machine.host_ends(Err(Trouble::CannotListen));
-        }),
-        ("this-computer-starting", Pretended::default(), |window| {
-            window.turn_to(Page::ThisComputer);
-            window.press(window.words.allow);
-            *window.machine.host.borrow_mut() = Some(Status::default());
-        }),
-        ("this-computer-on", some_clients(), |window| {
-            window.turn_to(Page::ThisComputer);
-        }),
-        ("this-computer-letting-in", some_clients(), |window| {
-            window.turn_to(Page::ThisComputer);
-            window.press(window.words.let_in);
-        }),
-        ("this-computer-code", some_clients(), |window| {
-            window.turn_to(Page::ThisComputer);
-            window.press(window.words.let_in);
-            window.press(window.words.show_code);
-            window.machine.host_answers(None);
-            let now = window.machine.now.get();
-            window.machine.now.set(now + Duration::from_secs(28));
-        }),
-        ("this-computer-paired", some_clients(), |window| {
-            window.turn_to(Page::ThisComputer);
-            window.press(window.words.let_in);
-            window.press(window.words.show_code);
-            window.machine.host_answers(None);
-            window.settle();
-            let tablet = a_client(3, Some("Tablet"), Rights::Watch);
-            window.machine.clients.borrow_mut().push(tablet);
-            window.machine.host_says(|status| status.invitation = None);
-        }),
-        ("settings", Pretended::default(), |window| {
-            window.turn_to(Page::Settings);
-        }),
-        ("settings-checked", Pretended::default(), |window| {
-            window.turn_to(Page::Settings);
-            window.harness.state_mut().preferences.draft.megabits = "0".to_owned();
-            let machine = Rc::clone(&window.machine);
-            let preferences = &mut window.harness.state_mut().preferences;
-            preferences.try_everything(machine.as_ref());
-            machine.finishes_the_check();
-        }),
-    ]
-}
-
-/// Where a person finds the pictures.
-fn pictures() -> PathBuf {
-    let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/interface");
-    std::fs::create_dir_all(&target).unwrap();
-    target
-}
-
-/// Draws every page for a person to look at. That it can be done says that
-/// there is a letter for all that is said.
-fn draw_every_page(language: Language, theme: Theme) {
-    /// Sharper than most displays, for who looks at them closely.
-    const SCALE: f32 = 1.5;
-
-    let directory = pictures();
-    let in_short = match language {
-        Language::Spanish => "es",
-        Language::English => "en",
-    };
-    let look = match theme {
-        Theme::Light => "light",
-        Theme::Dark => "dark",
-    };
-    for (name, machine, act) in sights() {
-        let mut size = SIZE;
-        if name.starts_with("settings") {
-            size.y = HIGH;
-        }
-        let mut window = Window::drawn(machine, language, theme, size, SCALE);
-        act(&mut window);
-        window.settle();
-
-        let back = Colours::of(theme).back;
-        let picture = canvas::picture(&window.harness, &window.textures, back);
-
-        let file = format!("{name}-{in_short}-{look}.png");
-        picture.save(directory.join(file)).unwrap();
-    }
-}
-
-#[test]
-fn every_page_is_drawn_in_spanish_and_light() {
-    draw_every_page(Language::Spanish, Theme::Light);
-}
-
-#[test]
-fn every_page_is_drawn_in_spanish_and_dark() {
-    draw_every_page(Language::Spanish, Theme::Dark);
-}
-
-#[test]
-fn every_page_is_drawn_in_english_and_light() {
-    draw_every_page(Language::English, Theme::Light);
-}
-
-#[test]
-fn every_page_is_drawn_in_english_and_dark() {
-    draw_every_page(Language::English, Theme::Dark);
-}
-
-#[test]
-fn nothing_is_cut_off_in_the_narrowest_window() {
-    for language in [Language::Spanish, Language::English] {
-        for (name, machine, act) in sights() {
-            let mut window = Window::drawn(machine, language, Theme::Light, NARROW, 1.0);
-            act(&mut window);
-            window.settle();
-
-            for node in window.harness.root().children_recursive() {
-                let node = node.accesskit_node();
-                // What has no place holds others that have one.
-                let right = node.bounding_box().map_or(0.0, |place| place.x1);
-                assert!(
-                    right <= f64::from(NARROW.x) + 0.5,
-                    "{name} in {language:?}: {:?} ends at {right}",
-                    node.label(),
-                );
-            }
-        }
-    }
 }

@@ -1,7 +1,7 @@
 //! The machine this program runs on.
 
 use std::io::{self, ErrorKind};
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -13,7 +13,7 @@ use cast_identity::{
     Code, Fingerprint, Identity, KnownClient, KnownClients, KnownHost, KnownHosts,
 };
 use cast_local::desk::{Ask, AskId, DeskError, Status, Visitor};
-use cast_local::{ClientOrder, HostOrder, Program, check};
+use cast_local::{ClientOrder, HostOrder, Program, check, firewall};
 use cast_session::ClientPipeline;
 use cast_transport::backend::quic;
 
@@ -26,6 +26,11 @@ const CLIENT: &str = "cast-client";
 const HOST: &str = "cast-host";
 /// File, inside the application's data directory, of the settings.
 const SETTINGS: &str = "settings.json";
+
+/// The ports to listen on where the usual one cannot be used. Windows keeps
+/// some for itself in blocks of a hundred, on each machine others and mostly
+/// above 49,152, so they are below that and far from each other.
+const OTHER_PORTS: [u16; 6] = [28_800, 26_800, 23_800, 21_800, 19_800, 17_800];
 
 /// This machine, for the user who sits at it.
 pub(crate) struct ThisMachine {
@@ -128,6 +133,30 @@ impl Machine for ThisMachine {
         (!own.is_unspecified()).then_some(own)
     }
 
+    fn another_port(&self, listen: SocketAddr) -> Option<SocketAddr> {
+        let others = OTHER_PORTS
+            .into_iter()
+            .filter(|&port| port != listen.port());
+        // And if none of them will do, the one that the system picks.
+        let mut others = others.chain([0]);
+        others.find_map(|port| {
+            let tried = UdpSocket::bind((listen.ip(), port)).ok()?;
+            Some(SocketAddr::new(
+                listen.ip(),
+                tried.local_addr().ok()?.port(),
+            ))
+        })
+    }
+
+    fn remedy_for_the_firewall(&self) -> Receiver<Option<String>> {
+        in_the_background("cast-firewall", || {
+            firewall::remedy_for(HOST).unwrap_or_else(|error| {
+                tracing::debug!(%error, "it is not known what the firewall does");
+                None
+            })
+        })
+    }
+
     fn check(&self) -> Receiver<Checked> {
         let tried = |program| check::abilities_of(program).map_err(not_started);
         in_the_background("cast-check", move || Checked {
@@ -208,4 +237,27 @@ fn files(error: impl std::error::Error + 'static) -> Trouble {
 fn told(error: &(dyn std::error::Error + 'static), trouble: Trouble) -> Trouble {
     tracing::warn!(error = app::chain(error), %trouble, "the user is told of a trouble");
     trouble
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_port_is_one_that_can_be_listened_on() {
+        let machine = ThisMachine {
+            paired: PathBuf::new(),
+            identity: PathBuf::new(),
+            settings: PathBuf::new(),
+            desk: Visitor::of(std::path::Path::new("")),
+        };
+        let held = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let taken = held.local_addr().unwrap();
+
+        let other = machine.another_port(taken).unwrap();
+
+        assert_eq!(other.ip(), taken.ip());
+        assert_ne!(other.port(), taken.port());
+        assert_ne!(other.port(), 0);
+    }
 }

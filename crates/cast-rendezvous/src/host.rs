@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use cast_identity::{Fingerprint, Identity};
@@ -57,6 +58,7 @@ pub enum PresenceError {
 pub struct Presence {
     /// There until this is dropped.
     runtime: Option<Runtime>,
+    is_connected: Arc<AtomicBool>,
 }
 
 impl Presence {
@@ -88,10 +90,18 @@ impl Presence {
             places: Arc::new(Semaphore::new(MOST_VISITS)),
         });
         let runtime = runtime()?;
-        runtime.spawn(stay_there(reaching, host));
+        let is_connected = Arc::new(AtomicBool::new(false));
+        runtime.spawn(stay_there(reaching, host, Arc::clone(&is_connected)));
         Ok(Self {
             runtime: Some(runtime),
+            is_connected,
         })
+    }
+
+    /// Whether the host is connected to the server at this moment.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.is_connected.load(Ordering::Relaxed)
     }
 }
 
@@ -119,8 +129,9 @@ impl fmt::Debug for Host {
     }
 }
 
-/// Connects to the server again and again.
-async fn stay_there(reaching: Reaching, host: Arc<Host>) {
+/// Connects to the server again and again, and says in `is_connected` how it
+/// stands.
+async fn stay_there(reaching: Reaching, host: Arc<Host>, is_connected: Arc<AtomicBool>) {
     let mut waits = Waits::default();
     // A server that is away for a week is said to be so once.
     let mut is_said = false;
@@ -130,9 +141,11 @@ async fn stay_there(reaching: Reaching, host: Arc<Host>) {
                 let since = Instant::now();
                 let ended = be_there(line, &host, || {
                     is_said = false;
+                    is_connected.store(true, Ordering::Relaxed);
                     tracing::info!("the clients that are paired find this host through the server");
                 })
                 .await;
+                is_connected.store(false, Ordering::Relaxed);
                 if since.elapsed() >= LASTED {
                     waits = Waits::default();
                 }

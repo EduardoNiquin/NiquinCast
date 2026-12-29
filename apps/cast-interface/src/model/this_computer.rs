@@ -1,19 +1,22 @@
 //! Who comes in to this computer.
 
+mod firewall;
+
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, KnownClient, Rights};
 use cast_local::desk::{Ask, AskId, Status};
 
+use self::firewall::Firewall;
 use super::name_in;
 use crate::machine::{Machine, Running};
 use crate::settings::Settings;
 
-/// How many of the first digits of a fingerprint stand for a client that has
-/// no name.
-const DIGITS: usize = 8;
+/// How long a host may take to connect to its server before the user is told
+/// that it has not.
+const CONNECTING: Duration = Duration::from_secs(5);
 
 /// The host of this computer, and those it lets in.
 pub(crate) struct ThisComputer {
@@ -24,6 +27,8 @@ pub(crate) struct ThisComputer {
     program: Option<Box<dyn Running>>,
     /// Whether the host was asked to end.
     is_stopping: bool,
+    /// Whether it is to be started again once it has.
+    is_restarting: bool,
     /// What went wrong last.
     pub(crate) trouble: Option<Trouble>,
     /// The code to be asked for, while the user fills in for whom.
@@ -36,6 +41,9 @@ pub(crate) struct ThisComputer {
     pub(crate) forgetting: Option<Fingerprint>,
     /// Where others on the network reach this computer.
     reached_at: Option<std::net::IpAddr>,
+    firewall: Firewall,
+    /// Since when the host has been without its server, if it is.
+    without_server_since: Option<SystemTime>,
 }
 
 /// Whether others may come in.
@@ -55,6 +63,14 @@ pub(crate) struct On {
     pub(crate) address: SocketAddr,
     /// Whether only programs on this very computer reach it there.
     pub(crate) is_only_here: bool,
+    /// Whether the server is there through which the others find it on any
+    /// network, if there is to be one and it is known by now.
+    pub(crate) is_findable: Option<bool>,
+    /// Whether an icon on the desktop says so, if that is known by now.
+    pub(crate) has_icon: Option<bool>,
+    /// What an administrator can do against the firewall, if that keeps the
+    /// others from the address.
+    pub(crate) remedy: Option<String>,
     /// The client that is connected, by its name, and what it may do.
     pub(crate) client: Option<(String, Rights)>,
     /// The code to give to the next one.
@@ -110,12 +126,15 @@ impl ThisComputer {
             clients: machine.clients(),
             program: None,
             is_stopping: false,
+            is_restarting: false,
             trouble: None,
             inviting: None,
             shown: None,
             outcome: None,
             forgetting: None,
             reached_at: machine.network_address(),
+            firewall: Firewall::default(),
+            without_server_since: None,
         }
     }
 
@@ -149,6 +168,11 @@ impl ThisComputer {
         On {
             address,
             is_only_here: listens.ip().is_loopback(),
+            is_findable: status
+                .is_findable
+                .filter(|&is| is || self.is_long_without_server(machine)),
+            has_icon: status.has_icon,
+            remedy: self.firewall.remedy.clone(),
             client: client.map(|client| (self.name_of(client.fingerprint), client.may)),
             code: open.map(|open| ShownCode {
                 code: open.code.clone(),
@@ -156,6 +180,26 @@ impl ThisComputer {
                 left: open.until.duration_since(machine.now()).unwrap_or_default(),
             }),
         }
+    }
+
+    /// Whether a host lets others in that runs by other settings than
+    /// `settings`.
+    pub(crate) fn runs_otherwise(&self, settings: &Settings) -> bool {
+        let status = self.status.as_ref().ok().and_then(Option::as_ref);
+        let order = status.and_then(|status| status.order.as_ref());
+        !self.is_stopping && order.is_some_and(|order| *order != settings.host_order())
+    }
+
+    /// Whether somebody is connected, whom a stop would cut off.
+    pub(crate) fn has_somebody(&self) -> bool {
+        let status = self.status.as_ref().ok().and_then(Option::as_ref);
+        status.is_some_and(|status| status.client.is_some())
+    }
+
+    fn is_long_without_server(&self, machine: &dyn Machine) -> bool {
+        let since = self.without_server_since;
+        let since = since.and_then(|since| machine.now().duration_since(since).ok());
+        since.is_some_and(|since| since >= CONNECTING)
     }
 
     /// The clients that are let in, whether others may come in now or not.
@@ -189,6 +233,12 @@ impl ThisComputer {
             Ok(_) => self.is_stopping = true,
             Err(trouble) => self.trouble = Some(trouble),
         }
+    }
+
+    /// Has the host start again, by the settings that count by then.
+    pub(crate) fn restart(&mut self, machine: &dyn Machine) {
+        self.stop(machine);
+        self.is_restarting = self.is_stopping;
     }
 
     /// Lets the user say whom they want to let in.
@@ -241,8 +291,9 @@ impl ThisComputer {
         }
     }
 
-    /// Looks what has become of everything.
-    pub(crate) fn refresh(&mut self, machine: &dyn Machine) {
+    /// Looks what has become of everything. A host that is to start again does
+    /// so by `settings`.
+    pub(crate) fn refresh(&mut self, machine: &dyn Machine, settings: &Settings) {
         // The clients after the host: who came in by a code that is gone is
         // in the list by then.
         self.status = machine.host();
@@ -257,7 +308,20 @@ impl ThisComputer {
             self.is_stopping = false;
             self.inviting = None;
             self.shown = None;
+            if std::mem::take(&mut self.is_restarting) {
+                self.start(machine, settings);
+            }
         }
+        let status = self.status.as_ref().ok().and_then(Option::as_ref);
+        let is_without = status.is_some_and(|status| status.is_findable == Some(false));
+        let since = self.without_server_since.unwrap_or_else(|| machine.now());
+        self.without_server_since = is_without.then_some(since);
+        // Who is connected got through it.
+        let is_reached_for = status.is_some_and(|status| {
+            let is_open = |address: SocketAddr| !address.ip().is_loopback();
+            status.address.is_some_and(is_open) && status.client.is_none()
+        });
+        self.firewall.refresh(machine, is_reached_for);
         self.hear_the_answer();
         self.look_after_the_code();
     }
@@ -314,10 +378,7 @@ impl ThisComputer {
 /// What the user knows a client by: its name, or else how the fingerprint
 /// begins that it shows when it starts.
 pub(crate) fn called(name: Option<&str>, client: Fingerprint) -> String {
-    name.map_or_else(
-        || client.to_string().chars().take(DIGITS).collect(),
-        str::to_owned,
-    )
+    name.map_or_else(|| client.first_digits(), str::to_owned)
 }
 
 #[cfg(test)]

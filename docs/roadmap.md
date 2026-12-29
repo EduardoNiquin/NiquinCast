@@ -907,10 +907,10 @@ Then:
   - [ ] Pairing through the server. A client that has a code does not know whom
         to ask for: a short name for a host while it pairs, which says nothing
         of the code and cannot be guessed in the time there is
-  - [ ] The interface: where to enter the server, the option in the orders of
+  - [x] The interface: where to enter the server, the option in the orders of
         `cast-local`, and troubles of their own for a server that is not there,
-        a host that is not, and no way between the two. Now all are
-        `Unreachable`
+        a host that is not, and no way between the two
+        ([ADR 0073](adr/0073-an-interface-in-use.md))
   - [ ] The address of the server handed over with the pairing, so that it is
         entered at the host alone
   - [ ] Two machines behind one router find each other so: their addresses
@@ -918,8 +918,9 @@ Then:
   - [ ] A server behind a web server that has port 443: the PROXY protocol, which
         says where each connection came from, believed from the address of that
         web server alone. Until then all would share the limits of one address
-  - [ ] A host and a client that try the known address and the server at once,
+  - [x] A client that tries the known address, and the server a second later,
         so that nobody has to say which
+        ([ADR 0073](adr/0073-an-interface-in-use.md))
 - [ ] NAT traversal, as asked for by the user on 2026-12-21 after the way
       Parsec connects: each side learns its public address from a STUN
       server, the signaling service exchanges them, and both send to each
@@ -985,14 +986,26 @@ Then:
         hour the same day with the programs of the command line and without
         that wait: 18 ms in the median, none lost in most seconds
   - [ ] The same with a screen reader
-  - [ ] What the window of a stream says to its user, in their language. It
-        is in English
-  - [ ] A computer that proves another identity told apart from one that does
-        not answer. `TransportError::Connect` has both in words
-  - [ ] Settings of a host that count while it runs
+  - [x] What the window of a stream says to its user, in their language, and
+        the check of what a computer can do
+        ([ADR 0073](adr/0073-an-interface-in-use.md))
+  - [x] A computer that proves another identity told apart from one that does
+        not answer
+  - [x] Settings of a host that runs: a button starts it again to use them
   - [ ] Letters for names in scripts that Noto Sans does not have
   - [x] An icon of its own ([ADR 0071](adr/0071-installers.md))
-  - [ ] A tray icon that says whether others may come in and who is there
+  - [x] A tray icon that says whether others may come in and who is there, of
+        the host itself, and a notification when somebody comes
+        ([ADR 0073](adr/0073-an-interface-in-use.md))
+  - [ ] That icon seen by hand: on KDE Plasma, also after `plasmashell` was
+        started again, on Windows with the keyboard too, and on a desktop
+        without a place for icons
+  - [ ] A window that is open already comes to the front on Wayland when the
+        icon is pressed. It takes the token of the desktop, which the first
+        window would have to use, and winit has no call for that
+  - [ ] A host on Windows whose port is taken, and one that the firewall
+        blocks, seen by hand: whether the page says so, and whether the command
+        it offers helps, on a private and on a public network
   - [ ] AccessKit on `zbus` 6, and the three exceptions in `deny.toml` gone
 - [x] Installers: an RPM for Fedora, with an entry in the menu, a systemd unit
       that is left off and the rule for gamepads, and an MSI for Windows, for
@@ -1006,7 +1019,7 @@ Then:
         screen again after a restart
   - [ ] The MSI on a Windows that never had Visual Studio or its runtime, and
         for a user who is no administrator, whom the firewall blocks whatever
-        they answer. The interface could say so, with the rule that helps
+        they answer
   - [ ] Signing, once somebody decides which way
   - [ ] A page in the software centres of Linux, which takes a description in
         AppStream's form and pictures of the window

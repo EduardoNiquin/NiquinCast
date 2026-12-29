@@ -43,10 +43,22 @@ macro_rules! troubles {
 }
 
 troubles! {
-    /// Nobody answers at the address, or not the host that is known there.
+    /// Nobody answers at the address.
     Unreachable,
+    /// Who answers at the address is not the host that is known there.
+    AnotherComputer,
     /// The address is none, or no machine has that name.
     BadAddress,
+    /// The server that finds hosts cannot be reached.
+    ServerUnreachable,
+    /// Who answers in the place of that server is not the one that the user
+    /// named.
+    AnotherServer,
+    /// The server does not find the host, which is not there or does not
+    /// know this machine: it does not say which.
+    NotFound,
+    /// The host was found, and no way between the two machines opens.
+    NoPath,
     /// The host does not know this machine, or this machine not the host.
     Unpaired,
     /// The host streams to another client.
@@ -75,7 +87,9 @@ troubles! {
     NoScreen,
     /// This machine cannot be controlled, or its user said no.
     NoControl,
-    /// The address to listen on is taken, or is none of this machine.
+    /// The port to listen on is taken by another program, or by the system.
+    PortTaken,
+    /// The address to listen on is none of this machine.
     CannotListen,
     /// What this machine keeps in files cannot be read or written.
     Files,

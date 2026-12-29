@@ -6,7 +6,7 @@ use cast_core::paths::NoHomeDirectory;
 use cast_core::trouble::Trouble;
 use cast_identity::{IdentityError, StoreError};
 use cast_render::RenderError;
-use cast_session::{PairError, SearchError, SessionError};
+use cast_session::{NeitherWay, PairError, SessionError};
 use cast_transport::TransportError;
 
 use crate::hosts::NotPaired;
@@ -19,7 +19,7 @@ pub(crate) fn of(error: &anyhow::Error) -> Trouble {
             Some(error.into())
         } else if let Some(error) = cause.downcast_ref::<PairError>() {
             Some(error.into())
-        } else if let Some(error) = cause.downcast_ref::<SearchError>() {
+        } else if let Some(error) = cause.downcast_ref::<NeitherWay>() {
             Some(error.into())
         } else if cause.is::<NotPaired>() {
             Some(Trouble::Unpaired)
@@ -30,6 +30,8 @@ pub(crate) fn of(error: &anyhow::Error) -> Trouble {
             || cause.is::<NoHomeDirectory>()
         {
             Some(Trouble::Files)
+        } else if let Some(TransportError::AnotherHost { .. }) = cause.downcast_ref() {
+            Some(Trouble::AnotherComputer)
         } else if cause.is::<TransportError>() {
             // One that breaks later is an error of the session.
             Some(Trouble::Unreachable)
@@ -56,11 +58,23 @@ mod tests {
         let lost = || TransportError::Lost("gone".to_owned());
         for (error, trouble) in [
             (anyhow::Error::new(lost()), Trouble::Unreachable),
+            (
+                TransportError::AnotherHost {
+                    proved: [1; 32].into(),
+                    expected: [2; 32].into(),
+                }
+                .into(),
+                Trouble::AnotherComputer,
+            ),
             (SessionError::Transport(lost()).into(), Trouble::Lost),
             (SessionError::Refused(Refusal::Busy).into(), Trouble::Busy),
             (
-                SearchError::NotFound(FindError::NotThere).into(),
-                Trouble::Unreachable,
+                NeitherWay {
+                    at_its_address: Box::new(lost()),
+                    through_the_server: FindError::NotThere.into(),
+                }
+                .into(),
+                Trouble::NotFound,
             ),
             (NotPaired("desk".to_owned()).into(), Trouble::Unpaired),
             (io::Error::other("no such name").into(), Trouble::BadAddress),

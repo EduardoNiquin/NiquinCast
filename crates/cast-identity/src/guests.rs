@@ -141,6 +141,15 @@ impl Guests {
         }
     }
 
+    /// What the user of the host knows `client` by: its name, or else the
+    /// first digits of its fingerprint.
+    pub fn name_of(&self, client: Fingerprint) -> String {
+        let known = self.known.all().unwrap_or_default().into_iter();
+        let mut same = known.filter(|known| known.fingerprint == client);
+        let name = same.next().and_then(|known| known.name);
+        name.unwrap_or_else(|| client.first_digits())
+    }
+
     /// Whether any client that may come in may control the host.
     ///
     /// # Errors

@@ -5,6 +5,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 
 use cast_local::{ClientOrder, HostOrder, PORT};
+use cast_rendezvous::ServerAddress;
 use serde::{Deserialize, Serialize};
 
 /// The most megabits a second that the programs take without being told.
@@ -23,6 +24,10 @@ pub(crate) struct Settings {
     pub(crate) listen: SocketAddr,
     /// Whether both sides look for a shorter way to each other.
     pub(crate) direct: bool,
+    /// The server through which computers find each other that are not on one
+    /// network, if there is one.
+    #[serde(with = "as_written")]
+    pub(crate) server: Option<ServerAddress>,
     /// Whether sound goes with the picture.
     pub(crate) sound: bool,
     /// Whether each frame waits for the display.
@@ -38,6 +43,7 @@ impl Default for Settings {
         Self {
             listen: (Ipv4Addr::UNSPECIFIED, PORT).into(),
             direct: false,
+            server: None,
             sound: true,
             vsync: true,
             megabits: MEGABITS,
@@ -61,6 +67,7 @@ impl Settings {
         HostOrder {
             listen: self.listen,
             direct: self.direct,
+            server: self.server.as_ref().map(ToString::to_string),
             sound: self.sound,
             megabits: self.megabits,
         }
@@ -71,10 +78,34 @@ impl Settings {
         ClientOrder {
             address: address.to_owned(),
             direct: self.direct,
+            server: self.server.as_ref().map(ToString::to_string),
             sound: self.sound,
             vsync: self.vsync,
             full_screen,
         }
+    }
+}
+
+/// The address of a server in a file: as the server prints it.
+mod as_written {
+    use cast_rendezvous::ServerAddress;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    #[allow(clippy::ref_option, reason = "it is what serde gives")]
+    pub(super) fn serialize<S: Serializer>(
+        server: &Option<ServerAddress>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let written = server.as_ref().map(ToString::to_string);
+        written.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ServerAddress>, D::Error> {
+        let written = Option::<String>::deserialize(deserializer)?;
+        let server = written.map(|text| text.parse()).transpose();
+        server.map_err(D::Error::custom)
     }
 }
 
@@ -87,6 +118,7 @@ mod tests {
         let settings = Settings {
             listen: "192.0.2.1:5000".parse().unwrap(),
             direct: true,
+            server: Some(crate::testing::SERVER.parse().unwrap()),
             sound: false,
             vsync: false,
             megabits: NonZeroU32::new(35).unwrap(),
@@ -106,5 +138,17 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(read, expected);
+    }
+
+    #[test]
+    fn a_server_is_named_to_both_programs() {
+        let settings = Settings {
+            server: Some(crate::testing::SERVER.parse().unwrap()),
+            ..Settings::default()
+        };
+
+        let named = Some(crate::testing::SERVER.to_owned());
+        assert_eq!(settings.host_order().server, named);
+        assert_eq!(settings.client_order("desk:1", false).server, named);
     }
 }

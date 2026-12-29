@@ -758,6 +758,7 @@ dependencies = [
  "cast-rendezvous",
  "cast-session",
  "cast-transport",
+ "cast-words",
  "clap",
  "tempfile",
  "thiserror 2.0.21",
@@ -817,6 +818,8 @@ dependencies = [
  "cast-rendezvous",
  "cast-session",
  "cast-transport",
+ "cast-tray",
+ "cast-words",
  "clap",
  "tempfile",
  "tracing",
@@ -872,15 +875,16 @@ dependencies = [
  "cast-core",
  "cast-identity",
  "cast-local",
+ "cast-rendezvous",
  "cast-session",
  "cast-transport",
+ "cast-words",
  "dark-light",
  "eframe",
  "egui_kittest",
  "image",
  "serde",
  "serde_json",
- "sys-locale",
  "tracing",
  "winresource",
 ]
@@ -907,6 +911,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "windows 0.101.0",
+ "windows-registry",
 ]
 
 [[package]]
@@ -961,6 +967,7 @@ dependencies = [
  "cast-render",
  "cast-rendezvous",
  "cast-transport",
+ "cast-words",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1001,6 +1008,29 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "cast-tray"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "image",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows 0.101.0",
+ "zbus 6.9.0",
+]
+
+[[package]]
+name = "cast-words"
+version = "0.1.0"
+dependencies = [
+ "cast-core",
+ "cast-identity",
+ "sys-locale",
 ]
 
 [[package]]
@@ -4576,6 +4606,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom 0.4.4",
  "js-sys",
  "serde_core",
  "wasm-bindgen",
@@ -5157,6 +5188,17 @@ checksum = "f0a017bb8eab108f37103deaa4eaad24ce324c30c6f72628a59250be24c87466"
 dependencies = [
  "windows-core 0.101.0",
  "windows-time",
+]
+
+[[package]]
+name = "windows-registry"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12fbe4d85e19fcacc2735a3585205c4fb144b6a434db14d4c17919f2caca2ae7"
+dependencies = [
+ "windows-link 0.101.0",
+ "windows-result 0.101.0",
+ "windows-strings 0.101.0",
 ]
 
 [[package]]

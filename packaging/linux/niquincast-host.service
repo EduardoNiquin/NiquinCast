@@ -17,6 +17,9 @@ ExecStart=/usr/bin/cast-host --listen 0.0.0.0:47800
 # ends: its user has to do something about that, and may have said no to the
 # desktop, which would ask them again and again.
 Restart=on-abnormal
+# A window that was opened from its icon is no part of it, and stays when the
+# host ends.
+KillMode=process
 RestartSec=5
 
 [Install]

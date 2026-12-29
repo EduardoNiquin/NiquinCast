@@ -66,6 +66,14 @@ pub(super) fn field(ui: &mut Ui, label: &str, text: &mut String, width: f32) -> 
         .labelled_by(label.id)
 }
 
+/// A line that is too long for one, all of which is to be seen.
+pub(super) fn long_field(ui: &mut Ui, label: &str, text: &mut String) -> Response {
+    let label = ui.label(label);
+    let edit = TextEdit::multiline(text).desired_rows(2);
+    ui.add(edit.desired_width(f32::INFINITY))
+        .labelled_by(label.id)
+}
+
 /// Puts the keyboard into `first`, the first field of something that was
 /// opened just now.
 pub(super) fn begin_in(ui: &Ui, first: &Response) {
