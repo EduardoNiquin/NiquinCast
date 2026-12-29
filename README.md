@@ -6,8 +6,8 @@ The project is in an early stage. Host and client connect over the network
 with an encrypted QUIC transport, in which the client verifies the host. The
 host streams the screen of a Linux desktop, encoded in HEVC or H.264 on an
 NVIDIA card; with NVIDIA's own driver the screen goes from the desktop to
-the encoder without leaving the card. A host on Windows streams its primary
-display, encoded in H.264 by any graphics card whose driver brings an
+the encoder without leaving the card. A host on Windows streams one of its
+displays, encoded in H.264 by any graphics card whose driver brings an
 encoder for Media Foundation. The client decodes the stream and shows it in
 a window. On Windows, and on Linux with an NVIDIA card and its own driver, it
 decodes on the graphics card where the card takes the stream, and in software
@@ -128,7 +128,9 @@ language of the system. It starts the two others, which have to be beside it.
   and is there when it is opened again. For as long as it runs, an icon beside
   the clock says so, and who is connected; it opens the window and stops the
   host. Windows hides new icons behind the arrow there. A notification says when
-  somebody comes in. On Linux the desktop asks which screen to share.
+  somebody comes in. On Linux the desktop asks which screen to share, and does
+  so again with *Choose another*. On Windows with several displays, they are on
+  the same page to choose from.
 - **While nobody is here**, on the same page, are two switches, both off at
   first. *Allow access when I log in* has a host start by itself then, with the
   settings that were made in the window. Allow access from the window once before,
@@ -161,8 +163,10 @@ cargo run --release -p cast-host -- --pair control
 ```
 
 On Linux the host streams the screen. The first time, the desktop asks which
-screen to share; the answer is remembered. On Windows it streams the primary
-display, and nobody is asked; it does not start while the desktop is locked.
+screen to share; the answer is remembered, and `cast-host displays --choose`
+has it ask again. On Windows it streams the main display, and nobody is asked;
+`cast-host displays` lists the others, by the names that `--display` takes. It
+does not start while the desktop is locked.
 Just to try the connection, it can stream a moving test pattern instead:
 
 ```bash
@@ -292,12 +296,13 @@ is no picture; the log is in English.
 
 The window takes the size of the stream when the first frame arrives, or the
 largest of its shape that the display has room for. With Ctrl, Alt and Shift
-held, three keys are the client's own, and no other key reaches the host:
+held, four keys are the client's own, and no other key reaches the host:
 
 | Keys | |
 |---|---|
 | Ctrl+Alt+Shift+F | Full screen, or back to the window. `--full-screen` starts in it |
 | Ctrl+Alt+Shift+S | Shows that line over the picture, or hides it. `--report` starts with it |
+| Ctrl+Alt+Shift+D | The next display of a Windows host with several, for a client that controls it |
 | Ctrl+Alt+Shift+Q | Closes the client |
 
 In full screen, a client that controls its host also takes the keys that its

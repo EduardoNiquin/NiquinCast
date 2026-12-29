@@ -1,7 +1,8 @@
 # 0057. The screen of Windows
 
 - Status: accepted; refined by 0061 (what the region is for, and that it
-  follows the display) and 0062 (the pointer beside the picture)
+  follows the display), 0062 (the pointer beside the picture) and 0079 (which
+  display it is)
 - Date: 2026-12-28
 - Refines: 0011 (screen capture, on Windows), 0017 (a picture on the card of
   Windows, made by a capturer), 0031 (a screen that stays on the card, there)

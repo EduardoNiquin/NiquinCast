@@ -739,7 +739,10 @@ These gaps are deliberate and are closed by the step that first needs them.
   refresh later. See
   [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
   [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
-- **Capture on Windows:** the primary display alone, and nobody is asked.
+- **Capture on Windows:** one display, the main one or the one that the user of
+  the host chose, and nobody is asked. A client that controls the host can go
+  to the next, without being told which there are
+  ([ADR 0079](adr/0079-the-display-that-is-shown.md)).
   Nothing of it was tried on a real desktop yet. While the desktop is locked
   or asks for an administrator, the client goes on seeing the last picture,
   and a host started or connected to then has no screen to show. A display
@@ -750,9 +753,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   colours of a display in HDR were not looked at. See
   [ADR 0057](adr/0057-the-screen-of-windows.md) and
   [ADR 0062](adr/0062-the-pointer-of-windows.md).
-- **Capture on Linux:** one screen, picked by the user of the host,
-  from a desktop that draws in BGRX or BGRA. With an NVIDIA card and its
-  driver, every frame is copied once on the card, out of the DMA-BUF the
+- **Capture on Linux:** one screen, picked by the user of the host at their
+  desktop, which no client can change. The desktop has to draw in BGRX or
+  BGRA. With an NVIDIA card and its driver, every frame is copied once on the card, out of the DMA-BUF the
   desktop lends; elsewhere, or when the desktop lends none, once out of
   the memory PipeWire lends. A desktop that offers explicit
   synchronization is not asked for it: what the card reads is what its
@@ -829,5 +832,6 @@ crates/cast-render/src/
   them and returns an `Ability` of `cast-core`: which backend works here, and
   why another does not, as `cast_capture::backend::screen_ability` does. It
   asks the user nothing. `cast-host check` and `cast-client check` log them,
-  and a program with windows can show them. See
+  and a program with windows can show them. `cast-host displays` hands over
+  the displays there are in the same way. See
   [ADR 0066](adr/0066-what-a-machine-can-do.md).

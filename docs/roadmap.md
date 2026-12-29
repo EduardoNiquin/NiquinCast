@@ -763,7 +763,16 @@ Then:
         sent as many places, and one for each refresh would do
   - [ ] A Windows host without a mouse: whether it shows a pointer once input
         is injected. If not, its client sees none and has its mouse caught
-  - [ ] The display chosen by the user, and not the primary one alone
+  - [x] The display chosen by the user, and not the primary one alone: at the
+        host, in the interface and with `--display`, and by a client that
+        controls it, which goes from one to the next. On Linux the desktop asks
+        again with a button
+        ([ADR 0079](adr/0079-the-display-that-is-shown.md))
+  - [ ] That tried on a Windows machine with two displays, and *Choose another*
+        on a Linux desktop, by the procedure of
+        [ADR 0079](adr/0079-the-display-that-is-shown.md)
+  - [ ] Several screens of a Linux desktop, which the portal can share at once,
+        for a client to go from one to the next
   - [x] Control of a Windows host, through `SendInput`: the pointer, its
         buttons, the wheel and the keyboard, on displays of any scale. The
         region that control goes by follows a display that changes its size
