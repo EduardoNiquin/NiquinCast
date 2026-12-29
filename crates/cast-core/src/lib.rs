@@ -4,6 +4,7 @@
 //! the workspace may depend on it.
 
 pub mod ability;
+pub mod allowance;
 pub mod answers;
 pub mod app;
 pub mod console;
