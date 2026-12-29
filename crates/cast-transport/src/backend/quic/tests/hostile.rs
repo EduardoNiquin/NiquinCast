@@ -12,8 +12,9 @@ use super::{LOCALHOST, ROOMY, accept, message, next, recv};
 use crate::backend::quic::QuicListener;
 use crate::backend::quic::code::{Encoder, Shape};
 use crate::backend::quic::config::transport;
-use crate::backend::quic::fragment::{HEADER_LEN, Request};
-use crate::backend::quic::link::RELIABLE_STREAM;
+use crate::backend::quic::direct::Direct;
+use crate::backend::quic::fragment::{BEAT, HEADER_LEN, Request};
+use crate::backend::quic::line::RELIABLE_STREAM;
 use crate::backend::quic::repair::MOST_KEPT;
 use crate::{Connection, ReceiveLimits, TransportError};
 
@@ -28,6 +29,35 @@ fn host_and_raw_peer() -> (Connection, RawPeer) {
         transport(ROOMY),
     );
     (accept(&mut listener), peer)
+}
+
+/// A host that looks for direct paths, and a raw peer that said it would
+/// and found none.
+fn host_with_ways_and_raw_peer() -> (Connection, RawPeer) {
+    let identity = Identity::generate().unwrap();
+    let nowhere = Direct::within_this_machine(Vec::new(), 0);
+    let mut listener =
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, ROOMY, nowhere, |_| true)
+            .unwrap();
+
+    let peer = RawPeer::connect_and_find_no_path(
+        listener.local_address(),
+        identity.fingerprint(),
+        transport(ROOMY),
+    );
+    (accept(&mut listener), peer)
+}
+
+/// Reliable message `number`, as it goes over a connection that may move.
+fn numbered(number: u64, message: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(message.len()).unwrap();
+    [&len.to_le_bytes()[..], &number.to_le_bytes(), message].concat()
+}
+
+/// A beat that says that its sender took `taken` reliable messages.
+fn beat(taken: u64) -> Vec<u8> {
+    let (number, over) = (0_u32.to_le_bytes(), 0_u32.to_le_bytes());
+    [&[BEAT][..], &number, &taken.to_le_bytes(), &over].concat()
 }
 
 /// The datagrams of unreliable message `number`, cut as a sender of this
@@ -267,4 +297,61 @@ fn a_request_for_a_message_no_longer_kept_costs_nothing() {
         matches!(after, Ok(crate::Received::TimedOut)),
         "receiving gave {after:?}"
     );
+}
+
+#[test]
+fn a_reliable_message_that_comes_again_is_taken_once() {
+    let (mut host, peer) = host_with_ways_and_raw_peer();
+    let first = numbered(0, b"first");
+
+    let sent = [
+        &[RELIABLE_STREAM][..],
+        &first,
+        &first,
+        &numbered(1, b"second"),
+    ]
+    .concat();
+    let _open = peer.open(&sent);
+
+    assert_eq!(next(&mut host), Some(b"first".to_vec()));
+    assert_eq!(next(&mut host), Some(b"second".to_vec()));
+}
+
+#[test]
+fn a_reliable_message_left_out_disconnects_the_peer() {
+    let (mut host, peer) = host_with_ways_and_raw_peer();
+
+    let sent = [&[RELIABLE_STREAM][..], &numbered(1, b"second")].concat();
+    let _open = peer.open(&sent);
+
+    assert_disconnected_for(&mut host, "left out a reliable message");
+}
+
+#[test]
+fn a_beat_that_takes_what_was_never_sent_disconnects_the_peer() {
+    let (mut host, peer) = host_with_ways_and_raw_peer();
+
+    peer.datagram(&beat(1));
+
+    assert_disconnected_for(&mut host, "took a message never sent");
+}
+
+#[test]
+fn a_beat_of_another_length_disconnects_the_peer() {
+    let (mut host, peer) = host_with_ways_and_raw_peer();
+    let mut long = beat(0);
+    long.push(0);
+
+    peer.datagram(&long);
+
+    assert_disconnected_for(&mut host, "malformed beat");
+}
+
+#[test]
+fn a_beat_over_a_connection_that_has_one_way_disconnects_the_peer() {
+    let (mut host, peer) = host_and_raw_peer();
+
+    peer.datagram(&beat(0));
+
+    assert_disconnected_for(&mut host, "no fragment of a message");
 }

@@ -2,6 +2,7 @@
 
 #![allow(dead_code, reason = "each test file uses only part of these helpers")]
 
+pub(crate) mod links;
 pub(crate) mod serving;
 
 use std::collections::VecDeque;
@@ -557,6 +558,10 @@ impl MessageSender for WatchedSender {
 
     fn capacity(&self) -> Option<u64> {
         self.inner.capacity()
+    }
+
+    fn was_interrupted(&mut self) -> bool {
+        self.inner.was_interrupted()
     }
 
     fn prompt(&self) -> Box<dyn PromptSender> {

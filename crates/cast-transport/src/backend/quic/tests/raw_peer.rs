@@ -13,7 +13,7 @@ use quinn::{SendStream, TransportConfig, VarInt};
 use tokio::runtime::Runtime;
 
 use super::ROOMY;
-use crate::backend::quic::link::RELIABLE_STREAM;
+use crate::backend::quic::line::RELIABLE_STREAM;
 use crate::backend::quic::{SERVER_NAME, tls};
 
 pub(super) struct RawPeer {
@@ -31,9 +31,34 @@ impl RawPeer {
         host: Fingerprint,
         transport: Arc<TransportConfig>,
     ) -> Self {
+        Self::dial(address, host, transport, false)
+    }
+
+    /// Like [`connect`](Self::connect), as a client that looks for direct
+    /// paths does, but that finds none.
+    pub(super) fn connect_and_find_no_path(
+        address: SocketAddr,
+        host: Fingerprint,
+        transport: Arc<TransportConfig>,
+    ) -> Self {
+        let peer = Self::dial(address, host, transport, true);
+        peer.runtime.block_on(async {
+            let (mut talk, _) = peer.connection.open_bi().await.unwrap();
+            // Not a word of that talk: the host waits for no other.
+            talk.write_all(&[0xFF; 13]).await.unwrap();
+        });
+        peer
+    }
+
+    fn dial(
+        address: SocketAddr,
+        host: Fingerprint,
+        transport: Arc<TransportConfig>,
+        direct: bool,
+    ) -> Self {
         // The limits only shape how QUIC runs, which `transport` replaces.
         let identity = Identity::generate().unwrap();
-        let (mut config, _refused) = tls::client(Some(host), &identity, ROOMY, false).unwrap();
+        let (mut config, _refused) = tls::client(Some(host), &identity, ROOMY, direct).unwrap();
         config.transport_config(transport);
 
         // With a thread of its own, so that what the peer does keeps

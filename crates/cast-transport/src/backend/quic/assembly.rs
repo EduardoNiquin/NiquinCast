@@ -20,7 +20,7 @@ use bytes::Bytes;
 
 use super::code::{self, Shape};
 use super::fragment::{HEADER_LEN, Header, MOST_ASKED, Request};
-use super::link::Violation;
+use super::line::Violation;
 use crate::ReceiveLimits;
 
 pub(super) const OVERSIZED: Violation = "the peer sent a message over the size limit";

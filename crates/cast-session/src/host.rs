@@ -200,6 +200,9 @@ impl HostPipeline {
     /// held back and left out as one is for a connection that falls behind,
     /// and the encoder is told the frames a second it is then given.
     ///
+    /// A connection that had to go on by another path, and may have lost
+    /// what was sent last, is given a keyframe next.
+    ///
     /// Sound leaves as soon as it was captured, whatever becomes of the
     /// frames. When it cannot be captured or encoded any more, the stream
     /// goes on without it.
@@ -588,11 +591,12 @@ impl Serving<'_> {
         window.asked(rate.asked(carried));
     }
 
-    /// Serves what the client has said by now: a request for a keyframe, and
-    /// a report of missing frames, go to `requests`, what it decodes to
-    /// `pace`, and a ping is answered with what the clock reads. Then tells
-    /// it how its gamepads are to rumble. Returns how the stream ends, if
-    /// that is what the client said.
+    /// Asks for a keyframe if the connection was interrupted, and serves what
+    /// the client has said by now: a request for a keyframe, and a report of
+    /// missing frames, go to `requests`, what it decodes to `pace`, and a ping
+    /// is answered with what the clock reads. Then tells it how its gamepads
+    /// are to rumble. Returns how the stream ends, if that is what the client
+    /// said.
     ///
     /// No more is served at once than may have waited, so that a client
     /// that never stops talking does not keep the next frame from going.
@@ -601,6 +605,12 @@ impl Serving<'_> {
         requests: &mut Requests,
         pace: &mut Pace,
     ) -> Result<Option<Ending>, SessionError> {
+        // The client may lack the last frames it was sent, and would only ask
+        // for one that builds on none of them a way there and back later.
+        if self.sender.was_interrupted() {
+            tracing::debug!("the connection was interrupted: the stream begins anew");
+            requests.keyframes.ask();
+        }
         for _ in 0..hearing::MOST_WAITING {
             match self.said.next()? {
                 None => break,

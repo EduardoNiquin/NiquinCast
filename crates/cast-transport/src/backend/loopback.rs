@@ -85,6 +85,10 @@ impl MessageSender for LoopbackSender {
         None
     }
 
+    fn was_interrupted(&mut self) -> bool {
+        false
+    }
+
     fn prompt(&self) -> Box<dyn PromptSender> {
         Box::new(LoopbackPromptSender(Arc::clone(&self.queue)))
     }

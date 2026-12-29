@@ -11,6 +11,9 @@ pub(super) const REQUEST: u8 = 0x01;
 /// First byte of a datagram that carries a prompt message, which is all of
 /// the rest.
 pub(super) const PROMPT: u8 = 0x02;
+/// First byte of a datagram that carries a beat, by which each side of a
+/// connection that may go on by another path knows which paths work.
+pub(super) const BEAT: u8 = 0x03;
 
 /// Bytes of the header, before the payload of the fragment: the kind of the
 /// datagram and the fields of [`Header`].

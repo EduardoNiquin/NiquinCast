@@ -1,11 +1,15 @@
+mod network;
+
 use std::net::UdpSocket;
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::Instant;
 
 use cast_identity::Identity;
 use cast_impair::{Conditions, Relay};
 
+use self::network::{Internet, Side};
 use super::stun::{Message, is_stun};
 use super::*;
 use crate::backend::quic::{QuicListener, connect, connect_directly, tls};
@@ -16,7 +20,7 @@ const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOC
 
 /// Where nobody answers: the port that throws away what it is sent, which
 /// nothing listens on here.
-const NOBODY: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9);
+pub(in super::super) const NOBODY: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9);
 
 const LIMITS: ReceiveLimits = ReceiveLimits {
     reliable: 256 * 1024,
@@ -30,11 +34,19 @@ const LONG: usize = 100_000;
 /// A STUN server of this machine. It answers the first requests with the
 /// addresses in `lies`, and the others with the truth.
 fn stun_server(lies: Vec<SocketAddrV4>) -> String {
+    let mut lies = lies.into_iter();
+    stun_server_that_says(move |truth| lies.next().unwrap_or(truth))
+}
+
+/// A STUN server of this machine that answers each request with what `says`
+/// makes of where it came from.
+pub(in super::super) fn stun_server_that_says(
+    mut says: impl FnMut(SocketAddrV4) -> SocketAddrV4 + Send + 'static,
+) -> String {
     let socket = UdpSocket::bind(LOCALHOST).unwrap();
     let address = socket.local_addr().unwrap();
     // It ends with the tests: nothing waits for it.
     thread::spawn(move || {
-        let mut lies = lies.into_iter();
         let mut buffer = [0; 512];
         loop {
             // On Windows an error says that an answer found nobody.
@@ -42,8 +54,7 @@ fn stun_server(lies: Vec<SocketAddrV4>) -> String {
                 continue;
             };
             if let Some(Message::Request(transaction)) = Message::read(&buffer[..len]) {
-                let said = lies.next().unwrap_or(truth);
-                let answer = Message::Answer(transaction, said).write();
+                let answer = Message::Answer(transaction, says(truth)).write();
                 let _ = socket.send_to(&answer, truth);
             }
         }
@@ -51,8 +62,8 @@ fn stun_server(lies: Vec<SocketAddrV4>) -> String {
     address.to_string()
 }
 
-fn honest() -> Direct {
-    Direct::within_this_machine(vec![stun_server(Vec::new())])
+pub(in super::super) fn honest() -> Direct {
+    Direct::within_this_machine(vec![stun_server(Vec::new())], 0)
 }
 
 fn send_a_long_message(from: &mut Connection, to: &mut Connection) {
@@ -75,20 +86,20 @@ impl Pair {
     /// Connects a client that looks for a direct path as `client` says, or
     /// not at all, to a host that does as `host` says.
     fn connected(host: Option<Direct>, client: Option<&Direct>) -> Self {
-        Self::connected_to_a_host_that(true, host, client)
+        Self::connected_to_a_host_that(|| true, host, client)
     }
 
-    /// Like [`connected`](Self::connected), to a host that `helps` the client
-    /// to find a path or does not know it.
+    /// Like [`connected`](Self::connected), to a host that `knows` the client
+    /// or does not, whenever it wants to know.
     fn connected_to_a_host_that(
-        helps: bool,
+        knows: impl Fn() -> bool + Send + Sync + 'static,
         host: Option<Direct>,
         client: Option<&Direct>,
     ) -> Self {
         let identity = Identity::generate().unwrap();
         let mut listener = match host {
             Some(direct) => {
-                let is_known = move |_| helps;
+                let is_known = move |_| knows();
                 QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, direct, is_known)
             }
             None => QuicListener::bind(LOCALHOST, &identity, LIMITS),
@@ -154,7 +165,7 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
     // As in a network that takes the first session to an address one way
     // and those after it another: the host sends its first checks to where
     // the client is not, and does not hear those of the client.
-    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY])]);
+    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY; 2])], 0);
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
@@ -162,8 +173,27 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
 }
 
 #[test]
+fn a_path_opens_whichever_side_has_a_network_that_learns() {
+    let networks = [
+        Internet::default(),
+        Internet::learning_in_front_of(Side::Client),
+        Internet::learning_in_front_of(Side::Host),
+    ];
+    for (internet, whose) in networks
+        .iter()
+        .zip(["nobody's", "the client's", "the host's"])
+    {
+        let direct = |side| Direct::within_this_machine(vec![internet.server_for(side)], 0);
+
+        let mut pair = Pair::connected(Some(direct(Side::Host)), Some(&direct(Side::Client)));
+
+        assert!(!pair.talks_by_the_slow_way(), "{whose} network learns");
+    }
+}
+
+#[test]
 fn the_first_connection_goes_on_where_no_path_opens() {
-    let mistaken = Direct::within_this_machine(vec![stun_server(vec![NOBODY; ATTEMPTS])]);
+    let mistaken = Direct::within_this_machine(vec![stun_server_that_says(|_| NOBODY)], 0);
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
@@ -172,7 +202,7 @@ fn the_first_connection_goes_on_where_no_path_opens() {
 
 #[test]
 fn the_first_connection_goes_on_if_either_end_does_not_know_its_address() {
-    let nobody_says = || Direct::within_this_machine(vec![NOBODY.to_string()]);
+    let nobody_says = || Direct::within_this_machine(vec![NOBODY.to_string()], 0);
 
     for (host, client) in [(nobody_says(), honest()), (honest(), nobody_says())] {
         let mut pair = Pair::connected(Some(host), Some(&client));
@@ -207,10 +237,22 @@ fn a_client_the_host_does_not_know_stays_where_it_is_and_costs_it_nothing() {
     let started = Instant::now();
 
     // Between two that know each other this finds a path.
-    let mut pair = Pair::connected_to_a_host_that(false, Some(honest()), Some(&honest()));
+    let mut pair = Pair::connected_to_a_host_that(|| false, Some(honest()), Some(&honest()));
 
     let took = started.elapsed();
     assert!(took < WORD_TIMEOUT / 2, "it was let go after {took:?}");
+    assert!(pair.talks_by_the_slow_way());
+}
+
+#[test]
+fn a_client_that_is_forgotten_while_a_path_is_looked_for_stays_where_it_is() {
+    // Known when it comes and when it asks for a path, and not once the path
+    // is there.
+    let looked = AtomicU32::new(0);
+    let knows = move || looked.fetch_add(1, Ordering::Relaxed) < 2;
+
+    let mut pair = Pair::connected_to_a_host_that(knows, Some(honest()), Some(&honest()));
+
     assert!(pair.talks_by_the_slow_way());
 }
 
@@ -234,6 +276,38 @@ fn the_socket_of_a_direct_path_is_for_one_client_only() {
     assert!(accepted.is_err(), "a stranger was let in");
     drop(endpoint);
     assert!(stranger.join().unwrap().is_err());
+}
+
+#[test]
+fn a_path_over_which_another_identity_is_proved_is_not_taken() {
+    let identity = Identity::generate().unwrap();
+    let mut listener =
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
+            .unwrap();
+    let address = listener.local_address();
+    let (asks, another) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+    let config = |who, direct| {
+        let config = tls::client(Some(identity.fingerprint()), who, LIMITS, direct);
+        config.unwrap().0
+    };
+    let endpoint = Endpoint::open(LOCALHOST, None).unwrap();
+    let first = endpoint.runtime.block_on(async {
+        let connecting = endpoint
+            .quic
+            .connect_with(config(&asks, true), address, SERVER_NAME);
+        connecting.unwrap().await.unwrap()
+    });
+
+    // The client has proved who it is before the host can refuse it.
+    let found = to_the_host(&first, &honest(), config(&another, false)).expect("no path was found");
+
+    let refused = endpoint
+        .runtime
+        .block_on(async { timeout(PATIENCE, found.connection.closed()).await });
+    assert!(refused.is_ok(), "another client goes on with the stream");
+    // The one that asked is served all the same.
+    let accepted = listener.accept(PATIENCE).expect("the client is gone");
+    assert_eq!(accepted.client, asks.fingerprint());
 }
 
 #[test]
@@ -263,7 +337,11 @@ fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
 
 #[test]
 fn a_word_reads_back_as_it_was_written() {
-    for word in [Word::Stay, Word::At(NOBODY)] {
+    let addresses = Addresses {
+        kept: NOBODY,
+        new: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 47_810),
+    };
+    for word in [Word::Stay, Word::At(addresses)] {
         assert_eq!(Word::read(word.write()), Some(word));
     }
     assert_eq!(Word::read([2; WORD_LEN]), None);

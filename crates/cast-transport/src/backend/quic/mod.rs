@@ -32,7 +32,10 @@
 //! The address a client is given may lead to its host by a long way. Where
 //! both sides were told to, they look for a shorter one between their
 //! public addresses, through the routers of both, as [`Direct`] says and
-//! ADR 0043 explains.
+//! ADR 0043 explains. When it stops working the connection goes on by the
+//! address it was given, and by another direct path once one opens (ADR
+//! 0065). Whoever sends and receives sees none of it but messages that were
+//! lost, as unreliable ones may be.
 //!
 //! # A peer that stalls
 //!
@@ -46,33 +49,39 @@ mod assembly;
 mod code;
 mod config;
 mod congestion;
+mod datagrams;
 mod direct;
 mod fragment;
+mod inbox;
+mod line;
 mod link;
 mod listener;
 mod loss;
 mod outgoing;
+mod patience;
 mod prompt;
 mod queueing;
 mod receiver;
+mod reliable;
 mod repair;
 mod sender;
 mod socket;
 mod tls;
 mod waiting_room;
+mod ways;
 
 #[cfg(test)]
 mod tests;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::thread;
 
 use cast_identity::{Fingerprint, Identity};
 
 pub use self::direct::Direct;
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
+use self::ways::Search;
 use crate::{Connection, ReceiveLimits, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
@@ -135,7 +144,9 @@ pub fn meet(
 }
 
 /// Like [`connect`], and then looks for a `direct` path to the host, which
-/// is used if the host helps to find it and it is the faster of the two.
+/// is used if the host helps to find it and it is the faster of the two, for
+/// as long as it works. While there is none it is looked for again, less and
+/// less often.
 ///
 /// Looking takes a moment: where there is no such path, some seconds. The
 /// host helps if it was told to, with
@@ -215,23 +226,20 @@ fn connect_to(
     })?;
 
     if let Some(direct) = direct {
-        if !direct::is_wanted_by_both(&connection) {
-            tracing::info!("the host does not look for direct paths");
-        } else if let Some((faster, over_it)) = direct::to_the_host(
-            &connection,
-            direct,
-            tls::client(Some(host), identity, limits, false)?.0,
-        ) {
-            connection.close(link::CLOSE_DONE, b"there is a faster way");
-            // It waits for its last packets, which nobody else has to.
-            thread::spawn(move || drop(endpoint));
-            return Ok(link::establish(
-                &faster,
-                over_it,
+        if direct::is_wanted_by_both(&connection) {
+            let over_it = tls::client(Some(host), identity, limits, false)?.0;
+            let found = direct::to_the_host(&connection, direct, over_it.clone());
+            let (connection, _) = ways::establish(
+                &endpoint,
+                connection,
+                found,
+                Search::Client(direct.clone(), Box::new(over_it)),
                 limits,
                 config::STALL_TIMEOUT,
-            ));
+            );
+            return Ok(connection);
         }
+        tracing::info!("the host does not look for direct paths");
     }
     Ok(link::establish(
         &endpoint,

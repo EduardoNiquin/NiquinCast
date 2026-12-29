@@ -124,6 +124,23 @@ fn datagrams_cross_the_relay_both_ways() {
     assert!(eventually(|| relay.totals().to_client.forwarded_bytes == 8));
 }
 
+#[test]
+fn a_way_that_is_cut_carries_nothing_until_it_is_mended_and_the_other_goes_on() {
+    let (host, relay, client, relay_seen_by_host) = connected(FAST);
+    assert_eq!(relay.address_of_the_client().unwrap(), relay_seen_by_host);
+
+    relay.cut(Way::ToHost);
+    client.send_to(&[1], relay.address()).unwrap();
+    host.send_to(&[2], relay_seen_by_host).unwrap();
+    assert_eq!(first_byte_through(&relay, &client), 2);
+    // The relay has had its time to take the first, were it to.
+    thread::sleep(Duration::from_millis(100));
+    relay.mend(Way::ToHost);
+    client.send_to(&[3], relay.address()).unwrap();
+
+    assert_eq!(first_byte_through(&relay, &host), 3);
+}
+
 /// How many datagrams were seen at each hop of one way: sent, taken by the
 /// relay, sent on by it, and received at the other end.
 type Hops = [u64; 4];
