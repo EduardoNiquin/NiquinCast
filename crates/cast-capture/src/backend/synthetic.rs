@@ -29,7 +29,8 @@ pub struct SyntheticConfig {
 /// Its time starts when it is first asked for a frame or for its epoch, so
 /// that no frame is owed for what it took to set a stream up. From then on
 /// no frame is ever skipped: when the consumer falls behind, the pending
-/// frames are delivered late and back to back.
+/// frames are delivered late and back to back, unless it was told to
+/// [leave them out](Self::leaving_out_late_frames).
 #[derive(Debug)]
 pub struct SyntheticCapturer {
     config: SyntheticConfig,
@@ -38,6 +39,7 @@ pub struct SyntheticCapturer {
     epoch: OnceLock<Instant>,
     /// The pointer, if it plays one.
     pointer: Option<PlayedPointer>,
+    leaves_out_late_frames: bool,
 }
 
 /// The pointer of a [`SyntheticCapturer`].
@@ -69,6 +71,7 @@ impl SyntheticCapturer {
             next_index: 0,
             epoch: OnceLock::new(),
             pointer: None,
+            leaves_out_late_frames: false,
         })
     }
 
@@ -78,6 +81,22 @@ impl SyntheticCapturer {
     pub fn with_pointer(mut self) -> Self {
         self.pointer = Some(PlayedPointer::default());
         self
+    }
+
+    /// Leaves out the frames whose successor is due already, as a screen
+    /// does: a consumer that falls behind then sees fewer frames instead of
+    /// older ones. They count towards the limit.
+    #[must_use]
+    pub fn leaving_out_late_frames(mut self) -> Self {
+        self.leaves_out_late_frames = true;
+        self
+    }
+
+    /// The newest frame that is due after `elapsed` of its time.
+    fn due_after(&self, elapsed: Duration) -> u64 {
+        let frame_rate = u128::from(self.config.frame_rate.get());
+        let due = elapsed.as_micros() * frame_rate / u128::from(MICROS_PER_SECOND);
+        u64::try_from(due).unwrap_or(u64::MAX)
     }
 
     fn pts_of(&self, index: u64) -> Duration {
@@ -92,6 +111,10 @@ impl Capturer for SyntheticCapturer {
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
+        if self.leaves_out_late_frames {
+            let due = self.due_after(self.epoch().elapsed());
+            self.next_index = self.next_index.max(due);
+        }
         let index = self.next_index;
         if self.config.frame_limit.is_some_and(|limit| index >= limit) {
             return Ok(Captured::Ended);
@@ -128,12 +151,13 @@ impl PlayedPointer {
     /// What there is still to say of it before the frame at `index`, of
     /// `size`.
     fn news(&mut self, index: u64, size: Size) -> Option<PointerNews> {
-        if self.next_index == index {
-            self.next_index += 1;
+        // Of frames that were left out too: its look may have changed there.
+        for index in self.next_index..=index {
             for news in test_pointer(size, index) {
                 self.untold.add(news);
             }
         }
+        self.next_index = index + 1;
         self.untold.take()
     }
 }
@@ -367,6 +391,61 @@ mod tests {
 
         let ended = with_pointer.next_frame(PATIENCE).unwrap();
         assert!(matches!(ended, Captured::Ended), "got {ended:?}");
+    }
+
+    #[test]
+    fn a_consumer_that_falls_behind_misses_frames_only_where_it_was_asked_for() {
+        let late_by = Duration::from_millis(100);
+        for leaves_out in [false, true] {
+            let mut capturer = capturer_at(100, None);
+            if leaves_out {
+                capturer = capturer.leaving_out_late_frames();
+            }
+            capturer.epoch();
+            std::thread::sleep(late_by);
+
+            let Captured::Frame(frame) = capturer.next_frame(PATIENCE).unwrap() else {
+                panic!("a frame was due");
+            };
+
+            // The tenth is due by now, or a later one.
+            if leaves_out {
+                assert!(frame.pts() >= late_by, "frame of {:?}", frame.pts());
+            } else {
+                assert_eq!(frame.pts(), Duration::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn frames_that_are_left_out_count_towards_the_limit() {
+        let mut capturer = capturer_at(100, Some(5)).leaving_out_late_frames();
+        capturer.epoch();
+        std::thread::sleep(Duration::from_millis(60));
+
+        let given = capturer.next_frame(PATIENCE).unwrap();
+
+        assert!(matches!(given, Captured::Ended), "got {given:?}");
+    }
+
+    #[test]
+    fn the_pointer_keeps_what_it_did_in_frames_that_were_left_out() {
+        let size = Size::new(200, 100);
+        let mut played = PlayedPointer::default();
+        while played.news(0, size).is_some() {}
+
+        // Its look changes at 60, which is among them.
+        let mut told = Vec::new();
+        while let Some(news) = played.news(70, size) {
+            told.push(news);
+        }
+
+        assert!(told.contains(&PointerNews::Looks(bar())), "{told:?}");
+        assert!(
+            told.iter().any(|news| matches!(news, PointerNews::At(_))),
+            "{told:?}"
+        );
+        assert_eq!(played.news(70, size), None);
     }
 
     #[test]
