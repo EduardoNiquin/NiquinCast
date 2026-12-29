@@ -896,5 +896,8 @@ fn the_streams_that_decoders_are_tested_with_are_made() {
         assert!(frames[0].keyframe && !frames[1].keyframe && !frames[2].keyframe);
         let file = format!("{directory}/{}", testdata::file_of(codec));
         std::fs::write(file, testdata::kept(&frames)).unwrap();
+        // What a program tries its decoders with is the first of them.
+        let keyframe = testdata::file_of(codec).replace("quarters", "keyframe");
+        std::fs::write(format!("{directory}/../trial/{keyframe}"), &*frames[0].data).unwrap();
     }
 }
