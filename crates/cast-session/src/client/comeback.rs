@@ -163,6 +163,8 @@ fn is_left(renderer: &mut dyn Renderer, stop: &StopSignal) -> Result<bool, Sessi
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use cast_frame::Frame;
     use cast_render::RenderError;
 
@@ -183,7 +185,12 @@ mod tests {
 
     #[test]
     fn a_client_whose_patience_is_over_says_what_happened_last() {
-        let mut comeback = Comeback::by(|| panic!("there is no use in another attempt"));
+        let attempts = Arc::<AtomicUsize>::default();
+        let counted = Arc::clone(&attempts);
+        let mut comeback = Comeback::by(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            panic!("there is no use in another attempt")
+        });
         comeback.patience = Some(Patience::used_up(Instant::now()));
         let nobody = NoConnection::AtItsAddress(TransportError::Closed);
         let last = SessionError::NotReachedAgain(nobody);
@@ -194,6 +201,7 @@ mod tests {
             back,
             Ok(Back::Gone(SessionError::NotReachedAgain(_)))
         ));
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
     }
 
     #[test]
