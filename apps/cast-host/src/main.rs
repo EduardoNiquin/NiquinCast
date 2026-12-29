@@ -169,6 +169,7 @@ impl Source {
             Self::TestPattern(config) => {
                 let capturer = SyntheticCapturer::new(*config)
                     .map(SyntheticCapturer::with_pointer)
+                    .map(SyntheticCapturer::leaving_out_late_frames)
                     .context("the test pattern cannot be generated")?;
                 Ok(Box::new(capturer))
             }

@@ -10,7 +10,8 @@
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use cast_frame::{EncodedFrame, Frame, PixelFormat, Size};
 use windows::Win32::Media::MediaFoundation::{MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT};
@@ -179,8 +180,8 @@ impl Transform for OnCall {
         self.encoder.order(order)
     }
 
-    fn set_rate(&mut self, rate: Rate) -> Result<(), MftError> {
-        self.encoder.set_rate(rate)
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), MftError> {
+        self.encoder.set_bitrate(bitrate)
     }
 
     fn give(&mut self, frame: &Frame, number: u64) -> Result<(), MftError> {
@@ -285,10 +286,7 @@ fn windows_own_encoder_goes_on_without_a_keyframe_at_a_new_rate() {
     };
     let mut bytes = |rate: Option<u32>, indices: std::ops::Range<u32>| {
         if let Some(rate) = rate {
-            let frame_rate = target(rate).frame_rate;
-            session
-                .retarget(Rate::of(target(rate), frame_rate))
-                .unwrap();
+            session.set_bitrate(rate).unwrap();
         }
         let first = indices.start;
         let made: Vec<Finished> = indices
@@ -397,22 +395,58 @@ fn a_card_makes_a_frame_of_every_picture_and_a_keyframe_only_when_asked() {
 #[test]
 #[ignore = "needs a graphics card that Media Foundation encodes on"]
 fn a_still_picture_costs_next_to_nothing_once_it_is_fine() {
-    let mut encoder = on_the_card(2_000_000, false);
-    assert!(!encoder.can_refine());
+    for bitrate in [2_000_000, 8_000_000] {
+        let mut encoder = on_the_card(bitrate, false);
+        assert!(!encoder.can_refine());
 
-    let first = stream(&mut encoder, 0..1, desktop);
-    let was_coarse = encoder.can_refine();
-    stream(&mut encoder, 1..120, desktop);
-    let after = stream(&mut encoder, 120..180, desktop);
+        let first = stream(&mut encoder, 0..1, desktop);
+        let was_coarse = encoder.can_refine();
+        stream(&mut encoder, 1..120, desktop);
+        let refines: Vec<bool> = (120..180)
+            .map(|index| {
+                stream(&mut encoder, index..index + 1, desktop);
+                encoder.can_refine()
+            })
+            .collect();
+        let after = stream(&mut encoder, 180..240, desktop);
 
-    assert!(
-        was_coarse || first[0].data.len() < 100_000,
-        "a first frame of {} bytes says it is as fine as any",
-        first[0].data.len()
-    );
-    assert!(!encoder.can_refine(), "never as fine as it may be");
-    let rate = megabits(&after);
-    assert!(rate < 0.5, "a still picture took {rate:.2} Mbit/s");
+        assert!(
+            was_coarse || first[0].data.len() < 100_000,
+            "a first frame of {} bytes says it is as fine as any",
+            first[0].data.len()
+        );
+        let still = refines.iter().filter(|&&refines| refines).count();
+        assert_eq!(still, 0, "frames of 60 at {bitrate} that could be finer");
+        let rate = megabits(&after);
+        assert!(rate < 0.5, "a still picture took {rate:.2} Mbit/s");
+    }
+}
+
+/// Encodes a second of a picture that costs more than a small rate, from
+/// frame `first` on, after `encoder` was asked for `asked` bits a second.
+/// It is asked for less in proportion while it spends more, each time it
+/// has made ten frames since, as `cast-session` asks one that overspends.
+fn second_at(encoder: &mut MediaFoundationEncoder, first: u32, asked: u32) -> Vec<EncodedFrame> {
+    const JUDGED_BY: u32 = 10;
+    let mut made = Vec::new();
+    let mut told = asked;
+    encoder.retarget(target(told));
+    for place in (first..first + FRAME_RATE).step_by(JUDGED_BY as usize) {
+        let few = stream(encoder, place..place + JUDGED_BY, noise_in_a_corner);
+        let over = megabits(&few) * 1e6 / f64::from(told);
+        if over > 1.0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a bitrate below the one that was asked for"
+            )]
+            let less = (f64::from(asked) / over) as u32;
+            told = less;
+            encoder.retarget(target(told));
+        }
+        made.extend(few);
+    }
+    made
 }
 
 #[test]
@@ -423,25 +457,77 @@ fn a_card_keeps_to_a_cut_in_its_rate_without_a_keyframe() {
     let mut spent = Vec::new();
 
     for (place, asked) in (1..).zip([8_000_000, 4_000_000, 2_000_000]) {
-        encoder.retarget(target(asked));
-        let after = stream(
-            &mut encoder,
-            place * 60..(place + 1) * 60,
-            noise_in_a_corner,
-        );
-        spent.push((f64::from(asked) / 1e6, megabits(&after)));
+        let after = second_at(&mut encoder, place * 60, asked);
+        let by_tens: Vec<f64> = after.chunks(10).map(megabits).collect();
+        spent.push((f64::from(asked) / 1e6, by_tens));
         made.extend(after);
     }
 
-    // All of them before any is judged: where one is off, the others say
-    // whether it is the buffer, which delays, or the rate.
     assert!(
-        spent
-            .iter()
-            .all(|(asked, spent)| (0.5 * asked..1.25 * asked).contains(spent)),
-        "asked for and spent in the second after, in Mbit/s: {spent:.2?}"
+        spent.iter().all(|(asked, by_tens)| {
+            let second = by_tens.iter().sum::<f64>() / 6.0;
+            (0.5 * asked..1.25 * asked).contains(&second)
+        }),
+        "asked for and spent, by sixths of the second after, in Mbit/s: {spent:.2?}"
     );
     assert_eq!(keyframes_among(&made), [0]);
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_bitrate_that_grows_starts_the_stream_anew_only_where_it_has_no_room() {
+    let mut encoder = on_the_card(2_000_000, false);
+    let mut made = Vec::new();
+
+    // Up to seven quarters of the first is within the stream.
+    for (place, bitrate) in (0..).zip([2_000_000, 3_500_000, 4_000_000, 7_000_000, 20_000_000]) {
+        encoder.retarget(target(bitrate));
+        made.extend(stream(&mut encoder, place * 10..(place + 1) * 10, moving));
+    }
+
+    assert_eq!(keyframes_among(&made), [0, 20, 40]);
+}
+
+/// What ended a real stream after seconds: an encoder that dies of one of
+/// its changes of rate. Here one that dies shows as a keyframe nobody asked
+/// for, the first of the stream that takes over.
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on, and five minutes"]
+fn a_rate_that_changes_for_minutes_under_frames_that_come_when_they_like() {
+    const PICTURES: u32 = 8;
+    let size = Size::new(1920, 1080);
+    let pictures: Vec<Frame> = (0..PICTURES)
+        .map(|index| frame(size, index, moving))
+        .collect();
+    let mut encoder = on_the_card(12_000_000, false);
+    let started = Instant::now();
+    let (mut made, mut changes) = (0, 0);
+
+    while started.elapsed() < Duration::from_mins(5) {
+        let [chance, more, ..] = noise(made, changes, 0);
+        if started.elapsed().as_secs() > u64::from(changes) {
+            changes += 1;
+            // From 2 to 20 Mbit/s, for all of which the stream has room.
+            encoder.retarget(target(2_000_000 + 70_000 * u32::from(chance)));
+        }
+        // Most come more or less on time, some at once, some after a pause.
+        thread::sleep(Duration::from_millis(match chance % 8 {
+            0 => 0,
+            1 => 120,
+            _ => u64::from(more % 20),
+        }));
+        let picture = &pictures[usize::try_from(made % PICTURES).unwrap()];
+        let frame = encoder
+            .encode(picture)
+            .unwrap_or_else(|failure| panic!("frame {made}, after {changes} changes: {failure:?}"));
+        assert_eq!(
+            frame.keyframe,
+            made == 0,
+            "frame {made}, after {changes} changes"
+        );
+        made += 1;
+    }
+    assert!(changes >= 299, "only {changes} changes, over {made} frames");
 }
 
 /// A desktop with a corner of noise, new in every frame: more than a small
@@ -539,22 +625,22 @@ fn what_a_card_encodes_comes_back_as_good_as_the_same_picture() {
 /// Frame `index` of a stream of `picture` as a capturer that puts the
 /// screen on the card makes it: the second of two NV12 textures.
 #[allow(unsafe_code, reason = "Direct3D is reached only through unsafe calls")]
-fn on_card(index: u32, picture: Picture) -> Frame {
+fn on_card(size: Size, index: u32, picture: Picture) -> Frame {
     use cast_frame::{FrameBuffer, GpuPicture};
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_BIND_RENDER_TARGET, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 
-    let made = frame(SIZE, index, picture);
+    let made = frame(size, index, picture);
     let FrameBuffer::Cpu(pixels) = made.buffer() else {
         unreachable!("made of packed pixels");
     };
-    let mut planes = vec![0; Frame::yuv420_len(SIZE).unwrap()];
-    super::nv12::convert(pixels, SIZE, &mut planes);
+    let mut planes = vec![0; Frame::yuv420_len(size).unwrap()];
+    super::nv12::convert(pixels, size, &mut planes);
     let description = D3D11_TEXTURE2D_DESC {
-        Width: SIZE.width,
-        Height: SIZE.height,
+        Width: size.width,
+        Height: size.height,
         MipLevels: 1,
         ArraySize: 2,
         Format: DXGI_FORMAT_NV12,
@@ -570,7 +656,7 @@ fn on_card(index: u32, picture: Picture) -> Frame {
     let black = vec![0; planes.len()];
     let slice_of = |bytes: &[u8]| D3D11_SUBRESOURCE_DATA {
         pSysMem: bytes.as_ptr().cast(),
-        SysMemPitch: SIZE.width,
+        SysMemPitch: size.width,
         SysMemSlicePitch: 0,
     };
     let contents = [slice_of(&black), slice_of(&planes)];
@@ -587,7 +673,7 @@ fn on_card(index: u32, picture: Picture) -> Frame {
     }
     .unwrap();
     let picture = GpuPicture::new(texture.unwrap(), 1, Box::new(()));
-    Frame::from_gpu(SIZE, picture, pts_of(index)).unwrap()
+    Frame::from_gpu(size, picture, pts_of(index)).unwrap()
 }
 
 #[test]
@@ -601,7 +687,7 @@ fn a_picture_on_the_card_is_encoded_where_it_is_in_the_stream_that_runs() {
             let frame = if index < 30 {
                 frame(SIZE, index, moving)
             } else {
-                on_card(index, moving)
+                on_card(SIZE, index, moving)
             };
             encoder
                 .encode(&frame)
@@ -619,4 +705,31 @@ fn a_picture_on_the_card_is_encoded_where_it_is_in_the_stream_that_runs() {
             shown.pts()
         );
     }
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_picture_on_the_card_becomes_a_frame_before_the_next_one_comes() {
+    let size = Size::new(1920, 1080);
+    let pictures = [0, 1, 2, 3].map(|index| on_card(size, index, moving));
+    let mut encoder = on_the_card(20_000_000, false);
+    let started = Instant::now();
+
+    // As a screen gives them, one every sixtieth of a second: a card that
+    // is given them back to back does not get to rest, and is faster.
+    let mut took: Vec<Duration> = (0..300)
+        .map(|index| {
+            thread::sleep((started + pts_of(index)).saturating_duration_since(Instant::now()));
+            let given = Instant::now();
+            encoder.encode(&pictures[index as usize % 4]).unwrap();
+            given.elapsed()
+        })
+        .collect();
+
+    took.sort();
+    let (median, slow) = (took[150], took[285]);
+    assert!(
+        median < pts_of(1),
+        "half of the frames took {median:?} at most, 95 of 100 {slow:?}"
+    );
 }

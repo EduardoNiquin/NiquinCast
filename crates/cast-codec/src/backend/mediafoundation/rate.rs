@@ -5,8 +5,8 @@ use std::num::NonZeroU32;
 use crate::Target;
 
 /// The frames' worth of bits an encoder may spend ahead of its rate. Four
-/// is what NVENC needs to keep to it (ADR 0039); no other card was
-/// measured.
+/// is what NVENC needs to keep to it (ADR 0039). With more, Intel's makes a
+/// first frame three times as large.
 const BUFFERED_FRAMES: u64 = 4;
 
 /// A rate, as an encoder is told it.
@@ -37,6 +37,16 @@ impl Rate {
             buffer: within(u64::from(bitrate) * BUFFERED_FRAMES / opened_for / 8),
         }
     }
+
+    /// The highest bitrate a stream that was started at this rate can be
+    /// told while it runs.
+    ///
+    /// The buffer stays what it was, and has to hold more than two frames:
+    /// Intel's encoder dies of a bitrate at which it does not. That is less
+    /// than twice the bitrate for a buffer of four, and is kept away from.
+    pub(super) const fn highest(self) -> u32 {
+        self.bitrate.saturating_add(self.bitrate / 4 * 3)
+    }
 }
 
 #[cfg(test)]
@@ -63,5 +73,28 @@ mod tests {
         // Never nothing, never more than can be said.
         assert_eq!(at(1, 240), (1, 1));
         assert_eq!(at(u32::MAX, 1).0, u32::MAX);
+    }
+
+    #[test]
+    fn two_frames_of_the_highest_bitrate_fit_in_the_buffer_of_the_stream() {
+        for frame_rate in [30, 60, 144] {
+            for bitrate in [500_000, 2_000_000, 20_000_000, 100_000_000] {
+                let target = Target {
+                    bitrate: NonZeroU32::new(bitrate).unwrap(),
+                    frame_rate: NonZeroU32::new(frame_rate).unwrap(),
+                };
+                let rate = Rate::of(target, target.frame_rate);
+
+                let two_frames = rate.highest() / frame_rate * 2 / 8;
+
+                assert!(
+                    two_frames < rate.buffer,
+                    "{two_frames} bytes in a buffer of {}",
+                    rate.buffer
+                );
+                // And there is room to go up in.
+                assert!(rate.highest() > bitrate / 2 * 3);
+            }
+        }
     }
 }

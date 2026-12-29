@@ -25,9 +25,10 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::core::{GUID, Interface};
 
-use super::call::{CallError, called};
+use super::call::{CallError, called, chain};
 use super::h264::Finished;
 use super::library::{Library, LoadError};
+use super::prompt::run_at_full_speed;
 use super::rate::Rate;
 use super::session::{Session, SessionError};
 use super::transform::{Mft, MftError, Setup};
@@ -69,7 +70,10 @@ impl Device {
             // One card that cannot be used does not stand in the way of the
             // next.
             match Self::on(library, &card) {
-                Ok(Some(device)) => return Ok(device),
+                Ok(Some(device)) => {
+                    run_at_full_speed();
+                    return Ok(device);
+                }
                 Ok(None) => {}
                 Err(failure) => tracing::info!(%failure, "a graphics card cannot be used"),
             }
@@ -238,14 +242,6 @@ fn name_of(encoder: &IMFActivate) -> String {
     }
     name.pop();
     String::from_utf16_lossy(&name)
-}
-
-/// `failure` and what caused it, in one line.
-fn chain(failure: &dyn std::error::Error) -> String {
-    std::iter::successors(Some(failure), |failure| failure.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
 }
 
 /// Why no stream could be started on a card.

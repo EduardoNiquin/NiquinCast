@@ -27,6 +27,14 @@ pub(super) fn called<T>(
     })
 }
 
+/// `failure` and what caused it, in one line.
+pub(super) fn chain(failure: &dyn std::error::Error) -> String {
+    std::iter::successors(Some(failure), |failure| failure.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::E_NOTIMPL;

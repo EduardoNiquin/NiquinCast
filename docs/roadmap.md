@@ -795,8 +795,31 @@ Then:
   - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
         Foundation, from memory or from textures of Direct3D 11
         ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
-  - [ ] That encoder tried on the laptop with the Iris Xe: its ignored tests,
-        a stream of the test pattern, and what the log says it refuses
+  - [x] That encoder tried on the laptop with the Iris Xe, on 2026-12-29. It
+        refuses nothing it is asked for. Six of its eight ignored tests
+        passed at first, and a stream of the test pattern ended after 2.6 s:
+        a rise of the rate beyond what the buffer had room for killed the
+        encoder. The two that failed: a cut in the rate made keyframes, and
+        a still picture was never found to be fine. All three are put right:
+        both tests pass, streams of a minute with changes of rate and one of
+        the laptop's screen did not fail, and five minutes with a new rate
+        every second made one keyframe
+        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
+  - [x] A frame of that encoder in time: 5 ms at 1080p on the card where it
+        took 31, and 8 to 10 while the processors are busy, by the timer of
+        Windows and by not being slowed down to save power. Late frames of
+        the test pattern are left out
+        ([ADR 0068](adr/0068-an-encoder-served-on-time-on-windows.md))
+  - [ ] The three tests of that encoder that decode with FFmpeg, run again
+        on the laptop with the program that CI builds. They passed before the
+        changes above. Since then two passed without the part that decodes,
+        and the third, which does nothing else, was not run
+  - [ ] `encode_ms` of a host on the laptop read again, for its screen and
+        for the test pattern
+  - [ ] By eye at 2 to 8 Mbit/s, whether a rate without a cap looks better
+        there than the capped one when the whole picture changes, and
+        whether its large frames are felt as delay
+  - [ ] The slowest frames on a machine that is busy, which take 13 to 33 ms
   - [ ] What the laptop's decoder and Fedora's make of its long-term
         references; on by themselves if the client says that it takes them
   - [ ] HEVC through Media Foundation: its parameter sets put right and its
