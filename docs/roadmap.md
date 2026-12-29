@@ -845,12 +845,26 @@ Then:
   - [ ] A stream of HEVC that the card gives up on where the processor
         decodes H.264 alone, as on Fedora: the client would have to tell its
         host anew what it decodes
-- [ ] The Linux client says when a frame reached the screen and when the
+- [x] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
-      SDL does not use
-      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
-      [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
+      SDL does not use, asked on SDL's own connection. On both systems it is
+      learned how long before a refresh that is, and frames no longer wait
+      behind one another after one was late. A test pattern of 1080p took 18
+      to 22 ms from capture to screen in KWin without a display, and 45 to 57
+      before ([ADR 0077](adr/0077-on-time-everywhere.md))
+  - [ ] Measured on the laptop with Windows and on a real desktop of Wayland,
+        by the procedure of [ADR 0077](adr/0077-on-time-everywhere.md): in a
+        window, in full screen, and with `--no-vsync`, with the client of
+        before and this one
+  - [ ] The host captures at the moment that suits the display of its client:
+        half a refresh is lost on average, 8 ms at 60 Hz, because the two know
+        nothing of each other. The client would have to say when its display
+        refreshes, which the protocol has no message for
+  - [ ] On Windows, a late frame shown at once where nothing tears, as on
+        Wayland: while the desktop composes the window, which its swap chain
+        says. Windows changes that when it likes, so it has to be tried on a
+        real display first
 - [x] Run-time choice among the backends compiled in. Most of it was there:
       this step let the processor go on where a card gives up, kept H.264
       within the level its decoders know, and gave both programs `check`,
@@ -1085,7 +1099,9 @@ it is in the way, or between steps.
 - [ ] A picture in heavy motion for minutes, looked at and measured: a film or
       a game that fills the bitrate. From the Windows host the seconds with
       most motion had 21 to 43 frames of the 60 asked for: whether its
-      screen gave no more, or the capture falls short, is not known
+      screen gave no more, or the capture falls short, is not known. The line
+      `host stream` answers it now, by the procedure of
+      [ADR 0078](adr/0078-a-picture-in-heavy-motion.md)
 - [ ] A host on Windows may not get its port: the laptop refuses those around
       47800, though `netstat` shows nobody on them; perhaps the mirrored
       network of WSL keeps them. Say in the error what else may hold it, or choose a port that is

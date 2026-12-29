@@ -1,0 +1,155 @@
+# 0077. On time everywhere
+
+- Status: accepted
+- Date: 2026-12-29
+- Refines: 0032 (what is told of the wait for the screen, and Linux tells
+  it too), 0034 (how long before a refresh a frame is handed over, and what
+  is done when one misses it) and 0022 (SDL no longer waits for the display
+  where nothing tears)
+
+## Context
+
+**On Linux** nobody knew when a frame reached the screen. SDL does not use
+Wayland's protocol for it, `wp_presentation`, so the window waited for the
+display as SDL does, with each frame behind another.
+
+**On Windows** a window in front of the desktop of a real laptop (60 Hz,
+Iris Xe) measured 43 ms in the median from capture to screen: host 2.9, path
+3.1, queue 1.7, decode 0.7, show 8.3. The other 26 were `screen`, which the
+log and the caption already told and nobody had read. In full screen with
+`--no-vsync` the whole was 11 ms.
+
+What those 26 are, by the code:
+
+- **A refresh of the desktop**, 16.7 ms at 60 Hz. The desktop takes the
+  newest picture of each window at one refresh, puts them together, and the
+  result is on the screen at the next.
+- **The wait for that first refresh**: how long before it the frame was
+  handed over. [ADR 0034](0034-the-newest-frame-just-before-each-refresh.md)
+  took the slowest drawing of the last 8 frames and 2 ms more, so one slow
+  frame in 8 held up all of them.
+- **A queue that did not end.** A frame that missed its refresh was still
+  waiting when the next was handed over. SDL lets one frame wait, so the
+  next waited for it inside `present`, missed its own refresh, and so on.
+  ADR 0034 took it that nothing waits behind a frame that is late. It does.
+  In a simulated display 601 of 601 frames stayed a refresh late after a
+  single slow one.
+
+## Decision
+
+**The compositor of Wayland is asked, on SDL's own connection**
+
+- SDL hands out its `wl_display` and the `wl_surface` of its window. The
+  protocol is spoken on those with `wayland-client`, on an event queue of its
+  own: SDL reads the connection, and each side takes the answers that are its
+  own. A second connection would not do: a surface belongs to the one it was
+  made on. The library is the one SDL has loaded already, so a build
+  and a package need nothing new.
+- Before each present the compositor is asked about the picture that comes.
+  It says when that was shown, how long a refresh lasts and whether the
+  display read it directly, or that it never was shown.
+- It is bound in its first version. There, a display whose refreshes follow
+  the pictures (VRR) says that a refresh lasts no time. Then nothing is
+  waited for, as before.
+- On X11, or with a compositor that lacks the protocol or dates by another
+  clock, all stays as it was.
+- **SDL no longer waits for the display** where the compositor says when it
+  refreshes. A compositor of Wayland shows whole pictures whatever a program
+  does, so a frame that comes too late takes the place of the one before it
+  and waits for nobody.
+
+**How long before a refresh is learned, on both systems**
+
+- A desktop puts its picture together some time before a refresh, and says
+  nowhere how long. KWin 6 took frames handed over 8 ms ahead, and none at 6,
+  where they came alone; in a stream it often took them at half a
+  millisecond, and changed its mind as it went. No constant will do.
+- **The margin** starts at the most there is and shrinks by half a
+  millisecond a frame until frames are late. It is kept to for a second, then
+  tried again, each time after twice as long, up to two minutes. A single late
+  frame is taken for chance.
+- **The time to draw** is the one of the last 16 that costs least: allowing
+  for a rare slow frame holds up all the others.
+- **Late frames in a row** wait behind one another. One refresh is then left
+  without a frame, and the queue is gone.
+- **What went wrong is not tried again for a while**: after three late in a
+  row everything is learned anew, from what was given then on, 6 ms at most.
+- All of this follows what the system says it showed. Where a desktop shows
+  every frame a refresh later, that is what is usual there, and not late.
+
+**The missing part has a name**
+
+- `screen` is now the wait until the display refreshed next. The whole
+  refreshes after that one are `desktop` (`desktop_ms`,
+  `client.latency.desktop`): 0 where frames go to the display directly, one
+  refresh where the desktop puts the picture together, two where a frame
+  waited behind another. The two add up to what `screen` was.
+- The log says which way the frames go, and again when it changes: `composed
+  by the desktop`, `a layer of the display` or `directly` on Windows,
+  `is_direct` on Wayland.
+
+**Whether the refresh of the desktop can be had back**
+
+- **In full screen, yes**: Windows hands a window that covers the display, of
+  the flip model and of its size, to the display itself. The window of
+  [ADR 0049](0049-the-window-over-the-whole-display.md) is one.
+- **In a window, only if the system wants to**: where the card has layers to
+  spare, Windows may give one to a window. A program cannot ask for it.
+
+Not chosen:
+
+- **A waitable swap chain.** It says when the queue has room. Nothing waits
+  in the queue any more, and SDL makes its swap chain without one.
+- **Tearing only when late.** A frame that just misses its refresh would be
+  shown at once, torn. SDL lets a frame tear or not by the swap interval of
+  the window, and its Direct3D 11 renderer has no mode for late ones. It
+  would take a present of our own on SDL's swap chain, on a machine that this
+  step could not reach. `--no-vsync` stays for whoever prefers it.
+- **Not waiting on Windows either while the desktop composes the window**,
+  where nothing tears. Windows moves a window from one way to the other when
+  it likes, and the frames in between would tear.
+
+## Consequences
+
+- From capture to screen, a test pattern of 1080p at 60 frames a second from
+  a host to a client on the same machine, in `kwin_wayland --virtual`;
+  medians of 24 seconds each, in milliseconds:
+
+  | | Whole | show | screen and desktop | Frames a second |
+  |---|---|---|---|---|
+  | As it was, 3 runs | 45.1, 50.5, 56.5 | 18.5, 24.4, 18.6 | 20.6, 21.0, 21.4 | 60 |
+  | Now, 3 runs | 17.9, 21.5, 22.4 | 6.9, 7.4, 8.2 | 6.2, 9.1, 6.8 | 60 |
+  | `--no-vsync`, 2 runs | 23.7, 24.7 | 0.8, 0.3 | 14.6, 18.6 | 60 |
+
+  The machine was busier in the first and the last row than in the second.
+  The rows differ by more than that explains: the first two of the first row
+  ran at the load of the second.
+- A frame is now handed over later than before, so more of the wait is in
+  `show`, where a newer frame can still take its place.
+- Learning costs a few frames that are a refresh late or left out: a second's
+  worth at the start, then ever fewer.
+- The virtual KWin has no display and composes everything. What a real one
+  does, on Wayland or Windows, is still to be measured, by the procedure
+  below. On Windows the gain expected in a window is the queue and the part
+  of the lead that was too much, not the refresh of the desktop.
+- Half a refresh is still lost on average, because the host captures without
+  regard to when the client's display refreshes. Shifting its frames would win
+  it back. It needs the protocol, and is in the roadmap.
+
+### To measure on the laptop
+
+On the laptop as a client at 60 Hz, a host that sends its test pattern or a
+film. For each run, wait 30 seconds, then note 30 lines of `client stream`
+and the last line `the frames of the window go to the display`:
+
+1. In a window, in front of the desktop: `cast-client <host> --report`.
+   Expected: `composed by the desktop`, `desktop_ms` about 16.7, `screen_ms`
+   a few, `present_ms` about 8 and `latency_ms` well under 43. If
+   `desktop_ms` is 33, frames still wait behind one another.
+2. In full screen, with Ctrl+Alt+Shift+F: `directly` or `a layer of the
+   display`, and `desktop_ms` 0. If it stays composed, something lies over
+   the window: a notification, the report of another program, or the scale of
+   the desktop. Try without `--report`.
+3. In full screen with `--no-vsync`, to compare: about 11 before.
+4. The same three with the client of before, in turns, since the load of the
+   machine counts.

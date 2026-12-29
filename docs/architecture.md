@@ -258,19 +258,24 @@ decoder all along, and asks for more again once it has room for them. See
 
 The window waits for the display to refresh before it shows a frame, so
 that a picture is never torn, unless the user of the client asks for each
-frame at once. Where the system says when the display refreshes, as on
-Windows, the renderer names the latest moment a frame can be handed over
-for the next refresh, as long before it as drawing takes of late; the
+frame at once. Where the system says when the display refreshes, as
+Windows and the compositors of Wayland do, the renderer names the latest
+moment a frame can be handed over for the next refresh; the
 thread that presents waits until then and takes the newest frame, and
-frames that arrive meanwhile replace one another in the slot. Elsewhere it
+frames that arrive meanwhile replace one another in the slot. How long before
+the refresh that is it learns from the frames before, by when the system
+says it showed them, and it leaves a refresh out when frames wait behind one
+another. Elsewhere it
 hands over each frame as soon as it is ready, waits with the window for up
 to a refresh, and frames that arrive then replace one another. What that
-costs a frame is in the `present` stage of the report, and the wait after
-it, for the refresh that shows the frame, in `screen` where the system
-says when that was. See
+costs a frame is in the `present` stage of the report. Where the system says
+when it showed a frame, the wait after it is in two more: `screen` until the
+display refreshed next, and `desktop` for the whole refreshes after that one,
+in which the desktop put the picture together. See
 [ADR 0022](adr/0022-presentation-paced-to-the-display.md),
-[ADR 0032](adr/0032-the-display-in-the-measured-latency.md) and
-[ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
+[ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
+[ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md) and
+[ADR 0077](adr/0077-on-time-everywhere.md).
 
 The report drawn over the picture is drawn with each frame. The window is
 painted again without one when the system lost what it showed, and when the
@@ -468,8 +473,12 @@ between them. A frame's way ends when its renderer says that a refresh of
 the display began to show it, or, where the system does not say, when the
 renderer has taken it. Once a second each side reports how long a frame
 spent in each stage: as metrics, as one line of the log, and on the client
-as the caption of its renderer. See [ADR 0015](adr/0015-measured-latency.md)
-and [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
+as the caption of its renderer. A host also says how many pictures its screen
+had, and what became of those it did not send: more than it asks for, replaced
+by a newer one before it was free, or left out for the connection or for the
+client. See [ADR 0015](adr/0015-measured-latency.md),
+[ADR 0032](adr/0032-the-display-in-the-measured-latency.md) and
+[ADR 0078](adr/0078-a-picture-in-heavy-motion.md).
 
 ## Known limits
 
@@ -675,14 +684,16 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host, or on Windows from the moment it drew it, until a refresh of the client's display begins to
   show it, where the system says when that was: on Windows, by the
-  statistics of the swap chain. Elsewhere it ends when the renderer has
+  statistics of the swap chain, and on Wayland, by `wp_presentation`.
+  Elsewhere, as on X11, it ends when the renderer has
   taken the frame, and the wait for the refresh that shows it is outside
-  it: SDL says nothing there. What a display's panel adds is outside it
+  it. What a display's panel adds is outside it
   everywhere. A frame the system does not date is not measured. The
   clocks are related as if the way to the host were as long as the way
   back; where it is not, the time on the way is off by half the
   difference. See
-  [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
+  [ADR 0032](adr/0032-the-display-in-the-measured-latency.md) and
+  [ADR 0077](adr/0077-on-time-everywhere.md).
 - **Codec:** on Linux hardware encodes on NVIDIA cards alone, through NVENC's
   own interface, which has no device on Windows yet. There Media Foundation
   encodes, in H.264 alone, and one card has run it, Intel's Iris Xe: what
@@ -726,19 +737,20 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0057](adr/0057-the-screen-of-windows.md),
   [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md) and
   [ADR 0060](adr/0060-a-linux-client-on-the-card.md).
-- **Window:** in a window beside others, on Windows, a frame waits one to
-  two refreshes in the desktop's composition; whether full screen skips it
-  has not been looked at yet. On Wayland a window as large as its display
+- **Window:** in a window beside others, a frame waits a refresh in the
+  desktop's composition on Windows, unless the system gives the window a layer
+  of the display; whether full screen skips it there has not been looked at
+  yet, and the log says it. The host captures without regard to when the
+  client's display refreshes, which costs half a refresh on average. On Wayland a window as large as its display
   may open behind the bars of the desktop. See [ADR 0049](adr/0049-the-window-over-the-whole-display.md). Where
-  the system does not say when the display refreshes, as on Linux, a frame
+  the system does not say when the display refreshes, as on X11, a frame
   that waits for the display is shown at the first refresh after the one
   that shows the frame before: a stream as fast as its display may keep
-  each frame a refresh behind another. Where it says, a frame is handed
-  over 2 ms before a refresh beyond what drawing took of late, a margin set
-  without measuring it on a card; one that misses its refresh is shown a
-  refresh later. See
+  each frame a refresh behind another. Where it says, how long before a
+  refresh a frame is handed over is learned, which costs a few late frames
+  now and then; it was measured with KWin without a display alone. See
   [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
-  [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
+  [ADR 0077](adr/0077-on-time-everywhere.md).
 - **Capture on Windows:** the primary display alone, and nobody is asked.
   Nothing of it was tried on a real desktop yet. While the desktop is locked
   or asks for an administrator, the client goes on seeing the last picture,
