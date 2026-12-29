@@ -709,7 +709,7 @@ fn a_picture_on_the_card_is_encoded_where_it_is_in_the_stream_that_runs() {
 
 #[test]
 #[ignore = "needs a graphics card that Media Foundation encodes on"]
-fn a_picture_on_the_card_becomes_a_frame_within_ten_milliseconds() {
+fn a_picture_on_the_card_becomes_a_frame_before_the_next_one_comes() {
     let size = Size::new(1920, 1080);
     let pictures = [0, 1, 2, 3].map(|index| on_card(size, index, moving));
     let mut encoder = on_the_card(20_000_000, false);
@@ -729,7 +729,7 @@ fn a_picture_on_the_card_becomes_a_frame_within_ten_milliseconds() {
     took.sort();
     let (median, slow) = (took[150], took[285]);
     assert!(
-        median < Duration::from_millis(10),
+        median < pts_of(1),
         "half of the frames took {median:?} at most, 95 of 100 {slow:?}"
     );
 }

@@ -2,8 +2,10 @@
 
 #[cfg(all(target_os = "linux", any(feature = "nvdec", feature = "nvenc")))]
 mod cuda;
+mod decoding;
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
+mod in_turn;
 #[cfg(all(feature = "mediafoundation", any(target_os = "windows", test)))]
 mod mediafoundation;
 #[cfg(all(target_os = "linux", feature = "nvdec"))]
@@ -18,19 +20,29 @@ pub mod raw;
     all(target_os = "linux", feature = "nvdec")
 ))]
 mod testdata;
+mod trial;
 
+use cast_core::ability::Ability;
+#[cfg(any(
+    feature = "nvenc",
+    all(feature = "mediafoundation", target_os = "windows")
+))]
+use cast_core::{ability::Way, app};
 use cast_frame::{Codec, GpuDevice};
 
-use crate::{Decoder, Encoder, Target};
+pub use self::decoding::{decoders, decoding_abilities};
+use crate::{Encoder, Target};
 
-/// The video codecs a decoder is looked for, most wanted first.
-const DECODED: [Codec; 2] = [Codec::Hevc, Codec::H264];
+/// The video codecs an encoder is looked for, most wanted first.
+const ENCODED: [Codec; 2] = [Codec::Hevc, Codec::H264];
 
 /// The encoders of this machine's hardware.
 #[derive(Debug, Clone)]
 pub struct Hardware {
     codecs: Vec<Codec>,
     card: Card,
+    /// What came of each backend that was tried.
+    abilities: Vec<Ability>,
 }
 
 /// The graphics card the encoders of this machine encode on, and take
@@ -58,39 +70,47 @@ impl Hardware {
     /// such hardware, finds none.
     #[must_use]
     pub fn probe() -> Self {
+        let tried = Tried::default();
         #[cfg(feature = "nvenc")]
-        {
-            let device = nvenc::Device::open()
-                .inspect_err(|failure| {
-                    tracing::info!(%failure, "this machine has no graphics card that NVENC encodes on");
-                })
-                .ok();
-            let codecs = device.as_ref().map_or_else(Vec::new, nvenc::usable);
+        let tried = {
+            let device = nvenc::Device::open().inspect_err(|failure| {
+                tracing::info!(%failure, "this machine has no graphics card that NVENC encodes on");
+            });
+            let (tried, codecs) = tried.with("NVENC", "on an NVIDIA card", |codec| match &device {
+                Ok(device) => nvenc::try_out(device, codec).map_err(|failure| app::chain(&failure)),
+                Err(failure) => Err(app::chain(failure)),
+            });
             // A card that encodes nothing is not held.
-            if let Some(device) = device.filter(|_| !codecs.is_empty()) {
-                let card = Card::Nvenc(device);
-                return Self { codecs, card };
+            if let Some(device) = device.ok().filter(|_| !codecs.is_empty()) {
+                return tried.found(codecs, Card::Nvenc(device));
             }
-        }
+            tried
+        };
         #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
-        {
+        let tried = {
             let device = mediafoundation::Device::open().inspect_err(|failure| {
                 tracing::info!(%failure, "this machine has no graphics card that Media Foundation encodes on");
             });
+            let how = device.as_ref().map_or("", mediafoundation::Device::name);
+            let (tried, codecs) = tried.with("Media Foundation", how, |codec| match &device {
+                Ok(_) if codec == Codec::H264 => Ok(()),
+                Ok(_) => Err("it is asked for H.264 alone".to_owned()),
+                Err(failure) => Err(app::chain(failure)),
+            });
             if let Ok(device) = device {
-                return Self {
-                    codecs: vec![Codec::H264],
-                    card: Card::MediaFoundation {
-                        device,
-                        long_term: false,
-                    },
-                };
+                let long_term = false;
+                return tried.found(codecs, Card::MediaFoundation { device, long_term });
             }
-        }
-        Self {
-            codecs: Vec::new(),
-            card: Card::None,
-        }
+            tried
+        };
+        tried.found(Vec::new(), Card::None)
+    }
+
+    /// What this machine encodes, and by which backend, as it was found out:
+    /// those after the first that works were not tried.
+    #[must_use]
+    pub fn abilities(&self) -> &[Ability] {
+        &self.abilities
     }
 
     /// Lets the encoders that have no other way back from a lost frame than
@@ -162,39 +182,61 @@ impl Hardware {
     }
 }
 
-/// A decoder for every video codec this build decodes on this machine, most
-/// wanted first. Which codecs those are depends on the system and on its
-/// graphics card.
-///
-/// Given the graphics card a renderer draws with, a decoder decodes on it
-/// where the card decodes the stream, and its pictures stay there for the
-/// renderer to show. Elsewhere it decodes on the processor.
-///
-/// Without a card given, every picture comes in memory. On Linux an NVIDIA
-/// card that nobody shares decodes it all the same.
-///
-/// A build without a backend has none.
-#[must_use]
-pub fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
-    #[cfg(all(target_os = "linux", feature = "nvdec"))]
-    let card = nvdec::Card::open(device)
-        .inspect_err(|failure| {
-            tracing::info!(%failure, "this machine has no graphics card that NVDEC decodes on");
-        })
-        .ok();
-    let decoder = |codec: &Codec| -> Option<Box<dyn Decoder>> {
-        #[cfg(all(target_os = "linux", feature = "nvdec"))]
-        if let Some(decoder) = card.as_ref().and_then(|card| card.decoder(*codec)) {
-            return Some(Box::new(decoder));
+/// What came of the backends tried so far, for each codec of [`ENCODED`].
+struct Tried(Vec<Ability>);
+
+impl Default for Tried {
+    fn default() -> Self {
+        let untried = |codec| Ability {
+            what: format!("encode {}", name_of(codec)),
+            ways: Vec::new(),
+        };
+        Self(ENCODED.into_iter().map(untried).collect())
+    }
+}
+
+impl Tried {
+    /// Tries `backend`, which works as `how` says, with each codec, and
+    /// also returns those it encodes.
+    #[cfg(any(
+        feature = "nvenc",
+        all(feature = "mediafoundation", target_os = "windows")
+    ))]
+    fn with(
+        mut self,
+        backend: &'static str,
+        how: &str,
+        mut outcome_of: impl FnMut(Codec) -> Result<(), String>,
+    ) -> (Self, Vec<Codec>) {
+        let mut works = Vec::new();
+        for (codec, ability) in ENCODED.into_iter().zip(&mut self.0) {
+            let outcome = outcome_of(codec);
+            if outcome.is_ok() {
+                works.push(codec);
+            }
+            let outcome = outcome.map(|()| how.to_owned());
+            ability.ways.push(Way { backend, outcome });
         }
-        #[cfg(feature = "ffmpeg")]
-        if let Some(decoder) = ffmpeg::FfmpegDecoder::of(*codec, device) {
-            return Some(Box::new(decoder));
+        (self, works)
+    }
+
+    /// The hardware that was settled on.
+    fn found(self, codecs: Vec<Codec>, card: Card) -> Hardware {
+        Hardware {
+            codecs,
+            card,
+            abilities: self.0,
         }
-        let _ = (codec, device);
-        None
-    };
-    DECODED.iter().filter_map(decoder).collect()
+    }
+}
+
+/// What people call `codec`.
+const fn name_of(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Raw => "raw pixels",
+        Codec::H264 => "H.264",
+        Codec::Hevc => "HEVC",
+    }
 }
 
 #[cfg(test)]
@@ -202,26 +244,6 @@ mod tests {
     use std::num::NonZeroU32;
 
     use super::*;
-
-    #[cfg(feature = "ffmpeg")]
-    #[test]
-    fn a_build_with_ffmpeg_has_a_decoder_of_h264_and_none_of_raw_pixels() {
-        let codecs: Vec<Codec> = decoders(None)
-            .iter()
-            .map(|decoder| decoder.codec())
-            .collect();
-
-        // Every system this is built for decodes H.264. Raw pixels have a
-        // decoder of their own, which is not found here.
-        assert!(codecs.contains(&Codec::H264), "found {codecs:?}");
-        assert!(!codecs.contains(&Codec::Raw), "found {codecs:?}");
-        // One of each, whatever decodes it, for a host to choose from.
-        let known: Vec<Codec> = DECODED
-            .into_iter()
-            .filter(|codec| codecs.contains(codec))
-            .collect();
-        assert_eq!(codecs, known);
-    }
 
     #[test]
     fn a_machine_says_what_it_encodes_whether_or_not_it_has_a_card() {
@@ -248,20 +270,41 @@ mod tests {
             .map(|encoder| encoder.codec())
             .collect();
         assert_eq!(made, found);
+        let said = hardware
+            .abilities()
+            .iter()
+            .filter(|ability| ability.ways.iter().any(|way| way.outcome.is_ok()));
+        assert_eq!(said.count(), found.len());
         // Where it found any, they take pictures on the card it holds.
         assert_eq!(hardware.gpu_device().is_some(), !found.is_empty());
     }
 
-    /// On Windows FFmpeg is built for this program, so what it decodes is
-    /// this project's to keep: both codecs a host may want.
-    #[cfg(all(target_os = "windows", feature = "ffmpeg"))]
+    #[cfg(feature = "nvenc")]
     #[test]
-    fn the_ffmpeg_built_for_windows_decodes_hevc_and_h264() {
-        let codecs: Vec<Codec> = decoders(None)
-            .iter()
-            .map(|decoder| decoder.codec())
-            .collect();
+    fn a_backend_is_noted_with_each_codec_whether_or_not_it_encodes_it() {
+        let (tried, first) = Tried::default().with("one", "well", |_| Err("no card".to_owned()));
+        let (tried, second) = tried.with("two", "well", |codec| {
+            let encodes = codec == Codec::H264;
+            encodes.then_some(()).ok_or_else(|| "not it".to_owned())
+        });
+        let hardware = tried.found(second, Card::None);
 
-        assert_eq!(codecs, [Codec::Hevc, Codec::H264]);
+        assert_eq!(first, []);
+        assert_eq!(hardware.codecs(), [Codec::H264]);
+        let way = |backend, outcome| Way { backend, outcome };
+        let no_card = || way("one", Err("no card".to_owned()));
+        assert_eq!(
+            hardware.abilities(),
+            [
+                Ability {
+                    what: "encode HEVC".to_owned(),
+                    ways: vec![no_card(), way("two", Err("not it".to_owned()))],
+                },
+                Ability {
+                    what: "encode H.264".to_owned(),
+                    ways: vec![no_card(), way("two", Ok("well".to_owned()))],
+                },
+            ]
+        );
     }
 }

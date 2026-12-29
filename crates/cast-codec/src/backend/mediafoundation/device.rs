@@ -52,6 +52,8 @@ pub(crate) struct Device {
     adapter: LUID,
     /// What Windows calls the encoder.
     encoder: GUID,
+    /// What its vendor calls it.
+    name: String,
 }
 
 impl Device {
@@ -96,7 +98,6 @@ impl Device {
         }
         let gpu = device_of(card)?;
         for encoder in &encoders {
-            let name = name_of(encoder);
             // SAFETY: a call on an object that is alive.
             let identifier = called("GetGUID(MFT_TRANSFORM_CLSID_Attribute)", unsafe {
                 encoder.GetGUID(&MFT_TRANSFORM_CLSID_Attribute)
@@ -105,11 +106,12 @@ impl Device {
                 gpu: gpu.clone(),
                 adapter,
                 encoder: identifier,
+                name: name_of(encoder),
             };
             match device.try_out() {
                 Ok((refused, made)) => {
                     tracing::info!(
-                        encoder = name,
+                        encoder = device.name,
                         ?refused,
                         quantizer = made.quantizer,
                         "a graphics card encodes H.264 through Media Foundation"
@@ -118,11 +120,16 @@ impl Device {
                 }
                 Err(failure) => {
                     let failure = chain(&failure);
-                    tracing::info!(encoder = name, failure, "an encoder does not encode");
+                    tracing::info!(encoder = device.name, failure, "an encoder does not encode");
                 }
             }
         }
         Ok(None)
+    }
+
+    /// What the vendor of the card calls the encoder.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
     /// The card, for whoever puts pictures on it.

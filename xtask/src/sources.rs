@@ -22,15 +22,87 @@ const PLATFORM_FAMILIES: [&str; 2] = ["unix", "windows"];
 /// `root`. The crates named in `assemblers` wire layers together.
 pub(crate) fn check(root: &Path, assemblers: &[&str]) -> anyhow::Result<Vec<String>> {
     let mut problems = Vec::new();
+    for_each_source(root, |location, text| {
+        problems.extend(problems_in(location, text, assemblers));
+    })?;
+    Ok(problems)
+}
+
+/// A test that runs only when it is asked for.
+#[derive(Debug)]
+pub(crate) struct IgnoredTest {
+    /// Its file, as a path relative to the workspace root.
+    pub(crate) location: PathBuf,
+    /// The line that has it ignored.
+    pub(crate) line: usize,
+    /// Its name as its test program knows it: the path from the root of the
+    /// crate.
+    pub(crate) name: String,
+}
+
+/// Every ignored test of the product in the workspace at `root`.
+pub(crate) fn ignored_tests(root: &Path) -> anyhow::Result<Vec<IgnoredTest>> {
+    let mut tests = Vec::new();
+    for_each_source(root, |location, text| {
+        tests.extend(ignored_tests_in(location, text));
+    })?;
+    Ok(tests)
+}
+
+/// Calls `look` with every source file of the product in the workspace at
+/// `root`: its path relative to the root, and its content.
+fn for_each_source(root: &Path, mut look: impl FnMut(&Path, &str)) -> anyhow::Result<()> {
     for directory in PRODUCT_DIRECTORIES {
         for file in source_files(&root.join(directory))? {
             let text = std::fs::read_to_string(&file)
                 .with_context(|| format!("could not read `{}`", file.display()))?;
-            let location = file.strip_prefix(root).unwrap_or(&file);
-            problems.extend(problems_in(location, &text, assemblers));
+            look(file.strip_prefix(root).unwrap_or(&file), &text);
         }
     }
-    Ok(problems)
+    Ok(())
+}
+
+/// The ignored tests of the source file at `location`, a path relative to
+/// the workspace root, whose content is `text`.
+fn ignored_tests_in(location: &Path, text: &str) -> Vec<IgnoredTest> {
+    // `crates/<crate>/src/a/b.rs` is the module `a::b`, and so is
+    // `crates/<crate>/src/a/b/mod.rs`.
+    let mut modules: Vec<String> = location
+        .with_extension("")
+        .iter()
+        .skip(3)
+        .map(|part| part.to_string_lossy().into_owned())
+        .collect();
+    modules.pop_if(|file| matches!(file.as_str(), "mod" | "lib" | "main"));
+
+    let mut tests = Vec::new();
+    let mut inner = None;
+    let mut ignored_at = None;
+    for (number, line) in text.lines().enumerate() {
+        if let Some(module) = module_opened_by(line) {
+            inner = Some(module);
+        } else if line.trim_start().starts_with("#[ignore") {
+            ignored_at = Some(number + 1);
+        } else if let Some((_, function)) = line.split_once("fn ")
+            && let Some(ignored_at) = ignored_at.take()
+        {
+            let function = function.split('(').next().unwrap_or(function);
+            let path = modules.iter().map(String::as_str).chain(inner);
+            let name: Vec<&str> = path.chain([function]).collect();
+            tests.push(IgnoredTest {
+                location: location.to_owned(),
+                line: ignored_at,
+                name: name.join("::"),
+            });
+        }
+    }
+    tests
+}
+
+/// The name of the module that `line` opens at the root of its file.
+fn module_opened_by(line: &str) -> Option<&str> {
+    let (visibility, module) = line.strip_suffix(" {")?.split_once("mod ")?;
+    (visibility.is_empty() || visibility.starts_with("pub")).then_some(module)
 }
 
 /// The rules broken by the source file at `location`, a path relative to the
@@ -189,6 +261,49 @@ mod tests {
                 "{expected}:2: only a `backend` module may name a platform"
             )]
         );
+    }
+
+    #[test]
+    fn an_ignored_test_is_found_by_the_name_its_program_gives_it() {
+        let text = r#"
+fn helper() {}
+
+#[test]
+#[ignore = "needs a card"]
+fn a_card_encodes() {}
+
+pub(crate) mod inner {
+    #[test]
+    fn a_plain_test() {}
+
+    #[test]
+    #[ignore = "needs a screen, \
+                and time"]
+    fn a_screen_is_seen() {}
+}
+"#;
+        let found = |location: &str| -> Vec<(usize, String)> {
+            ignored_tests_in(Path::new(location), text)
+                .into_iter()
+                .map(|test| (test.line, test.name))
+                .collect()
+        };
+
+        assert_eq!(
+            found("crates/cast-codec/src/backend/nvenc/tests.rs"),
+            [
+                (5, "backend::nvenc::tests::a_card_encodes".to_owned()),
+                (
+                    13,
+                    "backend::nvenc::tests::inner::a_screen_is_seen".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            found("crates/cast-codec/src/backend/mod.rs")[0].1,
+            "backend::a_card_encodes"
+        );
+        assert_eq!(found("apps/cast-host/src/main.rs")[0].1, "a_card_encodes");
     }
 
     #[test]

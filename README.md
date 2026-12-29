@@ -53,11 +53,17 @@ client, in time with the picture.
 | Command | What it does |
 |---|---|
 | `cargo xtask ci` | Runs every quality gate, exactly as CI does |
-| `cargo xtask fmt` / `arch` / `lint` / `test` / `doc` / `deny` | Runs a single gate |
+| `cargo xtask fmt` / `arch` / `lint` / `bare` / `test` / `doc` / `deny` | Runs a single gate |
+| `cargo xtask hardware` | Runs the tests that need a graphics card or PipeWire, and that disturb nobody |
+| `cargo xtask hardware --help` | Lists those tests in groups, some of which run only when they are named |
 | `cargo fmt --all` | Formats the code |
 
 Each gate writes its full output to `target/xtask/<gate>.log`; the run is
-summarized in `target/xtask/report.json`.
+summarized in `target/xtask/report.json`. A gate that hangs is stopped, and
+says which test it was in. On Linux the tests may take 8 GiB of memory. If
+one goes past that, a desktop may announce that the system is low on memory
+and that applications should be closed: it was the gate that ran out, and not
+the machine ([ADR 0067](docs/adr/0067-gates-that-hold.md)).
 
 ## Trying it
 
@@ -81,6 +87,20 @@ Connect a client, giving it the host's fingerprint:
 ```bash
 cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint>
 ```
+
+Either program says what the machine it is on can do, without the other one:
+
+```bash
+cargo run --release -p cast-host -- check
+cargo run --release -p cast-client -- check
+```
+
+For each thing it needs, such as capturing the screen or decoding HEVC, it
+tries what it was built with and says in a line which works and is used, and
+why another does not. The user is asked nothing, no window is seen and no
+sound is heard. What a desktop asks its user for, the screen and the pointer
+of a Linux host, it says is offered, not that the user will agree. A report of
+a problem best starts with these lines, which are in the log file too.
 
 A client only watches, unless the host is started with its fingerprint, which
 the client says when it starts:
@@ -143,9 +163,10 @@ or `place=Card` on Windows, when it stays on the graphics card,
 desktop that shows it wrong on the way over the card.
 The client says which codecs it decodes, with the first picture whether it
 decodes on the graphics card or on the processor, and on Linux why not on the
-card. There, with `CUDA_VISIBLE_DEVICES=-1` in its environment, it leaves an
-NVIDIA card alone and decodes on the processor, for a card that shows the
-stream wrong. The stream uses the first of the host's codecs that the client
+card. A stream that the card gives up on goes on on the processor, with a
+warning, where that decodes its codec. On Linux, with
+`CUDA_VISIBLE_DEVICES=-1` in its environment, the client leaves an NVIDIA card
+alone and decodes on the processor, for a card that shows the stream wrong. The stream uses the first of the host's codecs that the client
 has. `--bitrate` sets the most megabits
 per second an encoded stream may take, 20 by default. The host asks its
 encoder for less when the connection carries less, so that on a slow link

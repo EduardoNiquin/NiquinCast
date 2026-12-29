@@ -12,3 +12,8 @@ pub(crate) fn command(root: &Path) -> Command {
     command.current_dir(root);
     command
 }
+
+/// The arguments that have Cargo work on the packages `names`.
+pub(crate) fn packages(names: &[String]) -> impl Iterator<Item = &str> {
+    names.iter().flat_map(|name| ["--package", name])
+}

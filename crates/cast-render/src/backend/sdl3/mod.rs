@@ -19,6 +19,7 @@
 //! Where the system says when the frames of a window reach the screen, the
 //! window says so too ([`Renderer::on_screen`]).
 
+mod ability;
 mod command;
 #[cfg(target_os = "linux")]
 mod cuda;
@@ -58,6 +59,7 @@ use sdl3::sys::render::{
     SDL_LOGICAL_PRESENTATION_LETTERBOX, SDL_RENDERER_VSYNC_DISABLED, SDL_SetRenderVSync,
 };
 
+pub use self::ability::ability;
 use self::command::Command;
 #[cfg(target_os = "linux")]
 use self::cuda as gpu;
@@ -164,6 +166,14 @@ pub enum Pacing {
     Immediate,
 }
 
+/// Whether the user sees a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Yes,
+    /// It is opened to find out what a window can do here.
+    No,
+}
+
 /// A frame as the graphics hardware holds it.
 struct Picture {
     /// Made by the canvas of the renderer that holds this picture.
@@ -201,6 +211,10 @@ impl Sdl3Renderer {
     }
 
     fn open_with_size(title: &str, size: Size, opening: Opening) -> Result<Self, RenderError> {
+        Self::open_as(Seen::Yes, title, size, opening)
+    }
+
+    fn open_as(seen: Seen, title: &str, size: Size, opening: Opening) -> Result<Self, RenderError> {
         // What an interrupt does is for the program to decide. SDL would
         // turn it into a request to close the window instead.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
@@ -218,6 +232,9 @@ impl Sdl3Renderer {
             .high_pixel_density();
         if opening.full_screen {
             window.fullscreen();
+        }
+        if seen == Seen::No {
+            window.hidden();
         }
         let window = window.build().map_err(backend)?;
         let canvas = sdl3::render::create_renderer(window, None).map_err(backend)?;

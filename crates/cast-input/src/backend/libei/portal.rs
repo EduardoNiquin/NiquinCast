@@ -16,7 +16,7 @@ use tokio::runtime::Runtime;
 use crate::InputError;
 
 /// What the desktop is asked for. One without the other is no control.
-const WANTED: DeviceType = DeviceType::POINTER.union(DeviceType::KEYBOARD);
+pub(super) const WANTED: DeviceType = DeviceType::POINTER.union(DeviceType::KEYBOARD);
 
 /// How long the portal gets to end a session when it is given up.
 const GOODBYE_TIMEOUT: Duration = Duration::from_secs(1);

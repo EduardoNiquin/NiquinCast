@@ -18,6 +18,7 @@ mod library;
 #[cfg(not(target_os = "linux"))]
 mod no_device;
 mod parameter_sets;
+mod references;
 mod session;
 
 use std::collections::VecDeque;
@@ -31,7 +32,7 @@ pub(crate) use self::card::Device;
 use self::cuda as card;
 #[cfg(not(target_os = "linux"))]
 use self::no_device as card;
-use self::session::{FLOOR, Input, Pixels, REFERENCES, Session, SessionError, Shape};
+use self::session::{FLOOR, Input, Pixels, Session, SessionError, Shape};
 use crate::{CodecError, Encoder, Target};
 
 /// Keeps the tests that open sessions of NVENC from doing so side by side:
@@ -61,23 +62,18 @@ const TRIAL_TARGET: Target = Target {
     frame_rate: NonZeroU32::new(60).unwrap(),
 };
 
-/// The codecs the card of `device` encodes, most wanted first, found by
-/// opening a session of each.
-pub(crate) fn usable(device: &Device) -> Vec<Codec> {
-    let usable = |codec: &Codec| {
-        let Target {
-            bitrate,
-            frame_rate,
-        } = TRIAL_TARGET;
-        match Session::open(device, *codec, TRIAL, frame_rate, bitrate.get()) {
-            Ok(_) => Some(*codec),
-            Err(failure) => {
-                tracing::info!(?codec, %failure, "the card encodes no stream of a codec");
-                None
-            }
-        }
-    };
-    CODECS.iter().filter_map(usable).collect()
+/// Finds out whether the card of `device` encodes `codec`, by opening a
+/// session of it.
+pub(super) fn try_out(device: &Device, codec: Codec) -> Result<(), SessionError> {
+    let Target {
+        bitrate,
+        frame_rate,
+    } = TRIAL_TARGET;
+    Session::open(device, codec, TRIAL, frame_rate, bitrate.get())
+        .map(drop)
+        .inspect_err(|failure| {
+            tracing::info!(?codec, %failure, "the card encodes no stream of a codec");
+        })
 }
 
 /// Encodes on an NVIDIA card.
@@ -211,6 +207,7 @@ impl Encoder for NvencEncoder {
             .into_iter()
             .try_for_each(|stamp| session.forget(stamp))
             .and_then(|()| session.encode(&pixels, keyframe));
+        let references = session.references;
         let encoded = match encoded {
             Ok(encoded) => encoded,
             Err(cause) => {
@@ -223,7 +220,7 @@ impl Encoder for NvencEncoder {
         if encoded.keyframe {
             self.recent.clear();
         }
-        if self.recent.len() >= usize::try_from(REFERENCES).unwrap_or(usize::MAX) {
+        if self.recent.len() >= usize::try_from(references).unwrap_or(usize::MAX) {
             self.recent.pop_front();
         }
         self.recent.push_back(Made {

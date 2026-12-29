@@ -236,6 +236,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "cast-audio"
 version = "0.1.0"
 dependencies = [
+ "cast-core",
  "cast-frame",
  "opusic-c",
  "pipewire",
@@ -281,6 +282,7 @@ dependencies = [
 name = "cast-codec"
 version = "0.1.0"
 dependencies = [
+ "cast-core",
  "cast-frame",
  "ffmpeg-sys-next",
  "libloading",
@@ -376,6 +378,7 @@ dependencies = [
 name = "cast-render"
 version = "0.1.0"
 dependencies = [
+ "cast-core",
  "cast-frame",
  "libloading",
  "sdl3",
@@ -1984,17 +1987,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tracing-log"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3"
-dependencies = [
- "log",
- "once_cell",
- "tracing-core",
-]
-
-[[package]]
 name = "tracing-serde"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2021,7 +2013,6 @@ dependencies = [
  "thread_local",
  "tracing",
  "tracing-core",
- "tracing-log",
  "tracing-serde",
 ]
 
@@ -2418,8 +2409,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
