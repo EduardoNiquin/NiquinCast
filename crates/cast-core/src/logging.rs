@@ -72,7 +72,7 @@ impl LogConfig {
     pub fn for_app(app_name: &str) -> Result<Self, LogError> {
         Ok(Self {
             app_name: app_name.to_owned(),
-            directory: paths::state_dir()?.join("logs"),
+            directory: paths::log_dir()?,
             console_filter: filter_from_env(CONSOLE_FILTER_ENV, DEFAULT_CONSOLE_FILTER),
             file_filter: filter_from_env(FILE_FILTER_ENV, DEFAULT_FILE_FILTER),
         })
