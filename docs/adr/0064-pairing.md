@@ -129,8 +129,10 @@ by was right, and to tell whoever listens nothing at all.
   of them are attended to at once, of the nine clients there may be; one more
   is let go of. Who somebody is shows only once their handshake is done, so
   before that there is room for 64, and for four of them from one address, or
-  from one network of 64 bits in IPv6. A handshake has five seconds, which a
-  client 300 ms away meets with a third of what the host sends it lost.
+  from one network of 64 bits in IPv6. A handshake has five seconds. Of a
+  client 300 ms away 200 in 200 met that, in two seconds at the most with a
+  tenth of what the host sends lost, and in three and a half with a third. On
+  a machine with far more to do than it can, 2 in 120 did not at a third.
 - **A client that is forgotten while it is streamed to**, or paired again to
   do something else, has the pointer and the keyboard for less than a second
   more, and is sent no new picture or sound. A user who takes back what they
