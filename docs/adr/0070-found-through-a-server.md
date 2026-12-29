@@ -1,6 +1,7 @@
 # 0070. Found through a server
 
-- Status: accepted
+- Status: accepted; refined by 0072 (the server passes a stream on where its user
+  wants that, and what is said to it has version 2)
 - Date: 2026-12-29
 - Refines: 0005 and 0044 (the same identities are proved to a server, and to
   each other through it), 0008 (what a stranger on the internet can have of a

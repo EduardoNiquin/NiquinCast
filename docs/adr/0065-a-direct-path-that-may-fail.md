@@ -1,7 +1,8 @@
 # 0065. A direct path that may fail
 
 - Status: accepted; refined by 0070 (a connection that has a path and no first
-  connection)
+  connection) and 0072 (the first connection goes by a relay, and a path need
+  not be faster than that)
 - Date: 2026-12-28
 - Refines: 0004 (a connection of more than one way, and a sender that says
   it was interrupted), 0008 (a client may have a host look for a path

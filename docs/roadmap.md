@@ -958,10 +958,20 @@ Then:
   - [ ] Without being asked, once the user has lived with `--direct` for a
         while: it asks a public STUN server, and costs some seconds where
         no path opens
-- [ ] A relay both sides connect out to when traversal fails: symmetric
-      NAT, or a carrier's. The two have a pipe through `cast-signal` by then, in
-      which they trust each other
-      ([ADR 0070](adr/0070-found-through-a-server.md))
+- [x] A relay both sides connect out to when traversal fails: symmetric
+      NAT, or a carrier's. `cast-signal --relay` passes the stream on, which it
+      cannot read, by UDP or by TCP. A connection begins there and goes over to
+      a direct path when one opens
+      ([ADR 0072](adr/0072-a-relay-of-the-users-own.md)). What is left:
+  - [ ] Tried by hand over the internet: from a mobile network, from one that lets
+        out nothing but TCP 443, the server started again in the middle, and
+        what the traffic of an hour comes to beside what the provider counts
+  - [ ] The interface shows that a stream goes through the server, for which the
+        desk of a host has `is_relayed`
+  - [ ] By TCP a packet that is lost costs a round trip in which nothing arrives:
+        whether BBR on the server makes that better, measured over the internet
+  - [ ] A side that began by UDP goes over to TCP when a network stops UDP in the
+        middle of a stream
 
 ## M6 Product
 
