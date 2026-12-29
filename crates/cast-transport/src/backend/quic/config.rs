@@ -45,11 +45,11 @@ pub(super) const WAITING_CLIENTS: usize = 64;
 pub(super) const WAITING_FROM_ONE_ADDRESS: usize = 4;
 
 /// How long a client may take to connect, from when it has proved its
-/// address. QUIC asks again after one second, and after two more: two
-/// losses in a row and the way of 300 ms there and back fit in it. Silence
-/// alone is not enough of a limit: a client that says a little now and then
-/// is never silent.
-pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// address. One 300 ms away whose host has to answer three times, because
+/// the first two answers were lost, takes six seconds; a third loss in a
+/// row would take six more. Silence alone is not enough of a limit: a client
+/// that says a little now and then is never silent.
+pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// How long a peer may go without taking or acknowledging data that waits
 /// for it. A peer that is silent is gone sooner, through the idle timeout:

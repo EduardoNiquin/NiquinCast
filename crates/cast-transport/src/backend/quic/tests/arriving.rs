@@ -2,7 +2,7 @@
 //! takes from the others.
 
 use std::net::SocketAddr;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use cast_identity::{Fingerprint, Identity};
 use quinn::{ConnectionError, IdleTimeout, TransportConfig, VarInt};
 
-use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
+use super::slow_link::{Conditions, QUEUE_BYTES, SlowLink};
 use super::{LOCALHOST, ROOMY, accept, connect, eventually};
 use crate::backend::quic::config::{HANDSHAKE_TIMEOUT, WAITING_FROM_ONE_ADDRESS};
 use crate::backend::quic::link::Endpoint;
@@ -103,25 +103,16 @@ fn a_client_that_goes_on_trying_and_never_connects_does_not_keep_its_place() {
 }
 
 #[test]
-fn a_client_that_is_far_away_connects_although_packets_are_lost() {
-    // One in five of what the host sends, wherever that falls. At one in three
-    // it connects as well, but not always on a machine that is busy.
-    let conditions = Conditions {
-        loss: Some(Loss {
-            one_in: NonZeroU64::new(5).unwrap(),
-            in_bursts_of: NonZeroU64::MIN,
-            scattered: true,
-        }),
-        ..far(Duration::from_millis(150))
-    };
+fn a_client_that_is_far_away_connects_although_the_host_has_to_answer_three_times() {
     let identity = Identity::generate().unwrap();
     let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
-    let link = SlowLink::with(listener.local_address(), conditions);
+    let link = SlowLink::with(listener.local_address(), far(Duration::from_millis(150)));
+    // The answer to its greeting, and the two halves of the next one, which
+    // QUIC sends again after one second and after two more.
+    link.lose(&[0, 1, 2]);
 
-    for time in 0..6 {
-        let client = connect(link.address(), identity.fingerprint(), ROOMY);
+    let client = connect(link.address(), identity.fingerprint(), ROOMY);
 
-        assert!(client.is_ok(), "time {time} it got {client:?}");
-        accept(&mut listener);
-    }
+    assert!(client.is_ok(), "it got {client:?}");
+    accept(&mut listener);
 }
