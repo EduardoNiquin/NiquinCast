@@ -9,7 +9,8 @@ use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_frame::{Pad, PadSlot, Rumble, Size};
 use cast_input::{Action, Gamepads, Injector, InputError, OnRumble};
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
+    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, Route,
+    TransportError,
 };
 
 /// Longer than anything a test waits for: one that waits it out has failed.
@@ -53,6 +54,7 @@ impl ScriptedPeer {
         Connection {
             sender: Box::new(Sink),
             receiver: Box::new(self),
+            route: Route::default(),
         }
     }
 }

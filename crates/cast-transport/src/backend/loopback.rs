@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub use self::listener::{LoopbackAddress, LoopbackListener, listen};
 use self::queue::{End, Next, Queue};
 use crate::{
-    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received,
+    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received, Route,
     TransportError,
 };
 
@@ -56,6 +56,7 @@ fn connection(sender: LoopbackSender, receiver: LoopbackReceiver) -> Connection 
     Connection {
         sender: Box::new(sender),
         receiver: Box::new(receiver),
+        route: Route::default(),
     }
 }
 
@@ -371,6 +372,7 @@ mod tests {
         let Connection {
             mut sender,
             mut receiver,
+            ..
         } = host;
         let sending = std::thread::spawn(move || sender.send(Delivery::Reliable, vec![2]));
         let receiving = std::thread::spawn(move || receiver.recv(PATIENCE));

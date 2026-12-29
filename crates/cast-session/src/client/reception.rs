@@ -104,6 +104,7 @@ impl Reception {
         let Connection {
             sender,
             mut receiver,
+            ..
         } = self.connection;
         let voice = Voice::new(sender);
         let (ending, tally) = match &mut decoder {

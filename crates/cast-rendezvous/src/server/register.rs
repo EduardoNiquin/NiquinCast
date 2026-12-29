@@ -8,6 +8,7 @@ use cast_identity::Fingerprint;
 use tokio::sync::mpsc;
 
 use crate::message::Message;
+use crate::relay::Pass;
 
 /// Messages that wait to leave for a host. One that takes nothing any more
 /// has those lost that come beyond.
@@ -50,6 +51,7 @@ struct Host {
 
 #[derive(Debug)]
 struct Visit {
+    client: Fingerprint,
     origin: Origin,
     say: mpsc::Sender<ToClient>,
     is_answered: bool,
@@ -62,7 +64,10 @@ struct Visit {
 /// the queue.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ToClient {
+    /// By the pipe.
     Answered,
+    /// By the relay, for which this is its pass.
+    Relay(Pass),
     Words(Vec<u8>),
 }
 
@@ -119,6 +124,7 @@ impl Register {
         host.visits.insert(
             visit,
             Visit {
+                client,
                 origin,
                 say,
                 is_answered: false,
@@ -158,17 +164,32 @@ pub(super) struct Entered<'a> {
 }
 
 impl Entered<'_> {
-    /// Opens the pipe of `visit`, which the host answered. Returns whether
-    /// there is one: the client may have left.
-    pub(super) fn answer(&self, visit: u32) -> bool {
+    /// Takes note that the host answered `visit`. Unless `relay` has passes
+    /// for the host and this client, their pipe is open from now on. Tells
+    /// both which of the two it is. Returns whether anything came of it: the client may have left.
+    pub(super) fn answer(
+        &self,
+        visit: u32,
+        relay: impl FnOnce(Fingerprint) -> Option<[Pass; 2]>,
+    ) -> bool {
         let mut state = self.register.state();
-        let host = state.host(&self.who, self.number);
-        let Some(visit) = host.and_then(|host| host.visits.get_mut(&visit)) else {
+        let Some(host) = state.host(&self.who, self.number) else {
             return false;
         };
-        let is_first = !visit.is_answered;
-        visit.is_answered = true;
-        is_first && visit.say.try_send(ToClient::Answered).is_ok()
+        let Some(open) = host.visits.get_mut(&visit) else {
+            return false;
+        };
+        if std::mem::replace(&mut open.is_answered, true) {
+            return false;
+        }
+        let (to_client, to_host) = match relay(open.client) {
+            Some([of_the_host, of_the_client]) => (
+                ToClient::Relay(of_the_client),
+                Message::Relay(visit, of_the_host),
+            ),
+            None => (ToClient::Answered, Message::Answer(visit)),
+        };
+        open.say.try_send(to_client).is_ok() && host.say.try_send(to_host).is_ok()
     }
 
     /// Hands `words` of the host to the client of `visit`. The visit is over

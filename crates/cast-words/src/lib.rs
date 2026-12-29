@@ -56,6 +56,8 @@ pub struct Stream {
     pub stages: Stages,
     /// What the time that sound takes is called.
     pub sound: &'static str,
+    /// The stream goes through the server of the user.
+    pub relayed: &'static str,
 }
 
 /// The parts of the time that a picture takes to get here, in their order.
@@ -103,6 +105,7 @@ mod tests {
                 stream.waiting,
                 stream.way_out,
                 stream.sound,
+                stream.relayed,
                 stages.host,
                 stages.path,
                 stages.queue,

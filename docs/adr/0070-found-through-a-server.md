@@ -1,7 +1,8 @@
 # 0070. Found through a server
 
-- Status: accepted; refined by 0073 (the address is tried first, and the
-  server beside it a second later)
+- Status: accepted; refined by 0072 (the server passes a stream on where its user
+  wants that, and what is said to it has version 2) and 0073 (the address is
+  tried first, and the server beside it a second later)
 - Date: 2026-12-29
 - Refines: 0005 and 0044 (the same identities are proved to a server, and to
   each other through it), 0008 (what a stranger on the internet can have of a
@@ -139,6 +140,11 @@ and nothing that stays: 19 MB of memory at the most, and 21 with 512 at once tha
 ask for a host and wait. With 500 hosts connected it held 18 MB, and a flood
 of 40,000 more, of which 1,800 were let in, took no host's place. Nearly all of
 the time goes into the key exchange and the signatures, on the curve P-384.
+
+The key exchange is on X25519 since, and P-384 is no longer there to be chosen: what
+the server spends on such a handshake went from 1.59 ms to 1.05, measured apart from
+everything else over 3,000 of them, three times each. The rest is the signatures.
+The numbers here are those from before.
 
 So what a flood costs has a limit, and it is not low. The table of paces lets in
 some 1,400 connections a second at the most, after the first ones, whoever comes

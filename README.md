@@ -411,8 +411,14 @@ whichever is there first: so the same command works at home and away. Through th
 server the two connect through their routers, without an open port in either, as
 with `--direct`. The server carries what they need for that and cannot read it, sees
 nothing of the stream, and is not needed once it has begun. Where the routers let
-nothing through, the client says so: there is no relay yet. How to set the server
-up is in [packaging/signal](packaging/signal/README.md).
+nothing through, the client says so.
+
+Started with `--relay`, the server passes the stream on in that case, encrypted
+between the two as ever, by UDP or, from networks that let out nothing but the web, by
+TCP. The stream then begins by the server at once and goes over to a direct path if one
+opens. The title of the window says *through the server* for as long as it does. All
+of that is traffic of the server, for which there are limits. How to set it up, and
+what it costs, is in [packaging/signal](packaging/signal/README.md).
 
 To try a stream over a link worse than the network, put `cast-link` between
 the two. It carries what they send each way at a chosen rate, delays it, and

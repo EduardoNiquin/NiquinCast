@@ -179,6 +179,10 @@ mod tests {
             *self.client.lock().unwrap()
         }
 
+        fn is_relayed(&self) -> bool {
+            false
+        }
+
         fn is_findable(&self) -> Option<bool> {
             None
         }

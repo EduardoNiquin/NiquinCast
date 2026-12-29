@@ -28,7 +28,8 @@ one layer at a time.
 
 The two find each other at an address, or through `cast-signal`, a small server
 that their user runs on the internet: it carries a few words between them that
-it cannot read, and they connect directly. The stream never passes through it.
+it cannot read, and they connect directly. Where no direct path opens, the stream
+goes through that server if its user wants that, and it cannot read it either.
 
 Another program, `niquincast`, is the window in which a user does all this
 without a command line. It starts the host and the client, and has no part in a
@@ -58,8 +59,8 @@ Crates are created when their first real code is written.
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides, with the first connection kept for when it stops working, or without a first one through a pipe that somebody else carries |
-| `cast-rendezvous` | How two machines that share no address find each other through a server: its messages, the server, and the sides of a host and a client | exists |
+| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides, with the first connection kept for when it stops working, or without a first one through a pipe that somebody else carries. QUIC over a relay that somebody else is |
+| `cast-rendezvous` | How two machines that share no address find each other through a server: its messages, the server, and the sides of a host and a client; and the relay by which the server passes a stream on, by UDP or TCP | exists |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux); `SendInput` (Windows) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
@@ -78,7 +79,7 @@ Crates are created when their first real code is written.
 | `cast-client` | Displays a host's stream | shows it in a window or in full screen |
 | `cast-interface` | The window of `niquincast`: the computers that are known, whether others may come in to this one, also when nobody is at it, the settings, and whether there is a newer version, in English and Spanish | exists |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
-| `cast-signal` | The server through which hosts and clients find each other. Runs on Linux, with `packaging/signal/` | exists |
+| `cast-signal` | The server through which hosts and clients find each other, and which passes their stream on where they find no way of their own. Runs on Linux, with `packaging/signal/` | exists |
 
 ## Dependency rules
 
@@ -196,10 +197,16 @@ A host that is found through a server has a runtime of its own for the
 connection to it, which is made again whenever it is lost. Each client that the
 server announces is met on a thread, four at once, which opens the path to it
 and leaves it with the listener: from there on it is a client like any other.
-Neither the thread that calls `serve` nor a stream has to do with the server.
+Neither the thread that calls `serve` nor a stream has to do with the server, unless
+it passes the stream on. Then each side has a thread more for as long as the
+connection lasts, which carries datagrams between QUIC and the server through two
+queues that lose what they have no room for.
 The server itself has a task for each connection, and one lock around who is
-there and who asks for whom, under which nothing waits. See
-[ADR 0070](adr/0070-found-through-a-server.md).
+there and who asks for whom, under which nothing waits. Its relay has a thread of its
+own at the UDP port, and a lock of its own around who belongs with whom, so that
+strangers who keep the tasks busy do not hold a stream up. See
+[ADR 0070](adr/0070-found-through-a-server.md) and
+[ADR 0072](adr/0072-a-relay-of-the-users-own.md).
 
 A client that knows a server too tries the address on one thread, and a second
 later the server on another. The first connection is used, and the other is
@@ -561,9 +568,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   what it carries, the frames that go by it are small or few. See
   [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
 - **Found through a server:** the two have to be paired first, at an address.
-  A connection that began so has no other way, and ends when its path dies. Where
-  no path opens there is no stream: there is no relay. Two machines behind one
-  router may not find each other so. A network that lets its users out through a
+  Unless the server passes streams on, a connection that began so has no other way
+  and ends when its path dies, and where no path opens there is no stream. Two
+  machines behind one router may not find each other so. A network that lets its users out through a
   web proxy alone keeps them from the server. Who knows the fingerprint of a
   host can keep its clients from being heard for as long as they go on, if they
   have about 32 addresses: one customer has that many in IPv6, where a network of
@@ -571,6 +578,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   server that passes connections on, all share what one address may have, so it
   has a port or an address of its own. It was not tried over the internet yet.
   See [ADR 0070](adr/0070-found-through-a-server.md).
+- **Passed on by the server:** a stream that goes by TCP, because UDP does not get
+  out, stands still for each packet that is lost, and one of 5 Mbit/s with one in a
+  hundred lost had half of its frames. One that began by UDP does not go over to
+  TCP. The server cannot tell its user what TCP sends again, so the traffic that it
+  counts is a little less than there is. See
+  [ADR 0072](adr/0072-a-relay-of-the-users-own.md).
 - **Flow:** the host asks its encoder for what the connection carries, in
   steps, which were made seldom while every change cost a keyframe; NVENC
   no longer needs one, and the steps and waits were not measured anew. On a

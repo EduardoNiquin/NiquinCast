@@ -24,6 +24,11 @@ const LONGEST_WAIT: Duration = Duration::from_mins(5);
 /// and dies over and over costs a picture that stands still each time.
 const LASTED: Duration = Duration::from_mins(1);
 
+/// How much longer than a relay a direct path may take there and back, and
+/// still be the one that is taken: about a frame. What goes by the relay is
+/// traffic that the user pays for, and one more machine that has to work.
+const WORTH_A_RELAY: Duration = Duration::from_millis(20);
+
 /// What a side needs to find another path.
 #[derive(Debug)]
 pub(in super::super) enum Search {
@@ -61,7 +66,12 @@ async fn look(
     config: quinn::ClientConfig,
     found: bool,
 ) {
-    let mut waits = Waits::default();
+    let (mut waits, longer) = if ways.begins_by_a_relay {
+        // Nobody has looked yet, and the stream goes on meanwhile.
+        (Waits::from_now(), WORTH_A_RELAY)
+    } else {
+        (Waits::default(), Duration::ZERO)
+    };
     let mut found_at = found.then(Instant::now);
     loop {
         ways.until(|state: &mut State| state.direct.is_none().then_some(()))
@@ -72,7 +82,7 @@ async fn look(
         tokio::time::sleep(waits.next_wait()).await;
 
         let (first, direct, config) = (first.clone(), direct.clone(), config.clone());
-        let search = move || direct::to_the_host(&first, &direct, config);
+        let search = move || direct::to_the_host(&first, longer, &direct, config);
         if let Some(path) = on_a_thread(search).await
             && ways.adopt(path)
         {
@@ -118,9 +128,16 @@ impl Default for Waits {
 }
 
 impl Waits {
+    /// Those of a side that has not looked at all.
+    fn from_now() -> Self {
+        Self {
+            next: Duration::ZERO,
+        }
+    }
+
     fn next_wait(&mut self) -> Duration {
         let wait = self.next;
-        self.next = (wait * 2).min(LONGEST_WAIT);
+        self.next = (wait * 2).clamp(FIRST_WAIT, LONGEST_WAIT);
         wait
     }
 }
@@ -136,5 +153,14 @@ mod tests {
         let seconds: Vec<u64> = (0..11).map(|_| waits.next_wait().as_secs()).collect();
 
         assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+    }
+
+    #[test]
+    fn a_client_that_begins_by_a_relay_looks_at_once() {
+        let mut waits = Waits::from_now();
+
+        let seconds: Vec<u64> = (0..4).map(|_| waits.next_wait().as_secs()).collect();
+
+        assert_eq!(seconds, [0, 1, 2, 4]);
     }
 }

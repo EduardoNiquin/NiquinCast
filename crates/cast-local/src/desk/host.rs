@@ -42,6 +42,9 @@ pub trait Attended: Send + Sync {
     /// The client it streams to, and what that one may do.
     fn client(&self) -> Option<(Fingerprint, Rights)>;
 
+    /// Whether that stream goes through a server.
+    fn is_relayed(&self) -> bool;
+
     /// Whether it is connected to the server through which clients are to
     /// find it, if they are.
     fn is_findable(&self) -> Option<bool>;
@@ -148,6 +151,7 @@ impl Desk {
 
     /// Says who finds the host, whom it streams to and which code it shows.
     fn show(&self, guests: &Guests, host: &dyn Attended) {
+        let is_relayed = host.is_relayed();
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
         let (is_findable, has_icon) = (host.is_findable(), host.has_icon());
@@ -156,6 +160,7 @@ impl Desk {
             status.is_findable = is_findable;
             status.has_icon = has_icon;
             status.client = client;
+            status.is_relayed = is_relayed;
             let shown = status.invitation.take();
             status.invitation = invited.map(|invited| {
                 let code = invited.code.to_string();

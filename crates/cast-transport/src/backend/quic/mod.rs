@@ -39,7 +39,9 @@
 //!
 //! Two that share no address at all open such a path with the help of
 //! somebody that both reach, whom they need not trust: [`connect_introduced`]
-//! and [`Introducer`] (ADR 0070).
+//! and [`Introducer`] (ADR 0070). If that somebody carries datagrams between
+//! them, they connect through it first, and go over to a direct path when one
+//! opens (ADR 0072).
 //!
 //! # A peer that stalls
 //!
@@ -67,6 +69,7 @@ mod patience;
 mod prompt;
 mod queueing;
 mod receiver;
+mod relayed;
 mod reliable;
 mod repair;
 mod sender;
@@ -80,6 +83,7 @@ mod tests;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use cast_identity::tls::RefusedIdentity;
 use cast_identity::{Fingerprint, Identity};
@@ -88,7 +92,7 @@ pub use self::direct::Direct;
 pub use self::introduced::{Introducer, connect_introduced};
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
-use self::ways::Search;
+use self::ways::{First, Search};
 use crate::{Connection, ReceiveLimits, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
@@ -238,10 +242,10 @@ fn connect_to(
     if let Some(direct) = direct {
         if direct::is_wanted_by_both(&connection) {
             let over_it = tls::client(Some(host), identity, limits, false)?.0;
-            let found = direct::to_the_host(&connection, direct, over_it.clone());
+            let found = direct::to_the_host(&connection, Duration::ZERO, direct, over_it.clone());
             let (connection, _) = ways::establish(
                 &endpoint,
-                connection,
+                First::Given(connection),
                 found,
                 Search::Client(direct.clone(), Box::new(over_it)),
                 limits,

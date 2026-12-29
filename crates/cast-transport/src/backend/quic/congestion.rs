@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use quinn::congestion::{Controller, ControllerFactory};
 use quinn_proto::RttEstimator;
 
+use super::config::MAX_ACK_DELAY;
 use super::loss::{Runs, Told};
 use super::queueing::RoundTripFloor;
 
@@ -100,6 +101,8 @@ const DRAINED: Duration = Duration::from_millis(25);
 struct Estimate {
     /// Bytes a second the path is believed to carry.
     rate: u64,
+    /// Bytes a second it is known not to carry more than, if that is known.
+    ceiling: Option<u64>,
     /// Whether the rate has never been too high. Until it is, it doubles
     /// each round trip in which the window held the sender back.
     starting: bool,
@@ -169,9 +172,12 @@ struct Queued {
 }
 
 impl Estimate {
-    fn starting_at(now: Instant) -> Self {
+    /// What is believed at `now` of a path of which nothing is known, but that
+    /// it carries no more than `ceiling` if there is one.
+    fn starting_at(now: Instant, ceiling: Option<u64>) -> Self {
         Self {
             rate: INITIAL_RATE,
+            ceiling,
             starting: true,
             round_trip: INITIAL_ROUND_TRIP,
             shortest: RoundTripFloor::default(),
@@ -186,7 +192,14 @@ impl Estimate {
 
     /// The bytes that may be in flight, for packets of `mtu` bytes.
     fn window(&self, mtu: u64) -> u64 {
-        window(self.rate, self.floor, mtu)
+        // The rate cannot grow past a ceiling to make the window of a short
+        // path hold what waits to be acknowledged. That is all the time there.
+        let round_trip = if self.ceiling.is_some() {
+            self.floor.max(MAX_ACK_DELAY)
+        } else {
+            self.floor
+        };
+        window(self.rate, round_trip, mtu)
     }
 
     /// Takes note of `bytes` acknowledged at `now`, of a packet sent at
@@ -348,6 +361,13 @@ impl Estimate {
             let growth = if self.starting { (2, 1) } else { GROWTH };
             self.rate = scale(self.rate, growth);
         }
+        // More than is let through need not be tried to be found too much.
+        if let Some(ceiling) = self.ceiling
+            && self.rate >= ceiling
+        {
+            self.rate = ceiling.max(LEAST_RATE);
+            self.starting = false;
+        }
         tracing::trace!(
             rate = self.rate,
             starting = self.starting,
@@ -450,7 +470,7 @@ impl RealTimeController {
     /// A controller that has found its path to carry `bytes_per_second`.
     #[cfg(test)]
     pub(super) fn found(bytes_per_second: u64) -> Self {
-        let mut estimate = Estimate::starting_at(Instant::now());
+        let mut estimate = Estimate::starting_at(Instant::now(), None);
         estimate.rate = bytes_per_second;
         estimate.starting = false;
         Self {
@@ -551,13 +571,17 @@ impl Controller for RealTimeController {
 }
 
 /// Makes a [`RealTimeController`] for each connection.
-#[derive(Debug)]
-pub(super) struct RealTimeControllers;
+#[derive(Debug, Default)]
+pub(super) struct RealTimeControllers {
+    /// Bytes a second that no path of theirs carries more than, if there is
+    /// such a limit.
+    pub(super) ceiling: Option<u64>,
+}
 
 impl ControllerFactory for RealTimeControllers {
     fn build(self: Arc<Self>, now: Instant, current_mtu: u16) -> Box<dyn Controller> {
         Box::new(RealTimeController {
-            estimate: Estimate::starting_at(now),
+            estimate: Estimate::starting_at(now, self.ceiling),
             mtu: u64::from(current_mtu),
             batch: 0,
             runs: Runs::default(),
@@ -585,7 +609,7 @@ mod tests {
         fn new(round_trip: Duration) -> Self {
             let now = Instant::now();
             let mut path = Self {
-                estimate: Estimate::starting_at(now),
+                estimate: Estimate::starting_at(now, None),
                 now,
             };
             path.acknowledge(MTU, round_trip);
@@ -624,6 +648,31 @@ mod tests {
 
         // 1 Mbit/s for 270 ms, twice.
         assert_eq!(path.estimate.window(MTU), 67_500);
+    }
+
+    #[test]
+    fn the_rate_grows_to_a_ceiling_and_no_further_and_is_what_the_path_carries() {
+        let mut path = Path::new(50 * MS);
+        path.estimate.ceiling = Some(3 * INITIAL_RATE);
+        for _ in 0..100 {
+            path.round(1_000_000, 50 * MS, true);
+        }
+
+        assert_eq!(path.rate(), 3 * INITIAL_RATE);
+        assert!(!path.estimate.starting);
+    }
+
+    #[test]
+    fn a_ceiling_leaves_room_on_a_short_path_for_what_waits_to_be_acknowledged() {
+        let mut path = Path::new(MS);
+        path.estimate.rate = 2_500_000;
+        assert_eq!(path.estimate.window(MTU), 5_000);
+
+        path.estimate.ceiling = Some(2_500_000);
+
+        assert_eq!(path.estimate.window(MTU), 125_000);
+        path.estimate.floor = FAR;
+        assert_eq!(path.estimate.window(MTU), 1_350_000);
     }
 
     #[test]
@@ -693,7 +742,7 @@ mod tests {
 
     #[test]
     fn what_the_path_carries_is_known_once_the_rate_was_too_high() {
-        let controller = Arc::new(RealTimeControllers).build(Instant::now(), 1_200);
+        let controller = Arc::new(RealTimeControllers::default()).build(Instant::now(), 1_200);
         let path = Path::new(FAR);
         let mut found = Path::new(FAR);
         found.round(10_000, FAR + 40 * MS, true);
@@ -720,7 +769,7 @@ mod tests {
         // Five packets, found lost three and two at a time: the two by the
         // acknowledgements right after those that found the three, or later.
         let told = |acknowledgements_between: u64| {
-            let mut controller = Arc::new(RealTimeControllers).build(sent, 1_200);
+            let mut controller = Arc::new(RealTimeControllers::default()).build(sent, 1_200);
             controller.on_end_acks(sent + FAR, 0, false, Some(6));
             controller.on_congestion_event(sent + FAR, sent, false, 3_600);
             for number in 0..acknowledgements_between {

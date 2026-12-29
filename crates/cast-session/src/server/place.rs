@@ -4,6 +4,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use cast_identity::{Fingerprint, Rights};
 use cast_proto::Refusal;
+use cast_transport::Route;
 
 use super::eviction::Eviction;
 use crate::StopSignal;
@@ -44,6 +45,8 @@ struct Holder {
     may: Rights,
     claim: u64,
     eviction: Eviction,
+    /// How its stream gets to it.
+    route: Route,
 }
 
 /// What came of a claim to the place.
@@ -69,20 +72,29 @@ impl Place {
         state.holder.as_ref().map(|h| (h.client, h.may))
     }
 
+    /// Whether the stream of the client that has the place goes through the
+    /// server which introduced the two, at the cost of whoever runs that.
+    #[must_use]
+    pub fn is_relayed(&self) -> bool {
+        let state = self.state();
+        state.holder.as_ref().is_some_and(|h| h.route.is_relayed())
+    }
+
     /// Whether a client other than `client` has the place.
     pub(super) fn is_taken_from(&self, client: Fingerprint) -> bool {
         let state = self.state();
         state.holder.as_ref().is_some_and(|h| h.client != client)
     }
 
-    /// Claims the place for a new connection of `client`, which may do what
-    /// `may` says, until `eviction` is ordered. An older one that has it is
+    /// Claims the place for a new connection of `client` by `route`, which may
+    /// do what `may` says, until `eviction` is ordered. An older one that has it is
     /// told to end, and this waits until its stream has, however long that
     /// takes, or until `stop` is requested.
     pub(super) fn claim(
         &self,
         client: Fingerprint,
         may: Rights,
+        route: &Route,
         eviction: &Eviction,
         stop: &StopSignal,
     ) -> Claim<'_> {
@@ -101,6 +113,7 @@ impl Place {
             may,
             claim,
             eviction: eviction.clone(),
+            route: route.clone(),
         });
 
         while state.in_use && !stop.is_requested() && eviction.reason().is_none() {
@@ -220,7 +233,7 @@ mod tests {
         may: Rights,
         stop: &StopSignal,
     ) -> Claim<'a> {
-        place.claim(client, may, &Eviction::default(), stop)
+        place.claim(client, may, &Route::default(), &Eviction::default(), stop)
     }
 
     fn granted(claim: Claim<'_>) -> Held<'_> {

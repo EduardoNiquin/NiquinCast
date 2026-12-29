@@ -22,6 +22,7 @@ USER 65532:65532
 ENV HOME=/data
 VOLUME /data
 # A port above 1023, which needs no right. Another one: `--listen`.
-EXPOSE 8443/tcp
+# UDP is for streams that it passes on, with `--relay`.
+EXPOSE 8443/tcp 8443/udp
 ENTRYPOINT ["/cast-signal"]
 CMD ["--listen", "0.0.0.0:8443"]

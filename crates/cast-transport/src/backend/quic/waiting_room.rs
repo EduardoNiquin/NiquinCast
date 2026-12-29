@@ -34,6 +34,8 @@ pub(super) struct Moves {
     pub(super) search: Search,
     /// The path that was found already, if one was.
     pub(super) found: Option<Found>,
+    /// Whether it begins by a relay.
+    pub(super) relayed: bool,
 }
 
 impl From<quinn::Connection> for Client {

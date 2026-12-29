@@ -128,11 +128,12 @@ pub(super) fn is_wanted_by_both(connection: &quinn::Connection) -> bool {
 /// The client's side: looks for a direct path to the host at the other end
 /// of `first`, and connects over it with `config`.
 ///
-/// Returns `None` when there is none, or none that is faster than `first`,
-/// which is then as good as before. Blocks, and must not be called inside
-/// an async runtime.
+/// Returns `None` when there is none, or none that takes less there and back
+/// than `first` and `longer`; `first` is then as good as before. Blocks, and
+/// must not be called inside an async runtime.
 pub(super) fn to_the_host(
     first: &quinn::Connection,
+    longer: Duration,
     direct: &Direct,
     config: quinn::ClientConfig,
 ) -> Option<Found> {
@@ -141,7 +142,7 @@ pub(super) fn to_the_host(
         runtime.block_on(async { timeout(WORD_TIMEOUT, first.open_bi()).await.ok()?.ok() })?;
     let number = number_of(&send)?;
     let mut talk = Talk::over(send, receive);
-    let given = || Some(first.rtt());
+    let given = || Some(first.rtt() + longer);
     let (endpoint, connection) = connect(runtime, &mut talk, direct, given, config).ok()?;
     Some(Found {
         number,
@@ -176,7 +177,7 @@ pub(super) enum NoPath {
 
 /// Opens a path to the host that `talk` leads to and connects over it with
 /// `config`, all on `runtime`. A path has to take less there and back than
-/// `given` says that the connection takes which they have, if they have one.
+/// `given` says, if there is a connection that it has to be worth leaving.
 pub(super) fn connect(
     runtime: Runtime,
     talk: &mut Talk,
@@ -472,7 +473,10 @@ async fn until_quic(ends: &mut Ends, client: Option<Addresses>) -> Option<(End, 
 }
 
 /// Accepts a connection from `client` and from nobody else.
-async fn accept_only(endpoint: &Endpoint, client: SocketAddr) -> Option<quinn::Connection> {
+pub(super) async fn accept_only(
+    endpoint: &Endpoint,
+    client: SocketAddr,
+) -> Option<quinn::Connection> {
     while let Some(incoming) = endpoint.quic.accept().await {
         if incoming.remote_address() == client {
             return incoming.await.ok();

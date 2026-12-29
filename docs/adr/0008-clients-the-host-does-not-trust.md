@@ -13,8 +13,9 @@
   streams to nobody it does not know, has more places to wait and few for one
   address, gives a handshake a deadline, and hangs up on a client that has to
   leave), 0065 (a client that the host knows may have it look for a direct
-  path again) and 0070 (what strangers can have of a server on the internet,
-  and of the hosts that are found through it)
+  path again), 0070 (what strangers can have of a server on the internet,
+  and of the hosts that are found through it) and 0072 (what they can have of
+  one that passes streams on)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)

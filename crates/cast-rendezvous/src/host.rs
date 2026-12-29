@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -11,15 +12,17 @@ use cast_identity::{Fingerprint, Identity};
 use tokio::io::{DuplexStream, duplex};
 use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tokio_rustls::client::TlsStream;
 
+use crate::Met;
 use crate::address::ServerAddress;
 use crate::carry::{PIPE_ROOM, QUEUE, carry};
 use crate::line::{Line, LineError};
-use crate::message::{BEAT_INTERVAL, Message, SILENCE};
+use crate::message::{ANSWER_TIME, BEAT_INTERVAL, Message, SILENCE};
 use crate::reach::{ReachError, Reaching, runtime};
+use crate::relay::{self, Pass};
 
 /// How many clients are attended to at once, those included of which it is
 /// being looked up whether the host knows them. The server decides how many
@@ -68,10 +71,10 @@ impl Presence {
     /// When the server says that a client asks for the host, `is_known` is
     /// asked whether the host knows it, on a thread that may block. To one
     /// that it does not know nothing is said, not even that the host is
-    /// there. For one that it does, `meet` is given this side's end of a pipe
-    /// to it, and has to return at once. Nobody has proved yet that it is
-    /// that client: the server says so. The pipe lasts for some seconds and
-    /// carries some kilobytes.
+    /// there. For one that it does, `meet` is given it and this side's end of a pipe
+    /// to it, or of a relay, as the server says, and has to return at once.
+    /// Nobody has proved yet that it is that client. The pipe lasts for some
+    /// seconds and carries some kilobytes.
     ///
     /// # Errors
     ///
@@ -81,17 +84,17 @@ impl Presence {
         server: ServerAddress,
         identity: &Identity,
         is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
-        meet: impl Fn(DuplexStream) + Send + Sync + 'static,
+        meet: impl Fn(Fingerprint, Met<DuplexStream>) + Send + Sync + 'static,
     ) -> Result<Self, PresenceError> {
-        let reaching = Reaching::of(server, identity)?;
         let host = Arc::new(Host {
+            reaching: Arc::new(Reaching::of(server, identity)?),
             is_known: Box::new(is_known),
             meet: Box::new(meet),
             places: Arc::new(Semaphore::new(MOST_VISITS)),
         });
         let runtime = runtime()?;
         let is_connected = Arc::new(AtomicBool::new(false));
-        runtime.spawn(stay_there(reaching, host, Arc::clone(&is_connected)));
+        runtime.spawn(stay_there(host, Arc::clone(&is_connected)));
         Ok(Self {
             runtime: Some(runtime),
             is_connected,
@@ -116,8 +119,9 @@ impl Drop for Presence {
 
 /// What a host does for those who ask for it.
 struct Host {
+    reaching: Arc<Reaching>,
     is_known: Box<dyn Fn(Fingerprint) -> bool + Send + Sync>,
-    meet: Box<dyn Fn(DuplexStream) + Send + Sync>,
+    meet: Box<dyn Fn(Fingerprint, Met<DuplexStream>) + Send + Sync>,
     /// Places for clients that are attended to. They are those of the host
     /// and not of a connection: a lookup goes on when that ends.
     places: Arc<Semaphore>,
@@ -131,12 +135,12 @@ impl fmt::Debug for Host {
 
 /// Connects to the server again and again, and says in `is_connected` how it
 /// stands.
-async fn stay_there(reaching: Reaching, host: Arc<Host>, is_connected: Arc<AtomicBool>) {
+async fn stay_there(host: Arc<Host>, is_connected: Arc<AtomicBool>) {
     let mut waits = Waits::default();
     // A server that is away for a week is said to be so once.
     let mut is_said = false;
     loop {
-        let why = match reaching.connect().await {
+        let why = match host.reaching.connect().await {
             Ok(line) => {
                 let since = Instant::now();
                 let ended = be_there(line, &host, || {
@@ -178,8 +182,13 @@ async fn be_there(
         return error;
     }
     let mut begun = Some(begun);
+    let server = match line.server() {
+        Ok(server) => server,
+        Err(error) => return error.into(),
+    };
     let mut visits = Visits {
         host: Arc::clone(host),
+        server,
         open: HashMap::new(),
     };
     // Every visit has the first end of it, and this keeps one.
@@ -214,8 +223,19 @@ async fn be_there(
 /// The clients that ask for the host.
 struct Visits {
     host: Arc<Host>,
-    /// Where the words of each go, by its number. Closed once it is over.
-    open: HashMap<u32, mpsc::Sender<Vec<u8>>>,
+    /// Where the server answered, and its relay does.
+    server: SocketAddr,
+    /// Where what the server says of each goes, by its number.
+    open: HashMap<u32, Told>,
+}
+
+/// Where goes what the server says of one client. Closed once it is over.
+struct Told {
+    /// What the client says in the pipe.
+    words: mpsc::Sender<Vec<u8>>,
+    /// What carries the two, which is said once: the relay for which this is
+    /// the pass, or the pipe.
+    carried_by: Option<oneshot::Sender<Option<Pass>>>,
 }
 
 impl Visits {
@@ -224,7 +244,7 @@ impl Visits {
     fn take(&mut self, message: Message, say: &mpsc::Sender<Message>) {
         match message {
             Message::Asked(visit, client) => {
-                self.open.retain(|_, words| !words.is_closed());
+                self.open.retain(|_, told| !told.words.is_closed());
                 if self.open.contains_key(&visit) {
                     tracing::debug!("the server says again that a client asks");
                     return;
@@ -234,17 +254,31 @@ impl Visits {
                     return;
                 };
                 let (words, heard) = mpsc::channel(QUEUE);
-                self.open.insert(visit, words);
+                let (carried_by, answer) = oneshot::channel();
+                let told = Told {
+                    words,
+                    carried_by: Some(carried_by),
+                };
+                self.open.insert(visit, told);
+                let asking = Asking {
+                    client,
+                    visit,
+                    server: self.server,
+                    words: heard,
+                    carried_by: answer,
+                };
                 let host = Arc::clone(&self.host);
-                tokio::spawn(attend(host, place, client, visit, heard, say.clone()));
+                tokio::spawn(attend(host, place, asking, say.clone()));
             }
             Message::Words(visit, words) => {
-                let end = self.open.get(&visit);
+                let told = self.open.get(&visit);
                 // One that takes nothing is over.
-                if end.is_some_and(|end| end.try_send(words).is_err()) {
+                if told.is_some_and(|told| told.words.try_send(words).is_err()) {
                     self.open.remove(&visit);
                 }
             }
+            Message::Answer(visit) => self.carried_by(visit, None),
+            Message::Relay(visit, pass) => self.carried_by(visit, Some(pass)),
             Message::Over(visit) => {
                 self.open.remove(&visit);
             }
@@ -252,18 +286,39 @@ impl Visits {
             _ => {}
         }
     }
+
+    fn carried_by(&mut self, visit: u32, relay: Option<Pass>) {
+        let told = self.open.get_mut(&visit);
+        if let Some(tell) = told.and_then(|told| told.carried_by.take()) {
+            let _ = tell.send(relay);
+        }
+    }
 }
 
-/// Attends to `client`, if the host knows it, and gives `place` back when
-/// nothing is done for it any more.
+/// A client that asks for the host.
+struct Asking {
+    client: Fingerprint,
+    visit: u32,
+    server: SocketAddr,
+    words: mpsc::Receiver<Vec<u8>>,
+    carried_by: oneshot::Receiver<Option<Pass>>,
+}
+
+/// Attends to the client that is `asking`, if the host knows it, and gives
+/// `place` back when nothing is done for it any more.
 async fn attend(
     host: Arc<Host>,
     place: OwnedSemaphorePermit,
-    client: Fingerprint,
-    visit: u32,
-    words: mpsc::Receiver<Vec<u8>>,
+    asking: Asking,
     say: mpsc::Sender<Message>,
 ) {
+    let Asking {
+        client,
+        visit,
+        server,
+        words,
+        carried_by,
+    } = asking;
     let looking = Arc::clone(&host);
     // The place goes with the lookup, which ends when it does and not when
     // somebody stops waiting for it.
@@ -279,10 +334,20 @@ async fn attend(
     if say.send(Message::Answer(visit)).await.is_err() {
         return;
     }
-    let (pipe, other_end) = duplex(PIPE_ROOM);
-    (host.meet)(other_end);
-    carry(pipe, visit, words, &say).await;
-    let _ = say.send(Message::Over(visit)).await;
+    match timeout(ANSWER_TIME, carried_by).await {
+        Ok(Ok(Some(pass))) => match relay::enter(Arc::clone(&host.reaching), server, pass).await {
+            Ok(relayed) => (host.meet)(client, Met::Relay(relayed)),
+            Err(error) => tracing::debug!(%error, "a client did not come by the relay"),
+        },
+        Ok(Ok(None)) => {
+            let (pipe, other_end) = duplex(PIPE_ROOM);
+            (host.meet)(client, Met::Pipe(other_end));
+            carry(pipe, visit, words, &say).await;
+            let _ = say.send(Message::Over(visit)).await;
+        }
+        // The client has left, or the server says nothing more of it.
+        Ok(Err(_)) | Err(_) => {}
+    }
 }
 
 /// How long to wait before each connection.
@@ -316,6 +381,17 @@ mod tests {
     /// Long enough for lookups to begin that should not.
     const A_MOMENT: Duration = Duration::from_millis(300);
 
+    /// Where nobody is.
+    const SERVER: SocketAddr =
+        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 9);
+
+    /// What it takes to connect there.
+    fn nowhere() -> Arc<Reaching> {
+        let identity = Identity::generate().unwrap();
+        let server = format!("{SERVER}/{}", identity.fingerprint());
+        Arc::new(Reaching::of(server.parse().unwrap(), &identity).unwrap())
+    }
+
     /// Waits until `is_so`.
     fn wait_until(is_so: impl Fn() -> bool) {
         let deadline = Instant::now() + PATIENCE;
@@ -331,12 +407,13 @@ mod tests {
         let begun = Arc::new(AtomicUsize::new(0));
         let (gate, count) = (Arc::clone(gate), Arc::clone(&begun));
         let host = Host {
+            reaching: nowhere(),
             is_known: Box::new(move |_| {
                 count.fetch_add(1, Ordering::SeqCst);
                 drop(gate.read());
                 false
             }),
-            meet: Box::new(|_| {}),
+            meet: Box::new(|_, _| {}),
             places: Arc::new(Semaphore::new(MOST_VISITS)),
         };
         (Arc::new(host), begun)
@@ -345,6 +422,7 @@ mod tests {
     fn visits_to(host: &Arc<Host>) -> Visits {
         Visits {
             host: Arc::clone(host),
+            server: SERVER,
             open: HashMap::new(),
         }
     }
@@ -407,8 +485,9 @@ mod tests {
         let held = Arc::new(Mutex::new(Vec::new()));
         let pipes = Arc::clone(&held);
         let host = Arc::new(Host {
+            reaching: nowhere(),
             is_known: Box::new(|client| client.as_bytes()[0] % 2 == 0),
-            meet: Box::new(move |pipe| {
+            meet: Box::new(move |_, pipe| {
                 // Some are met for longer than others.
                 let mut pipes = pipes.lock().unwrap();
                 pipes.push(pipe);

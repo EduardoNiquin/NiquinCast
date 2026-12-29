@@ -249,8 +249,8 @@ fn connect(
     };
     let identity = identity.clone();
     let through_the_server = move || {
-        cast_session::find(&server, expected, &identity, |pipe| {
-            quic::connect_introduced(pipe, expected, &identity, limits, &Direct::default())
+        cast_session::find(&server, expected, &identity, |met| {
+            quic::connect_introduced(met, expected, &identity, limits, &Direct::default())
         })
     };
     Ok(cast_session::reach_either_way(

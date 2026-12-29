@@ -8,12 +8,12 @@
 
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_identity::Identity;
-use cast_rendezvous::{Presence, Server, ServerAddress, find};
+use cast_rendezvous::{Met, Presence, Relaying, Server, ServerAddress, find};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -42,16 +42,36 @@ fn nobody_is_named_in_the_log_whoever_asks_for_whom() {
         .with_writer(move || written.clone())
         .init();
     let [own, host, client, stranger] = [(); 4].map(|()| Identity::generate().unwrap());
-    let server = Server::start((Ipv4Addr::LOCALHOST, 0).into(), &own, Vec::new()).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let relaying = Relaying {
+        kilobits: 1_000,
+        streams: 1,
+        month: Some(20_000),
+        ledger: home.path().join("traffic"),
+    };
+    let hosts = vec![host.fingerprint()];
+    let at = (Ipv4Addr::LOCALHOST, 0).into();
+    let server = Server::start(at, &own, hosts, Some(relaying)).unwrap();
     let at = server.local_address();
     let address: ServerAddress = format!("{at}/{}", own.fingerprint()).parse().unwrap();
 
     let known = client.fingerprint();
     let is_known = move |who| who == known;
-    let presence = Presence::begin(address.clone(), &host, is_known, drop).unwrap();
+    let (meet, _met) = mpsc::channel();
+    let meet = move |_, met| drop(meet.send(met));
+    let presence = Presence::begin(address.clone(), &host, is_known, meet).unwrap();
     let deadline = Instant::now() + PATIENCE;
-    while find(&address, host.fingerprint(), &client).is_err() {
-        assert!(Instant::now() < deadline, "the host is not found");
+    let relayed = loop {
+        match find(&address, host.fingerprint(), &client) {
+            Ok(Met::Relay(relayed)) => break relayed,
+            other => assert!(Instant::now() < deadline, "no relay: {other:?}"),
+        }
+    };
+    // Until the traffic of the month is used up, of which the log speaks.
+    while !relayed.outgoing.is_closed() {
+        let _ = relayed.outgoing.try_send(vec![0; 1_200].into());
+        assert!(Instant::now() < deadline, "it passes on more than it may");
+        thread::sleep(Duration::from_millis(5));
     }
     assert!(find(&address, host.fingerprint(), &stranger).is_err());
     let mut nonsense = TcpStream::connect(at).unwrap();
@@ -63,6 +83,7 @@ fn nobody_is_named_in_the_log_whoever_asks_for_whom() {
 
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("find this host"), "nothing was logged: {log}");
+    assert!(log.contains("traffic of this month is used up"), "{log}");
     for who in [&host, &client, &stranger] {
         let who = who.fingerprint().to_string();
         assert!(!log.contains(&who[..8]), "{who} is named: {log}");

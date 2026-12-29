@@ -3,12 +3,12 @@ mod meddler;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cast_identity::Identity;
-use cast_impair::{Conditions, Relay, Way};
+use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 
 use tokio::sync::mpsc;
 
@@ -49,20 +49,6 @@ fn link(delay: Duration) -> Conditions {
         delay,
         queue_bytes: 1024 * 1024,
         loss: None,
-    }
-}
-
-/// A port for the host's end of every direct path of one test: free, and none
-/// that a system gives to a socket that asks for any, as those of the tests
-/// that run beside this one do.
-fn port_of_its_own() -> SocketAddr {
-    static NEXT: AtomicU16 = AtomicU16::new(21_000);
-    loop {
-        let port = NEXT.fetch_add(1, Ordering::Relaxed);
-        let address = SocketAddr::new(LOCALHOST.ip(), port);
-        if UdpSocket::bind(address).is_ok() {
-            return address;
-        }
     }
 }
 
@@ -112,7 +98,7 @@ impl Machines {
     }
 
     fn connected_by(first: Conditions, path: Conditions) -> Self {
-        let port = port_of_its_own();
+        let port = port_of_its_own().unwrap();
         let between = UdpSocket::bind(LOCALHOST).unwrap();
         let beside_the_host = between.local_addr().unwrap();
         let path = Relay::start(LOCALHOST, beside_the_host, path).unwrap();
@@ -458,6 +444,7 @@ fn a_sender_of_frames_is_never_told_of_an_error_while_the_connection_moves() {
     let Connection {
         mut receiver,
         sender: _sender,
+        ..
     } = client;
     let taking = thread::spawn(move || {
         while let Ok(Received::Message(..)) = receiver.recv(Duration::from_secs(1)) {}
@@ -606,6 +593,7 @@ fn hung_up_at(moment: Moment) {
     let Connection {
         mut sender,
         mut receiver,
+        ..
     } = host;
     let receiving = thread::spawn(move || receiver.recv(PATIENCE));
     let sending = thread::spawn(move || {
@@ -707,7 +695,8 @@ impl RawClient {
                 .connect_with(config(true), address, SERVER_NAME);
             connecting.unwrap().await.unwrap()
         });
-        let path = direct::to_the_host(&first, &honest(), config(false)).expect("no path opened");
+        let path = direct::to_the_host(&first, Duration::ZERO, &honest(), config(false))
+            .expect("no path opened");
         let client = Self {
             first,
             path,
@@ -767,6 +756,7 @@ fn a_client_that_closes_its_path_and_leaves_before_it_is_accepted_is_gone() {
         let Connection {
             mut sender,
             mut receiver,
+            ..
         } = host.connection;
         let lost = receiver.recv(PATIENCE);
         assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
@@ -783,6 +773,7 @@ fn a_path_that_ended_before_it_was_taken_is_given_up() {
     let (events, _received) = mpsc::channel(1);
     let ways = Ways::beginning_with(
         client.first.clone(),
+        false,
         client.endpoint.runtime.handle(),
         events,
         LIMITS,

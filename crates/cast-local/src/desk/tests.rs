@@ -29,6 +29,7 @@ fn order() -> HostOrder {
 #[derive(Default)]
 struct Pretended {
     client: Mutex<Option<(Fingerprint, Rights)>>,
+    is_relayed: AtomicBool,
     is_findable: Mutex<Option<bool>>,
     has_icon: Mutex<Option<bool>>,
     /// Whether its desktop says no.
@@ -42,6 +43,10 @@ struct Pretended {
 impl Attended for Pretended {
     fn client(&self) -> Option<(Fingerprint, Rights)> {
         *self.client.lock().unwrap()
+    }
+
+    fn is_relayed(&self) -> bool {
+        self.is_relayed.load(Ordering::SeqCst)
     }
 
     fn is_findable(&self) -> Option<bool> {
@@ -293,6 +298,10 @@ fn a_host_says_whom_it_streams_to() {
         may: Rights::Watch,
     };
     assert_eq!(served, Some(expected));
+    scene.host.is_relayed.store(true, Ordering::SeqCst);
+    scene.says(|status| status.is_relayed);
+    scene.host.is_relayed.store(false, Ordering::SeqCst);
+    scene.says(|status| !status.is_relayed);
     *scene.host.client.lock().unwrap() = None;
     scene.says(|status| status.client.is_none());
 }

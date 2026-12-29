@@ -2,7 +2,7 @@
 
 use cast_core::trouble::Trouble;
 use cast_proto::Refusal;
-use cast_rendezvous::{FindError, ReachError};
+use cast_rendezvous::{FindError, ReachError, RelayError};
 use cast_transport::TransportError;
 
 use crate::{NeitherWay, PairError, SearchError, SessionError};
@@ -63,7 +63,8 @@ impl From<&SearchError> for Trouble {
                 )
                 | FindError::HungUp(_) => Self::ServerUnreachable,
                 FindError::NotThere => Self::NotFound,
-                FindError::Setup(_) => Self::Other,
+                FindError::Relay(RelayError::Closed | RelayError::NotBothThere) => Self::NoPath,
+                FindError::Relay(RelayError::Setup(_)) | FindError::Setup(_) => Self::Other,
             },
             SearchError::NotReached(TransportError::Connect(_)) => Self::NoPath,
             SearchError::NotReached(TransportError::AnotherHost { .. }) => Self::AnotherComputer,
@@ -135,6 +136,10 @@ mod tests {
             (unreachable(another), Trouble::AnotherServer),
             (FindError::NotThere.into(), Trouble::NotFound),
             (no_way.into(), Trouble::NoPath),
+            (
+                FindError::Relay(RelayError::NotBothThere).into(),
+                Trouble::NoPath,
+            ),
         ] {
             assert_eq!(Trouble::from(&error), trouble);
             let neither = NeitherWay {

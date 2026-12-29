@@ -55,7 +55,7 @@ use super::line::{CLOSE_MOVED, Line, Violation};
 use super::link::{self, Aside, Endpoint};
 use super::outgoing::Outgoing;
 use super::receiver::QuicReceiver;
-use crate::{Connection, HangUp, ReceiveLimits, TransportError};
+use crate::{Connection, HangUp, ReceiveLimits, Route, TransportError};
 
 const NO_BEAT: Violation = "the peer sent a malformed beat";
 /// Why a connection ended that this side did not close.
@@ -65,9 +65,22 @@ const SKIPPED: Violation = "the peer left out a reliable message";
 /// The number of the first way. Direct paths count from 1.
 const FIRST: u32 = 0;
 
+/// The connection that two begin with, and go back to.
+#[derive(Debug)]
+pub(super) enum First {
+    /// By the address that the client was given.
+    Given(quinn::Connection),
+    /// Through a relay.
+    Relayed(quinn::Connection),
+}
+
 /// What all that send, receive and watch over a connection share.
 #[derive(Debug)]
 pub(super) struct Ways {
+    /// Whether the first way goes through a relay.
+    begins_by_a_relay: bool,
+    /// Says whether messages do now.
+    route: Route,
     limits: ReceiveLimits,
     stall_timeout: Duration,
     events: mpsc::Sender<Event>,
@@ -152,7 +165,7 @@ struct Owner {
 /// `search`. Returns with it what ends it from outside.
 pub(super) fn establish(
     endpoint: &Arc<Endpoint>,
-    first: quinn::Connection,
+    first: First,
     found: Option<Found>,
     search: Search,
     limits: ReceiveLimits,
@@ -160,13 +173,31 @@ pub(super) fn establish(
 ) -> (Connection, Box<dyn HangUp>) {
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     let runtime = endpoint.runtime.handle();
-    let ways = Ways::beginning_with(first.clone(), runtime, events, limits, stall_timeout);
+    let (first, relayed) = match first {
+        First::Given(first) => (first, false),
+        First::Relayed(first) => (first, true),
+    };
+    let ways = Ways::beginning_with(
+        first.clone(),
+        relayed,
+        runtime,
+        events,
+        limits,
+        stall_timeout,
+    );
     let begins_on_a_path = found.is_some_and(|found| ways.adopt(found));
     endpoint.runtime.spawn(beat(Arc::clone(&ways)));
     endpoint
         .runtime
         .spawn(search.run(Arc::clone(&ways), first, begins_on_a_path));
 
+    if relayed {
+        tracing::info!(
+            "the connection goes through the server, until a direct path to the other machine opens"
+        );
+    }
+
+    let route = ways.route.clone();
     let hang_up = Box::new(WaysHangUp(Arc::clone(&ways)));
     let owner = Arc::new(Owner {
         ways,
@@ -175,6 +206,7 @@ pub(super) fn establish(
     let connection = Connection {
         sender: Box::new(WaysSender::new(Arc::clone(&owner))),
         receiver: Box::new(QuicReceiver::new(owner, Arc::clone(endpoint), queue)),
+        route,
     };
     (connection, hang_up)
 }
@@ -186,22 +218,26 @@ struct WaysHangUp(Arc<Ways>);
 impl HangUp for WaysHangUp {
     fn hang_up(&self) {
         self.0.finish(Err(DROPPED.to_owned()));
-        self.0.state().close_what_is_left();
     }
 }
 
 // What the ways themselves do.
 impl Ways {
-    /// Those of a connection that has only the `first`, which `runtime`
-    /// drives. What comes is left with `events`.
+    /// Those of a connection that has only the `first`, `relayed` or not,
+    /// which `runtime` drives. What comes is left with `events`.
     fn beginning_with(
         first: quinn::Connection,
+        relayed: bool,
         runtime: &Handle,
         events: mpsc::Sender<Event>,
         limits: ReceiveLimits,
         stall_timeout: Duration,
     ) -> Arc<Self> {
+        let route = Route::default();
+        route.set_relayed(relayed);
         let ways = Arc::new(Self {
+            begins_by_a_relay: relayed,
+            route,
             limits,
             stall_timeout,
             events,
@@ -275,6 +311,7 @@ impl Ways {
         }
         let before = state.direct.replace(Arc::new(way));
         state.watch = Watch::default();
+        self.route.set_relayed(false);
         drop(state);
         self.tell();
         // A peer that found another path does without the one before it,
@@ -308,7 +345,9 @@ impl Ways {
             .first
             .as_ref()
             .is_some_and(|first| !first.is_read_out());
-        if !works {
+        if works {
+            self.route.set_relayed(self.begins_by_a_relay);
+        } else {
             state.end(Err(why.to_owned()));
         }
         drop(state);
@@ -319,6 +358,7 @@ impl Ways {
             tracing::warn!(
                 number,
                 why,
+                relayed = self.begins_by_a_relay,
                 "the direct path stopped working: the connection goes on by the first way"
             );
         }
@@ -347,9 +387,16 @@ impl Ways {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ends the whole connection as `end` says, unless it has ended.
+    /// Ends the whole connection as `end` says, unless it has ended, and closes
+    /// its ways.
     fn finish(&self, end: Result<(), String>) {
-        self.state().end(end);
+        {
+            // At once: a task that hears of the end lets go of its stream, and
+            // on a way that is still open that says that all is in order.
+            let mut state = self.state();
+            state.end(end);
+            state.close_what_is_left();
+        }
         self.tell();
     }
 }

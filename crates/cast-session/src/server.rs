@@ -262,7 +262,8 @@ impl Reception<'_> {
         // An older connection of the client may wait for the user of this
         // machine, and this one waits for it.
         visit.may_stay();
-        let claim = self.place.claim(client, may, visit.eviction(), self.stop);
+        let (route, eviction) = (&connection.route, visit.eviction());
+        let claim = self.place.claim(client, may, route, eviction, self.stop);
         if !matches!(claim, Claim::Granted(_)) {
             visit.is_over(Instant::now());
         }

@@ -36,7 +36,7 @@ use cast_codec::Decoder;
 use cast_core::metrics;
 use cast_frame::{Frame, PadSlot};
 use cast_render::{Renderer, SurfaceState};
-use cast_transport::{Connection, ReceiveLimits};
+use cast_transport::{Connection, ReceiveLimits, Route};
 use cast_words::{Language, Words};
 
 use self::awaiting::Awaiting;
@@ -174,6 +174,7 @@ impl ClientPipeline {
             explains,
         } = self;
         let (playing, hearing) = sound.and_then(sound::start).unzip();
+        let route = connection.route.clone();
         let reception = Reception::new(connection, decoders, hearing);
         let frames = Latest::new();
         let meter = Meter::starting_at(started);
@@ -206,6 +207,7 @@ impl ClientPipeline {
                     steering: &steering,
                     pointer: &pointer,
                     greeted: &greeted,
+                    route: &route,
                 };
                 let presented = present(renderer.as_mut(), stream, words, stop, &leave);
                 // Kept only if it was the stream that ended.
@@ -274,6 +276,8 @@ struct Shown<'a> {
     steering: &'a Steering,
     pointer: &'a HeardPointer,
     greeted: &'a Greeted,
+    /// How the stream gets here.
+    route: &'a Route,
 }
 
 /// Presents every frame taken from the slot of `stream` and returns how many there
@@ -303,6 +307,7 @@ fn present(
         steering,
         pointer,
         greeted,
+        route,
     } = stream;
     let measured = |stages| meter.presented(stages);
     let mut presented = 0;
@@ -347,7 +352,13 @@ fn present(
             if !report.is_still() {
                 report.publish();
             }
-            renderer.caption(&report.caption(&words.stream))?;
+            let mut caption = report.caption(&words.stream);
+            // The user pays for a server that carries the stream, and it is
+            // what makes the picture worse than it could be.
+            if route.is_relayed() {
+                caption = format!("{caption} \u{b7} {}", words.stream.relayed);
+            }
+            renderer.caption(&caption)?;
         }
 
         let taken = match renderer.next_handover(Instant::now()) {
@@ -467,6 +478,7 @@ mod tests {
             steering: &Steering::default(),
             pointer: &HeardPointer::default(),
             greeted: &Greeted::default(),
+            route: &Route::default(),
         };
         present(renderer, stream, Language::English.words(), &stop, &leave).unwrap()
     }

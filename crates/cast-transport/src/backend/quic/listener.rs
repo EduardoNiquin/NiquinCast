@@ -14,7 +14,7 @@ use super::line::CLOSE_ABORTED;
 use super::link::{self, Aside, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Moves, Place, WaitingRoom};
-use super::ways::{self, Search};
+use super::ways::{self, First, Search};
 use crate::{Accepted, HangUp, Listener, ReceiveLimits, TransportError};
 
 /// Accepts connections from clients.
@@ -112,8 +112,8 @@ impl QuicListener {
         })
     }
 
-    /// What lets in clients that reach this host by nothing but a pipe that
-    /// somebody else carries, over the `direct` path that the two open. It
+    /// What lets in clients that reach this host by nothing but somebody else
+    /// who introduces them, over the `direct` path that the two open. It
     /// proves `identity` to them, which is that of the listener.
     ///
     /// It meets those clients alone that `is_known` says yes to, and asks it
@@ -129,7 +129,8 @@ impl QuicListener {
         is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
     ) -> Result<Introducer, TransportError> {
         let over_it = tls::server(identity, self.limits, false)?;
-        Introducer::into_the(&self.room, Offer::new(direct, is_known, over_it), identity)
+        let offer = Offer::new(direct, is_known, over_it);
+        Introducer::into_the(&self.room, offer, identity, self.limits)
     }
 
     /// The address the listener is bound to, with the port actually in use.
@@ -154,18 +155,21 @@ impl Listener for QuicListener {
         let client = endpoint.runtime.block_on(waited).ok()?;
         // The handshake fails without one, so this lets nobody go.
         let fingerprint = tls::proved_by(&client.connection)?;
-        let (connection, hang_up) = if let Some(Moves { search, found }) = client.moves {
-            ways::establish(
-                endpoint,
-                client.connection,
-                found,
+        let own = client.endpoint.and_then(Aside::into_endpoint);
+        let endpoint = own.as_ref().unwrap_or(endpoint);
+        let (connection, hang_up) = if let Some(moves) = client.moves {
+            let Moves {
                 search,
-                *limits,
-                *stall_timeout,
-            )
+                found,
+                relayed,
+            } = moves;
+            let first = if relayed {
+                First::Relayed(client.connection)
+            } else {
+                First::Given(client.connection)
+            };
+            ways::establish(endpoint, first, found, search, *limits, *stall_timeout)
         } else {
-            let own = client.endpoint.and_then(Aside::into_endpoint);
-            let endpoint = own.as_ref().unwrap_or(endpoint);
             let hang_up: Box<dyn HangUp> = Box::new(client.connection.clone());
             let connection = link::establish(endpoint, client.connection, *limits, *stall_timeout);
             (connection, hang_up)
@@ -261,6 +265,7 @@ fn moving(first: quinn::Connection, offer: Arc<Offer>, found: Option<Found>) -> 
         moves: Some(Moves {
             search: Search::Host(offer),
             found,
+            relayed: false,
         }),
     }
 }

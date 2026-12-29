@@ -20,6 +20,7 @@ pub(crate) const WORDS: Words = Words {
             screen: "screen",
         },
         sound: "sound",
+        relayed: "through the server",
     },
     host: Host {
         nobody: "This computer can be reached. Nobody is connected.",

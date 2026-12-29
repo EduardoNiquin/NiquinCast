@@ -731,8 +731,9 @@ tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0030](adr/0030-video-on-datagrams.md),
 [ADR 0044](adr/0044-a-client-proves-who-it-is.md),
 [ADR 0055](adr/0055-sound-in-the-stream.md),
-[ADR 0065](adr/0065-a-direct-path-that-may-fail.md) and
-[ADR 0070](adr/0070-found-through-a-server.md).
+[ADR 0065](adr/0065-a-direct-path-that-may-fail.md),
+[ADR 0070](adr/0070-found-through-a-server.md) and
+[ADR 0072](adr/0072-a-relay-of-the-users-own.md).
 
 The connection uses TLS 1.3 with the ALPN name `niquincast/6`, where the
 number is the version of this mapping. A side that looks for a
@@ -1042,13 +1043,31 @@ nobody trusts whoever carries it:
 That connection has one way, and is lost when its path is. The pipe is not
 needed any more.
 
+### By a relay
+
+Whoever introduces the two may pass on whole datagrams between them instead, as a
+[server with a relay](#the-relay) does
+([ADR 0072](adr/0072-a-relay-of-the-users-own.md)). Then there is no pipe and no
+introduction of the kind above:
+
+1. The client opens a QUIC connection through the relay with the ALPN name
+   `niquincast/6+direct`, and both prove their identities on it. The host goes on
+   with a client it knows and no other.
+2. That is way 0 of [a connection that moves](#a-connection-that-moves), and
+   messages go by it at once. The client looks for [a direct path](#a-direct-path)
+   from then on, beginning without a wait. A path is the faster one here if it
+   takes no more than 20 ms longer, there and back, than the relay.
+
+Neither side sends more by the relay than the rate it was told.
+
 ## Signaling
 
-Version: **1**. Implemented by `cast-rendezvous`, whose tests pin what follows.
-See [ADR 0070](adr/0070-found-through-a-server.md).
+Version: **2**. Implemented by `cast-rendezvous`, whose tests pin what follows.
+See [ADR 0070](adr/0070-found-through-a-server.md) and, for the relay,
+[ADR 0072](adr/0072-a-relay-of-the-users-own.md).
 
 A host and a client connect to a server over TCP, on port 443 unless its user
-chose another, and speak TLS 1.3 with the ALPN name `niquincast-signal/1`, where
+chose another, and speak TLS 1.3 with the ALPN name `niquincast-signal/2`, where
 the number is the version of what is said. The server proves an identity whose
 fingerprint its user gave to both. They prove theirs to the server.
 
@@ -1061,10 +1080,14 @@ Each side then sends messages: the length of what follows as a `u16`, at most
 | `0x02` | Beat | | Host, server | The host is there still. The server answers each with one |
 | `0x03` | Ask | host, 32 bytes | Client | It asks for the host with this fingerprint. The first it says |
 | `0x04` | Asked | visit `u32`, client, 32 bytes | Server | To a host: the client with this fingerprint asks for it |
-| `0x05` | Answer | visit `u32` | Host, server | The host knows the client, and the pipe is open. Passed on to the client |
+| `0x05` | Answer | visit `u32` | Host, server | From the host: it knows the client. From the server, to both: the pipe is open |
 | `0x06` | Words | visit `u32`, 1 to 1,024 bytes | All | The next bytes in the pipe. Passed on to its other end |
 | `0x07` | Over | visit `u32` | Host, server | The pipe is closed |
 | `0x08` | Not there | | Server | To a client: the host is not there, or does not know it |
+| `0x09` | Relay | visit `u32`, [pass](#the-relay), 169 bytes | Server | To both, in the place of its *answer*: the host knows the client, and the two are passed on. There is no pipe |
+| `0x0A` | Enter | sealed part of a pass, 133 bytes | Host, client | It has come to the relay. The first it says, on a connection of its own |
+| `0x0B` | Ready | | Server | Both have come. Datagrams follow |
+| `0x0C` | Closed | | Server | The pass is good for nothing |
 
 - A *visit* is a client that asks for a host. The server numbers those of each
   host. A client has one, which is number 0 to it.
@@ -1085,6 +1108,60 @@ Each side then sends messages: the length of what follows as a `u16`, at most
   names no protocol in ALPN is let go of after the handshake.
 
 What goes through the pipe of a visit is [an introduction](#an-introduction).
+
+### The relay
+
+A server whose user wants that passes on the datagrams of the hosts that they named
+and the clients these answer. A pass is
+
+| Field | Type | Meaning |
+|---|---|---|
+| rate | `u32` | Thousands of bits a second that whoever has it may send, 28 bytes for the headers of each datagram among them |
+| key | 32 bytes | What it signs with |
+| sealed | 133 bytes | What the server knows of it, which nobody else can read |
+
+What is sealed is for the server alone: a nonce of 12 bytes, and then, in
+ChaCha20-Poly1305, the fingerprints of the host and the client, a number `u64`
+that is larger with each introduction of the two, a byte that is 0 for the host and
+1 for the client, the key again, and the tag of 16 bytes.
+
+**By UDP** both sides go to the port of the server that has the number of its TCP
+port. What begins with the eight bytes `\0nqrelay` is about the relay. All else is
+passed on as it is, up to 1,500 bytes. One datagram of QUIC in 2^64 begins so too, and
+is lost.
+
+| Field | Type | Meaning |
+|---|---|---|
+| mark | 8 bytes | `\0nqrelay` |
+| kind | `u8` | From a machine `0x01` enter, `0x02` leave; from the server `0x03` show, `0x04` wait, `0x05` ready, `0x06` closed |
+| count | `u64` | From a machine: larger than in any that it sent before with this pass |
+| sealed | 133 bytes | From a machine: of its pass |
+| cookie | 16 bytes | From a machine, and in *show* |
+| signature | 32 bytes | HMAC-SHA256 with the key of the pass, over all that comes before |
+
+1. A machine says *enter* every 100 ms, with a cookie of zeros at first.
+2. The server says *show* to one that comes without the cookie it gave to that
+   address, which is good for one to two minutes. The machine says *enter* with that one
+   at once.
+3. The server says *wait* until both are there, and *ready* to both when they are.
+4. A machine that has heard nothing for half a second says *enter* again, every
+   100 ms, and from another port if it has heard nothing for two seconds. It gives
+   the server up after ten.
+5. One that needs the relay no more says *leave*, and the server says *closed* to
+   the other. It says so too to both when either was silent for 15 seconds and
+   their place is given back, when they are introduced again, and to all when the
+   traffic of the month is used up.
+
+The server says nothing to whoever is not signed for, to one whose count is not
+larger than the last it heard with that pass, and to one with an old pass: of two that
+were introduced again since, or that have no place. For a minute after its start it
+takes passes of two that it does not know, which it may have given before.
+
+**By TCP** come those that UDP brings no answer from in 1.5 seconds. They connect as
+ever, and say *enter* as a message. After *ready* there are no messages on that
+connection, but datagrams both ways, each after its length as a `u16`. A length
+of 0 says that there are no more. The server leaves out what has waited for 100 ms
+to be sent.
 
 ## Changing the protocol
 

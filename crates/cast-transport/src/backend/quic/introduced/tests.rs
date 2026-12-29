@@ -54,7 +54,8 @@ impl Pair {
         thread::scope(|threads| {
             let (done, outcome) = mpsc::channel();
             threads.spawn(move || {
-                let connected = connect_introduced(pipe, host, &self.client, LIMITS, &direct);
+                let connected =
+                    connect_introduced(Introduced::Pipe(pipe), host, &self.client, LIMITS, &direct);
                 let _ = done.send(connected);
             });
             outcome.recv_timeout(PATIENCE).expect("the client hangs")
@@ -64,7 +65,8 @@ impl Pair {
     /// Like [`connect`](Self::connect), by a pipe that leads to the host.
     fn introduced(&self, direct: Direct) -> Result<Connection, TransportError> {
         let (one, other) = duplex(ROOM);
-        self.introducer.introduce(other);
+        let client = self.client.fingerprint();
+        self.introducer.introduce(client, Introduced::Pipe(other));
         self.connect(one, direct)
     }
 
@@ -88,7 +90,8 @@ async fn proves(
     protocols: &[&[u8]],
 ) -> tokio_rustls::client::TlsStream<DuplexStream> {
     let (one, other) = duplex(ROOM);
-    pair.introducer.introduce(other);
+    let who = client.fingerprint();
+    pair.introducer.introduce(who, Introduced::Pipe(other));
     let host = Some(pair.host.fingerprint());
     let (config, _) = proofs::client(host, client, protocols).unwrap();
     let name = ServerName::try_from(SERVER_NAME).unwrap();
@@ -165,7 +168,10 @@ fn whoever_answers_in_the_place_of_the_host_is_refused() {
     let pair = Pair::of_a_host_that(|| true);
     let another = Pair::of_a_host_that(|| true);
     let (one, other) = duplex(ROOM);
-    another.introducer.introduce(other);
+    let client = pair.client.fingerprint();
+    another
+        .introducer
+        .introduce(client, Introduced::Pipe(other));
 
     let refused = pair.connect(one, honest()).unwrap_err();
 
@@ -199,7 +205,6 @@ fn a_client_that_is_forgotten_while_its_path_opens_is_not_let_in() {
 
 #[test]
 fn a_client_hears_in_words_that_no_path_opened() {
-    let mut pair = Pair::of_a_host_that(|| true);
     let mistaken = stun_server_that_says(|_| NOBODY);
     let unseen = NOBODY.to_string();
 
@@ -207,11 +212,14 @@ fn a_client_hears_in_words_that_no_path_opened() {
         (mistaken, "let nothing through"),
         (unseen, "no STUN server"),
     ] {
+        // Another host each time: this one may be busy yet with the client
+        // that has just failed.
+        let mut pair = Pair::of_a_host_that(|| true);
         let direct = Direct::within_this_machine(vec![server], 0);
         let failed = pair.introduced(direct).unwrap_err().to_string();
         assert!(failed.contains(why), "{failed}");
+        assert!(pair.accepted(A_MOMENT).is_none());
     }
-    assert!(pair.accepted(A_MOMENT).is_none());
 }
 
 #[test]
@@ -221,7 +229,8 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
     let (one, other) = carried_by(move |_, bytes| {
         let _ = note.send(bytes.clone());
     });
-    pair.introducer.introduce(other);
+    let client = pair.client.fingerprint();
+    pair.introducer.introduce(client, Introduced::Pipe(other));
     let _client = pair.connect(one, honest()).unwrap();
     assert!(pair.accepted(PATIENCE).is_some());
 
@@ -247,7 +256,8 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
         // Another host each time: this one may be busy yet with the client
         // whose words were changed before.
         let pair = Pair::of_a_host_that(|| true);
-        pair.introducer.introduce(other);
+        let client = pair.client.fingerprint();
+        pair.introducer.introduce(client, Introduced::Pipe(other));
         let outcome = pair.connect(one, honest());
         if noted.try_recv().is_ok() {
             changes += 1;
@@ -261,13 +271,13 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
 fn few_are_met_at_once_and_one_beyond_them_is_let_go_of() {
     let pair = Pair::of_a_host_that(|| true);
     // They say nothing, and are waited for.
-    let silent: Vec<DuplexStream> = (0..INTRODUCED_CLIENTS)
-        .map(|_| {
-            let (one, other) = duplex(ROOM);
-            pair.introducer.introduce(other);
-            one
-        })
-        .collect();
+    let silent = [1, 2, 3, 4].map(|number| {
+        let (one, other) = duplex(ROOM);
+        let client = Fingerprint::from([number; 32]);
+        pair.introducer.introduce(client, Introduced::Pipe(other));
+        one
+    });
+    assert_eq!(silent.len(), INTRODUCED_CLIENTS);
 
     let started = std::time::Instant::now();
     let refused = pair.introduced(honest());
@@ -289,21 +299,21 @@ fn a_client_that_is_being_met_takes_no_place_of_another() {
     let another = Identity::generate().unwrap();
     let runtime = Endpoint::runtime().unwrap();
 
-    // As many as there are places, all of one client that says no more.
-    let (_held, let_go) = runtime.block_on(async {
-        let mut held = Vec::new();
-        for _ in 0..INTRODUCED_CLIENTS {
-            held.push(proves(&pair, &another, &[INTRODUCED_ALPN]).await);
-        }
+    // As many as there are places, all of one client that says no more, or
+    // nothing at all.
+    let _held = runtime.block_on(async {
+        let mut met = proves(&pair, &another, &[INTRODUCED_ALPN]).await;
         // Less for all of them than the host waits for a word.
         let patience = WORD_TIMEOUT / 5;
-        let mut let_go = 0;
-        for pipe in &mut held {
-            let_go += usize::from(is_let_go_of(pipe, patience).await);
+        for _ in 1..INTRODUCED_CLIENTS {
+            let (mut one, other) = duplex(ROOM);
+            let client = another.fingerprint();
+            pair.introducer.introduce(client, Introduced::Pipe(other));
+            assert!(is_let_go_of(&mut one, patience).await);
         }
-        (held, let_go)
+        assert!(!is_let_go_of(&mut met, patience).await);
+        met
     });
-    assert_eq!(let_go, INTRODUCED_CLIENTS - 1);
 
     // Whoever has been met can be met again.
     for _ in 0..2 {
@@ -311,6 +321,19 @@ fn a_client_that_is_being_met_takes_no_place_of_another() {
         let accepted = pair.accepted(PATIENCE).expect("no client arrived");
         assert_eq!(accepted.client, pair.client.fingerprint());
     }
+}
+
+#[test]
+fn whoever_proves_another_identity_than_was_introduced_is_not_let_in() {
+    let mut pair = Pair::of_a_host_that(|| true);
+    let (one, other) = duplex(ROOM);
+    let another = Identity::generate().unwrap().fingerprint();
+    pair.introducer.introduce(another, Introduced::Pipe(other));
+
+    let refused = pair.connect(one, honest());
+
+    assert!(matches!(refused, Err(TransportError::Connect(_))));
+    assert!(pair.accepted(A_MOMENT).is_none());
 }
 
 #[test]

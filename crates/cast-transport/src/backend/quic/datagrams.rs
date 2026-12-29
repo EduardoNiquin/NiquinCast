@@ -297,7 +297,7 @@ mod tests {
             carried.sent(4_000, 8_000);
         }
         let found = RealTimeController::found(1_000_000);
-        let starting = Arc::new(RealTimeControllers).build(Instant::now(), 1_200);
+        let starting = Arc::new(RealTimeControllers::default()).build(Instant::now(), 1_200);
 
         let messages = messages_carried(Box::new(found), &carried).unwrap();
 

@@ -903,7 +903,9 @@ Then:
   - [ ] CI builds the container
   - [ ] A stream whose path dies looks for another through the server instead
         of ending: the server in the place of the first connection of
-        [ADR 0065](adr/0065-a-direct-path-that-may-fail.md)
+        [ADR 0065](adr/0065-a-direct-path-that-may-fail.md). One whose server
+        passes streams on has that since
+        [ADR 0072](adr/0072-a-relay-of-the-users-own.md); this is for the others
   - [ ] Pairing through the server. A client that has a code does not know whom
         to ask for: a short name for a host while it pairs, which says nothing
         of the code and cannot be guessed in the time there is
@@ -918,6 +920,9 @@ Then:
   - [ ] A server behind a web server that has port 443: the PROXY protocol, which
         says where each connection came from, believed from the address of that
         web server alone. Until then all would share the limits of one address
+  - [ ] New identities on P-256 in the place of P-384, those that are there staying as
+        they are: what a server spends on a handshake would go from 1.05 to
+        0.14 ms, where both have one
   - [x] A client that tries the known address, and the server a second later,
         so that nobody has to say which
         ([ADR 0073](adr/0073-an-interface-in-use.md))
@@ -966,10 +971,20 @@ Then:
   - [ ] Without being asked, once the user has lived with `--direct` for a
         while: it asks a public STUN server, and costs some seconds where
         no path opens
-- [ ] A relay both sides connect out to when traversal fails: symmetric
-      NAT, or a carrier's. The two have a pipe through `cast-signal` by then, in
-      which they trust each other
-      ([ADR 0070](adr/0070-found-through-a-server.md))
+- [x] A relay both sides connect out to when traversal fails: symmetric
+      NAT, or a carrier's. `cast-signal --relay` passes the stream on, which it
+      cannot read, by UDP or by TCP. A connection begins there and goes over to
+      a direct path when one opens
+      ([ADR 0072](adr/0072-a-relay-of-the-users-own.md)). What is left:
+  - [ ] Tried by hand over the internet: from a mobile network, from one that lets
+        out nothing but TCP 443, the server started again in the middle, and
+        what the traffic of an hour comes to beside what the provider counts
+  - [ ] The interface shows that a stream goes through the server, for which the
+        desk of a host has `is_relayed`
+  - [ ] By TCP a packet that is lost costs a round trip in which nothing arrives:
+        whether BBR on the server makes that better, measured over the internet
+  - [ ] A side that began by UDP goes over to TCP when a network stops UDP in the
+        middle of a stream
 
 ## M6 Product
 
