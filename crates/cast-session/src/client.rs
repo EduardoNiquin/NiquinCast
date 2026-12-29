@@ -382,21 +382,23 @@ impl Client {
         let Some(comeback) = comeback else {
             return Ok(Back::Gone(error));
         };
-        if comeback.is_for(&error, greeted.since()) {
+        let is_lost = comeback.is_for(&error, greeted.since());
+        if !is_lost && !self.does_without(&error, greeted) {
+            return Ok(Back::Gone(error));
+        }
+        // There is nothing to control until the next stream says so.
+        renderer.controls_host(false);
+        if is_lost {
             let error = cast_core::app::chain(&error);
             tracing::warn!(error, "the connection was lost: it is made again");
             self.say_it_is_lost(renderer)?;
-        } else if !self.does_without(&error, greeted) {
-            return Ok(Back::Gone(error));
         }
         let failed = |renderer: &mut dyn Renderer| self.say_it_is_lost(renderer);
         comeback.connect(error, greeted.since(), renderer, stop, failed)
     }
 
-    /// Tells the user that there is no stream for now, and why. There is
-    /// nothing left to control either.
+    /// Tells the user that there is no stream for now, and why.
     fn say_it_is_lost(&self, renderer: &mut dyn Renderer) -> Result<(), SessionError> {
-        renderer.controls_host(false);
         renderer.notice(self.words.stream.again)?;
         Ok(())
     }

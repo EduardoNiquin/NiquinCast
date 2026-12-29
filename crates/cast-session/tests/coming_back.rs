@@ -356,6 +356,8 @@ fn a_client_whose_decoder_gives_up_on_a_codec_asks_its_host_for_another() {
     let (client, mut host, way) = client_with(decoders, watched.window());
     let sends = [Codec::Hevc, Codec::H264, Codec::Raw];
     assert_eq!(greet_with(&mut host, &sends), sends);
+    say(&mut host, &Message::Control { allowed: true });
+    assert!(eventually(|| watched.events() == [Event::Controls(true)]));
 
     show_in(&mut host, Codec::Hevc);
     // It leaves in order: receiving would fail otherwise.
@@ -368,8 +370,15 @@ fn a_client_whose_decoder_gives_up_on_a_codec_asks_its_host_for_another() {
 
     client.finished().unwrap();
     assert_eq!(decoded.lock().unwrap().len(), 1);
-    // Nothing was wrong with the connection, and it takes a moment.
-    assert_eq!(watched.notices(), Vec::<String>::new());
+    // Nothing was wrong with the connection, and it takes a moment. What the
+    // user holds is told to the next stream from the start.
+    let events = [
+        Event::Controls(true),
+        Event::Controls(false),
+        Event::Presented,
+        Event::Gone,
+    ];
+    assert_eq!(watched.events(), events);
 }
 
 #[test]
