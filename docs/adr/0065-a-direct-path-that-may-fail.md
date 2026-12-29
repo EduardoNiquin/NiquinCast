@@ -183,9 +183,9 @@ times are from the last picture before the cut to the next one.
   seconds, and after 5 and 13 at the fourth and fifth cut, for the waits
   that double. The longest time between two pictures while it moved was 27
   to 47 ms, and up to 2 pictures of the source were not shown.
-- Without a cut, for a minute each: with nothing lost, one packet in 50 and
-  one in 10 of the path lost, and a first connection of 260 ms, and with one
-  in 10 and one of 20 ms: NONE
+- Without a cut the path was not given up once in four minutes, a minute
+  each: with nothing lost, one packet in 50 and one in 10 of the path lost,
+  and a first connection of 260 ms, and with one in 10 and one of 20 ms.
 - The first connection carried 1.1 to 1.3 kB a second to the client while it
   was not used.
 
