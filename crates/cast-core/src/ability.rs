@@ -47,7 +47,7 @@ impl Way {
 
 impl Ability {
     /// Writes to the log what came of each backend, a line for each, and a
-    /// warning if none works.
+    /// warning if none works or there is none.
     pub fn log(&self) {
         let what = self.what.as_str();
         let mut used = false;
@@ -61,7 +61,9 @@ impl Ability {
                 Err(why) => tracing::info!(what, backend, why, "does not work"),
             }
         }
-        if !used {
+        if self.ways.is_empty() {
+            tracing::warn!(what, "this program cannot on this system");
+        } else if !used {
             tracing::warn!(what, "this machine cannot");
         }
     }
@@ -127,9 +129,10 @@ mod tests {
 
     #[test]
     fn what_no_backend_does_is_warned_of() {
-        let warning = r#"WARN this machine cannot what="decode HEVC""#;
+        let without_a_backend = r#"WARN this program cannot on this system what="decode HEVC""#;
+        let with_one = r#"WARN this machine cannot what="decode HEVC""#;
 
-        assert_eq!(logged(Vec::new()), [warning]);
-        assert_eq!(logged(vec![fails("one")])[1..], [warning]);
+        assert_eq!(logged(Vec::new()), [without_a_backend]);
+        assert_eq!(logged(vec![fails("one")])[1..], [with_one]);
     }
 }
