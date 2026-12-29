@@ -12,25 +12,45 @@ use std::time::{Duration, Instant};
 use sdl3::render::WindowCanvas;
 use sdl3::sys::properties::SDL_GetPointerProperty;
 use sdl3::sys::render::{SDL_GetRendererProperties, SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER};
-use windows::Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain1};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_FRAME_PRESENTATION_MODE, DXGI_FRAME_PRESENTATION_MODE_COMPOSED,
+    DXGI_FRAME_PRESENTATION_MODE_NONE, DXGI_FRAME_PRESENTATION_MODE_OVERLAY, DXGI_FRAME_STATISTICS,
+    DXGI_FRAME_STATISTICS_MEDIA, IDXGISwapChain1, IDXGISwapChainMedia,
+};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::Interface;
 
 use super::screen::Screen;
 use super::statistics::{Counts, Statistics};
 
+/// How often the swap chain is asked which way its frames go.
+const WAY_ASKED_EVERY: Duration = Duration::from_secs(1);
+
 /// Follows the pictures of a window to the screen by the statistics of its
 /// swap chain.
 #[derive(Debug)]
-pub(super) struct Feedback(Counts);
+pub(super) struct Feedback {
+    counts: Counts,
+    /// Which way the frames went when it was asked last, and when that was.
+    way: Option<DXGI_FRAME_PRESENTATION_MODE>,
+    asked: Option<Instant>,
+}
 
+#[allow(
+    clippy::unused_self,
+    reason = "other systems keep what these say themselves"
+)]
 impl Feedback {
     /// A picture that does not wait for the display may be torn where
     /// nothing stands between the swap chain and the display.
     pub(super) const IS_ALWAYS_WHOLE: bool = false;
 
     pub(super) fn of(_canvas: &WindowCanvas) -> Self {
-        Self(Counts::default())
+        Self {
+            counts: Counts::default(),
+            way: None,
+            asked: None,
+        }
     }
 
     /// The statistics are kept without being asked for.
@@ -38,10 +58,6 @@ impl Feedback {
 
     /// The number of the picture that was handed over last, if the swap
     /// chain numbers them.
-    #[allow(
-        clippy::unused_self,
-        reason = "other systems keep the number themselves"
-    )]
     pub(super) fn last_present(&self, canvas: &WindowCanvas) -> Option<u32> {
         last_present(canvas)
     }
@@ -49,7 +65,31 @@ impl Feedback {
     /// Tells `screen` what the statistics say now.
     pub(super) fn tell(&mut self, canvas: &WindowCanvas, screen: &mut Screen) {
         if let Some(statistics) = statistics(canvas) {
-            self.0.tell(statistics, screen);
+            self.counts.tell(statistics, screen);
+        }
+        self.follow_the_way(canvas);
+    }
+
+    /// Says in the log which way the frames go to the display, whenever that
+    /// changes: one that the desktop composes is shown a refresh later than
+    /// one that goes there directly (ADR 0077).
+    fn follow_the_way(&mut self, canvas: &WindowCanvas) {
+        let now = Instant::now();
+        let is_due = |asked| now.saturating_duration_since(asked) >= WAY_ASKED_EVERY;
+        if !self.asked.is_none_or(is_due) {
+            return;
+        }
+        self.asked = Some(now);
+        let way = way(canvas);
+        if way.is_some() && way != self.way {
+            let said = match way {
+                Some(DXGI_FRAME_PRESENTATION_MODE_COMPOSED) => "composed by the desktop",
+                Some(DXGI_FRAME_PRESENTATION_MODE_OVERLAY) => "a layer of the display",
+                Some(DXGI_FRAME_PRESENTATION_MODE_NONE) => "directly",
+                _ => "not known",
+            };
+            tracing::info!(way = said, "the frames of the window go to the display");
+            self.way = way;
         }
     }
 }
@@ -67,6 +107,23 @@ fn last_present(canvas: &WindowCanvas) -> Option<u32> {
     let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }?;
     // SAFETY: a call on a swap chain that is alive.
     unsafe { swap_chain.GetLastPresentCount() }.ok()
+}
+
+/// Which way the last frame the swap chain showed went to the display.
+#[allow(
+    unsafe_code,
+    reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
+)]
+fn way(canvas: &WindowCanvas) -> Option<DXGI_FRAME_PRESENTATION_MODE> {
+    let raw = raw_swap_chain(canvas);
+    // SAFETY: as in `last_present`.
+    let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }?;
+    let media: IDXGISwapChainMedia = swap_chain.cast().ok()?;
+    let mut said = DXGI_FRAME_STATISTICS_MEDIA::default();
+    // SAFETY: a call on a swap chain that is alive; the statistics are
+    // written where they are asked for.
+    unsafe { media.GetFrameStatisticsMedia(&raw mut said) }.ok()?;
+    Some(said.CompositionMode)
 }
 
 /// What the swap chain says now of the last frame it showed. None when it

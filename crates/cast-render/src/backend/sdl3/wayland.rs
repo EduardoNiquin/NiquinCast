@@ -54,6 +54,8 @@ struct Asking {
     asked: u32,
     /// The number of the picture handed over last, if it was asked about.
     last: Option<u32>,
+    /// Whether pictures went to the display directly when it last said.
+    is_direct: Option<bool>,
 }
 
 /// What the compositor said.
@@ -75,6 +77,9 @@ struct Answer {
     /// When it was shown and how long a refresh lasts, or none if it never
     /// was: a newer one came first.
     shown: Option<(Instant, Duration)>,
+    /// Whether the display read it from where it was drawn, without the
+    /// compositor copying it.
+    is_direct: bool,
 }
 
 impl Feedback {
@@ -117,6 +122,11 @@ impl Feedback {
         }
         for answer in asking.answered.new.drain(..) {
             screen.shown(answer.picture, answer.shown.map(|(at, _)| at));
+            if answer.shown.is_some() && asking.is_direct != Some(answer.is_direct) {
+                asking.is_direct = Some(answer.is_direct);
+                let is_direct = answer.is_direct;
+                tracing::info!(is_direct, "the frames of the window go to the display");
+            }
             if let Some((at, every)) = answer.shown {
                 screen.refreshing(Refreshes::new(at, every));
             }
@@ -138,6 +148,7 @@ impl Asking {
             answered: Answers::default(),
             asked: 0,
             last: None,
+            is_direct: None,
         })
     }
 
@@ -190,14 +201,19 @@ impl Dispatch<WpPresentationFeedback, u32> for Answers {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let mut is_direct = false;
         let shown = match event {
             wp_presentation_feedback::Event::Presented {
                 tv_sec_hi,
                 tv_sec_lo,
                 tv_nsec,
                 refresh,
+                flags,
                 ..
             } => {
+                is_direct = flags
+                    .into_result()
+                    .is_ok_and(|flags| flags.contains(wp_presentation_feedback::Kind::ZeroCopy));
                 let seconds = u64::from(tv_sec_hi) << 32 | u64::from(tv_sec_lo);
                 let at = Duration::new(seconds, tv_nsec);
                 let every = Duration::from_nanos(refresh.into());
@@ -208,7 +224,11 @@ impl Dispatch<WpPresentationFeedback, u32> for Answers {
             // Which display it was shown on.
             _ => return,
         };
-        said.take(Answer { picture, shown });
+        said.take(Answer {
+            picture,
+            shown,
+            is_direct,
+        });
     }
 }
 
