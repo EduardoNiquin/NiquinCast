@@ -168,7 +168,11 @@ impl Screen for Duplicated {
         let size = size_of(&picture);
         let pointer = self.news_of_the_pointer(&about, size);
         let frame = self.frame_of(&picture, size, about.LastPresentTime)?;
-        Ok(Shown { frame, pointer })
+        Ok(Shown {
+            frame,
+            pictures: about.AccumulatedFrames,
+            pointer,
+        })
     }
 
     fn region(&self) -> Option<Region> {

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use cast_frame::{Frame, FrameBuffer, PointerNews, UntoldPointer};
 
-use crate::{CaptureError, Captured};
+use crate::{CaptureError, Captured, Pictures};
 
 /// The newest frame of a screen, what became of its pointer since somebody
 /// asked, and how its stream ended once it has.
@@ -27,6 +27,8 @@ pub(super) struct Frames {
 struct State {
     newest: Option<Frame>,
     pointer: UntoldPointer,
+    /// What became of the pictures since somebody asked.
+    pictures: Pictures,
     end: Option<End>,
 }
 
@@ -62,6 +64,7 @@ impl Frames {
             state: Mutex::new(State {
                 newest: None,
                 pointer: UntoldPointer::default(),
+                pictures: Pictures::default(),
                 end: None,
             }),
             changed: Condvar::new(),
@@ -78,12 +81,29 @@ impl Frames {
             if state.end.is_some() {
                 Some(frame)
             } else {
-                state.newest.replace(frame)
+                let replaced = state.newest.replace(frame);
+                state.pictures.shown += 1;
+                state.pictures.missed += u64::from(replaced.is_some());
+                replaced
             }
         };
         self.changed.notify_one();
         // Freed here, where nobody waits for it.
         drop(unwanted);
+    }
+
+    /// Counts `pictures` that the desktop sent and that were not copied: a
+    /// newer one had come by then.
+    pub(super) fn passed_over(&self, pictures: u64) {
+        let counted = &mut self.state().pictures;
+        counted.shown += pictures;
+        counted.missed += pictures;
+    }
+
+    /// What became of the pictures the desktop sent since this was last
+    /// asked. It sends no more than it was asked for.
+    pub(super) fn pictures(&self) -> Pictures {
+        std::mem::take(&mut self.state().pictures)
     }
 
     /// Leaves `news` of the pointer to be captured, in place of what they
@@ -211,6 +231,25 @@ mod tests {
 
         assert_eq!(taken(&frames), 2);
         assert!(matches!(frames.take(NO_WAIT), Ok(Captured::TimedOut)));
+    }
+
+    #[test]
+    fn a_frame_that_was_replaced_is_counted_among_those_missed() {
+        let frames = Frames::new();
+
+        frames.put(frame(1));
+        frames.put(frame(2));
+        taken(&frames);
+        frames.passed_over(3);
+        frames.put(frame(3));
+
+        let expected = Pictures {
+            shown: 6,
+            beyond_rate: 0,
+            missed: 4,
+        };
+        assert_eq!(frames.pictures(), expected);
+        assert_eq!(frames.pictures(), Pictures::default());
     }
 
     #[test]

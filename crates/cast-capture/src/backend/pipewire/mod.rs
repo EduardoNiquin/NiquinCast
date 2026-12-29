@@ -38,7 +38,7 @@ use self::frames::Frames;
 pub(super) use self::offer::offered;
 use self::portal::Shared;
 use self::stream::Following;
-use crate::{CaptureError, Captured, Capturer, Region};
+use crate::{CaptureError, Captured, Capturer, Pictures, Region};
 
 /// Captures a screen that the user of the desktop agreed to share.
 #[derive(Debug)]
@@ -90,6 +90,10 @@ impl Capturer for PipewireCapturer {
 
     fn region(&self) -> Option<Region> {
         self.shared.region()
+    }
+
+    fn pictures(&mut self) -> Option<Pictures> {
+        Some(self.frames.pictures())
     }
 
     fn keep_to_memory(&mut self) {

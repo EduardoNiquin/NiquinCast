@@ -17,7 +17,7 @@ use cast_frame::{Frame, PointerNews, UntoldPointer};
 
 use super::pace::Pace;
 use crate::backend::SCREEN_FRAME_RATE;
-use crate::{CaptureError, Captured, Region};
+use crate::{CaptureError, Captured, Pictures, Region};
 
 /// How long after asking for a display it is asked for again, while it is
 /// away.
@@ -51,6 +51,9 @@ pub(super) trait Screen {
 pub(super) struct Shown {
     /// The picture, if it changed. A pointer that moved changes none.
     pub(super) frame: Option<Frame>,
+    /// How many pictures it has had since the last one it gave, this one
+    /// included.
+    pub(super) pictures: u32,
     pub(super) pointer: Vec<PointerNews>,
 }
 
@@ -85,6 +88,10 @@ pub(super) struct Follower<D: Desktop> {
     /// What the timestamps of the frames count from.
     epoch: Instant,
     pace: Pace,
+    /// When a frame was first asked for since the last one was given.
+    wanted: Option<Instant>,
+    /// What became of the pictures of the display that nobody was told of.
+    pictures: Pictures,
     /// When the display was last asked for.
     asked: Instant,
     /// When it may be asked for again, if not at once.
@@ -105,6 +112,8 @@ impl<D: Desktop> Follower<D> {
             pointer: UntoldPointer::default(),
             epoch,
             pace: Pace::of(SCREEN_FRAME_RATE),
+            wanted: None,
+            pictures: Pictures::default(),
             asked,
             retry_at: None,
         })
@@ -112,6 +121,11 @@ impl<D: Desktop> Follower<D> {
 
     pub(super) const fn region(&self) -> Option<Region> {
         self.region
+    }
+
+    /// What became of the pictures of the display since this was last asked.
+    pub(super) fn pictures(&mut self) -> Pictures {
+        std::mem::take(&mut self.pictures)
     }
 
     /// Waits up to `timeout` for the next frame, or for news of the pointer.
@@ -126,6 +140,7 @@ impl<D: Desktop> Follower<D> {
             return Ok(waiting);
         }
         let started = Instant::now();
+        self.wanted.get_or_insert(started);
         loop {
             let left = timeout.saturating_sub(started.elapsed());
             let early = self.due_in(Instant::now());
@@ -179,12 +194,17 @@ impl<D: Desktop> Follower<D> {
             return self.reopen();
         };
         match screen.next(timeout) {
-            Ok(Shown { frame, pointer }) => {
+            Ok(Shown {
+                frame,
+                pictures,
+                pointer,
+            }) => {
                 for news in pointer {
                     tracing::trace!(?news, "the pointer changed");
                     self.pointer.add(news);
                 }
                 if let Some(frame) = frame {
+                    self.count(pictures);
                     self.pace.taken(self.epoch + frame.pts());
                     self.frame = Some(frame);
                 }
@@ -199,6 +219,21 @@ impl<D: Desktop> Follower<D> {
                 Ok(())
             }
             Err(broken @ Failure::Broken(_)) => Err(broken.into()),
+        }
+    }
+
+    /// Counts the `pictures` the display has had since the last frame, of
+    /// which the newest is one.
+    fn count(&mut self, pictures: u32) {
+        let left_out = u64::from(pictures.saturating_sub(1));
+        self.pictures.shown += left_out + 1;
+        // Somebody who asked before a frame was due would have had the others
+        // too, had the display been asked sooner.
+        let in_time = |wanted: Instant| self.pace.due().is_some_and(|due| wanted <= due);
+        if self.wanted.take().is_some_and(in_time) {
+            self.pictures.beyond_rate += left_out;
+        } else {
+            self.pictures.missed += left_out;
         }
     }
 
@@ -250,6 +285,8 @@ mod tests {
         Picture,
         /// Its pointer moved, that many parts from the left.
         Moved(u16),
+        /// It shows a new picture, after others that nobody took.
+        PictureAfter(u32),
         /// It shows a new picture, and its pointer moved too.
         PictureAndMoved(u16),
         /// Nothing new comes.
@@ -257,7 +294,7 @@ mod tests {
         Away,
         Broken,
     }
-    use Event::{Away, Broken, Moved, Picture, PictureAndMoved, Still, There};
+    use Event::{Away, Broken, Moved, Picture, PictureAfter, PictureAndMoved, Still, There};
 
     /// A desktop on which `events` happen one after the other, whatever is
     /// asked, and then nothing more.
@@ -335,14 +372,21 @@ mod tests {
             match self.events.pop_front() {
                 Some(Picture) => Ok(Shown {
                     frame: Some(self.picture()),
+                    pictures: 1,
+                    pointer: vec![],
+                }),
+                Some(PictureAfter(others)) => Ok(Shown {
+                    frame: Some(self.picture()),
+                    pictures: others + 1,
                     pointer: vec![],
                 }),
                 Some(Moved(x)) => Ok(Shown {
-                    frame: None,
                     pointer: vec![at(x)],
+                    ..Shown::default()
                 }),
                 Some(PictureAndMoved(x)) => Ok(Shown {
                     frame: Some(self.picture()),
+                    pictures: 1,
                     pointer: vec![at(x)],
                 }),
                 Some(Still) => Ok(Shown::default()),
@@ -490,6 +534,33 @@ mod tests {
 
         // Two intervals of 63 frames a second.
         assert!(started.elapsed() >= Duration::from_millis(31));
+    }
+
+    #[test]
+    fn pictures_left_out_are_counted_by_why_they_were() {
+        let events = [There(8), Picture, PictureAfter(2), PictureAfter(3)];
+        let mut follower = following(&events).unwrap();
+
+        // The next is asked for at once: the display has more than are taken.
+        width_of_next(&mut follower);
+        width_of_next(&mut follower);
+        let faster = Pictures {
+            shown: 4,
+            beyond_rate: 2,
+            missed: 0,
+        };
+        assert_eq!(follower.pictures(), faster);
+
+        // And then long after it was due.
+        thread::sleep(Duration::from_millis(40));
+        width_of_next(&mut follower);
+        let slower = Pictures {
+            shown: 4,
+            beyond_rate: 0,
+            missed: 3,
+        };
+        assert_eq!(follower.pictures(), slower);
+        assert_eq!(follower.pictures(), Pictures::default());
     }
 
     #[test]

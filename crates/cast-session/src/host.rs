@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_frame::{Codec, Frame, PadSlot};
+use cast_frame::{Codec, EncodedFrame, Frame, PadSlot};
 use cast_input::{Gamepads, Injector};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
@@ -48,7 +48,7 @@ use self::pads::Pads;
 use self::pointer::ToldPointer;
 use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
-use self::report::{Stages, Window};
+use self::report::{Stages, WaitsFor, Window};
 use self::rumbling::Rumbling;
 use self::shown::Shown;
 pub use self::sound::HostSound;
@@ -453,6 +453,7 @@ impl Serving<'_> {
         // a screen that then stands still would otherwise be left showing
         // an older picture for as long as it does.
         let mut held: Option<Held> = None;
+        let mut waits_for = WaitsFor::Connection;
         let ending = loop {
             let wait = patience_with_the_source(held.is_some(), &still);
             let captured = self.capturer.next_frame(wait)?;
@@ -470,6 +471,7 @@ impl Serving<'_> {
             if let Some(ending) = self.serve_client(&mut requests, &mut pace)? {
                 return Ok(ending);
             }
+            window.pictures(self.capturer.pictures());
             window.client_most(pace.settle(taken));
             if let Some(rate) = &mut rate {
                 self.follow_the_connection(rate, encoder, &mut window, pace.most());
@@ -484,7 +486,7 @@ impl Serving<'_> {
                     // again was no frame of the source, and is not counted.
                     if let Some(Held::Captured(_)) = held.replace(Held::Captured(frame)) {
                         tally.skipped += 1;
-                        if let Some(report) = window.skipped(taken) {
+                        if let Some(report) = window.skipped(waits_for, taken) {
                             report.publish();
                         }
                     }
@@ -502,7 +504,9 @@ impl Serving<'_> {
             // sent by a stream that is to end by now: serving the client may
             // have taken as long as the client liked.
             let is_to_end = until.requested().is_some();
-            if is_to_end || !self.door_is_open(&pace, last_sent, Instant::now()) {
+            let shut = self.shut_for(&pace, last_sent, Instant::now());
+            if is_to_end || shut.is_some() {
+                waits_for = shut.unwrap_or(waits_for);
                 held = Some(next);
                 continue;
             }
@@ -523,18 +527,14 @@ impl Serving<'_> {
             let independent_from = requests.sent(answer, sequence, captured, keyframe, encoded_at);
             let recovered = !keyframe && independent_from < sequence;
             tally.recoveries += u64::from(window.recovered(recovered));
-            let message = Message::Video(VideoPacket {
-                sequence,
-                independent_from,
-                sent: self.clock.told.at(encoded_at),
-                frame: self.clock.stamped(compressed),
-            });
+            let message = self.message_of(compressed, sequence, independent_from, encoded_at);
             let bytes = match messaging::send(self.sender, &message) {
                 Ok(bytes) => bytes,
                 Err(failure) => return self.after(failure),
             };
             tally.sent += 1;
             tally.repeated += u64::from(again);
+            window.repeated(again);
             last_sent = Instant::now();
             pace.sent(last_sent);
             let sent = Sent {
@@ -558,16 +558,37 @@ impl Serving<'_> {
         Ok(ending)
     }
 
-    /// Whether a frame may be encoded and sent at `now`: the client is due
-    /// one by `pace`, and the connection has room for it or has had none for
-    /// so long since `last_sent` that it goes anyway.
+    /// The message that carries the frame numbered `sequence`, `compressed` by
+    /// `encoded_at` and decoded without any before `independent_from`.
+    fn message_of(
+        &self,
+        compressed: EncodedFrame,
+        sequence: u64,
+        independent_from: u64,
+        encoded_at: Instant,
+    ) -> Message {
+        Message::Video(VideoPacket {
+            sequence,
+            independent_from,
+            sent: self.clock.told.at(encoded_at),
+            frame: self.clock.stamped(compressed),
+        })
+    }
+
+    /// What a frame has to wait for at `now` before it is encoded and sent:
+    /// until the client is due one by `pace`, and until the connection has
+    /// room for it, unless it has had none for so long since `last_sent` that
+    /// the frame goes anyway. None if it may go.
     ///
     /// A picture sent again, a keyframe that is asked for, and a frame that
     /// answers frames the client lacks, wait for `pace` too: the decoder
     /// has to decode them as it does any frame.
-    fn door_is_open(&mut self, pace: &Pace, last_sent: Instant, now: Instant) -> bool {
+    fn shut_for(&mut self, pace: &Pace, last_sent: Instant, now: Instant) -> Option<WaitsFor> {
+        if !pace.allows(now) {
+            return Some(WaitsFor::Client);
+        }
         let waited_for_long = now.saturating_duration_since(last_sent) >= SKIPPING_PATIENCE;
-        pace.allows(now) && (!self.sender.is_congested() || waited_for_long)
+        (self.sender.is_congested() && !waited_for_long).then_some(WaitsFor::Connection)
     }
 
     /// Tells `encoder` what `rate` decides it should keep to now, by what

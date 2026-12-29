@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, PixelFormat, Place, PointerNews, PointerShape, Size, UntoldPointer};
 
-use crate::{CaptureError, Captured, Capturer};
+use crate::{CaptureError, Captured, Capturer, Pictures};
 
 const MICROS_PER_SECOND: u64 = 1_000_000;
 const BYTES_PER_PIXEL: usize = PixelFormat::Bgra8.bytes_per_pixel();
@@ -40,6 +40,8 @@ pub struct SyntheticCapturer {
     /// The pointer, if it plays one.
     pointer: Option<PlayedPointer>,
     leaves_out_late_frames: bool,
+    /// What became of its pictures since somebody asked.
+    pictures: Pictures,
 }
 
 /// The pointer of a [`SyntheticCapturer`].
@@ -72,6 +74,7 @@ impl SyntheticCapturer {
             epoch: OnceLock::new(),
             pointer: None,
             leaves_out_late_frames: false,
+            pictures: Pictures::default(),
         })
     }
 
@@ -113,7 +116,10 @@ impl Capturer for SyntheticCapturer {
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         if self.leaves_out_late_frames {
             let due = self.due_after(self.epoch().elapsed());
-            self.next_index = self.next_index.max(due);
+            let late = due.saturating_sub(self.next_index);
+            self.next_index += late;
+            self.pictures.shown += late;
+            self.pictures.missed += late;
         }
         let index = self.next_index;
         if self.config.frame_limit.is_some_and(|limit| index >= limit) {
@@ -141,9 +147,14 @@ impl Capturer for SyntheticCapturer {
         }
 
         self.next_index += 1;
+        self.pictures.shown += 1;
         let pixels = test_pattern(self.config.size, index);
         let frame = Frame::from_packed(self.config.size, PixelFormat::Bgra8, pixels, pts)?;
         Ok(Captured::Frame(frame))
+    }
+
+    fn pictures(&mut self) -> Option<Pictures> {
+        Some(std::mem::take(&mut self.pictures))
     }
 }
 
@@ -409,11 +420,15 @@ mod tests {
             };
 
             // The tenth is due by now, or a later one.
+            let pictures = capturer.pictures().unwrap();
             if leaves_out {
                 assert!(frame.pts() >= late_by, "frame of {:?}", frame.pts());
+                assert!(pictures.missed >= 10, "{pictures:?}");
             } else {
                 assert_eq!(frame.pts(), Duration::ZERO);
+                assert_eq!(pictures.missed, 0);
             }
+            assert_eq!(pictures.shown, pictures.missed + 1);
         }
     }
 
