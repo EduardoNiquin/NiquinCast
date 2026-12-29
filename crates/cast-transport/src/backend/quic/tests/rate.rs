@@ -191,7 +191,7 @@ impl Pauses {
 }
 
 /// A host and a client connected through a link in `conditions`.
-fn connected_through(conditions: Conditions) -> (Connection, Connection, SlowLink) {
+pub(super) fn connected_through(conditions: Conditions) -> (Connection, Connection, SlowLink) {
     let identity = Identity::generate().unwrap();
     let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let link = SlowLink::with(listener.local_address(), conditions);

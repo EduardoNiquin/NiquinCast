@@ -391,9 +391,28 @@ Then:
         frames in that second, half a second late. So does the second in
         which a link narrows from 20 to 2.5 Mbit/s: 10 to 23 frames,
         up to 0.8 s late. Both are the congestion controller's (ADR 0039)
-  - [ ] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
-        burst of five exceeds the parity of more frames, and their repairs
-        cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037)
+  - [x] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
+        burst of five exceeded the parity of more frames, and their repairs
+        cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037).
+        The sender measures how many packets the path loses in a row, from
+        QUIC's acknowledgements, and parity covers whole runs of that
+        length. With one packet in 50 lost, five in a row, a 1080p test
+        pattern at 8 Mbit/s over 20 took 167 to 172 ms from capture to
+        presentation at 260 ms where it took 368 to 414 and lost 10 to 21
+        frames in 24 s, and 85 to 90 at 100 ms where it took 130 to 133,
+        for a quarter more on the wire; on 2026-12-28, 161 where it took 330
+        to 332, and 81 to 82 where 115 to 122. 720p over 260 ms took 215 to
+        220 where it took 239 to 255. Losses that fall apart get the parity
+        they got. Over 2.5 Mbit/s and 30 ms it neither gains nor costs
+        anything that shows
+        ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md))
+  - [ ] Parity for runs by the room the link has. A frame of fewer datagrams
+        than a run gets the parity of losses that fall apart; as much
+        parity as data took 720p over 20 Mbit/s and 260 ms in bursts from
+        215 to 220 ms to 157, 211 and 157, and cost almost a quarter of the
+        frames over 2.5 Mbit/s, where parity for whole runs gains nothing
+        either. What the connection carries, against what the stream
+        sends, would tell the two apart (ADR 0040)
   - [x] A start whose first keyframe filled the window while only the
         packets that set the connection up came back, 30 ms late, fell to
         the least rate, 128 kbit/s, and grew from there by 5% a round
@@ -412,7 +431,10 @@ Then:
         over after one burst, to half of what it measured the path to
         carry each time; and one such round trip that carried a few
         hundred bytes ends the doubling of the start, at 850 kbit/s
-        (ADR 0041)
+        (ADR 0041). On 2026-12-28, with every processor taken twice over, 5
+        runs of 60 of a stream of 4.3 Mbit/s over 100 ms sent in four
+        seconds a quarter to a half of what the others did, as they do when
+        the start is made to end there
   - [x] A message that takes long to cross its link, as a keyframe over a
         narrow one, was given up after one pause of the path or of either
         machine, while it went on arriving: the client asked for all it
@@ -423,7 +445,10 @@ Then:
         `a_delivery_that_takes_long_is_waited_for_at_the_close` fail on
         CI's Windows runner in three runs; held up for 150 ms, the test
         failed 5 times of 5, and in none of 54 with one to eight pauses now
-        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38)
+        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38). It
+        also made `messages_that_lost_datagrams_arrive_whole` lose its
+        second message with every processor taken twice over: in 7 runs of
+        200 before, and in 1 of 920 since
   - [x] After a queue had drained, a stream stood still for as long as the
         queue had taken, and a round trip more, if the path lost the one
         acknowledgement of its next frame; and the time a path stood idle

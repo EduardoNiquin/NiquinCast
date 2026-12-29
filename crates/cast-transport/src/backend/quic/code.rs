@@ -6,7 +6,8 @@
 //! there are data fragments, rebuild the message. Nothing lost is sent
 //! again, so the parity is how a message that lost some of its datagrams
 //! still arrives, at once. How much parity a message gets follows from the
-//! share of its packets the connection is seen to lose (ADR 0030).
+//! share of its packets the connection is seen to lose (ADR 0030), and from
+//! how many of them it loses in a row (ADR 0040).
 //!
 //! The code is Reed-Solomon over GF(2^16) as Leopard-RS computes it, in
 //! the implementation of `reed-solomon-simd`: one code covers every
@@ -18,12 +19,13 @@ use bytes::Bytes;
 use reed_solomon_simd::{ReedSolomonDecoder, ReedSolomonEncoder};
 
 use super::fragment::{HEADER_LEN, Header};
+use super::loss::Losses;
 
 /// The share of messages the parity is sized to leave short, on a path that
-/// loses packets independently of each other: one in a hundred. Those its
-/// receiver asks for again, which costs them a round trip; one in ten
-/// thousand cost about half as much again on the wire at 1 to 2% of
-/// losses and kept no frame sooner (ADR 0030).
+/// loses as it was seen to: one in a hundred. Those its receiver asks for
+/// again, which costs them a round trip; one in ten thousand cost about
+/// half as much again on the wire at 1 to 2% of losses that fell apart and
+/// kept no frame sooner (ADR 0030).
 const TARGET_FAILURE: f64 = 1e-2;
 
 /// The most of its packets a connection is taken to lose, whatever it
@@ -130,66 +132,92 @@ impl Shape {
 }
 
 /// The parity fragments a message of `data` fragments gets on a path that
-/// loses `loss` of its packets: the fewest with which it is left short no
-/// more often than [`TARGET_FAILURE`], if losses are independent.
+/// loses `losses`: the fewest with which it is left short no more often
+/// than [`TARGET_FAILURE`], were losses runs of the length the path is seen
+/// to lose in, at independent places (ADR 0040).
 ///
-/// Losses in bursts are covered as far as the parity goes: a message
-/// survives any `parity` of its fragments lost, in a row or apart.
-pub(super) fn parity_for(data: usize, loss: f64) -> usize {
+/// Where losses come in runs, parity covers a number of whole runs: a run
+/// costs a message as many of its fragments as are in the run, and fewer
+/// in a row than that save nothing, nor do a few more of parity. Where they
+/// fall apart, a run is one packet. A message whose parity cannot cover a
+/// whole run gets the parity of losses that fall apart: as much parity as
+/// data would double it on the wire, and over a link it fills, the parity
+/// of its small frames took frames from the stream (ADR 0040).
+pub(super) fn parity_for(data: usize, losses: Losses) -> usize {
+    let Losses { share, run } = losses;
     // Also no parity for a loss that is not a number.
-    if loss.is_nan() || loss <= 0.0 || data == 0 {
+    if share.is_nan() || share <= 0.0 || data == 0 {
         return 0;
     }
-    let loss = loss.min(LOSS_CEILING);
+    let loss = share.min(LOSS_CEILING);
     let most = MOST_PARITY_PER_DATA.saturating_mul(data);
-    if failure(data, most, loss) > TARGET_FAILURE {
+    let run = match packets_in_a_run(run) {
+        run if run > most => 1,
+        run => run,
+    };
+    let covered = |runs: usize| failure(data + runs * run, runs, run, loss) <= TARGET_FAILURE;
+    let most_runs = most / run;
+    if !covered(most_runs) {
         return most;
     }
-    // The chance of failure falls as parity is added: the least that is
+    // The chance of failure falls as runs are covered: the fewest that are
     // enough, by halving the range in which it lies.
-    let (mut short, mut enough) = (0, most);
+    let (mut short, mut enough) = (0, most_runs);
     while short < enough {
         let middle = short + (enough - short) / 2;
-        if failure(data, middle, loss) <= TARGET_FAILURE {
+        if covered(middle) {
             enough = middle;
         } else {
             short = middle + 1;
         }
     }
-    enough
+    enough * run
 }
 
-/// The chance that more than `parity` of `data + parity` fragments are
-/// lost, each with the chance `loss` and independently of the others.
-fn failure(data: usize, parity: usize, loss: f64) -> f64 {
-    let total = data + parity;
-    let first = parity + 1;
-    if first > total {
+/// The chance that a message of `fragments`, on a path that loses `loss`
+/// of its packets in runs of `run` that begin at independent places, meets
+/// more than `runs` of them.
+///
+/// A run begins at a packet with the chance `loss / run`, and one that
+/// begins up to `run - 1` packets before the message reaches into it. Each
+/// is taken to cost the message `run` fragments, as one that falls within
+/// it does. In runs of one, this is the chance that more than `runs` of
+/// the fragments are lost, each with the chance `loss`.
+fn failure(fragments: usize, runs: usize, run: usize, loss: f64) -> f64 {
+    let count = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+    more_than(fragments + run - 1, runs, loss / count(run))
+}
+
+/// The chance that more than `most` of `trials` happen, each with the
+/// chance `chance` and independently of the others.
+fn more_than(trials: usize, most: usize, chance: f64) -> f64 {
+    let first = most + 1;
+    if first > trials {
         return 0.0;
     }
     let count = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
-    // From the expected number on, the chance of losing one more is
-    // smaller each time; below it, failure is all but certain.
-    if count(first) <= count(total) * loss {
+    // From the expected number on, the chance of one more is smaller each
+    // time; below it, more than `most` is all but certain.
+    if count(first) <= count(trials) * chance {
         return 1.0;
     }
-    let ratio = loss / (1.0 - loss);
-    // The chance of losing exactly `first`, through logarithms: the
-    // factors on their own overflow or vanish.
+    let ratio = chance / (1.0 - chance);
+    // The chance of exactly `first`, through logarithms: the factors on
+    // their own overflow or vanish.
     let ln_choose: f64 = (0..first)
-        .map(|taken| (count(total - taken) / count(taken + 1)).ln())
+        .map(|taken| (count(trials - taken) / count(taken + 1)).ln())
         .sum();
     let mut term =
-        (ln_choose + count(first) * loss.ln() + count(total - first) * (-loss).ln_1p()).exp();
+        (ln_choose + count(first) * chance.ln() + count(trials - first) * (-chance).ln_1p()).exp();
     let mut sum = 0.0;
-    let mut losses = first;
+    let mut happened = first;
     while term > 0.0 && term > sum * 1e-12 {
         sum += term;
-        if losses == total {
+        if happened == trials {
             break;
         }
-        term *= count(total - losses) / count(losses + 1) * ratio;
-        losses += 1;
+        term *= count(trials - happened) / count(happened + 1) * ratio;
+        happened += 1;
     }
     sum
 }
@@ -305,6 +333,17 @@ pub(super) fn rebuild(
         message.extend_from_slice(&piece[..left.min(shape.shard)]);
     }
     Some(message)
+}
+
+/// The whole number of packets nearest to a run of `run`, one at the least;
+/// one for a run that is not a number.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the run is 1.5 or more, and one too long for a usize becomes the largest"
+)]
+fn packets_in_a_run(run: f64) -> usize {
+    if run >= 1.5 { run.round() as usize } else { 1 }
 }
 
 /// `bytes` rounded up to an even number.

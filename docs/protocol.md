@@ -708,11 +708,24 @@ first byte each has a header:
 - A sender sends the fragments of a message in order, data then parity,
   and every fragment of one message before any of the next.
 - `m` is the least with which a message has to be asked for no more than
-  once in 100 times, were the fragments lost independently at the share of its
-  packets the sender found lost over the last one to two seconds, taken
-  as 1/4 at the most, and as 1/100 at the least until the connection has
-  sent 500 packets; and no more than `k`, nor more than the code supports
-  with `k`. A sender that found nothing lost sends no parity.
+  once in 100 times, were the fragments lost at the share of its packets
+  the sender found lost over the last one to two seconds, taken as 1/4 at
+  the most, and as 1/100 at the least until the connection has sent 500
+  packets, in runs of the length it found them lost in over the same
+  time, at independent places; and no more than `k`, nor more than the
+  code supports with `k`. A sender that found nothing lost sends no
+  parity. The length of a run is what QUIC's acknowledgements say: a
+  lost packet is one more of the run before it unless a packet sent
+  between them was acknowledged, or acknowledgements reached further more
+  than once since the last of that run was found lost. It is the bytes of
+  the run a lost byte was in, on average, over those of the packet an
+  acknowledged byte was in, to the nearest whole number. Where it is
+  more than one, `m` covers whole runs: each run that reaches a message,
+  beginning in it or up to a run's length before it, is taken to cost it
+  a run's length of fragments. Where it is more than `k`, no `m` covers a
+  run, and `m` is what it is in runs of one
+  ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md)). This is the
+  sender's choice: a receiver takes any `m` the rules allow.
 
 A **request** asks the sender of message `message` for the fragments at
 `places`, or for every fragment of data when there is none:

@@ -8,7 +8,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -37,6 +37,8 @@ pub(super) struct SlowLink {
     /// The places of the datagrams of the host to lose, counted among
     /// those of [`COUNTED`] bytes or more, and how many were counted.
     losses: Arc<Mutex<(Vec<usize>, usize)>>,
+    /// How many datagrams of [`COUNTED`] bytes or more the host sent.
+    fragments: Arc<AtomicUsize>,
     /// Set to lose the next datagram for the host.
     lose_next_to_host: Arc<AtomicBool>,
 }
@@ -61,15 +63,20 @@ impl SlowLink {
         let deaf_clients = Arc::new(AtomicBool::new(false));
         let from_host = Arc::new(Mutex::new(Vec::new()));
         let losses = Arc::new(Mutex::new((Vec::new(), 0)));
+        let fragments = Arc::new(AtomicUsize::new(0));
         let lose_next_to_host = Arc::new(AtomicBool::new(false));
         let filter = {
             let lose_next_to_host = Arc::clone(&lose_next_to_host);
             let deaf_clients = Arc::clone(&deaf_clients);
             let from_host = Arc::clone(&from_host);
             let losses = Arc::clone(&losses);
+            let fragments = Arc::clone(&fragments);
             move |way, datagram: &[u8]| {
                 if way == Way::ToHost {
                     return !lose_next_to_host.swap(false, Ordering::Relaxed);
+                }
+                if datagram.len() >= COUNTED {
+                    fragments.fetch_add(1, Ordering::Relaxed);
                 }
                 let mut sizes = from_host.lock().unwrap_or_else(PoisonError::into_inner);
                 if sizes.len() < RECORDED {
@@ -95,6 +102,7 @@ impl SlowLink {
             deaf_clients,
             from_host,
             losses,
+            fragments,
             lose_next_to_host,
         }
     }
@@ -154,5 +162,11 @@ impl SlowLink {
     pub(super) fn datagrams_from_host(&self) -> Vec<usize> {
         let sizes = self.from_host.lock();
         sizes.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// How many datagrams of a kilobyte or more the host has sent so far:
+    /// those that carry a fragment of a message of a kilobyte or more.
+    pub(super) fn fragments_from_host(&self) -> usize {
+        self.fragments.load(Ordering::Relaxed)
     }
 }
