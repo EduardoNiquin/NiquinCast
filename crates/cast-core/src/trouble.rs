@@ -87,7 +87,7 @@ troubles! {
     NoScreen,
     /// This machine cannot be controlled, or its user said no.
     NoControl,
-    /// The port to listen on is taken by another program, or by the system.
+    /// The port to listen on is taken by another program.
     PortTaken,
     /// The address to listen on is none of this machine.
     CannotListen,
@@ -99,6 +99,9 @@ troubles! {
     Crashed,
     /// Anything else. The log says what.
     Other,
+    /// The system does not give out the port to listen on, though perhaps no
+    /// program has it. After the others, whose codes stay as they were.
+    PortKept,
 }
 
 impl Trouble {

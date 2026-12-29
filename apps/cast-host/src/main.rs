@@ -34,7 +34,7 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{Codec, GpuDevice, Size};
 use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights};
-use cast_local::HostOrder;
+use cast_local::{ClicksIgnored, HostOrder};
 use cast_rendezvous::{Presence, ServerAddress};
 use cast_session::{
     HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory, StopSignal,
@@ -373,6 +373,7 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// Serves the clients in `known`, and those that the command line lets in,
 /// until the process is asked to stop.
 fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
+    let _console = ClicksIgnored::from_now_on();
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this host")?;
     let named = cli.guests.allow_control.clone();
@@ -415,7 +416,7 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
         let direct = Direct::default();
         QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, direct, is_known)
     }
-    .with_context(|| format!("could not listen on {}", cli.listen))?;
+    .map_err(|error| trouble::not_listening(cli.listen, error))?;
 
     if let Some(server) = &cli.signal {
         desk.is_found_by(found_through(server, &listener, &identity, &guests)?);

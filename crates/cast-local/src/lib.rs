@@ -12,6 +12,7 @@
 
 pub mod asked;
 mod backend;
+mod console;
 pub mod desk;
 pub mod firewall;
 pub mod login;
@@ -19,6 +20,7 @@ mod order;
 mod program;
 mod watched;
 
+pub use self::console::ClicksIgnored;
 pub use self::order::{ClientOrder, HostOrder, PORT};
 pub use self::program::{Program, answer_of};
 pub use self::watched::{Teller, Watched};

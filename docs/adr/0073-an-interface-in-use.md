@@ -1,6 +1,7 @@
 # 0073. An interface in use
 
-- Status: accepted
+- Status: accepted; refined by 0080 (a port that the system keeps is told from
+  one that is taken)
 - Date: 2026-12-29
 - Refines: 0069 (a tray icon belongs to the host, one window for a user, words
   that more than one program says, and more troubles), 0070 (the address and

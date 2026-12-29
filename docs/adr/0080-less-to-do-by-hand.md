@@ -5,8 +5,9 @@
 - Refines: 0043 and 0065 (a direct path is looked for unless somebody turned
   that off, once the stream has begun), 0069 (the interface says how a stream
   goes), 0064 (who was paired in one direction needs no code for the other, and
-  is told of the server), 0070 (its address is typed at one machine alone) and
-  0072 (what the desk of a host says of a relay)
+  is told of the server), 0070 (its address is typed at one machine alone),
+  0072 (what the desk of a host says of a relay) and 0073 (a port that the
+  system keeps is told from one that is taken)
 
 ## Context
 
@@ -123,6 +124,27 @@ that it has the code.
   none could tell as well, but a host that is found through a server because
   somebody was let in to watch is a step that its user should take.
 
+**A Windows host says what is wrong, and goes on**
+
+- **A port that nobody has.** Windows keeps ranges of ports, for Hyper-V, WSL
+  and others, and refuses them as *not allowed*, while `netstat` shows nobody.
+  That was told together with a port that another program has. It is a trouble of
+  its own now, whose words do not send anybody looking for a program that is
+  not there. For either the interface offers another port, as before, and the
+  error of `cast-host` names `--listen` and, for this one, the command of
+  Windows that lists the ranges. The same refusal comes from a port that a
+  program shares with nobody, so the words say *perhaps*.
+- **A click into the console.** Who clicks into a console of Windows begins to
+  select text, and everything that is written there is held up meanwhile. A host
+  stopped at its next line in the log. A client that controls the machine could
+  do that with one click, and could not take it back: its stream had stopped. A
+  host turns the selecting by the mouse off for as long as it runs, and puts it
+  back. Text is selected from the menu of the console still. Windows Terminal
+  does not hold a program up, and is not changed by it.
+- **A second computer that finds the host busy** is told that one at a time can
+  be connected, that another one is, and what has to happen. The words were
+  about *somebody else*, who is most often its own user at another machine.
+
 ## Alternatives
 
 - **On in the interface and off on the command line.** The two would be tried
@@ -136,5 +158,10 @@ that it has the code.
   machine where perhaps nobody is, sent by one that may only have been let watch.
 - **Both directions with every pairing.** Whoever lets a guest watch has not
   asked to see the machine of the guest, nor has the guest offered it.
+- **To write the log of a host on a thread of its own**, so that a console that
+  stands still stops nothing. It would lose lines, or keep them without an end,
+  in every console, for what one system does with one click.
+- **To choose another port without asking.** The others know this computer by its
+  address and port, and would not find it any more.
 - **To look for a path always.** In one house it finds one no better than what
   there is, and a server hears of every stream.

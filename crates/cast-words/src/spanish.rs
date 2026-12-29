@@ -69,7 +69,10 @@ fn trouble(trouble: Trouble) -> &'static str {
             "El otro equipo no deja entrar a este. Permítelo allí, o añádelo otra vez con un \
              código nuevo."
         }
-        Trouble::Busy => "Está atendiendo a otro. Prueba cuando haya terminado.",
+        Trouble::Busy => {
+            "Ya hay otro equipo conectado, y solo puede haber uno a la vez. Prueba cuando ese haya \
+             cerrado su ventana."
+        }
         Trouble::HostHasNoScreen => {
             "No pudo mostrar su pantalla. Puede que allí haya que permitirlo en el escritorio."
         }
@@ -100,8 +103,11 @@ fn trouble(trouble: Trouble) -> &'static str {
              También puedes dejar solo ver."
         }
         Trouble::PortTaken => {
-            "No se puede usar el puerto en el que escucha este equipo: lo tiene otro programa, o el \
-             sistema se lo reserva."
+            "Otro programa tiene ocupado el puerto en el que escucha este equipo."
+        }
+        Trouble::PortKept => {
+            "El sistema se reserva el puerto en el que escucha este equipo, aunque quizá no lo \
+             tenga ningún programa."
         }
         Trouble::CannotListen => {
             "La dirección en la que escucha este equipo no es suya. Cámbiala en Ajustes."

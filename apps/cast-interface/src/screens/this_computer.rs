@@ -25,7 +25,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     let mut wants_to_see = None;
     match this.state(scene.machine) {
         Ok(state) => card(ui, |ui| match state {
-            State::Off if this.trouble == Some(Trouble::PortTaken) => {
+            State::Off if matches!(this.trouble, Some(Trouble::PortTaken | Trouble::PortKept)) => {
                 wants_another_port = without_a_port(ui, this, settings, scene);
             }
             State::Off => off(ui, this, settings, scene),

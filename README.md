@@ -154,7 +154,8 @@ language of the system. It starts the two others, which have to be beside it.
   what this computer can do.
 
 UDP port 47800 has to be allowed through the firewall of the computer that is
-shown. All that follows is the same on the command line, and says more of how
+shown. Windows may refuse that port to every program, for a range that Hyper-V or
+WSL keeps: the interface offers another one then, and `--listen` takes one. All that follows is the same on the command line, and says more of how
 it works.
 
 ## Trying it

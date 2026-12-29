@@ -1,5 +1,6 @@
 //! What differs from one system to another.
 
+pub(crate) mod console;
 pub(crate) mod firewall;
 pub(crate) mod login;
 

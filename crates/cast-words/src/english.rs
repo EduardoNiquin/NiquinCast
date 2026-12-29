@@ -68,7 +68,10 @@ fn trouble(trouble: Trouble) -> &'static str {
             "The other computer does not let this one in. Allow it there, or add it again with a \
              new code."
         }
-        Trouble::Busy => "It is busy with somebody else. Try again once they are done.",
+        Trouble::Busy => {
+            "Another computer is connected to it, and only one can be at a time. Try again once \
+             that one has closed its window."
+        }
         Trouble::HostHasNoScreen => {
             "It could not show its screen. Its desktop may be waiting for somebody to allow it."
         }
@@ -98,9 +101,10 @@ fn trouble(trouble: Trouble) -> &'static str {
             "Your desktop does not let this computer be controlled. If it asked you, you have to \
              say yes. You can also let them watch only."
         }
-        Trouble::PortTaken => {
-            "The port that this computer listens on cannot be used: another program has it, or \
-             the system keeps it for itself."
+        Trouble::PortTaken => "The port that this computer listens on is taken by another program.",
+        Trouble::PortKept => {
+            "The system does not give out the port that this computer listens on, though perhaps \
+             no program has it."
         }
         Trouble::CannotListen => {
             "The address that this computer listens on is not one of its own. Change it in Settings."

@@ -157,7 +157,7 @@ fn of_this_computer() -> Vec<Sight> {
         ("this-computer-port-taken", Pretended::default(), |window| {
             window.turn_to(Page::ThisComputer);
             window.press(window.words.allow);
-            window.machine.host_ends(Err(Trouble::PortTaken));
+            window.machine.host_ends(Err(Trouble::PortKept));
         }),
         ("this-computer-firewall", runs_a_host(), |window| {
             window.turn_to(Page::ThisComputer);

@@ -300,7 +300,7 @@ fn why_a_computer_is_not_shown_is_said_beside_it() {
     window.machine.client_ends("192.0.2.1:47800", busy);
     window.settle();
 
-    assert!(window.says("busy with somebody else"));
+    assert!(window.says("only one can be at a time"));
     assert!(window.says("Connect: Desk"));
 }
 
@@ -345,19 +345,24 @@ fn others_are_let_in_with_a_button_and_a_code() {
 }
 
 #[test]
-fn a_host_whose_port_is_taken_is_started_on_another_with_a_button() {
-    let mut window = Window::of(Pretended::default());
-    window.turn_to(Page::ThisComputer);
-    window.press("Allow access");
-    window.machine.host_ends(Err(Trouble::PortTaken));
-    window.settle();
-    assert!(window.says("another program has it"));
+fn a_host_whose_port_cannot_be_had_is_started_on_another_with_a_button() {
+    for (trouble, said) in [
+        (Trouble::PortTaken, "taken by another program"),
+        (Trouble::PortKept, "The system does not give out the port"),
+    ] {
+        let mut window = Window::of(Pretended::default());
+        window.turn_to(Page::ThisComputer);
+        window.press("Allow access");
+        window.machine.host_ends(Err(trouble));
+        window.settle();
+        assert!(window.says(said), "{trouble}");
 
-    window.press("Use another port");
+        window.press("Use another port");
 
-    let orders = window.machine.host_orders.borrow().clone();
-    assert_eq!(orders.len(), 2);
-    assert_ne!(orders[1].listen.port(), orders[0].listen.port());
+        let orders = window.machine.host_orders.borrow().clone();
+        assert_eq!(orders.len(), 2);
+        assert_ne!(orders[1].listen.port(), orders[0].listen.port());
+    }
 }
 
 #[test]

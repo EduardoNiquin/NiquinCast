@@ -785,8 +785,11 @@ Then:
   - [ ] Whether another primary display, chosen while it is streamed, ends the
         duplication of the one before, as a change of its mode does. If not,
         the stream and the region stay with the old one
-  - [ ] A client that clicks into the console the host runs in stops the host,
-        until a key is pressed there
+  - [x] A client that clicks into the console the host runs in does not stop it
+        any more ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] That tried in a console of Windows, not in Windows Terminal: a click in
+        it from the client and from the machine itself, and whether the mouse
+        selects again once the host has ended
   - [ ] Gamepads on a Windows host, which take a driver
   - [ ] The display kept from going to sleep while it is streamed, and
         woken when a client connects
@@ -1041,7 +1044,9 @@ Then:
   - [ ] A window that is open already comes to the front on Wayland when the
         icon is pressed. It takes the token of the desktop, which the first
         window would have to use, and winit has no call for that
-  - [ ] A host on Windows whose port is taken, and one that the firewall
+  - [x] A port that the system keeps told from one that a program has, and what
+        to do about either ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] A host on Windows whose port the system keeps, and one that the firewall
         blocks, seen by hand: whether the page says so, and whether the command
         it offers helps, on a private and on a public network
   - [ ] AccessKit on `zbus` 6, and the three exceptions in `deny.toml` gone
@@ -1109,10 +1114,11 @@ it is in the way, or between steps.
       a game that fills the bitrate. From the Windows host the seconds with
       most motion had 21 to 43 frames of the 60 asked for: whether its
       screen gave no more, or the capture falls short, is not known
-- [ ] A host on Windows may not get its port: the laptop refuses those around
+- [x] A host on Windows may not get its port: the laptop refuses those around
       47800, though `netstat` shows nobody on them; perhaps the mirrored
-      network of WSL keeps them. Say in the error what else may hold it, or choose a port that is
-      free more often
+      network of WSL keeps them. The error says so and how to see which ones are
+      kept, and the interface offers a port that is free
+      ([ADR 0080](adr/0080-less-to-do-by-hand.md))
 - [ ] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
       ([audit 0002](audits/0002-after-the-first-stream.md))
