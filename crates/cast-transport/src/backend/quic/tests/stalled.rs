@@ -2,6 +2,7 @@
 //! taking or acknowledging what it is sent.
 
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_identity::Identity;
@@ -11,8 +12,8 @@ use super::raw_peer::RawPeer;
 use super::slow_link::SlowLink;
 use super::{LOCALHOST, ROOMY, SLOW_LINK_SPEED, accept, connect, pattern, receive_all, recv};
 use crate::backend::quic::QuicListener;
-use crate::testing::bounded;
-use crate::{Connection, Delivery, TransportError};
+use crate::testing::{PATIENCE, bounded};
+use crate::{Connection, Delivery, Listener, TransportError};
 
 /// How long the host of these tests lets a peer stall. Far less than the
 /// silence after which a peer is gone, so the two cannot be confused.
@@ -207,4 +208,41 @@ fn a_delivery_that_takes_long_is_waited_for_at_the_close() {
         waited > 2 * IMPATIENCE,
         "the close took {waited:?}: the link was not slow enough to tell"
     );
+}
+
+#[test]
+fn a_peer_that_takes_a_message_slowly_is_hung_up_on_from_another_thread() {
+    // A byte every tenth of a second: hours for the message, and never still.
+    const INTERVAL: Duration = Duration::from_millis(100);
+    let mut transport = TransportConfig::default();
+    transport.stream_receive_window(VarInt::from_u32(8));
+    let (mut listener, identity) = impatient_listener();
+    let peer = RawPeer::connect(
+        listener.local_address(),
+        identity.fingerprint(),
+        Arc::new(transport),
+    );
+    let accepted = listener.accept(PATIENCE).expect("no client arrived");
+    let Connection { mut sender, .. } = accepted.connection;
+    let taking = thread::spawn(move || peer.take_a_stream_slowly(usize::MAX, 1, INTERVAL));
+    let sending = thread::spawn(move || {
+        let sent = sender.send(Delivery::Reliable, vec![1; 50_000]);
+        (sent, sender.close())
+    });
+    thread::sleep(2 * IMPATIENCE);
+    assert!(!sending.is_finished(), "the peer was not slow enough");
+
+    let hung_up = Instant::now();
+    accepted.hang_up.hang_up();
+
+    let (sent, after) = bounded(move || sending.join().unwrap());
+    let took = hung_up.elapsed();
+    for outcome in [sent, after] {
+        assert!(
+            matches!(outcome, Err(TransportError::Lost(_))),
+            "got {outcome:?}"
+        );
+    }
+    assert!(took < IMPATIENCE, "it took {took:?}");
+    bounded(move || taking.join().unwrap());
 }

@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use cast_identity::Fingerprint;
 
-use super::pair;
+use super::pair_to_hang_up;
 use crate::{Accepted, Connection, Listener};
 
 /// Creates a listener and the address its clients connect to.
 ///
-/// Its connections are those of [`pair`], with room for `capacity` messages
+/// Its connections are those of [`pair`](super::pair), with room for `capacity` messages
 /// each way. Any number of clients may wait: they are the program's own.
 #[must_use]
 pub fn listen(capacity: NonZeroUsize) -> (LoopbackListener, LoopbackAddress) {
@@ -53,11 +53,12 @@ impl LoopbackAddress {
     /// at its word. If the listener is gone, the connection is lost.
     #[must_use]
     pub fn connect(&self, client: Fingerprint) -> Connection {
-        let (host, connection) = pair(self.capacity);
+        let (host, connection, hang_up) = pair_to_hang_up(self.capacity);
         // Not taken by anyone, the end of the host is dropped here.
         let _ = self.arriving.send(Accepted {
             connection: host,
             client,
+            hang_up: Box::new(hang_up),
         });
         connection
     }

@@ -9,10 +9,10 @@ use cast_identity::{Fingerprint, Identity};
 
 use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
 use super::direct::{self, Direct};
-use super::link::{self, Endpoint, setup_error};
+use super::link::{self, CLOSE_ABORTED, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Place, WaitingRoom};
-use crate::{Accepted, Listener, ReceiveLimits, TransportError};
+use crate::{Accepted, HangUp, Listener, ReceiveLimits, TransportError};
 
 /// Accepts connections from clients.
 ///
@@ -133,11 +133,19 @@ impl Listener for QuicListener {
         // The handshake fails without one, so this lets nobody go.
         let fingerprint = tls::proved_by(&client.connection)?;
         let endpoint = client.endpoint.as_ref().unwrap_or(endpoint);
+        let hang_up = Box::new(client.connection.clone());
         let connection = link::establish(endpoint, client.connection, *limits, *stall_timeout);
         Some(Accepted {
             connection,
             client: fingerprint,
+            hang_up,
         })
+    }
+}
+
+impl HangUp for quinn::Connection {
+    fn hang_up(&self) {
+        self.close(CLOSE_ABORTED, b"dropped");
     }
 }
 

@@ -127,7 +127,8 @@ impl RawPeer {
     }
 
     /// Takes the next stream the host opens, `pace` bytes every `interval`,
-    /// until it has taken `len` bytes or the stream ends, and returns how
+    /// until it has taken `len` bytes or the stream or the connection
+    /// ends, and returns how
     /// many bytes it took.
     pub(super) fn take_a_stream_slowly(
         &self,
@@ -140,7 +141,7 @@ impl RawPeer {
             let mut part = vec![0; pace];
             let mut taken = 0;
             while taken < len
-                && let Some(read) = stream.read(&mut part).await.unwrap()
+                && let Ok(Some(read)) = stream.read(&mut part).await
             {
                 taken += read;
                 tokio::time::sleep(interval).await;

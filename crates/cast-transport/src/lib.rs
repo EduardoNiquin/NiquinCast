@@ -193,14 +193,38 @@ pub trait Listener: Send {
     fn accept(&mut self, timeout: Duration) -> Option<Accepted>;
 }
 
+/// Ends a connection from outside, whatever its halves are doing.
+///
+/// A call on either half waits for the peer, and a peer may take what it is
+/// sent so slowly that the wait has no end. Whoever is not that patient ends
+/// it with this, from another thread.
+pub trait HangUp: Send + Sync {
+    /// Ends the connection at once and without waiting. The peer sees it
+    /// lost, with what was on its way. A call on either half that waits
+    /// returns [`TransportError::Lost`], and later ones fail as they do once
+    /// a connection was lost.
+    ///
+    /// Does nothing to a connection that has ended.
+    fn hang_up(&self);
+}
+
 /// A client that was accepted.
-#[derive(Debug)]
 pub struct Accepted {
     /// The connection to it.
     pub connection: Connection,
     /// The identity it proved. Any client proves one: whether it is one that
     /// the host knows is for whoever accepts it to see.
     pub client: Fingerprint,
+    /// What ends the connection when the client does not let go of it.
+    pub hang_up: Box<dyn HangUp>,
+}
+
+impl fmt::Debug for Accepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Accepted")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Reasons why a transport can fail.
