@@ -10,7 +10,7 @@ use cast_frame::Codec;
 use cast_identity::{Fingerprint, Guests, KnownClients, Rights};
 use cast_input::backend::synthetic::{SyntheticGamepads, SyntheticInjector};
 use cast_input::{Gamepads, Injector};
-use cast_session::{HostStages, OpenError, StageFactory, StopSignal, serve};
+use cast_session::{HostStages, OpenError, Place, StageFactory, StopSignal, serve};
 use cast_transport::Listener;
 
 use super::{Background, in_background, synthetic_capturer};
@@ -187,7 +187,7 @@ impl ServingHost {
         let run = in_background({
             let stop = stop.clone();
             let factory: Arc<dyn StageFactory> = Arc::<Factory>::clone(factory);
-            move || serve(&mut listener, &guests, &factory, &stop)
+            move || serve(&mut listener, &guests, &factory, &Place::default(), &stop)
         });
         Self {
             stop,

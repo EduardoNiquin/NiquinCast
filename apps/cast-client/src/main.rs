@@ -14,6 +14,7 @@
 
 mod check;
 mod hosts;
+mod trouble;
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
@@ -34,7 +35,7 @@ use cast_session::{ClientPipeline, ClientSound, StopSignal};
 use cast_transport::backend::quic::{self, Direct};
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
-use crate::hosts::HostOptions;
+use crate::hosts::{HostOptions, NotPaired};
 
 /// What the title bar of the window says.
 const WINDOW_TITLE: &str = "NiquinCast";
@@ -42,6 +43,10 @@ const WINDOW_TITLE: &str = "NiquinCast";
 /// Connects to a NiquinCast host and displays its stream.
 #[derive(Debug, Parser)]
 #[command(version, about)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag of its own on the command line"
+)]
 struct Cli {
     /// Address of the host, as `ip:port` or `name:port`.
     #[arg(required_unless_present_any = ["paired", "forget"])]
@@ -65,6 +70,12 @@ struct Cli {
     /// Play no sound.
     #[arg(long)]
     no_sound: bool,
+
+    /// End at once when there is no stream to show, instead of saying why in
+    /// the window until it is closed: for a program that says it itself, by
+    /// the exit code.
+    #[arg(long)]
+    no_explaining: bool,
 
     #[command(flatten)]
     window: WindowOptions,
@@ -117,13 +128,13 @@ impl WindowOptions {
 
 fn main() -> ExitCode {
     let asked = check::beside(Cli::command()).get_matches();
-    app::run(env!("CARGO_PKG_NAME"), || {
-        if asked.subcommand_matches(check::NAME).is_some() {
-            check::report();
-            return Ok(());
+    let body = || {
+        if let Some(asked) = asked.subcommand_matches(check::NAME) {
+            return check::report(asked);
         }
         run(&Cli::from_arg_matches(&asked)?)
-    })
+    };
+    app::run_naming_trouble(env!("CARGO_PKG_NAME"), body, trouble::of)
 }
 
 /// Does what the command line asks for.
@@ -148,10 +159,12 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     tracing::info!(fingerprint = %identity.fingerprint(), "this machine proves this identity");
     let expected = cli.which.expected_of(host, &addresses, &identity, known)?;
     let Some(expected) = expected else {
-        let why = hosts::how_to_pair(host);
-        let (mut renderer, _) = renderer(cli)?;
-        cast_session::explain(renderer.as_mut(), &why, &stop_on_interrupt()?)?;
-        anyhow::bail!(why);
+        let why = NotPaired(host.to_owned());
+        if !cli.no_explaining {
+            let (mut renderer, _) = renderer(cli)?;
+            cast_session::explain(renderer.as_mut(), &why.to_string(), &stop_on_interrupt()?)?;
+        }
+        return Err(why.into());
     };
     let limits = ClientPipeline::RECEIVE_LIMITS;
     let connection = if cli.direct {
@@ -168,6 +181,9 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     // Opened last, so that a host that cannot be reached shows no window.
     let (renderer, device) = renderer(cli)?;
     let mut client = ClientPipeline::new(connection, decoders(device.as_ref()), renderer);
+    if cli.no_explaining {
+        client = client.without_explaining();
+    }
     if cli.plays_sound() {
         match sound() {
             Ok(sound) => client = client.with_sound(sound),
@@ -227,6 +243,8 @@ fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
 
 #[cfg(test)]
 mod tests {
+    use cast_local::ClientOrder;
+
     use super::*;
 
     #[test]
@@ -245,6 +263,38 @@ mod tests {
 
         assert!(asked.subcommand_matches(check::NAME).is_some());
         assert!(parse(&["check", "--direct"]).is_err());
+    }
+
+    #[test]
+    fn what_the_interface_orders_is_what_this_program_does() {
+        let plain = ClientOrder {
+            address: "--forget:1".to_owned(),
+            direct: false,
+            sound: true,
+            vsync: true,
+            full_screen: false,
+        };
+        let parse = |order: &ClientOrder| {
+            let program = ["cast-client".to_owned()].into_iter();
+            Cli::try_parse_from(program.chain(order.arguments())).unwrap()
+        };
+
+        let cli = parse(&plain);
+        assert_eq!(cli.host.as_deref(), Some("--forget:1"));
+        assert!(cli.no_explaining && cli.plays_sound() && !cli.direct);
+        assert_eq!(cli.window.opening().pacing, Pacing::Display);
+        assert!(!cli.window.opening().full_screen);
+
+        let cli = parse(&ClientOrder {
+            direct: true,
+            sound: false,
+            vsync: false,
+            full_screen: true,
+            ..plain
+        });
+        assert!(cli.direct && !cli.plays_sound());
+        assert_eq!(cli.window.opening().pacing, Pacing::Immediate);
+        assert!(cli.window.opening().full_screen);
     }
 
     #[test]

@@ -21,6 +21,7 @@ cast-frame = { path = "crates/cast-frame" }
 cast-identity = { path = "crates/cast-identity" }
 cast-impair = { path = "crates/cast-impair" }
 cast-input = { path = "crates/cast-input" }
+cast-local = { path = "crates/cast-local" }
 cast-proto = { path = "crates/cast-proto" }
 cast-render = { path = "crates/cast-render" }
 cast-session = { path = "crates/cast-session" }
