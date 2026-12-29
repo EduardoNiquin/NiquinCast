@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use cast_identity::{Fingerprint, Identity};
 
-use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
+use super::config::{HANDSHAKE_TIMEOUT, STALL_TIMEOUT, WAITING_CLIENTS};
 use super::direct::{self, Direct};
 use super::link::{self, CLOSE_ABORTED, Endpoint, setup_error};
 use super::tls;
@@ -17,8 +17,9 @@ use crate::{Accepted, HangUp, Listener, ReceiveLimits, TransportError};
 /// Accepts connections from clients.
 ///
 /// Clients are admitted in the background as they arrive and wait to be taken
-/// with [`accept`](Listener::accept). A few may wait at once; beyond that, new
-/// clients are refused before anything is spent on them.
+/// with [`accept`](Listener::accept). Some may wait at once, and few of them
+/// from one address; beyond that, new clients are refused before anything is
+/// spent on them.
 ///
 /// Dropping the listener turns away the clients that wait and refuses those
 /// that arrive later. Connections that were accepted live on.
@@ -197,15 +198,18 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
             continue;
         }
 
-        let Some(place) = room.hold_a_place() else {
+        let Some(place) = room.hold_a_place(remote.ip()) else {
             tracing::debug!(%remote, "refused a client: there is no place to wait");
             incoming.refuse();
             continue;
         };
         let offer = offer.clone();
         tokio::spawn(async move {
-            match incoming.await {
-                Ok(client) => {
+            // Connecting stops when it is given up on: what waits for it is
+            // dropped.
+            let connecting = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming.into_future());
+            match connecting.await {
+                Ok(Ok(client)) => {
                     tracing::debug!(%remote, "a client connected");
                     let offer = offer.filter(|_| direct::is_wanted_by_both(&client));
                     match offer {
@@ -221,7 +225,8 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
                         None => place.seat(client.into()),
                     }
                 }
-                Err(error) => tracing::debug!(%remote, %error, "a connection attempt failed"),
+                Ok(Err(error)) => tracing::debug!(%remote, %error, "a connection attempt failed"),
+                Err(_) => tracing::debug!(%remote, "a client took too long to connect"),
             }
         });
     }

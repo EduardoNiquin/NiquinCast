@@ -247,7 +247,7 @@ fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
     let (config, _) = tls::client(Some(identity.fingerprint()), &own, LIMITS, true).unwrap();
 
     // They connect, and are gone without a word about a path.
-    for _ in 0..2 * super::super::config::WAITING_CLIENTS {
+    for _ in 0..2 * super::super::config::WAITING_FROM_ONE_ADDRESS {
         let endpoint = Endpoint::open(LOCALHOST, None).unwrap();
         endpoint.runtime.block_on(async {
             let connecting = endpoint
