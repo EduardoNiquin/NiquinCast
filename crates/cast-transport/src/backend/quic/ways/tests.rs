@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,20 @@ fn link(delay: Duration) -> Conditions {
     }
 }
 
+/// A port for the host's end of every direct path of one test: free, and none
+/// that a system gives to a socket that asks for any, as those of the tests
+/// that run beside this one do.
+fn port_of_its_own() -> SocketAddr {
+    static NEXT: AtomicU16 = AtomicU16::new(21_000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        let address = SocketAddr::new(LOCALHOST.ip(), port);
+        if UdpSocket::bind(address).is_ok() {
+            return address;
+        }
+    }
+}
+
 /// Has `relay` carry nothing, either way.
 fn cut(relay: &Relay) {
     relay.cut(Way::ToHost);
@@ -73,8 +87,7 @@ impl Machines {
     }
 
     fn connected_by(first: Conditions, path: Conditions) -> Self {
-        // The port of the host's end of every direct path, which is free.
-        let port = UdpSocket::bind(LOCALHOST).unwrap().local_addr().unwrap();
+        let port = port_of_its_own();
         let path = Relay::start(LOCALHOST, port, path).unwrap();
         let seen_at = |address: SocketAddr| {
             let SocketAddr::V4(address) = address else {
