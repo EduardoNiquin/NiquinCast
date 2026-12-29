@@ -5,13 +5,13 @@ use super::*;
 
 /// The decoder of `codec`, in a build of FFmpeg that has one.
 fn decoder(codec: Codec) -> Option<FfmpegDecoder> {
-    FfmpegDecoder::of(codec, None)
+    FfmpegDecoder::of(codec, None).ok()
 }
 
 /// A decoder of every codec this FFmpeg decodes, on `device` where it is
 /// given one.
 fn every(device: Option<&GpuDevice>) -> Vec<FfmpegDecoder> {
-    let of = |codec| FfmpegDecoder::of(codec, device);
+    let of = |codec| FfmpegDecoder::of(codec, device).ok();
     [Codec::Hevc, Codec::H264]
         .into_iter()
         .filter_map(of)
@@ -27,7 +27,7 @@ fn this_build_decodes_h264() {
 
 #[test]
 fn no_decoder_is_made_for_raw_pixels() {
-    assert!(FfmpegDecoder::of(Codec::Raw, None).is_none());
+    assert!(FfmpegDecoder::of(Codec::Raw, None).is_err());
 }
 
 #[test]

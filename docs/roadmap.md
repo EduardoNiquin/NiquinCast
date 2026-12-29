@@ -214,7 +214,10 @@ Then:
       client moves it is held. The window then holds the mouse, and gives
       the pointer back where the program shows it again
       ([ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
-  - [ ] Tried by hand on KDE, in a window and in full screen: a game that
+  - [x] A first-person game on KDE played from the laptop by the user, on
+        2026-12-29, in full screen: the view turns without end, and its menu
+        has the pointer where it belongs
+  - [ ] Tried by hand on KDE too, in a window and in full screen: a game that
         turns its view, with a button held as it takes the pointer and as it
         gives it back, its menu, and one that runs before the client comes;
         a video player that hides the pointer; and leaving a game with
@@ -813,15 +816,29 @@ Then:
         and its reference pictures kept by this program; Fedora leaves
         H.264 and HEVC out of what its Mesa decodes on AMD's. No software
         driver decodes there, so it needs such a machine
-  - [ ] A stream that the card gives up on goes on on the processor, as on
+  - [x] A stream that the card gives up on goes on on the processor, as on
         Windows, where the processor decodes its codec
+        ([ADR 0066](adr/0066-what-a-machine-can-do.md))
+  - [ ] A stream of HEVC that the card gives up on where the processor
+        decodes H.264 alone, as on Fedora: the client would have to tell its
+        host anew what it decodes
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
       SDL does not use
       ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
       [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
-- [ ] Run-time choice among the backends compiled in (`probe()`)
+- [x] Run-time choice among the backends compiled in. Most of it was there:
+      this step let the processor go on where a card gives up, kept H.264
+      within the level its decoders know, and gave both programs `check`,
+      which says what the machine can do and why it cannot do the rest
+      ([ADR 0066](adr/0066-what-a-machine-can-do.md))
+  - [ ] `check` run on the laptop, as a host and as a client, and on a real
+        desktop of Linux, by the procedure of
+        [ADR 0066](adr/0066-what-a-machine-can-do.md)
+  - [ ] A host whose encoder does not take the size of its screen in the codec
+        agreed on, as NVENC takes no H.264 wider than 4,096: the stream ends
+        at its first frame. The codec is agreed on before the screen is open
 - [ ] All four combinations tested
 
 ## M5 Internet
@@ -890,6 +907,18 @@ Then:
 Small things found along the way that no milestone needs yet. Take one when
 it is in the way, or between steps.
 
+- [x] The desktop of KDE at the laptop over the direct path, looked at by the
+      user on 2026-12-29 in full screen with `--no-vsync`: like sitting in
+      front of it, and no fault seen in the picture. From capture to the
+      screen 11.3 ms in the median second of ten minutes, 32.7 in the worst
+      one of twenty, nothing lost. Nearly all of it took less than 1 Mbit/s,
+      so it says little of a picture that moves all over
+- [ ] A picture in heavy motion for minutes, looked at and measured: a film or
+      a game that fills the bitrate
+- [ ] A host on Windows may not get its port: the laptop refuses those around
+      47800, though `netstat` shows nobody on them; perhaps the mirrored
+      network of WSL keeps them. Say in the error what else may hold it, or choose a port that is
+      free more often
 - [ ] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
       ([audit 0002](audits/0002-after-the-first-stream.md))
@@ -924,12 +953,17 @@ it is in the way, or between steps.
       losses of the path
       ([ADR 0027](adr/0027-rate-control.md),
       [ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
-- [ ] A gate that builds each layer without its features
-- [ ] `cargo xtask hardware`, for the tests that need the card or a node of
-      PipeWire: over thirty are ignored and no gate runs them
-- [ ] vcpkg pinned to a commit in the action that builds FFmpeg for
+- [x] A gate that builds each layer without its features
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+- [x] `cargo xtask hardware`, for the tests that need the card or a node of
+      PipeWire: over fifty are ignored and no gate runs them
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+  - [ ] Its groups `direct3d`, `screen` and `sound-idle` run on Windows, and
+        `node`, `node-on-card`, `sound-playing`, `desktop` and `gamepad` on
+        Linux: only `nvidia` and `pipewire` have been
+- [x] vcpkg pinned to a commit in the action that builds FFmpeg for
       Windows, and both caches keyed by it
-- [ ] A run started by hand that only packages, and does not cancel the run
+- [x] A run started by hand that only packages, and does not cancel the run
       of the last push
 - [ ] A send window of a few frames, or a `send` documented as it is: it
       buffers 10 MB before it blocks
@@ -950,11 +984,11 @@ it is in the way, or between steps.
       set by the brightness of one made for the purpose
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
 - [ ] A client on Linux without an NVIDIA card that decodes HEVC, and H.264
-      without being a frame late: Fedora's FFmpeg does neither. It also ends
-      the stream at the first keyframe of what NVENC makes in H.264 of a
-      1440p picture, seen on 2026-12-28; the level that the 16 pictures kept
-      call for, 6.0, is the first thing to look at
-      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+      without being a frame late: Fedora's FFmpeg does neither
+- [x] A client that decodes with OpenH264 ended at the first keyframe of what
+      NVENC makes in H.264 of a 1440p picture, for its level, 6.0. NVENC keeps
+      as many pictures as level 5.2 has room for now
+      ([ADR 0066](adr/0066-what-a-machine-can-do.md))
 - [ ] The CUDA driver is loaded and bound by hand in three crates, each with
       the functions it calls: `cast-capture`, `cast-codec` and `cast-render`.
       One home for it would be a foundation crate
@@ -966,12 +1000,14 @@ it is in the way, or between steps.
 - [ ] One newest-only slot instead of two: `cast-session` and the PipeWire
       backend each have their own
 - [ ] The second interrupt ends the process without flushing the log file
-- [ ] Tests for the pipeline of gates in `xtask`
-- [ ] A time limit per gate in `xtask`, so a hung test is reported on
+- [x] Tests for the pipeline of gates in `xtask`
+- [x] A time limit per gate in `xtask`, so a hung test is reported on
       Windows too
-- [ ] A memory limit for the test gate. A test that allocated without end
-      took the whole machine down; on Linux, running the gates inside
-      `systemd-run --user --scope -p MemoryMax=8G` contains it meanwhile
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+- [x] A memory limit for the test gate on Linux. A test that allocated
+      without end took the whole machine down
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+  - [ ] The same on Windows, where the job object of a gate could keep it
 - [ ] A way to shorten the idle timeout in tests; one test waits the full
       five seconds
 - [ ] A congestion controller that tells a machine that pauses from a
@@ -1006,9 +1042,13 @@ it is in the way, or between steps.
       `a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end`
       in `tests/quic.rs`, whose host ends with "closed". It did before ADR
       0051 too. Nobody has looked for the cause
-- [ ] An unused-dependency gate, and `tracing-subscriber` without its
-      default features
-- [ ] CI actions pinned by commit instead of by tag
+- [x] An unused-dependency gate, and `tracing-subscriber` without the
+      default features it does not use
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+  - [ ] The same for what only tests depend on, which Cargo does not tell
+- [x] CI actions pinned by commit instead of by tag
+  - [ ] Something that says when a pinned action, or vcpkg, has fallen
+        behind
 - [ ] `CLAUDE.md` says no `println!` outside `xtask`; `cast-core` has one,
       justified, for errors before logging starts
 - [ ] A client that is seconds behind when its host closes ends with an

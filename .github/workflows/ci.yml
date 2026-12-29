@@ -1,12 +1,22 @@
 name: CI
 
 # Every branch is checked on push, so a pull request needs no run of its own.
+# A run started by hand also packages the programs, to try a branch on real
+# machines. What the push checked need not be checked again:
+#   gh workflow run CI --ref <branch> -f only_package=true
 on:
   push:
   workflow_dispatch:
+    inputs:
+      only_package:
+        description: Package the programs without running the quality gates
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # By event as well: a run started by hand must not cancel the one that
+  # checks the last push.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   # Every commit on main keeps its own verdict.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -18,9 +28,13 @@ env:
   # A test that fails only here must say where.
   RUST_BACKTRACE: 1
 
+# Actions are pinned to a commit, as a tag can be moved to another one. The
+# comment beside it is the tag it had.
+
 jobs:
   quality:
     name: quality (${{ matrix.os }})
+    if: ${{ !inputs.only_package }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -28,10 +42,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # What was built against another FFmpeg is of no use.
+          key: ffmpeg-${{ hashFiles('.github/actions/windows-ffmpeg/*.txt') }}
       # What the native backends link against. On Windows the build
       # compiles SDL3 and Opus itself, and FFmpeg is built from source by vcpkg.
       - name: Install the native libraries
@@ -54,7 +71,7 @@ jobs:
         run: cargo xtask ci
       - name: Upload the xtask report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xtask-report-${{ matrix.os }}
           path: target/xtask/
@@ -62,14 +79,14 @@ jobs:
 
   deny:
     name: dependency audit
+    if: ${{ !inputs.only_package }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
-  # Release binaries for trying a branch on real machines. Started by hand:
-  #   gh workflow run CI --ref <branch>
+  # Release binaries, only when the run was started by hand.
   package:
     name: package (${{ matrix.os }})
     if: github.event_name == 'workflow_dispatch'
@@ -80,12 +97,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release
+          key: release-ffmpeg-${{ hashFiles('.github/actions/windows-ffmpeg/*.txt') }}
       - name: Install the native libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang libavcodec-dev libavutil-dev libopus-dev libpipewire-0.3-dev libsdl3-dev
@@ -106,7 +123,7 @@ jobs:
               | while read -r tests; do cp "$tests" "target/release/$crate-tests.exe"; done
           done
       - name: Upload the binaries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: niquincast-${{ runner.os }}
           path: |

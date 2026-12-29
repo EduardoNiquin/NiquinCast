@@ -41,7 +41,7 @@ Crates are created when their first real code is written.
 
 | Crate | Responsibility | Status |
 |---|---|---|
-| `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
+| `cast-core` | Logging, metrics, paths, program start-up and the form in which a layer says what a machine can do, shared by everything | exists |
 | `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, and what a client may do | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
@@ -91,7 +91,9 @@ is named (`target_os`, `cfg(unix)`, `std::os::windows`...) only under a
 depend on `anyhow`. It reads the manifests too: only an app turns on a
 feature of a layer crate, because those features are its backends, whether
 it is turned on in a dependency, through a feature of the crate's own or by
-default; and every crate takes the lints of the workspace.
+default; and every crate takes the lints of the workspace. And it refuses an
+ignored test that is in no group of `cargo xtask hardware`, since nobody
+would run it ([ADR 0067](adr/0067-gates-that-hold.md)).
 
 ## Execution model
 
@@ -237,8 +239,10 @@ first copies each picture into the textures of the window. What both ask of
 the context the card does in the order it was asked. A picture that cannot be
 copied so goes through memory, and the stream goes on. Where the window
 shares no card, NVDEC decodes in a context of its own and its pictures come
-in memory; without NVIDIA's driver FFmpeg decodes on the processor. See
-[ADR 0060](adr/0060-a-linux-client-on-the-card.md).
+in memory; without NVIDIA's driver FFmpeg decodes on the processor. It also
+goes on, from the keyframe that failed, with a stream that NVDEC gives up on.
+See [ADR 0060](adr/0060-a-linux-client-on-the-card.md) and
+[ADR 0066](adr/0066-what-a-machine-can-do.md).
 
 On Linux the host's capturer and its encoder share a card the same way,
 unless the host is started with `--through-memory`: the app hands the
@@ -466,7 +470,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   come before the frame asked for in its place costs a frame that NVENC
   makes from an older one, as long as it still refers to one before it:
   the last 16 frames it made, which the waits of a stream of 60 frames a
-  second outlast on a round trip longer than about 45 ms. Beyond, and for
+  second outlast on a round trip longer than about 45 ms. In H.264 it is 12
+  at 1440p and 5 at 4K, as many as level 5.2 has room for
+  ([ADR 0066](adr/0066-what-a-machine-can-do.md)). Beyond, and for
   a frame that fails to decode, it costs a keyframe, with its burst on the
   link; see
   [ADR 0006](adr/0006-real-time-flow.md),
@@ -558,12 +564,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   graphics card on Windows, and on Linux on NVIDIA cards, where the card
   takes the stream; elsewhere it is in software, on one thread: 6 ms a
   frame at 1080p. What a client without such a card decodes depends on the
-  FFmpeg of its system. Fedora's has no HEVC, its H.264 is a frame late, and
-  the H.264 that NVENC makes of a 1440p picture ends the stream there. A
-  Linux client whose card gives up on a stream does not go on on the
-  processor, as one on Windows does. The floor on quality was set by the
-  brightness of a desktop made for the purpose, not by eye on a real
-  screen. See
+  FFmpeg of its system. Fedora's has no HEVC, and its H.264 is a frame late.
+  Where a card gives up on a stream the processor goes on with it, if it
+  decodes the codec: a stream of HEVC ends there on Fedora, as nobody tells
+  the host to go on in H.264. A host whose encoder does not take the size of
+  its screen, as NVENC's of H.264 takes none wider than 4,096, ends the
+  stream too ([ADR 0066](adr/0066-what-a-machine-can-do.md)). The floor on
+  quality was set by the brightness of a desktop made for the purpose, not by
+  eye on a real screen. See
   [ADR 0013](adr/0013-hardware-encoding.md),
   [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md) and
   [ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md).
@@ -675,3 +683,9 @@ crates/cast-render/src/
 - A layer whose backends differ by platform offers one function that opens
   the one this system has, as `cast_capture::backend::screen` does, so that
   an app chooses a backend without naming a platform.
+- Beside it, each layer with backends of the system has a function that tries
+  them and returns an `Ability` of `cast-core`: which backend works here, and
+  why another does not, as `cast_capture::backend::screen_ability` does. It
+  asks the user nothing. `cast-host check` and `cast-client check` log them,
+  and a program with windows can show them. See
+  [ADR 0066](adr/0066-what-a-machine-can-do.md).

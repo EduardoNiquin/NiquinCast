@@ -341,7 +341,7 @@ mod tests {
         assert!(session.forget(pts_of(6)));
         let keyframes = encode(&mut session, 10..11);
 
-        assert_eq!(keyframes, []);
+        assert_eq!(keyframes, Vec::<u64>::new());
         assert_eq!(
             session.transform.asked,
             [Asked::Order(Order::ReferOnlyTo(0b11)), Asked::Give(10)]
@@ -392,7 +392,7 @@ mod tests {
         };
         session.retarget(rate).unwrap();
 
-        assert_eq!(encode(&mut session, 2..4), []);
+        assert_eq!(encode(&mut session, 2..4), Vec::<u64>::new());
         assert_eq!(session.transform.asked[2], Asked::Rate(2_000_000));
     }
 }

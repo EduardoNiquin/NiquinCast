@@ -52,15 +52,13 @@ impl Card {
         })
     }
 
-    /// A decoder of `codec`, if the card decodes it. It takes nothing of
-    /// the card until its first frame.
-    pub(super) fn decoder(&self, codec: Codec) -> Option<NvdecDecoder> {
-        let decodes = session::decodes(self.interface, &self.device, codec)
-            .inspect_err(|failure| {
-                tracing::warn!(?codec, %failure, "the card did not say whether it decodes a codec");
-            })
-            .unwrap_or(false);
-        decodes.then(|| NvdecDecoder {
+    /// A decoder of `codec`. It takes nothing of the card until its first
+    /// frame. Fails when the card does not decode the codec.
+    pub(super) fn decoder(&self, codec: Codec) -> Result<NvdecDecoder, NotDecoded> {
+        if !session::decodes(self.interface, &self.device, codec)? {
+            return Err(NotDecoded::ByThisCard);
+        }
+        Ok(NvdecDecoder {
             codec,
             interface: self.interface,
             device: self.device.clone(),
@@ -190,6 +188,15 @@ pub(super) enum CardError {
     Library(#[from] LoadError),
     #[error(transparent)]
     Device(#[from] DeviceError),
+}
+
+/// Why the card has no decoder of a codec.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum NotDecoded {
+    #[error("this card does not decode it")]
+    ByThisCard,
+    #[error("the card did not say whether it decodes it")]
+    Unsaid(#[from] DeviceError),
 }
 
 impl From<SessionError> for CodecError {

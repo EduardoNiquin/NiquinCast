@@ -5,6 +5,7 @@
 //! this machine plays goes with it, where it can be captured. Only clients
 //! that were paired with this machine are streamed to.
 
+mod check;
 mod guests;
 
 use std::net::SocketAddr;
@@ -30,7 +31,7 @@ use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights, StoreEr
 use cast_input::{Gamepads, Injector};
 use cast_session::{HostPipeline, HostSound, HostStages, OpenError, StageFactory, StopSignal};
 use cast_transport::backend::quic::{Direct, QuicListener};
-use clap::{Args, Parser};
+use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 use crate::guests::GuestOptions;
 
@@ -388,8 +389,14 @@ impl StageFactory for Stages {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    app::run(env!("CARGO_PKG_NAME"), || run(&cli))
+    let asked = check::beside(Cli::command()).get_matches();
+    app::run(env!("CARGO_PKG_NAME"), || {
+        if asked.subcommand_matches(check::NAME).is_some() {
+            check::report();
+            return Ok(());
+        }
+        run(&Cli::from_arg_matches(&asked)?)
+    })
 }
 
 /// Does what the command line asks for.
@@ -472,13 +479,24 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-
     use super::*;
 
     #[test]
     fn the_command_line_is_well_formed() {
-        Cli::command().debug_assert();
+        check::beside(Cli::command()).debug_assert();
+    }
+
+    #[test]
+    fn a_machine_is_checked_without_anything_else_on_the_command_line() {
+        let parse = |arguments: &[&str]| {
+            let program = [&["cast-host"], arguments].concat();
+            check::beside(Cli::command()).try_get_matches_from(program)
+        };
+
+        let asked = parse(&["check"]).unwrap();
+
+        assert!(asked.subcommand_matches(check::NAME).is_some());
+        assert!(parse(&["check", "--direct"]).is_err());
     }
 
     #[test]

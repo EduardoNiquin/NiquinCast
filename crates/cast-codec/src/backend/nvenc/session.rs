@@ -21,6 +21,7 @@ use cast_frame::{Codec, CpuBuffer, Size};
 use super::api::{self, Config, InitializeParams, Status};
 use super::card::{self, Device};
 use super::library::Interface;
+use super::references;
 
 /// The finest quantizer the card is let use: no finer than the eye can
 /// tell (ADR 0021). Without a floor the card goes on refining a picture
@@ -34,12 +35,6 @@ const FIRST_QP: api::Qp = api::Qp {
     inter_b: 29,
     intra: 18,
 };
-
-/// The pictures a session keeps to refer back to: the most a stream of
-/// either codec may (ADR 0036). A frame the client lost can be left out of
-/// what later frames refer to while a picture made before it is among
-/// them.
-pub(super) const REFERENCES: u32 = 16;
 
 /// Pictures on the card a session keeps registered with NVENC at once:
 /// more than a capturer keeps in its pool.
@@ -128,6 +123,10 @@ pub(super) struct Session {
     frame_rate: NonZeroU32,
     /// The bitrate it keeps to now, for `frame_rate`.
     bitrate: u32,
+    /// The pictures it keeps to refer back to. A frame the client lost can
+    /// be left out of what later frames refer to while a picture made before
+    /// it is among them.
+    pub(super) references: u32,
     /// The card, kept for as long as the session is open on it.
     device: Device,
 }
@@ -200,6 +199,7 @@ impl Session {
             forgets: false,
             frame_rate,
             bitrate,
+            references: references::kept(codec, shape.size),
             device: device.clone(),
         };
         session.check("opening a session", status)?;
@@ -250,7 +250,7 @@ impl Session {
         // owns what its pointers point at: the preset's are null.
         unsafe { ptr::copy_nonoverlapping(&raw const preset.preset_cfg, &raw mut *self.config, 1) };
         let rate = (self.bitrate, self.buffer_for(self.bitrate));
-        configure(&mut self.config, codec, rate);
+        configure(&mut self.config, codec, rate, self.references);
 
         let Size { width, height } = self.shape.size;
         let params = &mut *self.initialized;
@@ -637,9 +637,10 @@ fn function<F>(function: Option<F>) -> Result<F, SessionError> {
 }
 
 /// Changes the card's preset into what this project asks of a stream of
-/// `codec`, at `bitrate` with `buffer` bits to run ahead of it: what FFmpeg
-/// made of the same options, but for the pictures kept and the buffer.
-fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32)) {
+/// `codec`, at `bitrate` with `buffer` bits to run ahead of it, that refers
+/// back to as many as `references` pictures: what FFmpeg made of the same
+/// options, but for the pictures kept and the buffer.
+fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32), references: u32) {
     config.version = api::CONFIG_VER;
     // No keyframe unless one is asked for, and no picture that needs a
     // later one.
@@ -687,7 +688,7 @@ fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32)) {
             h264.idr_period = api::INFINITE_GOP;
             h264.slice_mode = 3;
             h264.slice_mode_data = 1;
-            h264.max_num_ref_frames = REFERENCES;
+            h264.max_num_ref_frames = references;
             h264.vui = vui;
             // No picture is shown later than it is decoded: a decoder that
             // is not told so may hold pictures back.
@@ -702,7 +703,7 @@ fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32)) {
             hevc.idr_period = api::INFINITE_GOP;
             hevc.slice_mode = 3;
             hevc.slice_mode_data = 1;
-            hevc.max_num_ref_frames_in_dpb = REFERENCES;
+            hevc.max_num_ref_frames_in_dpb = references;
             hevc.vui = vui;
         }
         Codec::Raw => {}
@@ -711,7 +712,7 @@ fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32)) {
 
 /// Why a session did not do what it was asked.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SessionError {
+pub(in crate::backend) enum SessionError {
     /// NVENC's library could not be loaded.
     #[error("NVENC could not be loaded")]
     Load(#[source] super::library::LoadError),

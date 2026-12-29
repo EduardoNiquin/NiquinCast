@@ -12,6 +12,7 @@
 //! one that this machine was paired with, or whose fingerprint its user
 //! gives.
 
+mod check;
 mod hosts;
 
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -31,7 +32,7 @@ use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, ClientSound, StopSignal};
 use cast_transport::backend::quic::{self, Direct};
-use clap::{Args, Parser};
+use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 use crate::hosts::HostOptions;
 
@@ -115,8 +116,14 @@ impl WindowOptions {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    app::run(env!("CARGO_PKG_NAME"), || run(&cli))
+    let asked = check::beside(Cli::command()).get_matches();
+    app::run(env!("CARGO_PKG_NAME"), || {
+        if asked.subcommand_matches(check::NAME).is_some() {
+            check::report();
+            return Ok(());
+        }
+        run(&Cli::from_arg_matches(&asked)?)
+    })
 }
 
 /// Does what the command line asks for.
@@ -220,13 +227,24 @@ fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-
     use super::*;
 
     #[test]
     fn the_command_line_is_well_formed() {
-        Cli::command().debug_assert();
+        check::beside(Cli::command()).debug_assert();
+    }
+
+    #[test]
+    fn a_machine_is_checked_without_anything_else_on_the_command_line() {
+        let parse = |arguments: &[&str]| {
+            let program = [&["cast-client"], arguments].concat();
+            check::beside(Cli::command()).try_get_matches_from(program)
+        };
+
+        let asked = parse(&["check"]).unwrap();
+
+        assert!(asked.subcommand_matches(check::NAME).is_some());
+        assert!(parse(&["check", "--direct"]).is_err());
     }
 
     #[test]

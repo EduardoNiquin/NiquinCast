@@ -16,9 +16,10 @@ workspace = true
 # A window, drawn with SDL3. On Windows it draws with Direct3D 11, on Linux
 # with OpenGL, and shows a picture decoded on the same graphics card without
 # its leaving it, on Linux where the card is NVIDIA's.
-sdl3 = ["dep:libloading", "dep:sdl3", "dep:tracing", "dep:windows"]
+sdl3 = ["dep:cast-core", "dep:libloading", "dep:sdl3", "dep:tracing", "dep:windows"]
 
 [dependencies]
+cast-core = { workspace = true, optional = true }
 cast-frame.workspace = true
 sdl3 = { workspace = true, optional = true }
 thiserror.workspace = true
