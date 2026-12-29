@@ -186,6 +186,8 @@ impl Door {
 /// A host that serves on another thread. It is asked to stop when its test
 /// lets go of it.
 pub(crate) struct ServingHost {
+    /// Who has the place for a stream, and how that gets there.
+    pub(crate) place: Arc<Place>,
     stop: StopSignal,
     run: Option<Background<()>>,
 }
@@ -204,13 +206,14 @@ impl ServingHost {
         factory: &Arc<Factory>,
     ) -> Self {
         let guests = Arc::clone(&door.guests);
-        let stop = StopSignal::new();
+        let (place, stop) = (Arc::new(Place::default()), StopSignal::new());
         let run = in_background({
-            let stop = stop.clone();
+            let (place, stop) = (Arc::clone(&place), stop.clone());
             let factory: Arc<dyn StageFactory> = Arc::<Factory>::clone(factory);
-            move || serve(&mut listener, &guests, &factory, &Place::default(), &stop)
+            move || serve(&mut listener, &guests, &factory, &place, &stop)
         });
         Self {
+            place,
             stop,
             run: Some(run),
         }

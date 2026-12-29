@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use cast_impair::{Conditions, Way};
+use quinn::AsyncUdpSocket;
+use quinn::udp::Transmit;
 use tokio::io::DuplexStream;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -312,6 +314,47 @@ fn a_client_that_is_hung_up_on_is_gone_from_the_relay_too() {
     let Pair { mut client, .. } = pair;
     let lost = bounded(move || client.receiver.recv(PATIENCE));
     assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
+}
+
+#[test]
+fn a_socket_over_a_relay_takes_no_more_than_the_rate_and_says_when_it_takes_more() {
+    // 1,000 bytes a millisecond, and a tenth of a second of them at once.
+    let (outgoing, mut left) = mpsc::channel(1_000);
+    let relay = Relay {
+        outgoing,
+        incoming: mpsc::channel(1).1,
+        rate: 8_000_000,
+    };
+    let socket = Arc::new(Socket::over(relay));
+    let transmit = Transmit {
+        destination: PEER,
+        ecn: None,
+        contents: &[7; 1_000],
+        segment_size: None,
+        src_ip: None,
+    };
+    let sent = |most: usize| {
+        (0..most)
+            .take_while(|_| socket.try_send(&transmit).is_ok())
+            .count()
+    };
+
+    let began_at = Instant::now();
+    let at_once = sent(500);
+    let took = usize::try_from(began_at.elapsed().as_millis()).unwrap();
+    assert!((100..=102 + took).contains(&at_once), "{at_once}");
+    let refused = socket.try_send(&transmit).map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::WouldBlock));
+
+    let runtime = Endpoint::runtime().unwrap();
+    let mut poller = Arc::clone(&socket).create_io_poller();
+    let writable = runtime.block_on(async {
+        let writable = std::future::poll_fn(|context| poller.as_mut().poll_writable(context));
+        tokio::time::timeout(PATIENCE, writable).await
+    });
+    assert!(matches!(writable, Ok(Ok(()))));
+    assert_eq!(sent(1), 1);
+    assert_eq!(left.try_recv().unwrap(), [7; 1_000][..]);
 }
 
 #[test]

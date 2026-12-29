@@ -111,3 +111,71 @@ impl Source for Waiting {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use cast_identity::Identity;
+    use tokio::io::duplex;
+
+    use super::super::{Relaying, Side};
+    use super::*;
+    use crate::reach::runtime;
+
+    #[test]
+    fn what_has_waited_for_long_is_left_out_and_what_is_said_of_the_relay_never() {
+        let now = Instant::now();
+        let old = now.checked_sub(STALE).unwrap();
+        let (give, queue) = mpsc::channel(8);
+        for waits in [
+            ToEnd::Datagram(old, Bytes::from_static(b"old")),
+            ToEnd::Ready,
+            ToEnd::Datagram(now, Bytes::from_static(b"new")),
+            ToEnd::Datagram(old, Bytes::from_static(b"old")),
+            ToEnd::Closed,
+        ] {
+            give.try_send(waits).unwrap();
+        }
+        let mut waiting = Waiting(queue);
+
+        let first = runtime().unwrap().block_on(waiting.next());
+
+        assert_eq!(first.unwrap(), "new");
+        assert_eq!(waiting.next_now().unwrap(), "");
+        assert_eq!(waiting.next_now(), None);
+    }
+
+    #[test]
+    fn a_pass_is_good_for_nobody_but_the_machine_it_was_given_to() {
+        let home = tempfile::tempdir().unwrap();
+        let [host, client] = [1, 2].map(|number| Fingerprint::from([number; 32]));
+        let relaying = Relaying {
+            kilobits: 1_000,
+            streams: 1,
+            month: None,
+            ledger: home.path().join("traffic"),
+        };
+        let localhost = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        let identity = Identity::generate().unwrap();
+        let relays = Relays::open(localhost, &identity, vec![host], relaying).unwrap();
+        let passes = relays.introduce(host, client).unwrap();
+        let of_the_client = &passes[Side::Client.index()].sealed;
+        // What somebody who proved `who` hears first, if anything.
+        let hears = |who| {
+            runtime().unwrap().block_on(async {
+                let (theirs, ours) = duplex(1_024);
+                let mut theirs = Line::over(theirs);
+                let attending = attend(Line::over(ours), who, of_the_client, &relays);
+                let hearing = timeout(Duration::from_millis(200), theirs.next());
+                tokio::select! {
+                    () = attending => theirs.next().await.ok(),
+                    heard = hearing => heard.ok().and_then(Result::ok),
+                }
+            })
+        };
+
+        assert_eq!(hears(host), Some(Message::Closed));
+        assert_eq!(hears(client), None);
+    }
+}

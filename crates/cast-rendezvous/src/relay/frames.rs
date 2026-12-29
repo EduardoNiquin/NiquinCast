@@ -215,7 +215,8 @@ mod tests {
             );
             assert_eq!(received(&[2, 0, 9], 8).await.1, Ending::Broken);
             let too_long = u16::try_from(MOST_DATAGRAM + 1).unwrap().to_le_bytes();
-            assert_eq!(received(&too_long, 1).await, (Vec::new(), Ending::Broken));
+            let too_long = [&too_long[..], &[9; MOST_DATAGRAM + 1]].concat();
+            assert_eq!(received(&too_long, 100).await, (Vec::new(), Ending::Broken));
 
             let (mut write, mut written) = duplex(64);
             let (give, mut source) = mpsc::channel(8);

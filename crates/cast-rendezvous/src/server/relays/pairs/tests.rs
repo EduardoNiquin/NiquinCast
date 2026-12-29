@@ -168,6 +168,10 @@ fn whoever_was_there_before_the_server_was_started_anew_comes_back_for_a_while_a
     let mut pairs = Pairs::new(1, RATE, start);
     assert!(enter(&mut pairs, 1, Side::Host, start));
     assert!(enter(&mut pairs, 1, Side::Client, start + MS));
+    // Whoever has been introduced once more is not put out by an older pass.
+    let number = pairs.introduce(couple(1), start + MS).unwrap();
+    assert!(!enter(&mut pairs, 1, Side::Host, start + MS));
+    assert_eq!(pairs.by_couple[&couple(1)].number, number);
     // The places are as many as ever.
     assert!(!enter(&mut pairs, 2, Side::Client, start + MS));
 

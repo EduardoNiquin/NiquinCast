@@ -116,8 +116,12 @@ fn whoever_has_no_pass_hears_nothing_and_is_passed_on_to_nobody() {
         socket: UdpSocket::bind(LOCALHOST).unwrap(),
     });
 
-    // With a pass that was seen on its way, and not the key to it.
-    assert_eq!(stranger.enters(), None);
+    // With a pass that was seen on its way, and not the key to it. Whatever is
+    // answered counts, also what this one cannot read.
+    let (pass, no_cookie) = (&stranger.pass, [0; COOKIE_LEN]);
+    let knock = Knock::write(Wish::Enter, &pass.sealed, &no_cookie, &pass.key);
+    stranger.says(&knock);
+    assert_eq!(stranger.hears(), None);
     stranger.says(b"a word");
     stranger.says(&[0x40; 1_200]);
     stranger.says(b"\0nqrelay");
