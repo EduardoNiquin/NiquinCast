@@ -53,11 +53,17 @@ client, in time with the picture.
 | Command | What it does |
 |---|---|
 | `cargo xtask ci` | Runs every quality gate, exactly as CI does |
-| `cargo xtask fmt` / `arch` / `lint` / `test` / `doc` / `deny` | Runs a single gate |
+| `cargo xtask fmt` / `arch` / `lint` / `bare` / `test` / `doc` / `deny` | Runs a single gate |
+| `cargo xtask hardware` | Runs the tests that need a graphics card or PipeWire, and that disturb nobody |
+| `cargo xtask hardware --help` | Lists those tests in groups, some of which run only when they are named |
 | `cargo fmt --all` | Formats the code |
 
 Each gate writes its full output to `target/xtask/<gate>.log`; the run is
-summarized in `target/xtask/report.json`.
+summarized in `target/xtask/report.json`. A gate that hangs is stopped, and
+says which test it was in. On Linux the tests may take 8 GiB of memory. If
+one goes past that, a desktop may announce that the system is low on memory
+and that applications should be closed: it was the gate that ran out, and not
+the machine ([ADR 0067](docs/adr/0067-gates-that-hold.md)).
 
 ## Trying it
 

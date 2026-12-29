@@ -910,12 +910,17 @@ it is in the way, or between steps.
       losses of the path
       ([ADR 0027](adr/0027-rate-control.md),
       [ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
-- [ ] A gate that builds each layer without its features
-- [ ] `cargo xtask hardware`, for the tests that need the card or a node of
-      PipeWire: over thirty are ignored and no gate runs them
-- [ ] vcpkg pinned to a commit in the action that builds FFmpeg for
+- [x] A gate that builds each layer without its features
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+- [x] `cargo xtask hardware`, for the tests that need the card or a node of
+      PipeWire: over fifty are ignored and no gate runs them
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+  - [ ] Its groups `direct3d`, `screen` and `sound-idle` run on Windows, and
+        `node`, `node-on-card`, `sound-playing`, `desktop` and `gamepad` on
+        Linux: only `nvidia` and `pipewire` have been
+- [x] vcpkg pinned to a commit in the action that builds FFmpeg for
       Windows, and both caches keyed by it
-- [ ] A run started by hand that only packages, and does not cancel the run
+- [x] A run started by hand that only packages, and does not cancel the run
       of the last push
 - [ ] A send window of a few frames, or a `send` documented as it is: it
       buffers 10 MB before it blocks
@@ -951,12 +956,14 @@ it is in the way, or between steps.
 - [ ] One newest-only slot instead of two: `cast-session` and the PipeWire
       backend each have their own
 - [ ] The second interrupt ends the process without flushing the log file
-- [ ] Tests for the pipeline of gates in `xtask`
-- [ ] A time limit per gate in `xtask`, so a hung test is reported on
+- [x] Tests for the pipeline of gates in `xtask`
+- [x] A time limit per gate in `xtask`, so a hung test is reported on
       Windows too
-- [ ] A memory limit for the test gate. A test that allocated without end
-      took the whole machine down; on Linux, running the gates inside
-      `systemd-run --user --scope -p MemoryMax=8G` contains it meanwhile
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+- [x] A memory limit for the test gate on Linux. A test that allocated
+      without end took the whole machine down
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+  - [ ] The same on Windows, where the job object of a gate could keep it
 - [ ] A way to shorten the idle timeout in tests; one test waits the full
       five seconds
 - [ ] A congestion controller that tells a machine that pauses from a
@@ -991,9 +998,13 @@ it is in the way, or between steps.
       `a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end`
       in `tests/quic.rs`, whose host ends with "closed". It did before ADR
       0051 too. Nobody has looked for the cause
-- [ ] An unused-dependency gate, and `tracing-subscriber` without its
-      default features
-- [ ] CI actions pinned by commit instead of by tag
+- [x] An unused-dependency gate, and `tracing-subscriber` without the
+      default features it does not use
+      ([ADR 0067](adr/0067-gates-that-hold.md))
+  - [ ] The same for what only tests depend on, which Cargo does not tell
+- [x] CI actions pinned by commit instead of by tag
+  - [ ] Something that says when a pinned action, or vcpkg, has fallen
+        behind
 - [ ] `CLAUDE.md` says no `println!` outside `xtask`; `cast-core` has one,
       justified, for errors before logging starts
 - [ ] A client that is seconds behind when its host closes ends with an
