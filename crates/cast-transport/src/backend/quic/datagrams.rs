@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use quinn::congestion::Controller;
 
 use super::code::{self, Encoder, Shape};
@@ -94,9 +95,7 @@ impl Datagrams {
         )?;
         let number = self.next_message;
         let datagrams = self.encoder.fragments(number, message, shape);
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.keep(number, datagrams.clone(), shape.data);
-        drop(kept);
+        self.keep(number, &datagrams, shape);
         self.next_message = number.wrapping_add(1);
         // What was sent again since the last message took room too.
         let repaired = usize::try_from(self.outgoing.take_repaired()).unwrap_or(usize::MAX);
@@ -108,6 +107,13 @@ impl Datagrams {
             Ok(()) => Ok(()),
             Err(_) => Err(line.failure().unwrap_or(TransportError::Closed)),
         }
+    }
+
+    /// Keeps the `datagrams` of message `number`, cut in `shape`, for the peer
+    /// to ask for again.
+    fn keep(&self, number: u32, datagrams: &[Bytes], shape: Shape) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.keep(number, datagrams.to_vec(), shape.data);
     }
 
     /// Whether a message sent now would wait behind earlier ones.

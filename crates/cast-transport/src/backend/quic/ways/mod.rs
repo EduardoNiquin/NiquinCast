@@ -11,7 +11,7 @@
 //! - Every way is a QUIC connection of its own, on which both ends proved
 //!   the same identities, with its own congestion controller, its own losses
 //!   and its own numbers of unreliable messages.
-//! - Both sides [beat](beat) over every way, and [watch](watch) what the
+//! - Both sides [beat](mod@beat) over every way, and [watch] what the
 //!   first brings and the path does not. Either side may give a path up. It
 //!   says so in every beat from then on, and the other does the same. A path
 //!   that was given up is never taken again: another is looked for.
@@ -93,10 +93,7 @@ struct State {
     unconfirmed: Unconfirmed,
     /// How many reliable messages of the peer were taken.
     taken: u64,
-    /// Whether this side has nothing more to send.
-    finishing: bool,
-    /// Whether the peer has acknowledged all of it.
-    delivered: bool,
+    farewell: Farewell,
     /// How the whole connection ended, once it has: in order, or for the
     /// reason given.
     ended: Option<Result<(), String>>,
@@ -104,11 +101,23 @@ struct State {
     end_told: bool,
 }
 
+/// How far this side is with closing the connection in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Farewell {
+    /// There may be more to send.
+    NotYet,
+    /// There is nothing more to send.
+    Said,
+    /// The peer has acknowledged that, and all before it.
+    Heard,
+}
+
 /// One of the ways of a connection.
 struct Way {
     number: u32,
     line: Line,
-    datagrams: Mutex<Datagrams>,
+    /// Locked by nobody but the sending half, which waits while it sends.
+    datagrams: tokio::sync::Mutex<Datagrams>,
     outgoing: Outgoing,
     /// Whether it has ended, and all that came by it was taken.
     read_out: AtomicBool,
@@ -156,8 +165,7 @@ pub(super) fn establish(
             interrupted: false,
             unconfirmed: Unconfirmed::default(),
             taken: 0,
-            finishing: false,
-            delivered: false,
+            farewell: Farewell::NotYet,
             ended: None,
             end_told: false,
         }),
@@ -201,7 +209,7 @@ impl Ways {
         Way {
             number,
             line,
-            datagrams: Mutex::new(datagrams),
+            datagrams: tokio::sync::Mutex::new(datagrams),
             outgoing,
             read_out: AtomicBool::new(false),
             endpoint: kept,

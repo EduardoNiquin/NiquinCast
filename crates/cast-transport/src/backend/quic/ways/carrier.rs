@@ -8,7 +8,7 @@ use quinn::SendStream;
 
 use super::super::line::Line;
 use super::super::reliable;
-use super::Ways;
+use super::{Farewell, Ways};
 use crate::TransportError;
 
 /// What a way is to write next.
@@ -50,7 +50,7 @@ pub(super) async fn carry(ways: Arc<Ways>, number: u32, line: Line) {
                 }
                 Next::End => {
                     if finish(&line, &mut stream).await.is_ok() {
-                        ways.delivered();
+                        ways.farewell_was_heard();
                     }
                     return;
                 }
@@ -75,14 +75,14 @@ impl Ways {
             if let Some((at, message)) = state.unconfirmed.at(next) {
                 return Some(Next::Message(at, message));
             }
-            state.finishing.then_some(Next::End)
+            (state.farewell == Farewell::Said).then_some(Next::End)
         })
         .await
     }
 
     /// Takes note that the peer has acknowledged all this side had to say.
-    fn delivered(&self) {
-        self.state().delivered = true;
+    fn farewell_was_heard(&self) {
+        self.state().farewell = Farewell::Heard;
         self.tell();
     }
 }

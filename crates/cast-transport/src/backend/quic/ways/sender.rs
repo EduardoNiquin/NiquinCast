@@ -1,13 +1,13 @@
 //! The sending half of a connection that has more than one way.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use bytes::Bytes;
 
 use super::super::patience::{NOT_TAKING, while_acknowledging};
 use super::super::prompt;
 use super::super::sender::length_of;
-use super::{Owner, State, Way, Ways};
+use super::{Farewell, Owner, State, Way, Ways};
 use crate::{Delivery, MessageSender, PromptSender, TransportError};
 
 pub(super) struct WaysSender {
@@ -36,13 +36,7 @@ impl MessageSender for WaysSender {
                 Delivery::Reliable => ways.add(message).await,
                 Delivery::Unreliable => {
                     let way = ways.current()?;
-                    let mut datagrams =
-                        way.datagrams.lock().unwrap_or_else(PoisonError::into_inner);
-                    #[allow(
-                        clippy::await_holding_lock,
-                        reason = "only this half locks it, one call at a time"
-                    )]
-                    let sent = datagrams.send(&message).await;
+                    let sent = way.datagrams.lock().await.send(&message).await;
                     ways.unless_moved(&way, sent).await
                 }
             }
@@ -54,14 +48,12 @@ impl MessageSender for WaysSender {
         let Ok(way) = self.owner.ways.current() else {
             return false;
         };
-        let mut datagrams = way.datagrams.lock().unwrap_or_else(PoisonError::into_inner);
-        datagrams.is_congested()
+        way.datagrams.blocking_lock().is_congested()
     }
 
     fn capacity(&self) -> Option<u64> {
         let way = self.owner.ways.current().ok()?;
-        let datagrams = way.datagrams.lock().unwrap_or_else(PoisonError::into_inner);
-        datagrams.capacity()
+        way.datagrams.blocking_lock().capacity()
     }
 
     fn was_interrupted(&mut self) -> bool {
@@ -159,22 +151,12 @@ impl Ways {
     /// left, and the peer has acknowledged the end of the reliable messages,
     /// by whichever way that takes.
     async fn deliver(&self) -> Result<(), TransportError> {
-        let over = |state: &State| state.delivered || state.ended.is_some();
+        let over = |state: &State| state.farewell == Farewell::Heard || state.ended.is_some();
         while !over(&self.state()) {
             let way = self.current()?;
-            let drained = async {
-                #[allow(
-                    clippy::await_holding_lock,
-                    reason = "only this half locks it, one call at a time"
-                )]
-                way.datagrams
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .drained()
-                    .await;
-            };
+            let drained = async { way.datagrams.lock().await.drained().await };
             while_acknowledging(&way.line, drained).await?;
-            self.state().finishing = true;
+            self.state().farewell = Farewell::Said;
             self.tell();
             let done =
                 self.until(|state| (over(state) || !state.goes_by(way.number)).then_some(()));
@@ -195,10 +177,10 @@ impl PromptSender for WaysPromptSender {
         let ways = &self.0.ways;
         let way = ways.current()?;
         match prompt::send(&way.line, &way.outgoing, &message) {
-            Ok(()) => Ok(()),
             Err(failure @ TransportError::MessageTooLarge { .. }) => Err(failure),
-            // Lost with its way. If that was the last one, the next says so.
-            Err(_) => Ok(()),
+            // One that is lost with its way is lost as any may be. If that was
+            // the last way, the next message says so.
+            Ok(()) | Err(_) => Ok(()),
         }
     }
 }

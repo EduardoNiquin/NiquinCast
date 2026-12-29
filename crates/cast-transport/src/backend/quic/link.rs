@@ -137,13 +137,13 @@ pub(super) fn establish(
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     let (datagrams, outgoing) = speak(&line, Inbox::Alone(events), limits, &endpoint.runtime);
 
-    let link = Arc::new(Link {
+    let shared = Arc::new(Link {
         line,
         endpoint: Arc::clone(endpoint),
     });
     Connection {
-        sender: Box::new(QuicSender::new(Arc::clone(&link), datagrams, outgoing)),
-        receiver: Box::new(QuicReceiver::new(link, Arc::clone(endpoint), queue)),
+        sender: Box::new(QuicSender::new(Arc::clone(&shared), datagrams, outgoing)),
+        receiver: Box::new(QuicReceiver::new(shared, Arc::clone(endpoint), queue)),
     }
 }
 

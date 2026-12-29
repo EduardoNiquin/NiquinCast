@@ -187,9 +187,7 @@ fn connect_to(
     })?;
 
     if let Some(direct) = direct {
-        if !direct::is_wanted_by_both(&connection) {
-            tracing::info!("the host does not look for direct paths");
-        } else {
+        if direct::is_wanted_by_both(&connection) {
             let over_it = tls::client(host, identity, limits, false)?.0;
             let found = direct::to_the_host(&connection, direct, over_it.clone());
             return Ok(ways::establish(
@@ -201,6 +199,7 @@ fn connect_to(
                 config::STALL_TIMEOUT,
             ));
         }
+        tracing::info!("the host does not look for direct paths");
     }
     Ok(link::establish(
         &endpoint,

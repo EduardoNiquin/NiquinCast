@@ -18,11 +18,11 @@ use super::{State, Ways};
 /// up to [`LONGEST_WAIT`]. What stood between the two may be gone at once,
 /// as when a router forgot them, or never.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
-const LONGEST_WAIT: Duration = Duration::from_secs(5 * 60);
+const LONGEST_WAIT: Duration = Duration::from_mins(5);
 
 /// How long a path has to last for the waits to begin anew. One that is found
 /// and dies over and over costs a picture that stands still each time.
-const LASTED: Duration = Duration::from_secs(60);
+const LASTED: Duration = Duration::from_mins(1);
 
 /// What a side needs to find another path.
 #[derive(Debug)]
