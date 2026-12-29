@@ -6,12 +6,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
-use windows::core::w;
 
 use super::failed::{CallFailed, failed};
 use super::follow::Listener;
@@ -70,7 +68,7 @@ impl Drop for Listening {
 fn listen(queue: &Queue, epoch: Instant, stopped: &Receiver<Infallible>) -> Result<(), CallFailed> {
     // Dropped last: everything of COM has to go before it.
     let _com = Com::enter()?;
-    let _priority = Priority::of_sound();
+    put_first();
     Listener::new(DefaultOutput::new()?, || epoch.elapsed()).listen(queue, stopped);
     Ok(())
 }
@@ -109,33 +107,15 @@ impl Drop for Com {
     }
 }
 
-/// The priority that Windows gives to threads that handle sound, so that a
-/// game that keeps every processor busy does not hold this one up.
-struct Priority(HANDLE);
-
-impl Priority {
-    /// Takes it for this thread. None where Windows does not give it, which
-    /// makes gaps likelier and nothing worse.
-    #[allow(unsafe_code, reason = "priorities are asked for through unsafe calls")]
-    fn of_sound() -> Option<Self> {
-        let mut task = 0;
-        // SAFETY: the name is a constant that ends in a zero, and the task
-        // outlives the call.
-        match unsafe { AvSetMmThreadCharacteristicsW(w!("Audio"), &raw mut task) } {
-            Ok(handle) => Some(Self(handle)),
-            Err(error) => {
-                tracing::debug!(%error, "the thread that listens has no priority");
-                None
-            }
-        }
-    }
-}
-
-impl Drop for Priority {
-    #[allow(unsafe_code, reason = "priorities are given back through unsafe calls")]
-    fn drop(&mut self) {
-        // SAFETY: the handle came from the call in `of_sound`, on the same
-        // thread, and is given back once. The thread ends if this fails.
-        let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
+/// Has this thread run before those of any ordinary program, so that a game
+/// that keeps every processor busy does not hold it up. It works for some
+/// microseconds a packet. Without it gaps are likelier, and nothing worse.
+#[allow(unsafe_code, reason = "priorities are set through unsafe calls")]
+fn put_first() {
+    // SAFETY: a call about this thread alone, by the handle that always
+    // means it.
+    let set = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    if let Err(error) = set {
+        tracing::debug!(%error, "the thread that listens has no priority");
     }
 }

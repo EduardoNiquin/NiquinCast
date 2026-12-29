@@ -41,8 +41,11 @@ such a Windows is not supported.
   documentation wants none asked for where there are events, and then holds a
   period or two, which a thread that is late loses. OBS Studio asks for five
   seconds in the same kind of stream. What it holds adds no delay.
-- The thread asks for the priority Windows gives to sound ("Audio" of MMCSS),
-  because a host that plays a game has its processors busy.
+- The thread runs before those of ordinary programs
+  (`THREAD_PRIORITY_TIME_CRITICAL`), because a host that plays a game has its
+  processors busy. MMCSS, which Windows has for sound, would put it higher
+  still, and lives in a library of its own, `avrt.dll`. A host that is linked
+  to it does not start where it is missing.
 
 **A stream of silence keeps the output awake.** It is played by the host on
 the output it listens to, so there is always something to give:
