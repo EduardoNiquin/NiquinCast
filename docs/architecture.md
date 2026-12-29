@@ -47,7 +47,7 @@ Crates are created when their first real code is written.
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux) |
-| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
+| `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
@@ -251,15 +251,19 @@ See [ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md).
 
 Sound has threads of its own in its layer, on both sides. PipeWire calls
 back on one of the capturer, which cuts what is played into frames of 10 ms
-that wait for the caller, 200 ms of them at most. On the client the player
+that wait for the caller, 200 ms of them at most. On Windows that thread waits
+for WASAPI to say that there is sound, plays silence so that there always is
+some, and opens the default output anew when it goes away or another takes its
+place. On the client the player
 takes samples on the thread that feeds the sound card, straight from the
 buffer that the packets are put into: it decodes there, and waits for
 nothing but the moment another thread takes to put a packet in. A third
 thread of the host waits for sound, encodes it and sends it, by a way of its
 own that no frame stands in. The thread of the client that receives puts it
 in the buffer. Sound that fails ends alone, and is said once: the pictures
-go on. See [ADR 0050](adr/0050-a-crate-for-sound.md) and
-[ADR 0055](adr/0055-sound-in-the-stream.md).
+go on. See [ADR 0050](adr/0050-a-crate-for-sound.md),
+[ADR 0055](adr/0055-sound-in-the-stream.md) and
+[ADR 0063](adr/0063-the-sound-of-windows.md).
 
 No call waits for a peer to speak without a time limit, none waits for a
 peer that has stopped taking or acknowledging data, and none waits without
@@ -571,23 +575,28 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0011](adr/0011-screen-capture-on-linux.md),
   [ADR 0031](adr/0031-a-screen-that-stays-on-the-card.md) and
   [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
-- **Sound:** it is captured on Linux only. A host whose client is there keeps
-  its output awake, at periods of 5.3 ms. Nothing was tried on a sound card or
-  on Windows: what playing adds there is known from the source of SDL3, and is
-  not in what the client reports. Losses in bursts are heard: a packet brings
-  only the piece before it. Sound takes 300 kbit/s whatever the link carries,
-  and is sent to a client that does not play it. Host and client on one
-  machine hear each other, over and over. Sound that failed comes back with
-  the next client. A stream starts unevenly, so its sound comes up to 60 ms
-  later than it has to for its first 10 to 20 seconds. A picture that is held
-  up for long, as by losses in bursts at a round trip of 260 ms, comes some
-  110 ms after its sound. On a link of 1 Mbit/s sound costs the picture nearly
-  half its frames and 170 ms: such a link is better off with `--no-sound`.
-  Sound is held for a period of the player beyond what the network calls for,
-  10 ms on most Windows machines, and three packets in ten seconds may come
-  too late for it. Opus is not told how many packets are lost. See
-  [ADR 0050](adr/0050-a-crate-for-sound.md) and
-  [ADR 0055](adr/0055-sound-in-the-stream.md).
+- **Sound:** a host whose client is there keeps its output awake, on Linux at
+  periods of 5.3 ms. Nothing was tried on a sound card or on Windows: what
+  playing adds there is known from the source of SDL3, and is not in what the
+  client reports. The capture there has not met an output yet. It needs Windows
+  10 1703 or later, hears nothing of a program that takes the output for itself,
+  and on some machines nothing of an output that is muted. An output that the
+  user chooses instead of another is heard after up to a quarter of a second.
+  Losses in bursts are heard: a packet brings only the piece before it. Sound
+  takes 300 kbit/s whatever the link carries, and is sent to a client that does
+  not play it. Host and client on one machine hear each other, over and over.
+  Sound that failed comes back by itself where a Windows host lost its output;
+  that of a Linux host, with the next client. A stream starts unevenly, so its
+  sound comes up to 60 ms later than it has to for its first 10 to 20 seconds. A
+  picture that is held up for long, as by losses in bursts at a round trip of
+  260 ms, comes some 110 ms after its sound. On a link of 1 Mbit/s sound costs
+  the picture nearly half its frames and 170 ms: such a link is better off with
+  `--no-sound`. Sound is held for a period of the player beyond what the network
+  calls for, 10 ms on most Windows machines, and three packets in ten seconds
+  may come too late for it. Opus is not told how many packets are lost. See
+  [ADR 0050](adr/0050-a-crate-for-sound.md),
+  [ADR 0055](adr/0055-sound-in-the-stream.md) and
+  [ADR 0063](adr/0063-the-sound-of-windows.md).
 - **Stopping:** a stop takes effect between two frames, or within 50 ms
   when there are none. A stop while the desktop asks its user for the screen
   leaves the thread that waits for the answer behind, to end with the

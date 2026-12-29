@@ -273,13 +273,21 @@ Then:
   - [ ] Heard by hand at the laptop, over the network, beside a video with
         speech: whether the lips fit, and whether anything crackles
   - [ ] Host and client on one machine without hearing each other: the
-        output of the client left out of what the host captures
-  - [ ] Sound that comes back by itself when its source or the output of the
-        client failed
+        output of the client left out of what the host captures. Windows can
+        leave out a process and its children, from some version of Windows 10
+        on, through an asynchronous way of opening a stream; the host would
+        have to know which process its client is
+        ([ADR 0063](adr/0063-the-sound-of-windows.md))
+  - [x] Sound that comes back by itself on a Windows host when its output
+        goes away or fails
+        ([ADR 0063](adr/0063-the-sound-of-windows.md))
+  - [ ] The same on a Linux host whose PipeWire goes away or fails, which
+        ends the sound until the next client, and for the output of the
+        client on both
   - [ ] A client that says it plays no sound, so that none is sent to it
   - [ ] Opus told how many packets are lost, once the connection says so:
         it recovers sooner, and is 2 dB worse meanwhile
-  - [ ] What Windows plays, captured, by the loopback of WASAPI
+  - [x] What Windows plays, captured, by the loopback of WASAPI: M4
 - [x] More than one client, or a clear refusal: a `Listener` contract, with
       the serve loop moved from the app into `cast-session`. With it, the
       host greets before it opens the capture, and a greeting that is
@@ -764,6 +772,14 @@ Then:
   - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
         Foundation, from memory or from textures of Direct3D 11
         ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
+  - [x] What a Windows host plays: the default output through the loopback of
+        WASAPI, whichever it is and whatever its format, with silence played
+        beside it so that an idle one behaves as on Linux
+        ([ADR 0063](adr/0063-the-sound-of-windows.md))
+  - [ ] Heard by hand on the laptop, by the procedure of
+        [ADR 0063](adr/0063-the-sound-of-windows.md): speech beside the
+        picture, a pause, another output, another rate, a muted output, and
+        what `powercfg` says of a machine whose client listens to nothing
   - [ ] That encoder tried on the laptop with the Iris Xe: its ignored tests,
         a stream of the test pattern, and what the log says it refuses
   - [ ] What the laptop's decoder and Fedora's make of its long-term
