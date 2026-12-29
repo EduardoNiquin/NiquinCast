@@ -10,6 +10,11 @@ const STEP: Duration = Duration::from_micros(500);
 /// done.
 const LEAST: Duration = Duration::from_micros(500);
 
+/// The most that is not tried to be less than, after frames were late: a
+/// system that had one wait behind another shows some more a refresh late,
+/// which costs more than a few milliseconds would have.
+const CAREFUL_AT_MOST: Duration = Duration::from_millis(6);
+
 /// How many frames what was learned is kept to before it is learned anew, at
 /// first and at most, twice as many every time: a second and two minutes of a
 /// stream of 60 frames a second. It costs two frames that are a refresh late,
@@ -45,18 +50,20 @@ pub(super) struct Margin {
     since_late: u32,
     /// How many frames to keep to it.
     keeps_for: u32,
+    /// The least that is tried: more than [`LEAST`] once less went wrong.
+    least: Duration,
 }
 
 impl Default for Margin {
     fn default() -> Self {
-        Self::kept_for(KEPT_FOR.0)
+        Self::kept_for(KEPT_FOR.0, LEAST)
     }
 }
 
 impl Margin {
     /// One that knows nothing, and will keep to what it learns for so many
-    /// frames.
-    const fn kept_for(frames: u32) -> Self {
+    /// frames. It tries nothing below `least`.
+    const fn kept_for(frames: u32, least: Duration) -> Self {
         Self {
             given: None,
             usual: None,
@@ -65,7 +72,21 @@ impl Margin {
             kept: 0,
             since_late: CHANCE,
             keeps_for: frames,
+            least,
         }
+    }
+
+    /// One that learns anew, after frames were late whatever they were given.
+    /// It keeps to more than what they had, and for longer.
+    pub(super) fn after_trouble(&self) -> Self {
+        let had = self.given.unwrap_or(self.least);
+        let least = had.clamp(self.least, CAREFUL_AT_MOST);
+        Self::kept_for(self.twice_as_long(), least)
+    }
+
+    /// How many frames to keep to what is learned next.
+    fn twice_as_long(&self) -> u32 {
+        (self.keeps_for * 2).min(KEPT_FOR.1)
     }
 
     /// What to give the next frame, of the `most` it can be given.
@@ -89,12 +110,13 @@ impl Margin {
         if self.usual.is_none_or(|usual| later <= usual) {
             self.usual = Some(later);
             if self.is_learning {
-                self.given = Some(given.saturating_sub(STEP).max(LEAST));
-                if given <= LEAST {
+                self.given = Some(given.saturating_sub(STEP).max(self.least));
+                if given <= self.least {
                     self.has_learned();
                 }
             } else if self.kept >= self.keeps_for {
-                *self = Self::kept_for((self.keeps_for * 2).min(KEPT_FOR.1));
+                let least = self.least.saturating_sub(STEP).max(LEAST);
+                *self = Self::kept_for(self.twice_as_long(), least);
             }
         } else if margin + STEP >= given {
             if self.is_learning {
@@ -222,5 +244,27 @@ mod tests {
         margin.learn(MS, 1, REFRESH);
 
         assert_eq!(margin.given(REFRESH), given);
+    }
+
+    #[test]
+    fn what_went_wrong_is_not_tried_again_for_a_while() {
+        let mut margin = Margin::default();
+        frames(&mut margin, 60, 2 * MS, 0);
+        let had = margin.given(REFRESH);
+        margin = margin.after_trouble();
+
+        // Now that everything would do.
+        frames(&mut margin, 60, Duration::ZERO, 0);
+        assert_eq!(margin.given(REFRESH), had);
+        frames(&mut margin, 7_200, Duration::ZERO, 0);
+        assert!(margin.given(REFRESH) < had);
+
+        // However often it does, it is no reason to give half a refresh.
+        margin = Margin::default();
+        for _ in 0..10 {
+            margin = margin.after_trouble();
+            margin.given = Some(REFRESH);
+        }
+        assert_eq!(margin.least, CAREFUL_AT_MOST);
     }
 }

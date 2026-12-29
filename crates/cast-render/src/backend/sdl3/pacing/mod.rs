@@ -136,7 +136,7 @@ impl Handovers {
             }
             if self.late == LATE_AT_MOST {
                 self.late = 0;
-                self.margin = Margin::default();
+                self.margin = self.margin.after_trouble();
                 return;
             }
         } else {
