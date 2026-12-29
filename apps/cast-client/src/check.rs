@@ -16,7 +16,6 @@ pub(crate) fn beside(program: Command) -> Command {
     program
         .subcommand(check)
         .args_conflicts_with_subcommands(true)
-        .subcommand_negates_reqs(true)
 }
 
 /// Tries what a client needs, and writes to the log what came of it.

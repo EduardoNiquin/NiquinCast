@@ -64,25 +64,19 @@ pub fn system_sound(epoch: Instant) -> Result<Box<dyn SoundCapturer>, AudioError
 /// capture is started, waits a moment for sound, and is ended.
 #[must_use]
 pub fn system_sound_ability() -> Ability {
-    let ways: Vec<Way> = vec![
-        #[cfg(all(feature = "pipewire", target_os = "linux"))]
-        listened("PipeWire", system_sound(Instant::now())),
-        #[cfg(all(feature = "wasapi", target_os = "windows"))]
-        listened("WASAPI", system_sound(Instant::now())),
-    ];
+    let backend = if cfg!(target_os = "windows") {
+        "WASAPI"
+    } else {
+        "PipeWire"
+    };
     Ability {
         what: "capture what is played".to_owned(),
-        ways,
+        ways: vec![listened(backend, system_sound(Instant::now()))],
     }
 }
 
 /// What came of listening with `capturer`, of `backend`. Hearing nothing is
 /// no failure: nothing may be playing.
-#[cfg(any(
-    test,
-    all(feature = "pipewire", target_os = "linux"),
-    all(feature = "wasapi", target_os = "windows")
-))]
 fn listened(backend: &'static str, capturer: Result<Box<dyn SoundCapturer>, AudioError>) -> Way {
     let heard = capturer.and_then(|mut capturer| capturer.next_sound(PATIENCE));
     let how = match heard {
