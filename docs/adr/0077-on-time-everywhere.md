@@ -122,12 +122,15 @@ Not chosen:
   | | Whole | show | screen and desktop | Frames a second |
   |---|---|---|---|---|
   | As it was, 3 runs | 45.1, 50.5, 56.5 | 18.5, 24.4, 18.6 | 20.6, 21.0, 21.4 | 60 |
-  | Now, 3 runs | 17.9, 21.5, 22.4 | 6.9, 7.4, 8.2 | 6.2, 9.1, 6.8 | 60 |
+  | Now, 7 runs | 15.6 to 29.8, 23.8 in the middle | 2.4 to 14.5 | 7.1 to 9.1 | 60, and 57 in one |
   | `--no-vsync`, 2 runs | 23.7, 24.7 | 0.8, 0.3 | 14.6, 18.6 | 60 |
 
-  The machine was busier in the first and the last row than in the second.
-  The rows differ by more than that explains: the first two of the first row
-  ran at the load of the second.
+  The runs of now differ by when a frame of the stream is ready within a
+  refresh of the display, which stays as it is while both go at 60 a second:
+  it waits for its handover in `show`, for up to a refresh. In the one with 57
+  the host took twice as long as well. The machine was busier in the first and
+  the last row than in the second. The rows differ by more than that explains:
+  the first two of the first row ran at an ordinary load.
 - A frame is now handed over later than before, so more of the wait is in
   `show`, where a newer frame can still take its place.
 - Learning costs a few frames that are a refresh late or left out: a second's
