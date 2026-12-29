@@ -1,0 +1,16 @@
+# Called as the window is, which is how a Wayland desktop finds the icon of
+# the window and puts it with this entry.
+[Desktop Entry]
+Type=Application
+Name=NiquinCast
+GenericName=Remote Desktop
+GenericName[es]=Escritorio remoto
+Comment=See and control your other computers, and let others see this one
+Comment[es]=Ve y controla tus otros equipos, y deja que otros vean este
+Exec=niquincast
+Icon=niquincast
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;stream;screen;share;
+Keywords[es]=remoto;escritorio;pantalla;compartir;transmitir;
+StartupWMClass=niquincast

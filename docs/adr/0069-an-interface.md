@@ -1,6 +1,6 @@
 # 0069. An interface
 
-- Status: accepted
+- Status: accepted; refined by 0071 (installers, and an icon)
 - Date: 2026-12-29
 - Refines: 0051 (who says why there is no stream), 0064 (a code without
   starting the host again, and names for hosts) and 0066 (what a machine can

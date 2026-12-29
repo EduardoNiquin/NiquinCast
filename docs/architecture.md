@@ -28,14 +28,17 @@ one layer at a time.
 
 A third program, `niquincast`, is the window in which a user does all this
 without a command line. It starts the other two and has no part in a stream.
+A user installs the three together, from an RPM on Fedora or an MSI on Windows
+([ADR 0071](adr/0071-installers.md)).
 
 ## Workspace layout
 
 ```
-crates/   Libraries, one responsibility each.
-apps/     Thin binaries that assemble libraries. No logic of their own.
-xtask/    Workspace automation (quality gates).
-docs/     Architecture, conventions, decision records (adr/) and audits (audits/).
+crates/     Libraries, one responsibility each.
+apps/       Thin binaries that assemble libraries. No logic of their own.
+xtask/      Workspace automation: quality gates and installers.
+packaging/  What the installers are made from, by system, and the icon.
+docs/       Architecture, conventions, decision records (adr/) and audits (audits/).
 ```
 
 ## Crates

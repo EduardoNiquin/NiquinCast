@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
-use crate::process;
+use crate::cargo;
 
 /// Crates every other crate may build on, in dependency order.
 const FOUNDATION_CRATES: [&str; 3] = ["cast-core", "cast-identity", "cast-frame"];
@@ -121,24 +121,7 @@ fn names_of_layers_with_features(packages: Vec<Package>) -> Vec<String> {
 
 /// Every package of the workspace at `root`.
 fn workspace(root: &Path) -> anyhow::Result<Vec<Package>> {
-    let output = process::answer(crate::cargo::command(root).args([
-        "metadata",
-        "--no-deps",
-        "--format-version",
-        "1",
-        "--locked",
-    ]))
-    .context("could not run `cargo metadata`")?;
-    if !output.status.success() {
-        bail!(
-            "`cargo metadata` failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-
-    let metadata: Metadata =
-        serde_json::from_slice(&output.stdout).context("could not parse `cargo metadata`")?;
-    packages(root, metadata)
+    packages(root, cargo::metadata(root, &["--no-deps"])?)
 }
 
 fn violations(packages: &[Package]) -> Vec<String> {
