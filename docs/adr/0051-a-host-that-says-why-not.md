@@ -1,6 +1,7 @@
 # 0051. A host that says why not
 
-- Status: accepted; refined by 0055 (a factory opens the sound too)
+- Status: accepted; refined by 0055 (a factory opens the sound too) and 0064
+  (more reasons for a refusal, one of them in the middle of a stream)
 - Date: 2026-12-28
 - Refines: 0002 (the threads of a host), 0004 (what waits for clients is a
   contract), 0005 (where the fingerprint lives), 0007 (what a stop may leave

@@ -73,6 +73,9 @@ An error that only one type returns lives in the file of that type.
 - Levels: `error` for failures that stop an operation, `warn` for degraded but
   working, `info` for state changes and progress, `debug` for diagnosis,
   `trace` for per-frame detail.
+- What the user asked a program to print, as a list or a code, goes through
+  `cast_core::console`: to the console whatever its level, and never to the
+  log file. No secret goes anywhere else.
 - Record measurements with `cast_core::metrics`. Aggregate per-frame values
   before recording them.
 - Console verbosity: `CAST_LOG` (default `info`). File verbosity:

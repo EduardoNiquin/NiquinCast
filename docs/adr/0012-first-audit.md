@@ -1,8 +1,8 @@
 # 0012. What the first audit changed
 
-- Status: accepted; refined by 0044 (a client proves who it is, which has
-  to come before input) and 0051 (a client whose greeting is refused is
-  told)
+- Status: accepted; refined by 0044 (a client proves who it is, which has to
+  come before input), 0051 (a client whose greeting is refused is told) and
+  0064 (who may watch)
 - Date: 2026-12-16
 - Refines: 0003 (wire format), 0005 (host identity), 0008 (clients the host
   does not trust), 0010 (client threads), 0011 (screen capture on Linux)

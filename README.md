@@ -61,10 +61,11 @@ summarized in `target/xtask/report.json`.
 
 ## Trying it
 
-Start the host. It prints the address it listens on and its fingerprint:
+Start the host. It streams to clients it knows, so the first time have it show
+a code for one:
 
 ```bash
-cargo run --release -p cast-host
+cargo run --release -p cast-host -- --pair control
 ```
 
 On Linux the host streams the screen. The first time, the desktop asks which
@@ -73,28 +74,43 @@ display, and nobody is asked; it does not start while the desktop is locked.
 Just to try the connection, it can stream a moving test pattern instead:
 
 ```bash
-cargo run --release -p cast-host -- --test-pattern
+cargo run --release -p cast-host -- --test-pattern --pair
 ```
 
-Connect a client, giving it the host's fingerprint:
+Connect a client, giving it that code:
 
 ```bash
-cargo run --release -p cast-client -- 127.0.0.1:47800 --fingerprint <fingerprint>
+cargo run --release -p cast-client -- --pair 4821-7730 127.0.0.1:47800
 ```
 
-A client only watches, unless the host is started with its fingerprint, which
-the client says when it starts:
+The code is good for one client, for five minutes and for three tries. The two
+now know each other, and from then on neither needs it:
 
 ```bash
-cargo run --release -p cast-host -- --allow-control <client fingerprint>
+cargo run --release -p cast-host
+cargo run --release -p cast-client -- 127.0.0.1:47800
 ```
 
-That client controls the host, on a Linux desktop: its user points, clicks,
+`--paired` lists whom a host lets in, and which hosts a client knows.
+`--forget` takes one of them out: at the host by the first digits of its
+fingerprint, or by the name you gave it with `--name` beside `--pair`; at the
+client by the address. A client that is forgotten while it watches is cut off
+within a second or so. If a client says that the code is wrong and you typed
+it right, somebody may be between the two machines.
+
+A client that was paired with `--pair` alone only watches. Pair it again to
+change that. One that was paired with `--pair control`
+controls the host, on a Linux desktop: its user points, clicks,
 scrolls and types in the window as if they sat at the host. Keys are told by
 their place on the keyboard, so the layout that counts is the host's. The
 first time, the desktop asks its user for the pointer and the keyboard too,
 and remembers the answer. One that was asked for the pointer alone, by an
 earlier version, asks again.
+
+Without pairing, both sides print their fingerprint when they start: `cast-host
+--allow-control <client fingerprint>` lets that client in while it runs, to
+watch and control, and `cast-client --fingerprint <host fingerprint>
+<address>` takes that host and no other.
 
 The client hears what the host plays, whichever output that goes to. The host
 goes on playing it too. Mute its output to hear it at the client alone: what
@@ -239,13 +255,12 @@ of showing them, and play nothing.
 
 To connect from another machine, start the host with
 `--listen 0.0.0.0:47800`, allow UDP port 47800 through its firewall, and give
-the client the host's network address. The host logs the fingerprint of each
-client it serves, but serves any that reaches it, so do this only on a network
-you trust. `--help` lists the other options.
+the client the host's network address. The host lets in nobody it was not
+paired with, and logs each client it serves. `--help` lists the other options.
 
 A host streams to one client at a time. Another one says why there is no
 stream, in its window until you close it and in its log: the host is busy, it
-has no screen to show, or the two programs are of different versions, and
+does not know the client, it has no screen to show, or the two programs are of different versions, and
 which one to update. With `--no-window` it ends at once. A client that crashed can be
 started again at once: it takes its place back from its own old connection.
 
@@ -277,7 +292,7 @@ host's fingerprint: `cast-client <link machine>:30000 --fingerprint
 the link. Once a second the link says what it forwarded each way, what it
 lost each way, and what its queue dropped (`--queue`, 128 KB each way by default),
 and when it stops, all of it. It serves one client, the last it heard
-from, and asks nobody who they are: use it on a network you trust.
+from, and asks nobody who they are. The host does, as without the link.
 
 Two things that look like problems and are not:
 

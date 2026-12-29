@@ -787,8 +787,18 @@ Then:
 
 ## M5 Internet
 
-- [ ] Pairing: the host authenticates its clients. Identity moves out of the
+- [x] Pairing: the host authenticates its clients. Identity moves out of the
       QUIC backend; its fingerprint already has
+      ([ADR 0064](adr/0064-pairing.md))
+  - [ ] Pair two machines by hand, over a network, one of them with Windows,
+        and forget one while it watches
+  - [ ] `spake2` 0.5.0 in the place of the version before it, once it is out
+  - [ ] A new code without starting the host again. `Guests::invite` can be
+        called while it serves; nothing calls it yet
+  - [ ] Whether a host listens on the network by default, now that it lets in
+        nobody it does not know
+  - [ ] A client finds a host it knows at another address, by the fingerprint
+        it proves there, instead of pairing again
 - [ ] A floor on the pace of a peer. One that takes or acknowledges a little
       now and then is never given up on
       ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md))

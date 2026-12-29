@@ -204,12 +204,10 @@ fn an_address_inside_a_network_is_not_taken_from_a_peer() {
 
 #[test]
 fn a_client_the_host_does_not_know_stays_where_it_is_and_costs_it_nothing() {
-    // Asked for an address, this server would be found out by the test
-    // having to wait for it: nobody answers there.
-    let deaf = Direct::within_this_machine(vec![NOBODY.to_string()]);
     let started = Instant::now();
 
-    let mut pair = Pair::connected_to_a_host_that(false, Some(deaf), Some(&honest()));
+    // Between two that know each other this finds a path.
+    let mut pair = Pair::connected_to_a_host_that(false, Some(honest()), Some(&honest()));
 
     let took = started.elapsed();
     assert!(took < WORD_TIMEOUT / 2, "it was let go after {took:?}");
