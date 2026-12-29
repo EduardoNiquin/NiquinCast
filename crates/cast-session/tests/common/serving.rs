@@ -1,5 +1,6 @@
 //! A host that serves whoever comes, for the tests of who is let in.
 
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -7,11 +8,14 @@ use std::time::{Duration, Instant};
 use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_codec::backend::raw::RawEncoder;
 use cast_frame::Codec;
-use cast_identity::{Fingerprint, Guests, KnownClients, Rights};
+use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Parties, Rights};
 use cast_input::backend::synthetic::{SyntheticGamepads, SyntheticInjector};
 use cast_input::{Gamepads, Injector};
-use cast_session::{HostStages, OpenError, Place, StageFactory, StopSignal, serve};
+use cast_session::{
+    ClientPipeline, HostStages, OpenError, Place, StageFactory, StopSignal, pair, serve,
+};
 use cast_transport::Listener;
+use cast_transport::backend::quic;
 
 use super::{Background, in_background, synthetic_capturer};
 
@@ -149,6 +153,23 @@ impl Door {
             guests: Arc::new(Guests::new(host, known, named)),
             directory,
         }
+    }
+
+    /// Pairs with a client over a code, as on a network that both are in: the
+    /// host serves at `address`.
+    pub(crate) fn paired_at(&self, address: SocketAddr) -> Identity {
+        let client = Identity::generate().unwrap();
+        let code = self
+            .guests
+            .invite(Rights::Watch, None, Guests::CODE_LIFETIME);
+        let limits = ClientPipeline::RECEIVE_LIMITS;
+        let (connection, host) = quic::meet([address], &client, limits).unwrap();
+        let parties = Parties {
+            client: client.fingerprint(),
+            host,
+        };
+        pair(connection, &parties, &code.unwrap()).unwrap();
+        client
     }
 
     /// The clients that were paired, as another program finds them.

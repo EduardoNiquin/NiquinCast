@@ -14,10 +14,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_frame::Codec;
-use cast_identity::{Fingerprint, Guests, Identity, Parties, Rights, tls};
+use cast_identity::{Fingerprint, Guests, Identity, tls};
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_rendezvous::{FindError, Presence, Server, ServerAddress};
-use cast_session::{ClientPipeline, HostPipeline, SearchError, be_found, find, pair};
+use cast_session::{ClientPipeline, HostPipeline, SearchError, be_found, find};
 use cast_transport::backend::quic::{self, Direct, Introducer, QuicListener, connect_introduced};
 use cast_transport::{Connection, Delivery, Introduced, TransportError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
@@ -74,17 +74,7 @@ impl Host {
 
     /// Pairs with a client over a code, as on a network that both are in.
     fn paired(&self) -> Identity {
-        let client = Identity::generate().unwrap();
-        let guests = &self.door.guests;
-        let code = guests.invite(Rights::Watch, None, Guests::CODE_LIFETIME);
-        let limits = ClientPipeline::RECEIVE_LIMITS;
-        let (connection, host) = quic::meet([self.address], &client, limits).unwrap();
-        let parties = Parties {
-            client: client.fingerprint(),
-            host,
-        };
-        pair(connection, &parties, &code.unwrap()).unwrap();
-        client
+        self.door.paired_at(self.address)
     }
 
     /// Has `client` look for this host through `server` until it is there.
