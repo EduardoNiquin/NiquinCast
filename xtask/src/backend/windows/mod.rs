@@ -1,5 +1,6 @@
 //! Windows.
 
+pub(crate) mod installer;
 mod memory;
 mod tree;
 

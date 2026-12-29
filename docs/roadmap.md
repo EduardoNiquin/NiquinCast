@@ -978,16 +978,27 @@ Then:
         not answer. `TransportError::Connect` has both in words
   - [ ] Settings of a host that count while it runs
   - [ ] Letters for names in scripts that Noto Sans does not have
-  - [ ] An icon of its own, and a tray icon that says whether others may come
-        in and who is there
+  - [x] An icon of its own ([ADR 0071](adr/0071-installers.md))
+  - [ ] A tray icon that says whether others may come in and who is there
   - [ ] AccessKit on `zbus` 6, and the three exceptions in `deny.toml` gone
-- [ ] Installers: RPM with systemd unit and udev rules; MSI. The rule that
-      lets a host make gamepads is there already, in `packaging/linux/`
-      ([ADR 0054](adr/0054-gamepads.md)). `niquincast`, `cast-host` and
-      `cast-client` have to be in one directory, and the entry of the desktop
-      has to be called `niquincast`, as the window is
-      ([ADR 0069](adr/0069-an-interface.md))
-- [ ] Updates
+- [x] Installers: an RPM for Fedora, with an entry in the menu, a systemd unit
+      that is left off and the rule for gamepads, and an MSI for Windows, for
+      one user and without an administrator. `cargo xtask package` makes
+      them, and CI tries them
+      ([ADR 0071](adr/0071-installers.md)). What is left:
+  - [ ] Each installed by hand on a machine somebody uses, by the steps of the
+        README: the entry and its icon, a stream each way, an update while a
+        host runs, and removing it
+  - [ ] The unit turned on for some days: whether the desktop asks for the
+        screen again after a restart
+  - [ ] The MSI on a Windows that never had Visual Studio or its runtime, and
+        for a user who is no administrator, whom the firewall blocks whatever
+        they answer. The interface could say so, with the rule that helps
+  - [ ] Signing, once somebody decides which way
+  - [ ] A page in the software centres of Linux, which takes a description in
+        AppStream's form and pictures of the window
+- [ ] Updates: a tag that makes a release with both installers, and programs
+      that say when there is a newer one
 - [ ] Unattended access
 
 ## Housekeeping

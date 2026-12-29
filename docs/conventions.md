@@ -147,7 +147,9 @@ An error that only one type returns lives in the file of that type.
   `type(scope): summary`, with the crate or area as scope.
   Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`,
   `chore`.
-- Versions follow Semantic Versioning and are released as `vX.Y.Z` tags.
+- Versions follow Semantic Versioning and are released as `vX.Y.Z` tags. The
+  version is written once, in the `Cargo.toml` of the workspace; programs and
+  installers take it from there.
 
 ## Decision records
 

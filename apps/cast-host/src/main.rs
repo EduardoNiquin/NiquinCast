@@ -453,6 +453,18 @@ mod tests {
     }
 
     #[test]
+    fn the_unit_that_is_installed_starts_a_host_for_the_network() {
+        let unit = include_str!("../../../packaging/linux/niquincast-host.service");
+        let mut lines = unit.lines();
+        let command = lines.find_map(|line| line.strip_prefix("ExecStart=/usr/bin/"));
+
+        let cli = Cli::try_parse_from(command.unwrap().split(' ')).unwrap();
+
+        assert_eq!(cli.listen.port(), cast_local::PORT);
+        assert!(cli.listen.ip().is_unspecified());
+    }
+
+    #[test]
     fn the_port_that_the_interface_knows_is_the_one_of_this_program() {
         let cli = Cli::try_parse_from(["cast-host"]).unwrap();
 

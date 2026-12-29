@@ -15,7 +15,44 @@ elsewhere. Without a card that encodes on the host, or a codec both sides
 have, the stream is sent uncompressed. What the host plays is heard at the
 client, in time with the picture.
 
+## Installing
+
+There is no release yet. The installers are made by hand, on the system they
+are for, with `cargo xtask package`, or by a run of CI that is started by hand,
+which keeps them as `niquincast-installer-Linux` and `-Windows`. Both have
+`niquincast`, the window described [below](#the-window), and the two programs
+it starts.
+
+**Fedora 45.** Install or update, and remove:
+
+```bash
+sudo dnf install ./niquincast-*.rpm
+sudo dnf remove niquincast
+```
+
+Whoever sits at the computer may then make up input devices, for the gamepads
+of those who control it, and so may any program they run. To have this
+computer reachable whenever you are logged in, without opening the window:
+`systemctl --user enable --now niquincast-host`.
+
+**Windows 10 and 11.** Open the `.msi`. It installs for you alone and needs no
+administrator. It is not signed, so Windows says that it "protected your PC":
+*More info*, then *Run anyway*. The first time you allow access, the firewall
+asks about "NiquinCast host"; allow it, which takes an administrator. If you
+said no, or are not one, it stays blocked until an administrator
+[adds a rule](docs/adr/0071-installers.md#the-firewall-of-windows-is-left-to-its-user).
+To update, open the newer `.msi`; to remove it, *Settings*, *Apps*.
+
+Before an update or removing it, turn off access and close the window: a host
+that runs goes on as the old version, or keeps Windows from replacing it.
+Neither touches what the programs keep: the identity of the computer, whom it
+is paired with and the settings. To be rid of that too, delete
+`~/.local/share/niquincast` and `~/.local/state/niquincast`, or
+`%LOCALAPPDATA%\NiquinCast`.
+
 ## Requirements
+
+To build it from its source:
 
 - [rustup](https://rustup.rs). The toolchain version is pinned in
   `rust-toolchain.toml` and installed automatically.
@@ -57,6 +94,7 @@ client, in time with the picture.
 | `cargo xtask hardware` | Runs the tests that need a graphics card or PipeWire, and that disturb nobody |
 | `cargo xtask hardware --help` | Lists those tests in groups, some of which run only when they are named |
 | `cargo fmt --all` | Formats the code |
+| `cargo xtask package` | Makes the installer of this system, in `target/package`. Takes `rpm-build`, `desktop-file-utils` and `systemd-rpm-macros` on Fedora, and [WiX](https://wixtoolset.org) on Windows: `dotnet tool install --global wix --version 5.0.2` |
 
 Each gate writes its full output to `target/xtask/<gate>.log`; the run is
 summarized in `target/xtask/report.json`. A gate that hangs is stopped, and
@@ -183,7 +221,7 @@ The gamepads of that client's machine are plugged into a Linux host too, four
 at the most, while it controls it: games there see each as one of the Xbox 360,
 and have it rumble in the hands of the user. They rest while the window has
 not got the focus. For that the user of the host needs the right to make up
-devices, `/dev/uinput`. Steam gives it where it is installed. Without it the
+devices, `/dev/uinput`. The RPM gives it, and so does Steam. Without it the
 host says so when it starts, and goes on without gamepads; this rule gives it
 to whoever sits at the machine, and with it the programs they run may type as
 a keyboard could:

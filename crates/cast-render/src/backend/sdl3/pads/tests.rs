@@ -294,6 +294,9 @@ fn a_pad_that_is_not_told_again_stops_rumbling_by_itself() {
         window.attend().unwrap();
     }
 
+    let lasted = started.elapsed();
     assert_eq!(pad.felt(), [(7, 9), (0, 0)]);
-    assert!(started.elapsed() >= Duration::from_secs(2));
+    // SDL counts whole milliseconds on a clock of its own, so that it may
+    // end a little early by this one.
+    assert!(lasted >= Duration::from_millis(1_980), "{lasted:?}");
 }

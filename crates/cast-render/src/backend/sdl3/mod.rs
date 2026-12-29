@@ -84,6 +84,10 @@ use self::scale::Scale;
 use self::screen::Screen;
 use crate::{OnScreen, RenderError, Renderer, SurfaceState};
 
+/// How the desktop knows the window: by the name of the entry in its menu,
+/// which is that of the interface, where it finds the icon.
+const APP_ID: &str = "niquincast";
+
 /// Size of the window until the first frame arrives, in the units of the
 /// desktop.
 const INITIAL_SIZE: Size = Size::new(1280, 720);
@@ -218,6 +222,7 @@ impl Sdl3Renderer {
         // What an interrupt does is for the program to decide. SDL would
         // turn it into a request to close the window instead.
         sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
+        sdl3::hint::set("SDL_APP_ID", APP_ID);
         // A decoder may decode on the device the window draws with, from a
         // thread of its own. See `gpu_device`.
         sdl3::hint::set("SDL_RENDER_DIRECT3D_THREADSAFE", "1");

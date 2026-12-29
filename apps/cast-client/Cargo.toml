@@ -8,6 +8,8 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# What Windows shows of the program.
+build = "../../packaging/windows/resources.rs"
 
 [lints]
 workspace = true
@@ -27,6 +29,9 @@ cast-transport.workspace = true
 clap.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
 
 [dev-dependencies]
 cast-proto.workspace = true

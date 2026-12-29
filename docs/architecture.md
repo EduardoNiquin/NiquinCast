@@ -31,16 +31,19 @@ that their user runs on the internet: it carries a few words between them that
 it cannot read, and they connect directly. The stream never passes through it.
 
 Another program, `niquincast`, is the window in which a user does all this
-without a command line. It starts the other two and has no part in a stream.
+without a command line. It starts the host and the client, and has no part in a
+stream. A user installs these three together, from an RPM on Fedora or an MSI on Windows
+([ADR 0071](adr/0071-installers.md)).
 
 ## Workspace layout
 
 ```
-crates/   Libraries, one responsibility each.
-apps/     Thin binaries that assemble libraries. No logic of their own.
-xtask/    Workspace automation (quality gates).
-packaging/ What an installed program needs beside it.
-docs/     Architecture, conventions, decision records (adr/) and audits (audits/).
+crates/     Libraries, one responsibility each.
+apps/       Thin binaries that assemble libraries. No logic of their own.
+xtask/      Workspace automation: quality gates and installers.
+packaging/  What the installers are made from, by system, the icon, and what the
+            signaling service needs beside it.
+docs/       Architecture, conventions, decision records (adr/) and audits (audits/).
 ```
 
 ## Crates

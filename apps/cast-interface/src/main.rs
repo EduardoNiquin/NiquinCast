@@ -25,6 +25,7 @@ use anyhow::Context;
 use cast_core::{app, paths};
 use eframe::NativeOptions;
 use eframe::egui::ViewportBuilder;
+use eframe::icon_data;
 
 use crate::interface::Interface;
 use crate::machine::ThisMachine;
@@ -33,6 +34,9 @@ use crate::words::Language;
 /// What the title bar says, and how the desktop knows the window.
 const TITLE: &str = "NiquinCast";
 const APP_ID: &str = "niquincast";
+/// For the desktops that take it from the window. The others find the one that
+/// was installed by the name above.
+const ICON: &[u8] = include_bytes!("../../../packaging/icon/niquincast.png");
 
 const SIZE: [f32; 2] = [840.0, 620.0];
 const LEAST_SIZE: [f32; 2] = [560.0, 420.0];
@@ -53,6 +57,7 @@ fn run() -> anyhow::Result<()> {
     let options = NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id(APP_ID)
+            .with_icon(icon_data::from_png_bytes(ICON).context("the icon cannot be read")?)
             .with_inner_size(SIZE)
             .with_min_inner_size(LEAST_SIZE),
         ..NativeOptions::default()
@@ -67,4 +72,28 @@ fn run() -> anyhow::Result<()> {
     eframe::run_native(TITLE, options, Box::new(make))
         .map_err(|error| anyhow::anyhow!("{error}"))
         .context("the window could not be opened")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_entry_of_the_menu_is_that_of_the_window() {
+        let entry = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/linux");
+        let entry = std::fs::read_to_string(format!("{entry}/{APP_ID}.desktop")).unwrap();
+
+        for line in ["Exec=niquincast", "Icon=niquincast"] {
+            assert!(entry.lines().any(|other| other == line), "no `{line}`");
+        }
+        // How a desktop of X11 knows it.
+        assert!(entry.contains(&format!("\nStartupWMClass={APP_ID}\n")));
+    }
+
+    #[test]
+    fn the_window_has_its_icon() {
+        let icon = icon_data::from_png_bytes(ICON).unwrap();
+
+        assert_eq!((icon.width, icon.height), (256, 256));
+    }
 }
