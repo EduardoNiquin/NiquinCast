@@ -72,6 +72,10 @@ What those 26 are, by the code:
   for a rare slow frame holds up all the others.
 - **Late frames in a row** wait behind one another. One refresh is then left
   without a frame, and the queue is gone.
+- **A refresh is for one frame.** Where each frame is given less than the one
+  before, the next would otherwise be handed over for the same refresh, half a
+  millisecond later. With a new frame always at hand KWin then showed as few
+  as 55 of 120, where it now shows 111 to 115.
 - **What went wrong is not tried again for a while**: after three late in a
   row everything is learned anew, from what was given then on, 6 ms at most.
 - All of this follows what the system says it showed. Where a desktop shows
