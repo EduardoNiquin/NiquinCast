@@ -23,15 +23,16 @@ use super::card::{self, Device};
 use super::library::Interface;
 use super::references;
 
-/// The finest quantizer the card is let use: no finer than the eye can
-/// tell (ADR 0021). Without a floor the card goes on refining a picture
-/// that does not change, at megabits a second for as long as it stays.
-pub(super) const FLOOR: u32 = 22;
+/// The finest quantizer the card is let use. Without a floor the card goes on
+/// refining a picture that does not change, at megabits a second for as long
+/// as it stays (ADR 0021). A higher one leaves much of a rate unspent on a
+/// picture in motion, which is then coarser than it had to be (ADR 0078).
+pub(super) const FLOOR: u32 = 18;
 
 /// What the first pictures of a session are made with before the rate
-/// control has seen any: what FFmpeg gave NVENC for a floor of 22.
+/// control has seen any: what FFmpeg gave NVENC for a floor of 22 (ADR 0021).
 const FIRST_QP: api::Qp = api::Qp {
-    inter_p: FLOOR,
+    inter_p: 22,
     inter_b: 29,
     intra: 18,
 };
@@ -655,7 +656,13 @@ fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32), r
     rate_control.average_bit_rate = bitrate;
     rate_control.max_bit_rate = bitrate;
     rate_control.vbv_buffer_size = buffer;
-    rate_control.multi_pass = api::MULTI_PASS_DISABLED;
+    // In H.264 a look at the whole picture first is worth the half a
+    // millisecond it takes; in HEVC the card then leaves text coarser than
+    // its rate lets it be (ADR 0078).
+    rate_control.multi_pass = match codec {
+        Codec::H264 => api::MULTI_PASS_QUARTER,
+        Codec::Hevc | Codec::Raw => api::MULTI_PASS_DISABLED,
+    };
     rate_control.min_qp = api::Qp {
         inter_p: FLOOR,
         inter_b: FLOOR,

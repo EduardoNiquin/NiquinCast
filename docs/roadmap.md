@@ -1102,6 +1102,20 @@ it is in the way, or between steps.
       screen gave no more, or the capture falls short, is not known. The line
       `host stream` answers it now, by the procedure of
       [ADR 0078](adr/0078-a-picture-in-heavy-motion.md)
+  - [x] What NVENC makes of it, measured with a film, a game and a document
+        made up for it, from 5 to 40 Mbit/s: a lower floor on quality gives a
+        game 2 dB more at 40 Mbit/s for no time, and a second pass gives text
+        in H.264 up to 2 dB more for half a millisecond
+        ([ADR 0078](adr/0078-a-picture-in-heavy-motion.md))
+  - [ ] Capture on Windows goes on while a frame is encoded, if the trial shows
+        that pictures are missed because of it
+  - [ ] The most a stream takes by default follows the size of the screen:
+        1440p needs one and a half times what 1080p does for the same picture,
+        and 40 Mbit/s gives a game at 1080p 2 dB more than the 20 of now. How
+        much of a connection a stream takes unasked is the user's to decide
+  - [ ] Colours at full size (4:4:4), for coloured letters: a format of its
+        own in frames, decoders and windows, and a word between client and host
+  - [ ] The floor of Media Foundation, still 22, measured as NVENC's was
 - [ ] A host on Windows may not get its port: the laptop refuses those around
       47800, though `netstat` shows nobody on them; perhaps the mirrored
       network of WSL keeps them. Say in the error what else may hold it, or choose a port that is

@@ -723,8 +723,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   the host to go on in H.264. A host whose encoder does not take the size of
   its screen, as NVENC's of H.264 takes none wider than 4,096, ends the
   stream too ([ADR 0066](adr/0066-what-a-machine-can-do.md)). The floor on
-  quality was set by the brightness of a desktop made for the purpose, not by
-  eye on a real screen. See
+  quality was set by the brightness of a desktop and of pictures in motion made
+  for the purpose, not by eye on a real screen, and that of Media Foundation
+  was not measured. The colours of a stream are at half the width and height of
+  its picture, which blurs coloured letters. The most a stream takes is
+  20 Mbit/s unless the host is told otherwise, whatever the size of its screen
+  ([ADR 0078](adr/0078-a-picture-in-heavy-motion.md)). See
   [ADR 0013](adr/0013-hardware-encoding.md),
   [ADR 0014](adr/0014-decoding-and-keyframes-on-request.md) and
   [ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md).
@@ -752,6 +756,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
   [ADR 0077](adr/0077-on-time-everywhere.md).
 - **Capture on Windows:** the primary display alone, and nobody is asked.
+  Capture and encoding take turns, so a frame that takes longer to encode than
+  a refresh lasts costs pictures; the report counts them
+  ([ADR 0078](adr/0078-a-picture-in-heavy-motion.md)).
   Nothing of it was tried on a real desktop yet. While the desktop is locked
   or asks for an administrator, the client goes on seeing the last picture,
   and a host started or connected to then has no screen to show. A display

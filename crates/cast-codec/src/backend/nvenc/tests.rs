@@ -2,6 +2,11 @@
 //! that has one:
 //! `cargo test -p cast-codec --all-features -- --ignored nvenc`.
 
+#[cfg(all(target_os = "linux", feature = "nvdec"))]
+mod motion;
+#[cfg(all(target_os = "linux", feature = "nvdec"))]
+mod quality;
+
 use super::super::testdata;
 use super::*;
 
@@ -197,8 +202,9 @@ fn a_frame_rate_other_than_the_one_a_session_was_opened_for_is_kept_to_by_the_bi
 
 #[test]
 fn the_floor_on_quality_is_the_one_measured_on_the_card() {
-    // ADR 0021: a desktop is as fine at 22 as at 16, and half the size.
-    assert_eq!(FLOOR, 22);
+    // ADR 0078: at 40 Mbit/s a game is 2 dB closer at 18 than at 22, and and
+    // 0.3 to 0.6 further off than at 16.
+    assert_eq!(FLOOR, 18);
 }
 
 #[test]
@@ -594,7 +600,7 @@ fn a_keyframe_starts_what_can_be_left_out_anew() {
 
 /// The brightness a video stream holds for a pixel of a screen: BT.601 in
 /// limited range.
-#[cfg(feature = "ffmpeg")]
+#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
 fn luma_of([blue, green, red, _]: [u8; 4]) -> u8 {
     let weighted = 66 * u32::from(red) + 129 * u32::from(green) + 25 * u32::from(blue);
     u8::try_from(((weighted + 128) >> 8) + 16).unwrap()

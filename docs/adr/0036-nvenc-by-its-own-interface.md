@@ -4,8 +4,8 @@
   narrower than `--bitrate`), 0038 (Missing once a second repair has had
   its time, by the round trip frames see), 0039 (a buffer of four frames),
   0058 (what is looked for after NVENC on Windows), 0060 (the CUDA
-  driver, shared with a decoder) and 0066 (fewer pictures kept in H.264
-  above 1080p)
+  driver, shared with a decoder), 0066 (fewer pictures kept in H.264
+  above 1080p) and 0078 (a lower floor on quality, and two passes in H.264)
 - Date: 2026-12-21
 - Refines: 0009 (bindings of a driver's library, written by hand and held
   to its header), 0013 (the encoder is no longer FFmpeg's), 0014 (what a
