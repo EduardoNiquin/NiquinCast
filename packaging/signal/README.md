@@ -69,8 +69,11 @@ cast-host --signal signal.example:443/3f9c…
 cast-client --signal signal.example:443/3f9c… 192.0.2.7:47800
 ```
 
-The address after it is the one that the host was paired at. It is only its
-name here, and nobody connects to it; `cast-client --paired` lists them.
+The address after it is the one that the host was paired at;
+`cast-client --paired` lists them. The client tries it first and the server a
+second later, so the same command works on the network of the host and away from
+it. In the window of `niquincast` the server has a field in *Settings*, on both
+machines.
 
 ## Options
 

@@ -1,6 +1,7 @@
 # 0069. An interface
 
-- Status: accepted; refined by 0071 (installers, and an icon)
+- Status: accepted; refined by 0071 (installers, and an icon) and 0073 (the
+  tray icon is the host's, one window, and words shared by the programs)
 - Date: 2026-12-29
 - Refines: 0051 (who says why there is no stream), 0064 (a code without
   starting the host again, and names for hosts) and 0066 (what a machine can

@@ -1,6 +1,7 @@
 # 0070. Found through a server
 
-- Status: accepted
+- Status: accepted; refined by 0073 (the address is tried first, and the
+  server beside it a second later)
 - Date: 2026-12-29
 - Refines: 0005 and 0044 (the same identities are proved to a server, and to
   each other through it), 0008 (what a stranger on the internet can have of a

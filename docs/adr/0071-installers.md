@@ -1,6 +1,7 @@
 # 0071. Installers
 
-- Status: accepted
+- Status: accepted; refined by 0073 (the interface says when the firewall of
+  Windows blocks a host, and has the command that helps)
 - Date: 2026-12-29
 - Refines: 0054 (who puts the rule for `uinput` in its place) and 0069 (the
   three programs in one directory, and the entry of the menu)

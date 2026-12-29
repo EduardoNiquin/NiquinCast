@@ -117,13 +117,16 @@ language of the system. It starts the two others, which have to be beside it.
 - **This computer** says whether others may come in. "Allow access" starts a
   host that listens on the network, and "Let somebody in" shows an address and
   a code, to watch or to control. The host goes on when the window is closed,
-  and is there when it is opened again. On Linux the desktop asks which screen
-  to share.
+  and is there when it is opened again. For as long as it runs, an icon beside
+  the clock says so, and who is connected; it opens the window and stops the
+  host. Windows hides new icons behind the arrow there. A notification says when
+  somebody comes in. On Linux the desktop asks which screen to share.
 - **Computers** has those that this one can show. "Add a computer" asks for
   the address and the code; from then on one press connects.
 - **Settings** has the server that finds your computers from other networks, the
   address to listen on, the direct path, the sound, how frames wait for the
-  display and the most megabits a second. "Try it" says
+  display and the most megabits a second. What changes for a host that runs
+  counts once it is started again, for which there is a button. "Try it" says
   what this computer can do.
 
 UDP port 47800 has to be allowed through the firewall of the computer that is
