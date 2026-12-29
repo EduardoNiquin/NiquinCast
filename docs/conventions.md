@@ -79,12 +79,16 @@ An error that only one type returns lives in the file of that type.
 - Record measurements with `cast_core::metrics`. Aggregate per-frame values
   before recording them.
 - Console verbosity: `CAST_LOG` (default `info`). File verbosity:
-  `CAST_LOG_FILE` (default `debug`). Both accept directives such as
+  `CAST_LOG_FILE` (default `debug`, and `warn` for QUIC, which says something
+  of every packet that makes no sense). Both accept directives such as
   `info,cast_core=trace`.
+- What a stranger can cause is logged at `debug`, and little of it each time:
+  the log is not theirs to fill.
 - Panics on any thread are logged as `error` events automatically.
 - Binaries start through `cast_core::app::run`, which sets up logging and
   logs the error that stops the process, with its causes.
-- Log files are JSON lines, rotated daily, 14 files kept:
+- Log files are JSON lines, rotated daily, 14 files kept. A program writes
+  64 MiB a day at the most, and its last line says that the log is full:
   - Linux: `~/.local/state/niquincast/logs/`
   - Windows: `%LOCALAPPDATA%\NiquinCast\data\logs\`
 

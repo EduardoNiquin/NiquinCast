@@ -5,6 +5,9 @@
 //! - **Console** (stderr): compact, human-readable. Filtered by the environment variable `CAST_LOG`.
 //! - **File**: one JSON object per line, rotated daily. Filtered by `CAST_LOG_FILE`.
 //!
+//! A file takes so much in a day and no more: whoever finds a way to have a
+//! program log without end does not fill the disk with it.
+//!
 //! Both filters use the [`EnvFilter`] directive syntax, e.g. `info,cast_core=trace`.
 //!
 //! Metrics are events too ([`crate::metrics`]). They are many and made for
@@ -15,6 +18,8 @@
 //! Panics are logged as `ERROR` events before the usual panic report is
 //! printed, so a crash on any thread leaves a trace in the log file.
 
+mod bounded;
+
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
@@ -24,6 +29,7 @@ use tracing_subscriber::filter::{FilterExt, filter_fn};
 use tracing_subscriber::layer::{Filter, SubscriberExt};
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
+use self::bounded::Bounded;
 use crate::console;
 use crate::paths::{self, NoHomeDirectory};
 
@@ -33,7 +39,9 @@ const CONSOLE_FILTER_ENV: &str = "CAST_LOG";
 const FILE_FILTER_ENV: &str = "CAST_LOG_FILE";
 
 const DEFAULT_CONSOLE_FILTER: &str = "info,cast::metrics=off";
-const DEFAULT_FILE_FILTER: &str = "debug";
+/// QUIC says something at `debug` of every packet that makes no sense, which
+/// anybody can send as often as they like.
+const DEFAULT_FILE_FILTER: &str = "debug,quinn=warn,quinn_proto=warn,quinn_udp=warn";
 const LOG_FILE_SUFFIX: &str = "jsonl";
 const MAX_LOG_FILES: usize = 14;
 
@@ -132,6 +140,9 @@ pub fn init(config: &LogConfig) -> Result<LogGuard, LogError> {
         .filename_suffix(LOG_FILE_SUFFIX)
         .max_log_files(MAX_LOG_FILES)
         .build(&config.directory)?;
+    let prefix = format!("{}.", config.app_name);
+    let written = bounded::size_of_the_newest(&config.directory, &prefix);
+    let appender = Bounded::over(appender, written);
     let (file_writer, guard) = tracing_appender::non_blocking(appender);
 
     let console = tracing_subscriber::fmt::layer()
