@@ -13,7 +13,10 @@ $ErrorActionPreference = 'Stop'
 $Earlier, $Installer = (Resolve-Path $Earlier, $Installer).Path
 $directory = "$env:LOCALAPPDATA\Programs\NiquinCast"
 $entry = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\NiquinCast.lnk"
-$list = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+# Where Windows keeps its list of installed programs: for a user, and for all.
+$lists = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
 # Stands for the identity, the paired machines and the settings.
 $kept = "$env:LOCALAPPDATA\NiquinCast\data\kept-by-the-user"
 
@@ -40,8 +43,11 @@ function Confirm-Installed {
     Confirm-That (-not (Compare-Object $files $expected)) "the directory has $files"
     $target = (New-Object -ComObject WScript.Shell).CreateShortcut($entry).TargetPath
     Confirm-That ($target -eq "$directory\niquincast.exe") "the menu starts $target"
-    $listed = @(Get-ItemProperty $list | Where-Object DisplayName -EQ 'NiquinCast')
-    Confirm-That ($listed.Count -eq 1) "it is listed once, as version $($listed.DisplayVersion)"
+    # A list that nothing was ever put in is not there at all.
+    $listed = @(Get-ItemProperty $lists -ErrorAction SilentlyContinue |
+            Where-Object DisplayName -EQ 'NiquinCast')
+    Confirm-That ($listed.Count -eq 1) `
+        "it is listed once, as version $($listed.DisplayVersion), in $($listed.PSParentPath)"
 }
 
 New-Item -Force $kept | Out-Null
