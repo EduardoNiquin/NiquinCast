@@ -1,6 +1,7 @@
 # 0054. Gamepads
 
-- Status: accepted
+- Status: accepted; refined by 0071 (an installer puts the rule for `uinput`
+  in its place)
 - Date: 2026-12-28
 - Refines: 0008 (what a client can make a host create), 0010 (what the
   third thread of a client sends), 0046 (`uinput` again, for what a desktop
