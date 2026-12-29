@@ -3,8 +3,9 @@
 //! An encoder of a card is waited for by its driver, and Intel's waits by
 //! sleeping. Windows ends a sleep at a tick of its timer, every 15.6 ms
 //! unless a program asks for more, so that a frame that takes 6 ms took 30.
-//! And a program that shows no window may be run slowly, to save power, or
-//! have its wish for a finer timer ignored (ADR 0068).
+//! And a program that Windows takes to be in the background may be run
+//! slowly, to save power, or have its wish for a finer timer ignored
+//! (ADR 0068).
 
 #![allow(
     unsafe_code,
@@ -53,8 +54,8 @@ impl Drop for FineTimer {
     }
 }
 
-/// Has Windows run this program at full speed and heed its timer although
-/// it shows no window. For as long as it runs: a program that waits costs
+/// Has Windows run this program at full speed and heed its timer, even if
+/// it takes it to be in the background. For as long as it runs: a program that waits costs
 /// no more for it.
 pub(super) fn run_at_full_speed() {
     let speed = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;

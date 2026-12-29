@@ -1,7 +1,7 @@
 # 0058. An encoder for any card on Windows
 
 - Status: accepted
-- Date: 2026-12-28
+- Date: 2026-12-28, amended 2026-12-29 with what a first card made of it
 - Refines: 0009 (a library of the system's, loaded when a program runs),
   0013 (cards that are not NVIDIA's), 0031 (an encoder that takes pictures
   of Direct3D 11), 0036 (what is looked for after NVENC, and recovery
@@ -56,7 +56,7 @@ used. The device made for it is the one a capturer is handed.
 
 | | Asked | Without it |
 |---|---|---|
-| Rate | capped at the bitrate, which is the mean too | a constant rate |
+| Rate | the bitrate as the mean, with a cap 1.75 times as high | a constant rate |
 | Buffer | the bits of four frames ([ADR 0039](0039-an-encoder-that-keeps-to-its-rate.md)) | the driver's own |
 | Delay | low latency, no frame that depends on a later one | found out by the first picture |
 | Keyframes | every 65,535 frames, and when asked | when the driver likes |
@@ -77,8 +77,35 @@ frames. A keyframe without parameter sets gets them.
 
 **How fine a frame is, is read from it**: the quantizer its first slice
 starts with. The attribute Media Foundation has for it is not one that
-drivers must set. It is what `can_refine` goes by; it is where the slice
-starts, not the mean of the frame.
+drivers must set. It is where the slice starts, not the mean of the frame.
+
+**Whether a picture can be made finer is judged by its size too.** Intel's
+encoder starts every slice at 26 and chooses anew in each macroblock, and
+the attribute says one number for the whole stream. By either, a still
+picture would never be done. So `can_refine` also says no when a frame costs
+less than a bit for each macroblock: it left nearly all of the picture as it
+was. One such frame may come in the middle, and the host stops only after
+two in a row ([ADR 0021](0021-a-still-picture-and-the-floor-on-quality.md)).
+
+**A new rate is a new mean, and nothing else.** On Intel's driver a new
+buffer, or a mean and a cap together, starts the stream anew with a keyframe.
+And the encoder dies when two frames at the new mean do not fit in the buffer
+it was opened with: it posts an error without a reason, and refuses every
+picture after it with `MF_E_NOTACCEPTING`. Opened at 2 Mbit/s and 60 frames a
+second:
+
+| Buffer | Lives through a rise to | Dies at |
+|---|---|---|
+| 16,666 bytes | 3 Mbit/s | 4 |
+| 66,666 bytes, four frames | 10 | 16 |
+| 133,333 bytes | 30 | 34 |
+
+So a stream has room for 1.75 times the rate it was opened with, which is
+its cap, and starts anew with a keyframe above that.
+
+**An encoder that dies in a stream is replaced once**, and the picture is
+encoded by the next one, as a keyframe. If that one fails too, the session
+ends.
 
 **Recovery is a keyframe, unless the user of the host asks for more.** Media
 Foundation has no way to say that a frame was lost. What it has is long-term
@@ -106,10 +133,22 @@ texture that is larger.
 
 ## Consequences
 
-- **No card has run this yet.** What was seen to work, on Linux, is in the
-  list below. What Intel's driver makes of it is not known: the delay, the
-  rate after a cut, which wishes it refuses. The step in the roadmap says how
-  to find out.
+- **One card has run this**: Intel's Iris Xe, whose encoder refuses none of
+  the wishes above and honours the distance between keyframes. AMD's,
+  Qualcomm's and NVIDIA's drivers have not.
+- After a cut it follows within 0.2 s, and then spends too much for a while,
+  as it uses what it saved before: 12.6 Mbit/s where 8 were asked for. The
+  host sees that and asks for less, and with that the second after a cut
+  from 20 to 8 took 9.3.
+- **The cap costs quality after a change of the whole picture.** At 2 Mbit/s
+  a new 720p desktop starts at 27 dB and takes about 100 frames to reach 42.
+  With a rate that has a mean and no cap it starts at 41, but single frames
+  take 5 to 20 times their share, which a narrow connection holds back for
+  as long. The cap stays, because of the delay. Which one looks better is
+  for a person to judge. A constant rate is no way out: that encoder then
+  ignores a new mean.
+- How long a frame takes, and what it takes of Windows to have it on time, is
+  in [ADR 0068](0068-an-encoder-served-on-time-on-windows.md).
 - What decides is tested without Windows: whose turn it is, what may be
   referred to, the parameter sets, the quantizer of a real stream of NVENC's,
   the conversion.
