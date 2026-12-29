@@ -18,8 +18,8 @@ use std::ptr::{self, NonNull};
 
 use cast_frame::{Codec, CpuBuffer, Size};
 
-use super::Device;
 use super::api::{self, Config, InitializeParams, Status};
+use super::card::{self, Device};
 use super::library::Interface;
 
 /// The finest quantizer the card is let use: no finer than the eye can
@@ -171,7 +171,7 @@ impl Session {
         let _current = device.current();
         let mut params: api::OpenSessionParams = api::zeroed();
         params.version = api::OPEN_SESSION_VER;
-        params.device_type = Device::TYPE;
+        params.device_type = card::DEVICE_TYPE;
         params.device = device.handle();
         params.api_version = api::API_VERSION;
         let mut encoder = ptr::null_mut();

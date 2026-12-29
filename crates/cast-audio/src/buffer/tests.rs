@@ -147,6 +147,29 @@ fn on_an_even_network_every_frame_is_played_soon_after_it_came() {
 }
 
 #[test]
+fn the_report_says_when_the_sound_that_is_heard_was_captured() {
+    // One in ten is lost: a frame that is guessed has its time too.
+    let packets = (0..2_000).filter(|number| number % 10 != 5);
+    let mut trial = Trial::of(packets.map(|number| (ms(3), packet(number))));
+
+    for second in 2..19 {
+        trial.play_until(ms(second * 1_000));
+
+        let (captured, turn) = trial.buffer.report().taken.unwrap();
+        let turn = turn - trial.start;
+        // What is taken now may be the end of one frame and the beginning
+        // of the next.
+        assert!(
+            turn.abs_diff(trial.now) < ms(20),
+            "its turn was at {turn:?}"
+        );
+        let (_, delay) = *trial.delays.last().unwrap();
+        let said = turn.saturating_sub(captured);
+        assert!(said.abs_diff(delay) < ms(1), "{said:?}, not {delay:?}");
+    }
+}
+
+#[test]
 fn sound_is_held_for_as_long_as_packets_vary_and_no_longer() {
     for vary in [5.0, 20.0] {
         let mut noise = noise();
@@ -162,6 +185,33 @@ fn sound_is_held_for_as_long_as_packets_vary_and_no_longer() {
         let (longest, _) = trial.delay_since(ms(20_000));
         assert!(longest < LEAST + vary, "{vary} ms: {longest:.2} ms");
     }
+}
+
+#[test]
+fn sound_is_held_longer_for_as_long_as_somebody_asks() {
+    let mut trial = Trial::of((0..9_000).map(|number| (ms(0), packet(number))));
+    let mut asked = |least, seconds: u64| {
+        trial.buffer.hold_at_least(least);
+        let start = trial.now;
+        trial.play_until(start + ms(seconds * 1_000));
+        trial.delay_since(start + ms((seconds - 1) * 1_000))
+    };
+
+    // The frame itself is on top of all.
+    let (longest, shortest) = asked(ms(60), 30);
+    assert!(longest < 71.0 && shortest > 70.0, "{shortest} to {longest}");
+    // More than is granted: 100 ms beyond the 12 that the network calls for.
+    let (longest, shortest) = asked(ms(500), 30);
+    assert!(
+        longest < 123.0 && shortest > 122.0,
+        "{shortest} to {longest}"
+    );
+    let (longest, _) = asked(Duration::ZERO, 29);
+    assert!(longest < LEAST, "{longest}");
+
+    // Nobody heard it being brought there.
+    let report = trial.report();
+    assert_eq!((report.guessed, report.skipped, report.late), (0, 0, 0));
 }
 
 #[test]

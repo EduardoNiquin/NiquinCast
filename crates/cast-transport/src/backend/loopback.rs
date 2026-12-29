@@ -7,20 +7,23 @@
 //! no limit on the bytes it carries.
 
 mod listener;
+mod queue;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 pub use self::listener::{LoopbackAddress, LoopbackListener, listen};
-use crate::{Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError};
+use self::queue::{End, Next, Queue};
+use crate::{
+    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
+};
 
 /// Creates the two ends of a connection.
 ///
 /// Each direction holds at most `capacity` unread messages; when it is full,
-/// sending blocks until the peer catches up.
+/// sending blocks until the peer catches up. Prompt messages are held apart
+/// from them.
 #[must_use]
 pub fn pair(capacity: NonZeroUsize) -> (Connection, Connection) {
     let (first_sender, second_receiver) = half(capacity);
@@ -32,20 +35,12 @@ pub fn pair(capacity: NonZeroUsize) -> (Connection, Connection) {
 }
 
 fn half(capacity: NonZeroUsize) -> (LoopbackSender, LoopbackReceiver) {
-    let (sender, receiver) = sync_channel(capacity.get());
-    let state = Arc::new(QueueState::default());
-    (
-        LoopbackSender {
-            queue: Some(sender),
-            state: Arc::clone(&state),
-            capacity: capacity.get(),
-        },
-        LoopbackReceiver {
-            queue: receiver,
-            state,
-            ended: false,
-        },
-    )
+    let queue = Arc::new(Queue::holding(capacity));
+    let sender = LoopbackSender {
+        queue: Arc::clone(&queue),
+        closed: false,
+    };
+    (sender, LoopbackReceiver { queue })
 }
 
 fn connection(sender: LoopbackSender, receiver: LoopbackReceiver) -> Connection {
@@ -55,43 +50,24 @@ fn connection(sender: LoopbackSender, receiver: LoopbackReceiver) -> Connection 
     }
 }
 
-/// What the sender of a queue needs to know about its other end.
-#[derive(Default)]
-struct QueueState {
-    /// Messages sent that the receiver has not taken yet.
-    unread: AtomicUsize,
-    receiver_gone: AtomicBool,
-}
-
-/// What travels through a queue.
-enum Item {
-    /// A message, and when it was sent: in one process, that is when it
-    /// arrived.
-    Message(Vec<u8>, Instant),
-    /// The sender closed the connection in an orderly way.
-    Closed,
-}
-
 struct LoopbackSender {
-    /// `None` once the connection has been closed from this side.
-    queue: Option<SyncSender<Item>>,
-    state: Arc<QueueState>,
-    capacity: usize,
+    queue: Arc<Queue>,
+    /// Whether the connection has been closed from this side.
+    closed: bool,
 }
 
 impl MessageSender for LoopbackSender {
     fn send(&mut self, _delivery: Delivery, message: Vec<u8>) -> Result<(), TransportError> {
-        let queue = self.queue.as_ref().ok_or(TransportError::Closed)?;
-        queue
-            .send(Item::Message(message, Instant::now()))
-            .map_err(|_| peer_gone())?;
-        self.state.unread.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        if self.closed {
+            return Err(TransportError::Closed);
+        }
+        self.queue
+            .put(message, Instant::now())
+            .map_err(|_| peer_gone())
     }
 
     fn is_congested(&mut self) -> bool {
-        !self.state.receiver_gone.load(Ordering::Relaxed)
-            && self.state.unread.load(Ordering::Relaxed) >= self.capacity
+        self.queue.is_full()
     }
 
     /// A queue in memory carries messages of any size as fast as they
@@ -100,11 +76,38 @@ impl MessageSender for LoopbackSender {
         None
     }
 
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        Box::new(LoopbackPromptSender(Arc::clone(&self.queue)))
+    }
+
     fn close(&mut self) -> Result<(), TransportError> {
-        match self.queue.take() {
-            Some(queue) => queue.send(Item::Closed).map_err(|_| peer_gone()),
-            None => Ok(()),
+        if std::mem::replace(&mut self.closed, true) {
+            return Ok(());
         }
+        self.queue.end(End::InOrder).map_err(|_| peer_gone())
+    }
+}
+
+impl Drop for LoopbackSender {
+    fn drop(&mut self) {
+        // Changes nothing if it was closed. A peer that is gone does not
+        // need to hear of it.
+        let _ = self.queue.end(End::Dropped);
+    }
+}
+
+/// Sends what goes ahead of all else in the queue.
+struct LoopbackPromptSender(Arc<Queue>);
+
+impl PromptSender for LoopbackPromptSender {
+    fn send(&mut self, message: Vec<u8>) -> Result<(), TransportError> {
+        self.0.put_first(message, Instant::now()).map_err(|ended| {
+            if ended.in_order {
+                TransportError::Closed
+            } else {
+                peer_gone()
+            }
+        })
     }
 }
 
@@ -113,33 +116,22 @@ fn peer_gone() -> TransportError {
 }
 
 struct LoopbackReceiver {
-    queue: Receiver<Item>,
-    state: Arc<QueueState>,
-    ended: bool,
+    queue: Arc<Queue>,
 }
 
 impl Drop for LoopbackReceiver {
     fn drop(&mut self) {
-        self.state.receiver_gone.store(true, Ordering::Relaxed);
+        self.queue.abandon();
     }
 }
 
 impl MessageReceiver for LoopbackReceiver {
     fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
-        if self.ended {
-            return Ok(Received::Ended);
-        }
-        match self.queue.recv_timeout(timeout) {
-            Ok(Item::Message(message, arrived)) => {
-                self.state.unread.fetch_sub(1, Ordering::Relaxed);
-                Ok(Received::Message(message, arrived))
-            }
-            Ok(Item::Closed) => {
-                self.ended = true;
-                Ok(Received::Ended)
-            }
-            Err(RecvTimeoutError::Timeout) => Ok(Received::TimedOut),
-            Err(RecvTimeoutError::Disconnected) => Err(TransportError::Lost(
+        match self.queue.take(timeout) {
+            Next::Message(message, sent) => Ok(Received::Message(message, sent)),
+            Next::Nothing => Ok(Received::TimedOut),
+            Next::End(End::InOrder) => Ok(Received::Ended),
+            Next::End(End::Dropped) => Err(TransportError::Lost(
                 "the peer went away without closing".to_owned(),
             )),
         }
@@ -345,5 +337,54 @@ mod tests {
         assert_eq!(message(&mut client), &[1]);
         assert_eq!(message(&mut client), &[2]);
         assert!(blocked.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_prompt_message_goes_ahead_of_those_that_wait() {
+        let (mut host, mut client) = pair(ONE);
+        let mut prompt = host.sender.prompt();
+
+        send(&mut host, &[1]).unwrap();
+        prompt.send(vec![2]).unwrap();
+        prompt.send(vec![3]).unwrap();
+
+        assert_eq!(message(&mut client), &[2]);
+        assert_eq!(message(&mut client), &[3]);
+        assert_eq!(message(&mut client), &[1]);
+    }
+
+    #[test]
+    fn prompt_messages_neither_wait_nor_congest_a_connection_nobody_reads() {
+        let (host, mut client) = pair(ONE);
+
+        let mut host = bounded(move || {
+            let mut prompt = host.sender.prompt();
+            for number in 0..100 {
+                prompt.send(vec![number]).unwrap();
+            }
+            host
+        });
+
+        assert!(!host.sender.is_congested());
+        host.sender.close().unwrap();
+        // The newest of them are those that are kept.
+        for number in 92..100 {
+            assert_eq!(message(&mut client), &[number]);
+        }
+        assert_eq!(recv(&mut client).unwrap(), Received::Ended);
+    }
+
+    #[test]
+    fn prompt_messages_end_with_their_connection() {
+        let (mut host, client) = pair(ONE);
+        let mut prompt = host.sender.prompt();
+        host.sender.close().unwrap();
+        assert!(matches!(prompt.send(vec![1]), Err(TransportError::Closed)));
+        drop(client);
+
+        let (host, client) = pair(ONE);
+        let mut prompt = host.sender.prompt();
+        drop(client);
+        assert!(matches!(prompt.send(vec![1]), Err(TransportError::Lost(_))));
     }
 }

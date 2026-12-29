@@ -76,7 +76,8 @@ pub(super) struct Cursor {
     /// How it looks when it is to be seen. None for one that is blank, or
     /// that nothing was said of yet.
     shape: Option<PointerShape>,
-    /// What was last made known of its look and of its place.
+    /// What was last made known of its look and, while it is to be seen, of
+    /// its place.
     look: Option<PointerNews>,
     place: Option<Place>,
 }
@@ -108,6 +109,7 @@ impl Cursor {
         }
 
         let seen = self.shape.as_ref().filter(|_| described.is_there);
+        let is_seen = seen.is_some();
         let look = seen.map_or(PointerNews::Unseen, |shape| {
             PointerNews::Looks(shape.clone())
         });
@@ -117,10 +119,11 @@ impl Cursor {
         }
 
         let (x, y) = described.position;
-        let place = Place::nearest(x.into(), y.into(), size)
-            .filter(|place| described.is_there && self.place != Some(*place));
-        self.place = place.or(self.place);
-        look.into_iter().chain(place.map(PointerNews::At)).collect()
+        let place = Place::nearest(x.into(), y.into(), size).filter(|_| is_seen);
+        let is_new = place != self.place;
+        self.place = place;
+        let place = place.filter(|_| is_new).map(PointerNews::At);
+        look.into_iter().chain(place).collect()
     }
 }
 
@@ -290,6 +293,7 @@ mod tests {
         news.iter()
             .map(|news| match news {
                 PointerNews::Unseen => "unseen",
+                PointerNews::Held => "held",
                 PointerNews::Looks(_) => "looks",
                 PointerNews::At(_) => "at",
                 PointerNews::Following => "following",
@@ -333,7 +337,8 @@ mod tests {
         let gone = said(0, (0, 0), (0, 0), 0);
         assert_eq!(cursor.learn_from(&gone, PICTURE), [PointerNews::Unseen]);
         assert_eq!(cursor.learn_from(&gone, PICTURE), []);
-        let back = cursor.learn_from(&said(1, (9, 9), (0, 0), 0), PICTURE);
+        // Where it was before, too: nobody was told that it stayed there.
+        let back = cursor.learn_from(&said(1, (50, 40), (0, 0), 0), PICTURE);
 
         assert_eq!(kinds(&back), ["looks", "at"]);
     }
@@ -348,18 +353,21 @@ mod tests {
             cursor.learn_from(&said_with(Size::new(2, 2), (0, 0), WRITTEN), PICTURE);
 
             let news = cursor.learn_from(&blank, PICTURE);
+            let moved = cursor.learn_from(&said(1, (51, 40), (0, 0), 0), PICTURE);
 
             assert_eq!(news, [PointerNews::Unseen]);
+            assert_eq!(moved, []);
         }
     }
 
     #[test]
     fn a_pointer_that_reaches_past_an_edge_is_at_that_edge() {
         let mut cursor = Cursor::default();
+        cursor.learn_from(&said_with(Size::new(2, 2), (0, 0), WRITTEN), PICTURE);
 
         let news = cursor.learn_from(&said(1, (-3, 100), (0, 0), 0), PICTURE);
 
-        assert_eq!(news, [PointerNews::Unseen, at(0.0, 99.0)]);
+        assert_eq!(news, [at(0.0, 99.0)]);
     }
 
     #[test]
@@ -404,7 +412,7 @@ mod tests {
 
             let news = cursor.learn_from(&with(field, value), PICTURE);
 
-            assert_eq!(kinds(&news), ["unseen", "at"], "{field} is {value}");
+            assert_eq!(kinds(&news), ["unseen"], "{field} is {value}");
         }
         assert_eq!(Cursor::default().learn_from(&whole[..27], PICTURE), []);
     }

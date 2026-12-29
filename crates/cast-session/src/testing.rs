@@ -9,7 +9,7 @@ use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_frame::{Pad, PadSlot, Rumble, Size};
 use cast_input::{Action, Gamepads, Injector, InputError, OnRumble};
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, Received, TransportError,
+    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
 };
 
 /// Longer than anything a test waits for: one that waits it out has failed.
@@ -95,6 +95,10 @@ impl MessageSender for Sink {
 
     fn capacity(&self) -> Option<u64> {
         None
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        unimplemented!("there is no sound here")
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

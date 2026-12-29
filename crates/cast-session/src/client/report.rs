@@ -29,6 +29,8 @@ struct Measured {
     round_trip: Option<Duration>,
     /// From capture to presentation, over the whole stream.
     latency: Span,
+    /// The same over the last window that was closed.
+    latency_of_late: Option<Duration>,
 }
 
 /// What one window counts.
@@ -48,6 +50,10 @@ struct Window {
     /// Of the frames whose time to the screen is known.
     screen: Span,
     latency: Span,
+    /// From capture to the player, of what was heard.
+    sound: Span,
+    /// Frames of sound that were guessed.
+    guessed: u64,
 }
 
 /// How a stream went over one window.
@@ -69,6 +75,18 @@ pub(crate) struct Report {
     pub(crate) latency: Option<(Duration, Duration)>,
     /// The way to the host and back, if it is known.
     pub(crate) round_trip: Option<Duration>,
+    /// The sound, if any was heard whose age is known.
+    pub(crate) sound: Option<SoundReport>,
+}
+
+/// How the sound of a stream went over one window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SoundReport {
+    /// From capture to its turn among the samples the player takes, on
+    /// average. What the player does with them comes on top.
+    pub(crate) latency: Duration,
+    /// Frames of 10 ms guessed each second, because they had not come.
+    pub(crate) guessed: f64,
 }
 
 impl Meter {
@@ -79,6 +97,7 @@ impl Meter {
                 replaced_before: 0,
                 round_trip: None,
                 latency: Span::default(),
+                latency_of_late: None,
             }),
         }
     }
@@ -124,6 +143,16 @@ impl Meter {
         measured.latency.add(stages.total());
     }
 
+    /// Counts that sound was heard, `age` after its capture if that is known,
+    /// and that `guessed` frames of it since the last had not come.
+    pub(crate) fn heard(&self, age: Option<Duration>, guessed: u64) {
+        let window = &mut self.measured().window;
+        if let Some(age) = age {
+            window.sound.add(age);
+        }
+        window.guessed = window.guessed.saturating_add(guessed);
+    }
+
     /// The report of the window, if at `now` it has lasted its time; a new
     /// one opens then. `replaced` is how many frames of the whole stream
     /// were replaced before they were shown.
@@ -156,7 +185,12 @@ impl Meter {
             stages: stages(),
             latency: window.latency.mean().zip(window.latency.longest()),
             round_trip: measured.round_trip,
+            sound: window.sound.mean().map(|latency| SoundReport {
+                latency,
+                guessed: measure::per_second(window.guessed, elapsed),
+            }),
         };
+        measured.latency_of_late = measured.window.latency.mean();
         measured.window = Window::starting_at(now);
         measured.replaced_before = replaced;
         Some(report)
@@ -166,6 +200,11 @@ impl Meter {
     /// it is known of any frame.
     pub(crate) fn latency(&self) -> Option<Duration> {
         self.measured().latency.mean()
+    }
+
+    /// The same over the window before this one, if any frame was shown.
+    pub(crate) fn latency_of_late(&self) -> Option<Duration> {
+        self.measured().latency_of_late
     }
 
     fn measured(&self) -> MutexGuard<'_, Measured> {
@@ -190,17 +229,19 @@ impl Window {
             present: Span::default(),
             screen: Span::default(),
             latency: Span::default(),
+            sound: Span::default(),
+            guessed: 0,
         }
     }
 }
 
 impl Report {
     /// Whether nothing of the stream moved: a screen that does not change
-    /// sends nothing.
+    /// sends nothing, and nor does a machine that plays nothing.
     pub(crate) fn is_still(&self) -> bool {
         // No rate is below nothing, so their sum is nothing only when
         // each of them is.
-        self.fps + self.bitrate + self.skipped + self.lost <= 0.0
+        self.fps + self.bitrate + self.skipped + self.lost <= 0.0 && self.sound.is_none()
     }
 
     /// Records the report as the metrics of a client, and says it in one
@@ -227,6 +268,10 @@ impl Report {
         if let Some(round_trip) = self.round_trip {
             metrics::duration("client.round_trip", round_trip);
         }
+        if let Some(sound) = self.sound {
+            metrics::duration("client.sound.latency", sound.latency);
+            metrics::record("client.sound.guessed", sound.guessed, Unit::FramesPerSecond);
+        }
 
         tracing::info!(
             fps = measure::tenths(self.fps),
@@ -244,6 +289,8 @@ impl Report {
                 .and_then(|stages| stages.screen)
                 .map(measure::millis),
             round_trip_ms = self.round_trip.map(measure::millis),
+            sound_ms = self.sound.map(|sound| measure::millis(sound.latency)),
+            sound_guessed = self.sound.map(|sound| measure::tenths(sound.guessed)),
             "client stream"
         );
     }
@@ -254,24 +301,27 @@ impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mbit = self.bitrate / 1e6;
         write!(f, "{:.0} fps \u{b7} {mbit:.1} Mbit/s", self.fps)?;
-        let (Some((latency, _)), Some(stages)) = (self.latency, self.stages) else {
-            return Ok(());
-        };
         let ms = |time: Duration| time.as_secs_f64() * 1_000.0;
-        write!(
-            f,
-            " \u{b7} {:.0} ms (host {:.0} + path {:.0} + queue {:.0} + decode {:.0} + show {:.0}",
-            ms(latency),
-            ms(stages.host),
-            ms(stages.path),
-            ms(stages.queue),
-            ms(stages.decode),
-            ms(stages.present),
-        )?;
-        if let Some(screen) = stages.screen {
-            write!(f, " + screen {:.0}", ms(screen))?;
+        if let (Some((latency, _)), Some(stages)) = (self.latency, self.stages) {
+            write!(
+                f,
+                " \u{b7} {:.0} ms (host {:.0} + path {:.0} + queue {:.0} + decode {:.0} + show {:.0}",
+                ms(latency),
+                ms(stages.host),
+                ms(stages.path),
+                ms(stages.queue),
+                ms(stages.decode),
+                ms(stages.present),
+            )?;
+            if let Some(screen) = stages.screen {
+                write!(f, " + screen {:.0}", ms(screen))?;
+            }
+            f.write_str(")")?;
         }
-        f.write_str(")")
+        if let Some(sound) = self.sound {
+            write!(f, " \u{b7} sound {:.0} ms", ms(sound.latency))?;
+        }
+        Ok(())
     }
 }
 
@@ -337,6 +387,7 @@ mod tests {
             stages: Some(stages(3, 20, 10, 5, 8)),
             latency: Some((46 * MS, 60 * MS)),
             round_trip: Some(40 * MS),
+            sound: None,
         };
         assert_eq!(report, expected);
     }
@@ -415,6 +466,7 @@ mod tests {
             stages: Some(stages(9, 138, 152, 6, 7)),
             latency: Some((312 * MS, 400 * MS)),
             round_trip: Some(276 * MS),
+            sound: None,
         };
 
         assert_eq!(
@@ -459,11 +511,47 @@ mod tests {
             stages: Some(to_the_screen(stages(9, 138, 152, 6, 7), 12)),
             latency: Some((324 * MS, 400 * MS)),
             round_trip: Some(276 * MS),
+            sound: None,
         };
 
         assert_eq!(
             report.to_string(),
             "60 fps \u{b7} 2.3 Mbit/s \u{b7} 324 ms (host 9 + path 138 + queue 152 + decode 6 + show 7 + screen 12)"
+        );
+    }
+
+    #[test]
+    fn a_report_says_how_old_the_sound_was_and_what_was_guessed_of_it() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        meter.heard(Some(40 * MS), 0);
+        meter.heard(Some(50 * MS), 3);
+        // Sound whose age is not known counts for what was guessed.
+        meter.heard(None, 1);
+
+        let report = meter.report_if_due(0, start + 2_000 * MS).unwrap();
+        let next = meter.report_if_due(0, start + 3_000 * MS).unwrap();
+
+        let expected = SoundReport {
+            latency: 45 * MS,
+            guessed: 2.0,
+        };
+        assert_eq!(report.sound, Some(expected));
+        assert_eq!(next.sound, None);
+    }
+
+    #[test]
+    fn a_picture_that_stands_still_with_sound_is_no_still_stream() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        meter.heard(Some(40 * MS), 0);
+
+        let report = meter.report_if_due(0, start + 1_000 * MS).unwrap();
+
+        assert!(!report.is_still());
+        assert_eq!(
+            report.to_string(),
+            "0 fps \u{b7} 0.0 Mbit/s \u{b7} sound 40 ms"
         );
     }
 
@@ -477,6 +565,7 @@ mod tests {
             stages: None,
             latency: None,
             round_trip: None,
+            sound: None,
         };
 
         assert_eq!(report.to_string(), "30 fps \u{b7} 0.5 Mbit/s");

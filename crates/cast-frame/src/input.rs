@@ -11,6 +11,9 @@ use crate::{Pad, PadSlot, Place};
 pub enum Input {
     /// They moved the pointer to this place in the picture.
     Pointer(Place),
+    /// They moved the mouse, while a program holds the pointer where it is:
+    /// what counts then is how far.
+    Motion(Motion),
     /// They turned the wheel, or moved their fingers over a touchpad.
     Wheel(Wheel),
     /// They pressed a button or a key, and hold it down from now on.
@@ -59,6 +62,31 @@ pub enum Button {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key(pub u8);
 
+/// How far a mouse was moved, in parts of what it counts in, before any
+/// desktop makes a fast hand go further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Motion {
+    /// To the right, or to the left if it is negative.
+    pub right: i32,
+    /// Down, or up if it is negative.
+    pub down: i32,
+}
+
+impl Motion {
+    /// The parts of one count: those that Wayland has, which gives a
+    /// touchpad and a mouse of high resolution less than one at a time.
+    pub const COUNT: i16 = 256;
+
+    /// How far this and what came `next` go together.
+    #[must_use]
+    pub const fn and(self, next: Self) -> Self {
+        Self {
+            right: self.right.saturating_add(next.right),
+            down: self.down.saturating_add(next.down),
+        }
+    }
+}
+
 /// How far a wheel was turned, in parts of a notch.
 ///
 /// A wheel of high resolution, and a touchpad, turn by less than a notch.
@@ -73,4 +101,20 @@ pub struct Wheel {
 impl Wheel {
     /// The parts of one notch.
     pub const NOTCH: i16 = 120;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motions_add_up_as_far_as_can_be_told() {
+        let motion = |right, down| Motion { right, down };
+
+        assert_eq!(motion(3, -5).and(motion(-1, -2)), motion(2, -7));
+        assert_eq!(
+            motion(i32::MAX, i32::MIN).and(motion(1, -1)),
+            motion(i32::MAX, i32::MIN)
+        );
+    }
 }

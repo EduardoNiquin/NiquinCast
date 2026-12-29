@@ -12,15 +12,15 @@ use super::config::{MAX_ACK_DELAY, MAX_MESSAGE_LEN};
 use super::congestion::RealTimeController;
 use super::fragment::HEADER_LEN;
 use super::link::{CLOSE_ABORTED, Link, RELIABLE_STREAM, Violation};
-use super::loss::{Counts, LossEstimate};
+use super::loss::{Counts, LossEstimate, Losses, Told};
 use super::outgoing::Outgoing;
+use super::prompt::QuicPromptSender;
 use super::queueing::{PathState, Queueing};
 use super::repair::Kept;
-use crate::{Delivery, MessageSender, TransportError};
+use crate::{Delivery, MessageSender, PromptSender, TransportError};
 
 const NOT_TAKING: Violation = "the peer stopped taking data";
 const NOT_ACKNOWLEDGING: Violation = "the peer stopped acknowledging data";
-const NO_DATAGRAMS: Violation = "the peer takes no datagrams";
 
 /// How often the state of the path is written to the log, while somebody
 /// asks whether the connection is congested.
@@ -47,7 +47,8 @@ pub(super) struct QuicSender {
     /// The share of the bytes of datagrams that is messages.
     carried: Carried,
     queueing: Queueing,
-    loss_seen: f64,
+    /// What the path was last seen to lose.
+    losses: Losses,
     closed: bool,
     /// When the state of the path was last written to the log.
     path_logged: Instant,
@@ -67,7 +68,10 @@ impl QuicSender {
             loss: LossEstimate::default(),
             carried: Carried::default(),
             queueing: Queueing::default(),
-            loss_seen: 0.0,
+            losses: Losses {
+                share: 0.0,
+                run: 1.0,
+            },
             closed: false,
             path_logged: Instant::now(),
         }
@@ -102,21 +106,18 @@ impl QuicSender {
         let link = &self.link;
         let Some(largest) = link.connection.max_datagram_size() else {
             // The connection has ended, or the peer broke the mapping.
-            return Err(match link.failure() {
-                Some(failure) => failure,
-                None if link.connection.close_reason().is_some() => TransportError::Closed,
-                None => link.give_up(NO_DATAGRAMS),
-            });
+            return Err(link.takes_no_datagrams());
         };
         let path = link.connection.stats().path;
         let counts = Counts {
             sent: path.sent_packets,
             lost: path.lost_packets,
+            told: told(link.connection.congestion_state()).unwrap_or_default(),
         };
-        let loss = self.loss.observe(counts, Instant::now());
-        self.loss_seen = loss;
+        let losses = self.loss.observe(counts, Instant::now());
+        self.losses = losses;
         let room = largest.saturating_sub(HEADER_LEN);
-        let shape = Shape::cut(message.len(), room, |data| code::parity_for(data, loss)).ok_or(
+        let shape = Shape::cut(message.len(), room, |data| code::parity_for(data, losses)).ok_or(
             TransportError::MessageTooLarge {
                 len: message.len(),
                 limit: room.saturating_mul(usize::from(u16::MAX)),
@@ -203,6 +204,8 @@ impl MessageSender for QuicSender {
                 sent_packets = path.sent_packets,
                 congestion_events = path.congestion_events,
                 carried_share = self.carried.share(),
+                loss_share = self.losses.share,
+                loss_run = self.losses.run,
                 "the path"
             );
         }
@@ -213,6 +216,13 @@ impl MessageSender for QuicSender {
     /// carry, less what the parity and the headers of datagrams take of it.
     fn capacity(&self) -> Option<u64> {
         messages_carried(self.link.connection.congestion_state(), &self.carried)
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        Box::new(QuicPromptSender::new(
+            Arc::clone(&self.link),
+            self.outgoing.clone(),
+        ))
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -347,6 +357,15 @@ fn newest_round_trip(controller: Box<dyn Controller>) -> Option<Duration> {
         .downcast::<RealTimeController>()
         .ok()?;
     controller.newest_round_trip()
+}
+
+/// What `controller` was told of the packets lost and acknowledged.
+fn told(controller: Box<dyn Controller>) -> Option<Told> {
+    let controller = controller
+        .into_any()
+        .downcast::<RealTimeController>()
+        .ok()?;
+    Some(controller.told())
 }
 
 /// Waits for one step of a send that needs the peer to take data: a stream

@@ -1,12 +1,16 @@
 //! What the datagrams of this transport carry: a fragment of an unreliable
 //! message, with the header that says which message it belongs to, how
 //! that message is cut and where in it the fragment goes; or a request for
-//! the fragments of a message that its receiver could not put together.
+//! the fragments of a message that its receiver could not put together; or
+//! a prompt message, whole.
 
 /// First byte of a datagram that carries a fragment.
 pub(super) const FRAGMENT: u8 = 0x00;
 /// First byte of a datagram that asks for fragments again.
 pub(super) const REQUEST: u8 = 0x01;
+/// First byte of a datagram that carries a prompt message, which is all of
+/// the rest.
+pub(super) const PROMPT: u8 = 0x02;
 
 /// Bytes of the header, before the payload of the fragment: the kind of the
 /// datagram and the fields of [`Header`].

@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+cast-audio = { path = "crates/cast-audio" }
 cast-capture = { path = "crates/cast-capture" }
 cast-codec = { path = "crates/cast-codec" }
 cast-core = { path = "crates/cast-core" }

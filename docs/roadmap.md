@@ -199,15 +199,32 @@ Then:
       something else moves it. One that moves over a still screen costs no
       frame any more
       ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md))
-  - [ ] Tried by hand on KDE and from the laptop: the shapes over a text, a
-        link and the edge of a window, their size in a window and in full
-        screen, a pointer that somebody moves at the host, and one that a
-        video player hides
+  - [x] Tried by hand from the laptop by the user, on 2026-12-28, in a
+        window: one pointer that goes with the hand, takes the shapes of the
+        host and clicks where it points; one that somebody moves at the host
+        is seen in the picture, and the client's own comes back with the hand
+  - [ ] Tried by hand too: the size of the pointer in full screen, and one
+        that a video player hides
   - [ ] Seen that KDE does not ask again which screen to share, and that the
         screen still stays on the card without the pointer in it
   - [ ] If it is felt: a pointer that looks different without having moved,
         which KDE tells only with the next move or picture
-- [ ] A pointer that a program holds, as games do: motion instead of places
+- [x] A pointer that a program holds, as games do: motion instead of places.
+      The host finds out by itself: a pointer that stays hidden when the
+      client moves it is held. The window then holds the mouse, and gives
+      the pointer back where the program shows it again
+      ([ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
+  - [ ] Tried by hand on KDE, in a window and in full screen: a game that
+        turns its view, with a button held as it takes the pointer and as it
+        gives it back, its menu, and one that runs before the client comes;
+        a video player that hides the pointer; and leaving a game with
+        Alt+Tab and coming back
+  - [ ] Seen that KDE does not ask again for the pointer and the keyboard
+  - [ ] Tried by hand with a client on Windows: that the motion is the plain
+        one of the mouse, and that the pointer comes out where the game has
+        left it
+  - [ ] If it is felt: a pointer that a program hides without holding it, and
+        that goes to another display of the host
 - [x] A window that opens at the size of the stream, and a full-screen mode,
       with the report of the stream drawn over the picture: a window without
       a title bar has nowhere to show it. Chords with Ctrl, Alt and Shift
@@ -228,9 +245,11 @@ Then:
       and rest and go by the same rules. On one machine a button reaches a
       program there in 1.1 ms, and a rumble comes back in 7.9
       ([ADR 0054](adr/0054-gamepads.md))
-  - [ ] Tried by hand from the laptop with a real one: in a game, plugged in
-        and out while the stream runs, two at once, rumble, and the window
-        without the focus
+  - [x] Tried by hand from the laptop with an Xbox controller by the user, on
+        2026-12-28: every button, stick and trigger answers in the settings of
+        the host's desktop
+  - [ ] Tried by hand too: in a game, plugged in and out while the stream
+        runs, two at once, rumble, and the window without the focus
   - [ ] What the gamepad of an Xbox 360 has no place for, once somebody
         misses it: paddles, a touchpad, motion, motors in the triggers
   - [ ] A gamepad the host made is not taken for one of the client's when
@@ -243,10 +262,21 @@ Then:
       ([ADR 0050](adr/0050-a-crate-for-sound.md)) (#49)
   - [ ] Heard by hand on a sound card, on Linux and on Windows, with what
         SDL says its period is and the delay that is felt
-- [ ] **Audio, second half: sound in the stream.** A message for it, sent
+- [x] **Audio, second half: sound in the stream.** A message for it, sent
       beside the video and played by the client, in time with the picture;
       a host without sound to capture and a client without an output go on
-      without it
+      without it. It goes ahead of the frames, in datagrams that are never
+      sent again, each with the piece before it once more
+      ([ADR 0055](adr/0055-sound-in-the-stream.md))
+  - [ ] What sound takes, off the rate that the encoder is asked for, and less
+        of it on a link too narrow for both
+  - [ ] Heard by hand at the laptop, over the network, beside a video with
+        speech: whether the lips fit, and whether anything crackles
+  - [ ] Host and client on one machine without hearing each other: the
+        output of the client left out of what the host captures
+  - [ ] Sound that comes back by itself when its source or the output of the
+        client failed
+  - [ ] A client that says it plays no sound, so that none is sent to it
   - [ ] Opus told how many packets are lost, once the connection says so:
         it recovers sooner, and is 2 dB worse meanwhile
   - [ ] What Windows plays, captured, by the loopback of WASAPI
@@ -380,9 +410,28 @@ Then:
         frames in that second, half a second late. So does the second in
         which a link narrows from 20 to 2.5 Mbit/s: 10 to 23 frames,
         up to 0.8 s late. Both are the congestion controller's (ADR 0039)
-  - [ ] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
-        burst of five exceeds the parity of more frames, and their repairs
-        cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037)
+  - [x] Parity sized for losses in bursts: with datagrams of 1,200 bytes a
+        burst of five exceeded the parity of more frames, and their repairs
+        cost 7 to 20 ms of median latency at 720p over 260 ms (ADR 0037).
+        The sender measures how many packets the path loses in a row, from
+        QUIC's acknowledgements, and parity covers whole runs of that
+        length. With one packet in 50 lost, five in a row, a 1080p test
+        pattern at 8 Mbit/s over 20 took 167 to 172 ms from capture to
+        presentation at 260 ms where it took 368 to 414 and lost 10 to 21
+        frames in 24 s, and 85 to 90 at 100 ms where it took 130 to 133,
+        for a quarter more on the wire; on 2026-12-28, 161 where it took 330
+        to 332, and 81 to 82 where 115 to 122. 720p over 260 ms took 215 to
+        220 where it took 239 to 255. Losses that fall apart get the parity
+        they got. Over 2.5 Mbit/s and 30 ms it neither gains nor costs
+        anything that shows
+        ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md))
+  - [ ] Parity for runs by the room the link has. A frame of fewer datagrams
+        than a run gets the parity of losses that fall apart; as much
+        parity as data took 720p over 20 Mbit/s and 260 ms in bursts from
+        215 to 220 ms to 157, 211 and 157, and cost almost a quarter of the
+        frames over 2.5 Mbit/s, where parity for whole runs gains nothing
+        either. What the connection carries, against what the stream
+        sends, would tell the two apart (ADR 0040)
   - [x] A start whose first keyframe filled the window while only the
         packets that set the connection up came back, 30 ms late, fell to
         the least rate, 128 kbit/s, and grew from there by 5% a round
@@ -401,7 +450,10 @@ Then:
         over after one burst, to half of what it measured the path to
         carry each time; and one such round trip that carried a few
         hundred bytes ends the doubling of the start, at 850 kbit/s
-        (ADR 0041)
+        (ADR 0041). On 2026-12-28, with every processor taken twice over, 5
+        runs of 60 of a stream of 4.3 Mbit/s over 100 ms sent in four
+        seconds a quarter to a half of what the others did, as they do when
+        the start is made to end there
   - [x] A message that takes long to cross its link, as a keyframe over a
         narrow one, was given up after one pause of the path or of either
         machine, while it went on arriving: the client asked for all it
@@ -412,7 +464,10 @@ Then:
         `a_delivery_that_takes_long_is_waited_for_at_the_close` fail on
         CI's Windows runner in three runs; held up for 150 ms, the test
         failed 5 times of 5, and in none of 54 with one to eight pauses now
-        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38)
+        ([ADR 0042](adr/0042-a-message-that-is-still-arriving.md)) (#38). It
+        also made `messages_that_lost_datagrams_arrive_whole` lose its
+        second message with every processor taken twice over: in 7 runs of
+        200 before, and in 1 of 920 since
   - [x] After a queue had drained, a stream stood still for as long as the
         queue had taken, and a round trip more, if the path lost the one
         acknowledgement of its next frame; and the time a path stood idle
@@ -682,6 +737,10 @@ Then:
   - [ ] Whether an encoder that works on threads of its own is held up by
         the capture, which keeps the device while it waits for a picture.
         If it is, the wait has to be cut in short ones with pauses between
+  - [ ] What the pointer of Windows looks like and where it is, for the
+        client to draw, and to find out when a game holds it
+        ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
+        [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
   - [ ] The display chosen by the user, and not the primary one alone
   - [ ] The region that control goes by follows a display that changes its
         size or place while it is streamed: it is read once, when the
@@ -703,7 +762,20 @@ Then:
   - [ ] Pictures in textures larger than they are, if the capturer makes such
   - [ ] One reader of H.264's parameter sets for NVENC's backend and Media
         Foundation's: the second reads and writes more, and could serve both
-- [ ] Linux client: hardware decoding and presentation
+- [x] **Linux client: hardware decoding and presentation.** On an NVIDIA card
+      with its own driver, HEVC and H.264 are decoded through NVDEC's own
+      interface and shown by SDL's OpenGL without leaving the card, a picture
+      out for every frame in. A Fedora client takes HEVC with it
+      ([ADR 0060](adr/0060-a-linux-client-on-the-card.md))
+  - [ ] Looked at on a real screen. It was measured in a window nobody sees;
+        the record says what to look for
+  - [ ] Intel and AMD cards, with Mesa: they decode in software. Vulkan
+        Video reaches both, and needs the headers of the stream taken apart
+        and its reference pictures kept by this program; Fedora leaves
+        H.264 and HEVC out of what its Mesa decodes on AMD's. No software
+        driver decodes there, so it needs such a machine
+  - [ ] A stream that the card gives up on goes on on the processor, as on
+        Windows, where the processor decodes its codec
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
@@ -801,7 +873,7 @@ it is in the way, or between steps.
       [ADR 0030](adr/0030-video-on-datagrams.md)) (#32)
 - [ ] A gate that builds each layer without its features
 - [ ] `cargo xtask hardware`, for the tests that need the card or a node of
-      PipeWire: twenty are ignored and no gate runs them
+      PipeWire: over thirty are ignored and no gate runs them
 - [ ] vcpkg pinned to a commit in the action that builds FFmpeg for
       Windows, and both caches keyed by it
 - [ ] A run started by hand that only packages, and does not cancel the run
@@ -823,8 +895,15 @@ it is in the way, or between steps.
 - [ ] The floor on quality looked at on a real desktop, in colour: it was
       set by the brightness of one made for the purpose
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
-- [ ] A client on Linux that decodes HEVC, and H.264 without being a frame
-      late: Fedora's FFmpeg does neither
+- [ ] A client on Linux without an NVIDIA card that decodes HEVC, and H.264
+      without being a frame late: Fedora's FFmpeg does neither. It also ends
+      the stream at the first keyframe of what NVENC makes in H.264 of a
+      1440p picture, seen on 2026-12-28; the level that the 16 pictures kept
+      call for, 6.0, is the first thing to look at
+      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+- [ ] The CUDA driver is loaded and bound by hand in three crates, each with
+      the functions it calls: `cast-capture`, `cast-codec` and `cast-render`.
+      One home for it would be a foundation crate
 - [ ] One suite of contract tests shared by every transport backend; today
       loopback and QUIC are tested separately and differ in small ways
 - [ ] Test files split by what they cover, with one home for the helpers

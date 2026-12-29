@@ -30,6 +30,8 @@ pub(super) const CLOSE_ABORTED: VarInt = VarInt::from_u32(2);
 /// The peer broke the rules of this transport.
 pub(super) const CLOSE_VIOLATION: VarInt = VarInt::from_u32(3);
 
+const NO_DATAGRAMS: Violation = "the peer takes no datagrams";
+
 /// A way in which a peer broke the rules of this transport.
 pub(super) type Violation = &'static str;
 
@@ -147,6 +149,16 @@ impl Link {
         match self.error(&end) {
             TransportError::Closed => None,
             failure => Some(failure),
+        }
+    }
+
+    /// The error of a connection on which no datagram can be sent: it has
+    /// ended, or the peer broke the mapping, for which it ends.
+    pub(super) fn takes_no_datagrams(&self) -> TransportError {
+        match self.failure() {
+            Some(failure) => failure,
+            None if self.connection.close_reason().is_some() => TransportError::Closed,
+            None => self.give_up(NO_DATAGRAMS),
         }
     }
 

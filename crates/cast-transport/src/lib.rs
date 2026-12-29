@@ -66,13 +66,18 @@ pub trait MessageSender: Send {
     /// and by sending a lost packet of a reliable message again.
     fn capacity(&self) -> Option<u64>;
 
+    /// Another way of sending on this connection, on any thread, for small
+    /// messages that leave at once or not at all.
+    fn prompt(&self) -> Box<dyn PromptSender>;
+
     /// Ends the connection in an orderly way.
     ///
     /// Blocks until the messages already sent have been delivered, however
     /// long that takes while the peer goes on acknowledging them, or for an
     /// unreliable one until it had its chance to arrive; the peer's
     /// receiver then reports the end of the connection. Sending afterwards
-    /// fails with [`TransportError::Closed`].
+    /// fails with [`TransportError::Closed`]. Prompt messages are not waited
+    /// for.
     ///
     /// Dropping a sender without closing it tells the peer that the
     /// connection was lost.
@@ -82,6 +87,29 @@ pub trait MessageSender: Send {
     /// Returns [`TransportError::Lost`] when the connection is lost before
     /// everything was delivered.
     fn close(&mut self) -> Result<(), TransportError>;
+}
+
+/// Sends messages that are worth nothing unless they arrive soon, however
+/// much else the connection has to carry.
+///
+/// Such a message goes ahead of every other that waits to leave. It is lost
+/// as an unreliable one may be, but nothing is done about it: it is never
+/// sent again, and nothing is added to rebuild it. It does not count for
+/// [`MessageSender::is_congested`], so a source of them has to be one that
+/// takes little of what a connection carries.
+///
+/// The peer accepts it if it accepts unreliable messages of its size, and
+/// its receiver takes it as it takes any other message.
+pub trait PromptSender: Send {
+    /// Hands `message` to the transport, and never waits. If too many wait to
+    /// leave already, one of them is lost.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TransportError`] when the connection has ended, or the
+    /// message is larger than what a transport sends in one piece: about a
+    /// kilobyte, on a network.
+    fn send(&mut self, message: Vec<u8>) -> Result<(), TransportError>;
 }
 
 /// The receiving half of a connection.
@@ -131,7 +159,7 @@ pub enum Received {
 pub struct ReceiveLimits {
     /// Largest reliable message, in bytes.
     pub reliable: usize,
-    /// Largest unreliable message, in bytes.
+    /// Largest unreliable message, in bytes, a prompt one included.
     pub unreliable: usize,
     /// Bytes the memory of every message has to spare after its end, so
     /// that whoever takes the message can add that much to it without

@@ -4,9 +4,17 @@
 //! The streams are kept beside this file. A machine with an NVIDIA card
 //! makes them anew with the test that is ignored in `nvenc/tests.rs`.
 
+#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
+mod decoded;
+
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Size};
+use cast_frame::Size;
+#[cfg(feature = "nvenc")]
+use cast_frame::{Codec, EncodedFrame};
+
+#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
+pub(super) use self::decoded::{assert_each_is_as_it_went_in, pictures, stream};
 
 /// Size of the pictures of a stream.
 pub(super) const SIZE: Size = Size::new(256, 144);
@@ -66,30 +74,6 @@ pub(super) fn picture(index: u32) -> cast_frame::Frame {
         .collect();
     cast_frame::Frame::from_packed(SIZE, cast_frame::PixelFormat::Bgrx8, pixels, pts_of(index))
         .unwrap()
-}
-
-/// The stream of `codec` that is kept here, if one is.
-#[cfg(feature = "ffmpeg")]
-pub(super) fn stream(codec: Codec) -> Option<Vec<EncodedFrame>> {
-    let kept: &[u8] = match codec {
-        Codec::H264 => include_bytes!("quarters.h264.bin"),
-        Codec::Hevc => include_bytes!("quarters.hevc.bin"),
-        Codec::Raw => return None,
-    };
-    let mut rest = kept;
-    let mut frames = Vec::new();
-    while let Some((&keyframe, after)) = rest.split_first() {
-        let (len, after) = after.split_first_chunk::<4>().unwrap();
-        let (data, after) = after.split_at(usize::try_from(u32::from_le_bytes(*len)).unwrap());
-        frames.push(EncodedFrame {
-            codec,
-            keyframe: keyframe != 0,
-            pts: pts_of(u32::try_from(frames.len()).unwrap()),
-            data: data.to_vec().into(),
-        });
-        rest = after;
-    }
-    Some(frames)
 }
 
 /// The name of the file a stream of `codec` is kept in.

@@ -11,12 +11,23 @@ pub(super) const fn device(_canvas: &WindowCanvas) -> Option<GpuDevice> {
     None
 }
 
-/// Refuses: what a picture on the card is on this system is made for an
-/// encoder (ADR 0031), and no decoder hands one to a renderer.
+/// What is kept between two pictures that are copied into one texture:
+/// nothing.
+pub(super) struct Link;
+
+impl Link {
+    pub(super) const fn new() -> Self {
+        Self
+    }
+}
+
+/// Refuses: this system has no picture on the card, so nobody hands one to a
+/// renderer.
 pub(super) fn copy(
     _picture: &GpuPicture,
     _size: Size,
     _texture: &Texture,
+    _link: &mut Link,
 ) -> Result<(), RenderError> {
     Err(RenderError::Backend(
         "a picture on the graphics card of this system cannot be shown".into(),

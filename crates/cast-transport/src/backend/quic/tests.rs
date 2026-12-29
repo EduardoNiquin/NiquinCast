@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 mod capacity;
 mod datagrams;
 mod hostile;
+mod prompt;
 mod rate;
 mod raw_peer;
 mod slow_link;
@@ -17,10 +18,10 @@ mod stalled;
 use self::slow_link::SlowLink;
 use super::assembly::{MOST_PARTIAL, MOST_REQUESTS};
 use super::config::{
-    MAX_ACK_DELAY, MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, RECEIVE_QUEUE_CAPACITY,
-    SEND_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
+    MAX_ACK_DELAY, MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, PROMPT_QUEUE_CAPACITY,
+    RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
 };
-use super::fragment::{FRAGMENT, HEADER_LEN, MOST_ASKED, REQUEST};
+use super::fragment::{FRAGMENT, HEADER_LEN, MOST_ASKED, PROMPT, REQUEST};
 use super::link::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
 use super::repair::{KEPT_BYTES, MOST_KEPT};
 use super::{Identity, QuicListener};
@@ -1038,7 +1039,7 @@ fn a_first_packet_is_answered_with_less_than_a_handshake() {
 fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     // Spelled out, not read from the code under test: a value that changes
     // here has to change in `docs/protocol.md`, with the version it names.
-    assert_eq!(super::tls::ALPN, b"niquincast/4");
+    assert_eq!(super::tls::ALPN, b"niquincast/5");
     assert_eq!(RELIABLE_STREAM, 0x00);
     assert_eq!(
         [CLOSE_DONE, CLOSE_ABORTED, CLOSE_VIOLATION].map(u64::from),
@@ -1048,11 +1049,12 @@ fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     assert_eq!(MAX_CONCURRENT_STREAMS, 1);
     assert_eq!(STALL_TIMEOUT, Duration::from_secs(10));
     assert_eq!(HEADER_LEN, 15);
-    assert_eq!((FRAGMENT, REQUEST), (0x00, 0x01));
+    assert_eq!((FRAGMENT, REQUEST, PROMPT), (0x00, 0x01, 0x02));
     assert_eq!(MOST_ASKED, 512);
     assert_eq!(MOST_REQUESTS, 5);
     assert_eq!((MOST_KEPT, KEPT_BYTES), (64, 8 * 1024 * 1024));
     assert_eq!(MOST_PARTIAL, 64);
     assert_eq!(MAX_ACK_DELAY, Duration::from_millis(25));
     assert_eq!((RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY), (8, 8));
+    assert_eq!(PROMPT_QUEUE_CAPACITY, 8);
 }

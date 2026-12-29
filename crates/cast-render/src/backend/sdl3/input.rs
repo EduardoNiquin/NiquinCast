@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
-use cast_frame::{Button, Input, Key, Place, Size, Switch, Wheel};
+use cast_frame::{Button, Input, Key, Motion, Place, Size, Switch, Wheel};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Scancode;
 use sdl3::mouse::MouseButton;
@@ -19,10 +19,10 @@ pub(super) struct Doings {
     /// The keys whose press the client kept for itself, and which are still
     /// down.
     kept: HashSet<Scancode>,
-    /// How far the wheel was turned beyond what was told, in parts of a
-    /// notch: a touchpad may turn it by less than one at a time.
-    right: Untold,
-    down: Untold,
+    /// How far the wheel was turned beyond what was told, and how far the
+    /// mouse was moved.
+    turned: Untold,
+    moved: Untold,
 }
 
 impl Doings {
@@ -43,13 +43,15 @@ impl Doings {
 
     /// Learns from `event` what the user did, to a picture of `size` that
     /// `canvas` shows: before the first one there is nothing to point at.
-    /// Says whether the pointer is over the picture now, if it moved or
-    /// something was done with it there.
+    /// While the mouse `is_held` in the window, it is moved and points at
+    /// nothing. Says whether the pointer is over the picture now, if it
+    /// moved or something was done with it there.
     pub(super) fn learn(
         &mut self,
         event: &Event,
         canvas: &WindowCanvas,
         size: Option<Size>,
+        is_held: bool,
     ) -> Option<bool> {
         match *event {
             Event::KeyDown {
@@ -82,10 +84,13 @@ impl Doings {
                 self.held.clear();
                 self.done.push_back(Input::LetGo);
             }
+            // By what the mouse counts, whatever size the picture has here.
+            Event::MouseMotion { xrel, yrel, .. } if is_held => self.motion(xrel, yrel),
+            _ if event.is_mouse() && is_held => return self.mouse(event, None),
             _ if event.is_mouse() => {
                 // In the pixels of the picture, which SDL knows how it has
                 // scaled and moved.
-                return self.mouse(&event.get_converted_coords(canvas)?, size?);
+                return self.mouse(&event.get_converted_coords(canvas)?, Some(size?));
             }
             _ => {}
         }
@@ -93,18 +98,22 @@ impl Doings {
     }
 
     /// Learns from an `event` of the mouse, whose places are in pixels of a
-    /// picture of `size`.
-    fn mouse(&mut self, event: &Event, size: Size) -> Option<bool> {
+    /// picture of `size`, or mean nothing where there is none.
+    fn mouse(&mut self, event: &Event, size: Option<Size>) -> Option<bool> {
+        let is_beside =
+            |x: f32, y: f32| size.is_some_and(|size| Place::at(x.into(), y.into(), size).is_none());
         match *event {
             Event::MouseMotion { x, y, .. } => {
                 self.point(x, y, size);
-                return Some(Place::at(x.into(), y.into(), size).is_some());
+                return Some(!is_beside(x, y));
             }
             Event::MouseButtonDown {
                 mouse_btn, x, y, ..
             } => {
                 // A click beside the picture is not for it.
-                Place::at(x.into(), y.into(), size)?;
+                if is_beside(x, y) {
+                    return None;
+                }
                 let button = button(mouse_btn)?;
                 self.point(x, y, size);
                 self.held.insert(button);
@@ -128,16 +137,17 @@ impl Doings {
                 mouse_y,
                 ..
             } => {
-                Place::at(mouse_x.into(), mouse_y.into(), size)?;
+                if is_beside(mouse_x, mouse_y) {
+                    return None;
+                }
                 // As the system of this machine means it, which is how its
                 // user wants their wheel. For one who has it the other way
                 // around, SDL says that this is flipped, and the numbers
                 // are so already. SDL counts up as positive.
-                let right = self.right.turned(x);
-                let down = self.down.turned(-y);
-                if (right, down) != (0, 0) {
+                let (right, down) = self.turned.with(x, -y, Wheel::NOTCH);
+                if (right, down) != (0.0, 0.0) {
                     self.point(mouse_x, mouse_y, size);
-                    self.done.push_back(Input::Wheel(Wheel { right, down }));
+                    self.done.push_back(Input::Wheel(wheel(right, down)));
                     return Some(true);
                 }
             }
@@ -149,7 +159,8 @@ impl Doings {
     /// Takes note that the pointer is at `x`, `y` in a picture of `size`.
     /// Outside of it, it points at nothing, unless a button is held: what is
     /// dragged past an edge goes along that edge, as at that of a screen.
-    fn point(&mut self, x: f32, y: f32, size: Size) {
+    fn point(&mut self, x: f32, y: f32, size: Option<Size>) {
+        let Some(size) = size else { return };
         let (x, y) = (x.into(), y.into());
         let place = if self.held.is_empty() {
             Place::at(x, y, size)
@@ -158,24 +169,59 @@ impl Doings {
         };
         self.done.extend(place.map(Input::Pointer));
     }
+
+    /// Takes note that the mouse was moved by so many counts.
+    fn motion(&mut self, right: f32, down: f32) {
+        let (right, down) = self.moved.with(right, down, Motion::COUNT);
+        if (right, down) != (0.0, 0.0) {
+            self.done.push_back(Input::Motion(motion(right, down)));
+        }
+    }
 }
 
-/// The part of a turn of the wheel that is too small to be told, in parts
-/// of a notch: it counts with the next one.
+/// How far something went that was too little to be told, to the right and
+/// down, in the parts it is told in: it counts with what comes next. A
+/// touchpad, and a mouse of high resolution, go by less than one of what
+/// SDL counts in at a time.
 #[derive(Debug, Default)]
-struct Untold(f64);
+struct Untold {
+    right: f64,
+    down: f64,
+}
 
 impl Untold {
-    /// How far the wheel is to be turned now that it was by `notches`.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "what is cast is a whole number, and one no hand can turn a wheel by is cut off"
-    )]
-    fn turned(&mut self, notches: f32) -> i16 {
-        let parts = self.0 + f64::from(notches) * f64::from(Wheel::NOTCH);
-        let told = parts.round();
-        self.0 = parts - told;
-        told as i16
+    /// How far that is with `right` and `down` more, of which each is so many
+    /// `parts`: in whole ones, which are told now.
+    fn with(&mut self, right: f32, down: f32, parts: i16) -> (f64, f64) {
+        let add = |untold: &mut f64, more: f32| {
+            let all = *untold + f64::from(more) * f64::from(parts);
+            let told = all.round();
+            *untold = all - told;
+            told
+        };
+        (add(&mut self.right, right), add(&mut self.down, down))
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "what is cast is a whole number, and one no hand can turn a wheel by is cut off"
+)]
+const fn wheel(right: f64, down: f64) -> Wheel {
+    Wheel {
+        right: right as i16,
+        down: down as i16,
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "what is cast is a whole number, and one no hand can move a mouse by is cut off"
+)]
+const fn motion(right: f64, down: f64) -> Motion {
+    Motion {
+        right: right as i32,
+        down: down as i32,
     }
 }
 

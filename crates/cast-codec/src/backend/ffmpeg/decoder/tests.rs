@@ -1,49 +1,21 @@
 //! These read the streams kept in `testdata`, so they need no card.
 
-use cast_frame::FrameBuffer;
-
-use super::super::super::testdata::{self, Color};
+use super::super::super::testdata::{self, assert_each_is_as_it_went_in, pictures};
 use super::*;
 
 /// The decoder of `codec`, in a build of FFmpeg that has one.
 fn decoder(codec: Codec) -> Option<FfmpegDecoder> {
-    FfmpegDecoder::every(None)
+    FfmpegDecoder::of(codec, None)
+}
+
+/// A decoder of every codec this FFmpeg decodes, on `device` where it is
+/// given one.
+fn every(device: Option<&GpuDevice>) -> Vec<FfmpegDecoder> {
+    let of = |codec| FfmpegDecoder::of(codec, device);
+    [Codec::Hevc, Codec::H264]
         .into_iter()
-        .find(|decoder| decoder.codec() == codec)
-}
-
-/// The sample at column `x` and row `y` of a plane `columns` wide.
-fn sample(plane: &[u8], columns: u32, x: u32, y: u32) -> u8 {
-    plane[usize::try_from(y * columns + x).unwrap()]
-}
-
-/// What `frame` holds at the middle of each quarter, as brightness and the
-/// two of chroma.
-fn quarters_of(frame: &Frame) -> [[u8; 3]; 4] {
-    let FrameBuffer::Yuv420(planes) = frame.buffer() else {
-        panic!("a video codec decoded to something other than planes");
-    };
-    let size = frame.size();
-    let chroma = planes.chroma_size();
-    let middles = [(1, 1), (3, 1), (1, 3), (3, 3)];
-    middles.map(|(column, row)| {
-        let (x, y) = (size.width * column / 4, size.height * row / 4);
-        let (chroma_x, chroma_y) = (chroma.width * column / 4, chroma.height * row / 4);
-        [
-            sample(planes.luma(), size.width, x, y),
-            sample(planes.chroma_blue(), chroma.width, chroma_x, chroma_y),
-            sample(planes.chroma_red(), chroma.width, chroma_x, chroma_y),
-        ]
-    })
-}
-
-/// Whether what was decoded is the colour that was encoded, as near as a
-/// codec that loses a little keeps it.
-fn close(decoded: [u8; 3], color: Color) -> bool {
-    decoded
-        .iter()
-        .zip(color.yuv)
-        .all(|(&decoded, encoded)| decoded.abs_diff(encoded) <= 4)
+        .filter_map(of)
+        .collect()
 }
 
 #[test]
@@ -58,44 +30,9 @@ fn no_decoder_is_made_for_raw_pixels() {
     assert!(FfmpegDecoder::of(Codec::Raw, None).is_none());
 }
 
-/// The pictures `decoder` makes of the stream kept for its codec, each with
-/// the number of the picture it is, going by its time.
-fn pictures(decoder: &mut FfmpegDecoder) -> Vec<(u32, Frame)> {
-    let stream = testdata::stream(decoder.codec()).unwrap();
-    let numbered = |frame: Frame| {
-        let number = (0..testdata::FRAMES).find(|&index| testdata::pts_of(index) == frame.pts());
-        (
-            number.expect("a picture came back with a time no frame had"),
-            frame,
-        )
-    };
-    stream
-        .into_iter()
-        .filter_map(|encoded| decoder.decode(encoded).unwrap())
-        .map(numbered)
-        .collect()
-}
-
-/// Asserts that every picture `decoder` made of its codec's stream is the
-/// one of its time as it went in.
-fn assert_each_is_as_it_went_in(pictures: &[(u32, Frame)], codec: Codec) {
-    for (number, frame) in pictures {
-        assert_eq!(frame.size(), testdata::SIZE);
-        let came_back = quarters_of(frame);
-        let went_in = testdata::quarters(*number);
-        assert!(
-            came_back
-                .iter()
-                .zip(went_in)
-                .all(|(&came_back, color)| close(came_back, color)),
-            "picture {number} of {codec:?} came back as {came_back:?}"
-        );
-    }
-}
-
 #[test]
 fn every_picture_that_comes_back_is_the_one_of_its_time_as_it_went_in() {
-    for mut decoder in FfmpegDecoder::every(None) {
+    for mut decoder in every(None) {
         let codec = decoder.codec();
 
         let pictures = pictures(&mut decoder);
@@ -106,7 +43,7 @@ fn every_picture_that_comes_back_is_the_one_of_its_time_as_it_went_in() {
 
 #[test]
 fn pictures_come_in_order_and_at_most_a_frame_late() {
-    for mut decoder in FfmpegDecoder::every(None) {
+    for mut decoder in every(None) {
         let codec = decoder.codec();
 
         let numbers: Vec<u32> = pictures(&mut decoder)
@@ -221,7 +158,7 @@ mod on_a_card_that_decodes_no_video {
     fn a_decoder_decodes_on_the_processor_and_every_picture_is_right() {
         let card = software_card();
 
-        let decoders = FfmpegDecoder::every(Some(&card));
+        let decoders = every(Some(&card));
 
         let codecs: Vec<Codec> = decoders.iter().map(Decoder::codec).collect();
         assert_eq!(codecs, [Codec::Hevc, Codec::H264]);

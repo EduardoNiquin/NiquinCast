@@ -52,6 +52,7 @@ mod link;
 mod listener;
 mod loss;
 mod outgoing;
+mod prompt;
 mod queueing;
 mod receiver;
 mod repair;

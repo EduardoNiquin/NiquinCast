@@ -265,6 +265,7 @@ name = "cast-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cast-audio",
  "cast-codec",
  "cast-core",
  "cast-frame",
@@ -314,6 +315,7 @@ name = "cast-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cast-audio",
  "cast-capture",
  "cast-codec",
  "cast-core",
@@ -373,6 +375,7 @@ name = "cast-render"
 version = "0.1.0"
 dependencies = [
  "cast-frame",
+ "libloading",
  "sdl3",
  "thiserror",
  "tracing",
@@ -383,6 +386,7 @@ dependencies = [
 name = "cast-session"
 version = "0.1.0"
 dependencies = [
+ "cast-audio",
  "cast-capture",
  "cast-codec",
  "cast-core",

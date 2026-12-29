@@ -84,13 +84,28 @@ pub(super) fn device(canvas: &WindowCanvas) -> Option<GpuDevice> {
     Some(GpuDevice::new(device))
 }
 
+/// What is kept between two pictures that are copied into one texture:
+/// nothing, on this system.
+pub(super) struct Link;
+
+impl Link {
+    pub(super) const fn new() -> Self {
+        Self
+    }
+}
+
 /// Copies the picture of `size` that `picture` holds into `texture`, an
 /// NV12 texture that SDL made on the same device.
 #[allow(
     unsafe_code,
     reason = "SDL hands out its texture as a raw pointer, and Direct3D is reached through unsafe calls"
 )]
-pub(super) fn copy(picture: &GpuPicture, size: Size, texture: &Texture) -> Result<(), RenderError> {
+pub(super) fn copy(
+    picture: &GpuPicture,
+    size: Size,
+    texture: &Texture,
+    _link: &mut Link,
+) -> Result<(), RenderError> {
     // SAFETY: the texture is alive while it is borrowed. Its properties
     // are SDL's to keep.
     let properties = unsafe { SDL_GetTextureProperties(texture.raw()) };

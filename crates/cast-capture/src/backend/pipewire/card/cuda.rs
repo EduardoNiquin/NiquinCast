@@ -11,7 +11,7 @@ use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::ptr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cast_frame::{GpuDevice, GpuPicture};
+use cast_frame::{GpuDevice, GpuLayout, GpuPicture};
 use libloading::Library;
 
 use super::CardError;
@@ -305,6 +305,7 @@ impl Cuda {
         };
         Ok(GpuPicture::new(
             self.device.clone(),
+            GpuLayout::Rgbx,
             address,
             pitch,
             Box::new(lease),

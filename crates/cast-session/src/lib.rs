@@ -36,8 +36,8 @@ use cast_proto::{ProtoError, Refusal};
 use cast_render::RenderError;
 use cast_transport::TransportError;
 
-pub use self::client::{ClientPipeline, ClientSummary};
-pub use self::host::{HostPipeline, HostStages, HostSummary};
+pub use self::client::{ClientPipeline, ClientSound, ClientSummary};
+pub use self::host::{HostPipeline, HostSound, HostStages, HostSummary};
 pub use self::server::{OpenError, StageFactory, serve};
 pub use self::stop::StopSignal;
 

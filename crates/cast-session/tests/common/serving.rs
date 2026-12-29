@@ -97,6 +97,7 @@ impl StageFactory for Factory {
                 .clone()
                 .map(|desktop| Box::new(desktop) as Box<dyn Injector>),
             gamepads: None,
+            sound: None,
         })
     }
 }

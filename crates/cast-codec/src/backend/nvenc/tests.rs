@@ -621,13 +621,24 @@ fn closeness(decoded: &Frame, index: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 
     10.0 * (255.0_f64.powi(2) / mean).log10()
 }
 
-/// The decoders of this machine, of the codecs the card encodes.
+/// The decoders of this machine of the codecs the card encodes: FFmpeg's,
+/// and those of the card itself.
 #[cfg(feature = "ffmpeg")]
 fn decoders() -> Vec<Box<dyn crate::Decoder>> {
-    super::super::decoders(None)
-        .into_iter()
-        .filter(|decoder| CODECS.contains(&decoder.codec()))
-        .collect()
+    let found = CODECS.into_iter().filter_map(|codec| {
+        let decoder = super::super::ffmpeg::FfmpegDecoder::of(codec, None)?;
+        Some(Box::new(decoder) as Box<dyn crate::Decoder>)
+    });
+    #[cfg(all(target_os = "linux", feature = "nvdec"))]
+    let found = {
+        let card = super::super::nvdec::Card::open(None).expect("needs an NVIDIA card");
+        let on_the_card = CODECS.into_iter().filter_map(move |codec| {
+            let decoder = card.decoder(codec)?;
+            Some(Box::new(decoder) as Box<dyn crate::Decoder>)
+        });
+        found.chain(on_the_card)
+    };
+    found.collect()
 }
 
 /// The place in its stream of the frame `decoded` is a picture of.
@@ -693,15 +704,10 @@ fn pictures_of(
 #[ignore = "needs an NVIDIA card"]
 fn a_decoder_that_never_got_the_lost_frames_decodes_those_after_them_whole() {
     let _alone = alone();
-    // Only the codecs this machine also decodes can be looked at: Fedora's
-    // H.264, through OpenH264, which gives up on a stream whose frames
-    // leave a gap its parameters do not allow.
-    for mut whole in decoders() {
+    // Among them, on Fedora, OpenH264, which gives up on a stream of H.264
+    // whose frames leave a gap its parameters do not allow.
+    for (mut whole, mut lossy) in decoders().into_iter().zip(decoders()) {
         let codec = whole.codec();
-        let mut lossy = decoders()
-            .into_iter()
-            .find(|decoder| decoder.codec() == codec)
-            .unwrap();
         let mut encoder = encoder(codec, 4_000_000);
         let before = stream(&mut encoder, 0..30, typing);
         // Frames 20 to 29 never reach the client.
@@ -759,10 +765,13 @@ fn on_card(
 #[ignore = "needs an NVIDIA card"]
 fn a_picture_on_a_card_the_encoder_was_not_given_is_refused() {
     use std::sync::Arc;
+
+    use cast_frame::{GpuDevice, GpuLayout, GpuPicture};
+
     let _alone = alone();
 
-    let elsewhere = cast_frame::GpuDevice::new(0x1000, Arc::new(()));
-    let picture = cast_frame::GpuPicture::new(elsewhere, 0xA000, 5120, Box::new(()));
+    let elsewhere = GpuDevice::new(0x1000, Arc::new(()));
+    let picture = GpuPicture::new(elsewhere, GpuLayout::Rgbx, 0xA000, 5120, Box::new(()));
     let frame = Frame::from_gpu(SIZE, picture, Duration::ZERO).unwrap();
     let mut encoder = encoder(Codec::H264, 1_000_000);
 

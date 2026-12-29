@@ -14,7 +14,7 @@ mod wire;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Input, PadSlot, Rumble, Switch};
+use cast_frame::{Codec, EncodedFrame, EncodedSound, Input, PadSlot, Rumble, Switch};
 
 pub use self::host_pointer::HostPointer;
 pub use self::refusal::Refusal;
@@ -23,7 +23,7 @@ pub use self::refusal::Refusal;
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 14;
+pub const PROTOCOL_VERSION: u16 = 16;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +42,8 @@ pub enum Message {
     },
     /// One encoded video frame.
     Video(VideoPacket),
+    /// One piece of encoded sound, and the one before it once more.
+    Sound(SoundPacket),
     /// Sent by a client that cannot go on from the frames it has: asks its
     /// host for a keyframe.
     KeyframeRequest,
@@ -105,6 +107,7 @@ impl Message {
         match self {
             Self::Hello { .. } => "hello",
             Self::Video(_) => "video",
+            Self::Sound(_) => "sound",
             Self::KeyframeRequest => "keyframe request",
             Self::Missing { .. } => "missing frames",
             Self::Ping { .. } => "ping",
@@ -112,6 +115,7 @@ impl Message {
             Self::Pong { .. } => "pong",
             Self::Control { .. } => "control",
             Self::Input(Input::Pointer(_)) => "pointer",
+            Self::Input(Input::Motion(_)) => "motion",
             Self::Input(Input::Wheel(_)) => "wheel",
             Self::Input(Input::Down(Switch::Button(_)) | Input::Up(Switch::Button(_))) => "button",
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
@@ -124,6 +128,7 @@ impl Message {
             Self::HostPointer(HostPointer::LooksNew { .. }) => "pointer shape",
             Self::HostPointer(HostPointer::At(_)) => "pointer place",
             Self::HostPointer(HostPointer::Following) => "pointer following",
+            Self::HostPointer(HostPointer::Held) => "pointer held",
         }
     }
 
@@ -164,6 +169,18 @@ pub struct VideoPacket {
     /// The frame itself. Its timestamp is what the stream clock of the host
     /// read when the frame was captured.
     pub frame: EncodedFrame,
+}
+
+/// A piece of encoded sound, and the one before it once more, for a client
+/// that did not get that one: a packet that is lost then costs no sound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundPacket {
+    /// The piece itself. Its timestamp is what the stream clock of the host
+    /// read when it was captured, as that of a frame is.
+    pub sound: EncodedSound,
+    /// The piece numbered one less, unless there is none, or it is of no use
+    /// any more. Its number does not travel.
+    pub before: Option<EncodedSound>,
 }
 
 /// Reasons why bytes are not a valid [`Message`].

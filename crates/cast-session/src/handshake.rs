@@ -87,8 +87,10 @@ pub(crate) fn hear_the_greeting(
             // An unreliable message may overtake the greeting. It cannot be
             // used yet, so it counts as lost. A peer that sends many is not
             // one whose greeting is merely late.
-            Message::Video(_) if early_messages < limits.early_messages => early_messages += 1,
-            Message::Video(_) => {
+            Message::Video(_) | Message::Sound(_) if early_messages < limits.early_messages => {
+                early_messages += 1;
+            }
+            Message::Video(_) | Message::Sound(_) => {
                 return Err(SessionError::TooMuchBeforeHandshake(limits.early_messages));
             }
             // Sent in order with the greeting, so it cannot have overtaken
@@ -125,8 +127,8 @@ pub(crate) fn agree(host: &[Codec], client: &[Codec]) -> Result<Codec, SessionEr
 
 #[cfg(test)]
 mod tests {
-    use cast_frame::EncodedFrame;
-    use cast_proto::VideoPacket;
+    use cast_frame::{EncodedFrame, EncodedSound};
+    use cast_proto::{SoundPacket, VideoPacket};
     use cast_transport::Received;
 
     use super::*;
@@ -172,6 +174,19 @@ mod tests {
         Received::Message(Message::Video(packet).encode(), Instant::now())
     }
 
+    fn sound() -> Received {
+        let sound = EncodedSound {
+            number: 0,
+            pts: Duration::ZERO,
+            data: Vec::new().into(),
+        };
+        let packet = SoundPacket {
+            sound,
+            before: None,
+        };
+        Received::Message(Message::Sound(packet).encode(), Instant::now())
+    }
+
     fn outcome(
         script: impl IntoIterator<Item = Received>,
         limits: Limits,
@@ -210,7 +225,7 @@ mod tests {
 
     #[test]
     fn messages_that_overtake_the_greeting_are_discarded() {
-        let script = [video(), video(), greeting()];
+        let script = [video(), sound(), greeting()];
 
         assert_eq!(
             outcome(script, PATIENT).unwrap(),
@@ -220,14 +235,16 @@ mod tests {
 
     #[test]
     fn a_peer_that_sends_too_much_before_greeting_is_refused() {
-        let script = [video(), video(), video(), greeting()];
+        for one_more in [video(), sound()] {
+            let script = [sound(), video(), one_more, greeting()];
 
-        let error = outcome(script, PATIENT).unwrap_err();
+            let error = outcome(script, PATIENT).unwrap_err();
 
-        assert!(
-            matches!(error, SessionError::TooMuchBeforeHandshake(2)),
-            "the greeting failed with {error:?}"
-        );
+            assert!(
+                matches!(error, SessionError::TooMuchBeforeHandshake(2)),
+                "the greeting failed with {error:?}"
+            );
+        }
     }
 
     #[test]

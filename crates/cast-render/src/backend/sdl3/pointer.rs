@@ -23,6 +23,8 @@ pub(super) struct Pointer {
     /// Where something else than this machine has moved that of the host,
     /// until this machine moves it.
     place: Option<Place>,
+    /// Whether a program of the host holds that of the host.
+    is_held: bool,
     /// Since when the window shows something else than what this says.
     outdated: Option<Instant>,
 }
@@ -70,10 +72,29 @@ impl Pointer {
     pub(super) fn host(&mut self, news: PointerNews, now: Instant) {
         self.change(now, |pointer| match news {
             PointerNews::Unseen => pointer.look = Look::Unseen,
+            PointerNews::Held => {
+                pointer.look = Look::Unseen;
+                pointer.is_held = true;
+                pointer.place = None;
+            }
             PointerNews::Looks(shape) => pointer.look = Look::Shape(shape),
-            PointerNews::At(place) => pointer.place = Some(place),
+            PointerNews::At(place) => {
+                pointer.place = Some(place);
+                pointer.is_held = false;
+            }
             PointerNews::Following => pointer.place = None,
         });
+    }
+
+    /// Whether the window is to hold the mouse for the program that holds
+    /// that of the host. A hand that has left the picture is not caught.
+    pub(super) const fn wants_the_mouse(&self) -> bool {
+        self.controls && self.is_held && self.is_over
+    }
+
+    /// Where something else than this machine has moved that of the host.
+    pub(super) const fn place(&self) -> Option<Place> {
+        self.place
     }
 
     /// How that of this machine is shown.
@@ -201,6 +222,33 @@ mod tests {
             assert_eq!(over(controls, news.clone()).drawn(), None);
         }
         assert_eq!(over(true, news).own(), Own::Hidden);
+    }
+
+    #[test]
+    fn a_pointer_that_is_held_wants_the_mouse_of_a_hand_that_is_over_it() {
+        let held = [
+            PointerNews::Looks(shape()),
+            PointerNews::At(HERE),
+            PointerNews::Held,
+        ];
+        assert!(!over(false, held.clone()).wants_the_mouse());
+        assert!(!over(true, [PointerNews::Unseen]).wants_the_mouse());
+
+        let now = Instant::now();
+        let mut pointer = over(true, held);
+        assert!(pointer.wants_the_mouse());
+        assert_eq!(pointer.own(), Own::Hidden);
+        assert_eq!(pointer.place(), None, "that was before");
+        pointer.moved(false, now);
+        assert!(!pointer.wants_the_mouse());
+        pointer.moved(true, now);
+
+        // It takes a place to end it, and not only a look.
+        pointer.host(PointerNews::Looks(shape()), now);
+        assert!(pointer.wants_the_mouse());
+        pointer.host(PointerNews::At(HERE), now);
+        assert!(!pointer.wants_the_mouse());
+        assert_eq!(pointer.place(), Some(HERE));
     }
 
     #[test]

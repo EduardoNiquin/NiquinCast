@@ -264,6 +264,29 @@ fn a_client_that_moves_the_pointer_is_told_only_where_something_else_does() {
     host.ends();
 }
 
+#[test]
+fn a_client_whose_moves_do_not_bring_the_pointer_back_is_told_that_it_is_held() {
+    let desktop = SyntheticInjector::default();
+    let mut host = PlayedHost::controlled_through(Some(Box::new(desktop)));
+    let control = next_message(&mut host.client);
+    assert_eq!(control, Some(Message::Control { allowed: true }));
+    let place = at(100.0, 100.0);
+
+    host.points(PointerNews::Unseen);
+    assert_eq!(host.told(), HostPointer::Unseen);
+    // Nobody moves it, so nobody knows.
+    assert_eq!(host.told_until_quiet(), []);
+    say(&mut host.client, &Message::Input(Input::Pointer(place)));
+    assert_eq!(host.told(), HostPointer::Held);
+
+    // Let go of where the client has asked for it, it is told all the same.
+    host.points(PointerNews::Looks(shape(1)));
+    assert!(matches!(host.told(), HostPointer::LooksNew { .. }));
+    host.points(PointerNews::At(place));
+    assert_eq!(host.told(), HostPointer::At(place));
+    host.ends();
+}
+
 /// A desktop that takes its pointer back once it was moved.
 struct MovedOnce {
     is_moved: bool,
@@ -357,6 +380,7 @@ fn a_window_is_told_what_its_host_says_of_the_pointer() {
         ),
         (HostPointer::At(at(5.0, 5.0)), PointerNews::At(at(5.0, 5.0))),
         (HostPointer::Following, PointerNews::Following),
+        (HostPointer::Held, PointerNews::Held),
         (HostPointer::Unseen, PointerNews::Unseen),
         (
             HostPointer::Looks { number: 3 },
@@ -372,7 +396,7 @@ fn a_window_is_told_what_its_host_says_of_the_pointer() {
     host.sender.close().unwrap();
     client.finished().unwrap();
 
-    assert_eq!(told.lock().unwrap().len(), 5);
+    assert_eq!(told.lock().unwrap().len(), 6);
 }
 
 #[test]

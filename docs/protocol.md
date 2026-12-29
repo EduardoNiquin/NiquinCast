@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **14**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **16**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -18,26 +18,28 @@ own clock with [Ping and Pong](#ping-and-pong).
 
 ## Delivery
 
-Every message is sent with one of two delivery classes, which the transport
+Every message is sent with one of three delivery classes, which the transport
 provides:
 
 | Class | Guarantee |
 |---|---|
 | Reliable | Arrives exactly once, after every reliable message sent before it |
 | Unreliable | Arrives whole or not at all, in any order relative to other messages |
+| Prompt | Like an unreliable one, but leaves ahead of every other message, and is lost for good when it is lost |
 
 | Message | Class | Why |
 |---|---|---|
 | Hello | Reliable | The connection cannot start without it |
 | Video | Unreliable | A frame that arrives late is worthless: a newer one replaces it |
+| Sound | Prompt | It is worth nothing after its turn to be heard, and must not wait behind a keyframe |
 | Keyframe request | Reliable | The stream cannot go on without its answer |
 | Missing | Reliable | The stream cannot go on without its answer |
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
-| Pointer, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
+| Pointer, Motion, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
 | Pad, Pad gone, Rumble | Reliable | Each holds until the next one |
-| Pointer unseen, look, shape, place, following | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
+| Pointer unseen, look, shape, place, following, held | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
 
 The class of a message also limits its size. A side ends the connection when
@@ -48,6 +50,7 @@ it receives a larger one:
 | Reliable | 64 KiB | The host |
 | Reliable | 96 KiB | The client, for the largest shape of a pointer |
 | Unreliable | 64 MiB | The client; a host accepts none |
+| Prompt | What one datagram carries | The client; a host accepts none |
 
 ## Message
 
@@ -71,7 +74,9 @@ it receives a larger one:
 | `0x0B` | Button |
 | `0x0C` | Key |
 | `0x0D` | Let go |
+| `0x0E` | Motion |
 | `0x10` | Refused |
+| `0x11` | Sound |
 | `0x14` | Pad |
 | `0x15` | Pad gone |
 | `0x16` | Rumble |
@@ -80,6 +85,7 @@ it receives a larger one:
 | `0x22` | Pointer shape |
 | `0x23` | Pointer place |
 | `0x24` | Pointer following |
+| `0x25` | Pointer held |
 
 Any other tag is an error.
 
@@ -184,8 +190,8 @@ call for is an error.
 1. Both sides send Hello as soon as the connection exists, without waiting for
    the other.
 2. Each side waits for the other's Hello, for at most 5 seconds. A Video
-   message that arrives first has overtaken the greeting; it is discarded,
-   and at most 64 are. A side whose wait runs out, or that receives one more
+   or Sound message that arrives first has overtaken the greeting; it is
+   discarded, and at most 64 are. A side whose wait runs out, or that receives one more
    such message, ends the connection.
 3. The two greetings settle the codec of the stream: the first of the host's
    codecs that the client lists too. Each side works it out for itself. If
@@ -194,8 +200,8 @@ call for is an error.
    it. The client waits, without a limit: a host that has greeted it and has
    not [refused](#refusing-a-client) it will send it a stream. Until then the
    host serves nothing the client says, and it answers a ping once it does.
-5. The host sends Video messages in that codec until the stream ends, then
-   closes the connection in an orderly way. A client that leaves earlier
+5. The host sends Video messages in that codec, and [Sound](#sound) if it has
+   any, until the stream ends, then closes the connection in an orderly way. A client that leaves earlier
    closes the connection in an orderly way too, which ends the stream. A
    client ends the connection when it receives a frame of another codec.
 
@@ -318,6 +324,39 @@ frame again. It says nothing within a second of the last thing it said.
 
 A keyframe that cannot be decoded is an error, and ends the connection.
 
+## Sound
+
+What the host plays, sent by the host: a piece of 10 ms, and the piece before
+it once more.
+
+| Field | Type | Meaning |
+|---|---|---|
+| number | `u64` | Counts the pieces, starting at 0 |
+| captured | time | What the stream clock read when the first sample of the piece was captured |
+| length | `u16` | Bytes of the payload that follows |
+| payload | `length` bytes | One Opus packet that holds one frame of 10 ms, of 48 kHz, in stereo |
+| captured before | time | The same of the piece numbered one less |
+| payload before | bytes | Its payload; runs to the end of the message |
+
+The last two fields are left out together: for the first piece, for one that
+comes after a pause, and for one before which a piece was left out. In the
+piece numbered 0, extra bytes are an error.
+
+A host sends sound to every client it streams to, whether it plays it or not,
+from when it has its screen until the stream ends. It sends nothing while
+nothing plays. Numbers go on after a pause where they were, and only `captured`
+moves on, so a client tells a pause from pieces that were lost: a number that
+is missing is a piece that was lost. Before a host falls silent it sends 300 ms
+of silence. It may have no sound at all, and does not say so.
+
+A client that lost the message of a piece plays it from the next message,
+which comes 10 ms later, and conceals what is still missing when its turn
+comes. It takes pieces in any order, and each once. A payload that is no Opus
+packet of 10 ms is a piece that was lost.
+
+`captured` is of the clock that the `captured` of [Video](#video) is of, so a
+client can tell how far apart the two are that it presents.
+
 ## Keyframe request
 
 Sent by a client whose decoder failed, or that has decoded nothing. It has
@@ -375,6 +414,14 @@ of its own, sent by the client:
 |---|---|---|
 | x | `u16` | Where in the picture the user points, in 1/65,536 of its width from the left edge |
 | y | `u16` | The same, of its height from the top edge |
+
+**Motion**, the user moved the mouse while a program of the host holds the
+pointer:
+
+| Field | Type | Meaning |
+|---|---|---|
+| right | `i32` | How far to the right, in 1/256 of what the mouse counts, before the client's system accelerates it; to the left if negative |
+| down | `i32` | How far down; up if negative |
 
 **Wheel**, the user turned the wheel, or scrolled with a touchpad:
 
@@ -449,12 +496,19 @@ or a Wheel, which happen where the pointer is. While a button is held that
 went down in the picture, a place outside it is told as the nearest one
 inside; otherwise what happens outside is not sent.
 
+Once it is told that the pointer is held, a client sends Motion instead of
+Pointer, and none before a Button or a Wheel, until it is told a place (see
+[The pointer of the host](#the-pointer-of-the-host)). A host takes either at
+any time: what was on its way when that changed is done too. It moves its
+pointer by a unit of the desktop for each count, and accelerates nothing.
+
 Of places that wait to be sent with nothing between them, a client sends only
-the newest; and of Pads of one slot with the same buttons down, likewise.
-Places and the Pads of other slots do not count as something between.
-Everything else it sends. When it cannot, because more than 1,024 messages
-wait, it drops all of them and sends Let go in their place, and then how each
-gamepad they spoke of is held by now.
+the newest; of Motions, likewise, their sum; and of Pads of one slot with the
+same buttons down, the newest again. What the mouse does and the Pads of
+other slots do not count as something between for a Pad, nor Pads for the
+mouse. Everything else it sends. When it cannot, because more than 1,024
+messages wait, it drops all of them and sends Let go in their place, and then
+how each gamepad they spoke of is held by now.
 
 A client sends a key that is held once, and not again when its system repeats
 it: the host's own desktop does that. It sends Let go when its window loses
@@ -486,6 +540,9 @@ been sent none takes the pointer to be there.
 **Pointer unseen**, there is none to be seen over the picture, because a
 program has hidden it or because it is somewhere else, has no body.
 
+**Pointer held**, a program holds it where it is, hidden, and the client's
+moves do not bring it back, has no body.
+
 **Pointer look**, there is one to be seen, and it looks like a shape the
 client has:
 
@@ -506,7 +563,7 @@ which the number stands from now on:
 | pixels | 4 × `width` × `height` bytes | Red, green, blue and alpha of each, in rows from the top; the colours are not multiplied by alpha |
 
 **Pointer place**, it is at this place, and it was not the client that has
-moved it there:
+moved it there, or it was held until now:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -527,9 +584,17 @@ says a place only when something else has moved the pointer there, and goes on
 until the client has moved it: then it sends Pointer following, once. When
 the control ends, it says the place.
 
+A host says that the pointer is held only to a client that controls it: when
+it is not to be seen, the client has sent a place since, and it is still not
+to be seen 100 ms after the first of them. It stays held until the host says
+a place, which it does as soon as the pointer is seen, wherever that is. A
+look alone does not end it.
+
 A client that controls its host shows a pointer of its own with these looks,
 where its user has it, and draws the one of the host only from a place it is
 told until its user moves theirs or it is told that the pointer follows.
+When a pointer that was held is at a place again, the client moves its own
+there.
 
 ## Ping and Pong
 
@@ -591,16 +656,17 @@ way.
 
 ## QUIC mapping
 
-Version: **4**. Implemented by the `quic` backend of `cast-transport`; its
+Version: **5**. Implemented by the `quic` backend of `cast-transport`; its
 tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md),
-[ADR 0030](adr/0030-video-on-datagrams.md) and
-[ADR 0044](adr/0044-a-client-proves-who-it-is.md).
+[ADR 0030](adr/0030-video-on-datagrams.md),
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
+[ADR 0055](adr/0055-sound-in-the-stream.md).
 
-The connection uses TLS 1.3 with the ALPN name `niquincast/4`, where the
+The connection uses TLS 1.3 with the ALPN name `niquincast/5`, where the
 number is the version of this mapping. A side that looks for a
-[direct path](#a-direct-path) offers or takes `niquincast/4+direct` too,
+[direct path](#a-direct-path) offers or takes `niquincast/5+direct` too,
 and prefers it. The host proves an identity that the
 client recognizes by its fingerprint
 ([ADR 0005](adr/0005-host-identity.md)). The client proves an identity of the
@@ -609,8 +675,8 @@ a client that shows none or does not hold its private key. Which identity it
 is does not matter to the connection; the host is told.
 
 Reliable messages travel on a unidirectional stream opened by their
-sender, and unreliable ones in QUIC datagrams (RFC 9221), which are never
-sent again. Both sides offer to receive datagrams.
+sender, and unreliable and prompt ones in QUIC datagrams (RFC 9221), which
+are never sent again. Both sides offer to receive datagrams.
 
 ### The reliable stream
 
@@ -636,6 +702,7 @@ The first byte of a datagram says what it carries:
 |---|---|
 | `0x00` | A fragment of an unreliable message |
 | `0x01` | A request for fragments of a message, from its receiver |
+| `0x02` | A prompt message, which is all of the rest |
 
 An unreliable message is cut into fragments, each in a datagram of its
 own: `k` of data, which hold the message, then `m` of parity. After its
@@ -669,11 +736,24 @@ first byte each has a header:
 - A sender sends the fragments of a message in order, data then parity,
   and every fragment of one message before any of the next.
 - `m` is the least with which a message has to be asked for no more than
-  once in 100 times, were the fragments lost independently at the share of its
-  packets the sender found lost over the last one to two seconds, taken
-  as 1/4 at the most, and as 1/100 at the least until the connection has
-  sent 500 packets; and no more than `k`, nor more than the code supports
-  with `k`. A sender that found nothing lost sends no parity.
+  once in 100 times, were the fragments lost at the share of its packets
+  the sender found lost over the last one to two seconds, taken as 1/4 at
+  the most, and as 1/100 at the least until the connection has sent 500
+  packets, in runs of the length it found them lost in over the same
+  time, at independent places; and no more than `k`, nor more than the
+  code supports with `k`. A sender that found nothing lost sends no
+  parity. The length of a run is what QUIC's acknowledgements say: a
+  lost packet is one more of the run before it unless a packet sent
+  between them was acknowledged, or acknowledgements reached further more
+  than once since the last of that run was found lost. It is the bytes of
+  the run a lost byte was in, on average, over those of the packet an
+  acknowledged byte was in, to the nearest whole number. Where it is
+  more than one, `m` covers whole runs: each run that reaches a message,
+  beginning in it or up to a run's length before it, is taken to cost it
+  a run's length of fragments. Where it is more than `k`, no `m` covers a
+  run, and `m` is what it is in runs of one
+  ([ADR 0040](adr/0040-parity-for-losses-in-bursts.md)). This is the
+  sender's choice: a receiver takes any `m` the rules allow.
 
 A **request** asks the sender of message `message` for the fragments at
 `places`, or for every fragment of data when there is none:
@@ -721,12 +801,18 @@ or asked for more often, is ignored. A side closes the connection when a
 request names a message it never sent, or a place past the last fragment
 of the message.
 
+A **prompt** message leaves before the fragments and the answers to requests
+that wait to leave. It has no number and no parity, and is not asked for. A
+sender holds at most eight that wait, and drops what comes beyond them; it
+does not count them when it judges whether the connection falls behind. A
+receiver takes it as an unreliable message of its size.
+
 A side closes the connection when a datagram of a kind not in the table,
 shorter than a header, or a request whose count does not match what
 follows arrives; when a fragment breaks a rule of the header, disagrees
 with another fragment of the same message on `L`, `k`, `m` or `S`, or
 announces a message larger than the side accepts; a side that accepts no
-unreliable message closes it on any fragment.
+unreliable message closes it on any fragment, and on any prompt message.
 
 ### Pace, stalls and the end
 
@@ -766,7 +852,7 @@ stream or closed with code 1. Any other end means the connection was lost.
 
 ### A direct path
 
-With the ALPN name `niquincast/4+direct`, and only then, the client opens a
+With the ALPN name `niquincast/5+direct`, and only then, the client opens a
 bidirectional stream before anything else, and the two sides tell each
 other on it where the internet sees them
 ([ADR 0043](adr/0043-a-direct-path.md)). It carries words of seven bytes:
@@ -786,7 +872,7 @@ other on it where the internet sees them
 3. If none of the client's is answered in a second it opens another socket
    and starts again at 1, up to four times.
 4. If one is, and the path is the faster one, the client opens a second
-   QUIC connection over it, with the ALPN name `niquincast/4`. Everything
+   QUIC connection over it, with the ALPN name `niquincast/5`. Everything
    in this document then happens on that connection, and the client closes
    the first with code 1.
 5. Otherwise the client says *stay*, and everything happens on the first
