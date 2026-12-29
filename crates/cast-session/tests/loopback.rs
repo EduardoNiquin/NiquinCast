@@ -35,7 +35,7 @@ use cast_transport::{
 };
 
 use crate::common::{
-    Background, PATIENCE, Presented, RecordingRenderer, SIZE, assert_presented,
+    Background, OnlyGreets, PATIENCE, Presented, RecordingRenderer, SIZE, assert_presented,
     assert_shows_the_stream, eventually, in_background, messages_until_the_close, next_message,
     start_client, start_host, start_stoppable_client, synthetic_capturer, synthetic_host,
     video_message,
@@ -282,41 +282,6 @@ impl MessageSender for ScriptedLink {
 
     fn is_congested(&mut self) -> bool {
         self.congested
-    }
-
-    fn capacity(&self) -> Option<u64> {
-        None
-    }
-
-    fn was_interrupted(&mut self) -> bool {
-        false
-    }
-
-    fn prompt(&self) -> Box<dyn PromptSender> {
-        unimplemented!("there is no sound here")
-    }
-
-    fn close(&mut self) -> Result<(), TransportError> {
-        Ok(())
-    }
-}
-
-/// The sending half of a client whose host hears its greeting and nothing
-/// after it: the connection fails to take the rest.
-struct OnlyGreets {
-    greeted: bool,
-}
-
-impl MessageSender for OnlyGreets {
-    fn send(&mut self, _delivery: Delivery, _message: Vec<u8>) -> Result<(), TransportError> {
-        if std::mem::replace(&mut self.greeted, true) {
-            return Err(TransportError::Lost("the peer is gone".to_owned()));
-        }
-        Ok(())
-    }
-
-    fn is_congested(&mut self) -> bool {
-        false
     }
 
     fn capacity(&self) -> Option<u64> {
@@ -1224,7 +1189,7 @@ fn client_learns_how_its_host_went_when_speaking_to_it_fails() {
         let (host, client) = loopback::pair(capacity_for(&messages));
         let _host = script(host, &messages, ending);
         let client = Connection {
-            sender: Box::new(OnlyGreets { greeted: false }),
+            sender: Box::new(OnlyGreets::default()),
             receiver: client.receiver,
             route: client.route,
         };

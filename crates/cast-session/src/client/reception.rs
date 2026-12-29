@@ -236,6 +236,7 @@ impl Receiving<'_> {
                 let deadline = self.wait_until(&backlog, &reorder, &clocks);
                 match messaging::recv(self.receiver, deadline, stop)? {
                     Incoming::Message(message, len, arrived_at) => {
+                        self.verdict.may_wait();
                         let heard = Heard { len, arrived_at };
                         if let Some(frame) = heard.take(message, &mut clocks, self, meter)? {
                             let now = Instant::now();
@@ -331,13 +332,14 @@ impl Receiving<'_> {
     /// the frames that wait for one before them, and that of a connection
     /// that has yet to say how it ended.
     fn wait_until(
-        &self,
+        &mut self,
         backlog: &Backlog,
         reorder: &Reorder,
         clocks: &ClockSync,
     ) -> Option<Instant> {
         let now = Instant::now();
         if !backlog.is_empty() {
+            self.verdict.may_wait();
             return Some(now);
         }
         // Frames that have waited their time wait on for what arrives, and
@@ -345,7 +347,7 @@ impl Receiving<'_> {
         let reordered = reorder
             .deadline(clocks.round_trip())
             .filter(|deadline| *deadline > now);
-        let verdict = self.verdict.deadline();
+        let verdict = self.verdict.deadline(now);
         // A host that cannot be told anything is not asked either.
         let next_ping = clocks.due().filter(|_| verdict.is_none());
         [next_ping, reordered, verdict].into_iter().flatten().min()
@@ -398,7 +400,7 @@ impl Receiving<'_> {
     /// for the receiving half to say.
     fn say(&mut self, message: &Message) -> Result<(), SessionError> {
         let outcome = self.voice.say(message);
-        self.verdict.sent(outcome, Instant::now())?;
+        self.verdict.sent(outcome)?;
         Ok(())
     }
 }

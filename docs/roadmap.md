@@ -1208,11 +1208,14 @@ it is in the way, or between steps.
 - [x] Opening the screen waits for the user's answer without looking at the
       stop signal
       ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
-- [ ] A test of `cast-session` fails now and then with every processor taken
+- [x] A test of `cast-session` failed now and then with every processor taken
       twice over, 7 times in 120 runs:
       `a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end`
-      in `tests/quic.rs`, whose host ends with "closed". It did before ADR
-      0051 too. Nobody has looked for the cause
+      in `tests/quic.rs`. It was the client that ended with "closed", and not
+      its host: its first ping came when the host had closed already, and a
+      ping that failed ended the stream. That was put right on 2026-12-28,
+      after this was written down. The test passed 250 runs of 250 beside 32
+      busy loops, and with that change taken back it failed again
 - [x] An unused-dependency gate, and `tracing-subscriber` without the
       default features it does not use
       ([ADR 0067](adr/0067-gates-that-hold.md))
@@ -1222,11 +1225,10 @@ it is in the way, or between steps.
         behind
 - [x] `CLAUDE.md` said no `println!` outside `xtask`; `cast-core` has one,
       justified, for errors before logging starts
-- [ ] A client that is seconds behind when its host closes ends with an
-      error: it has not seen the end yet, and a ping or a request for a
-      keyframe fails on the closed connection. Seen twice of two with a 4K
-      stream to a decoder held to half a core
-      ([ADR 0035](adr/0035-a-client-says-what-it-decodes.md))
+- [x] A client that was seconds behind when its host closed ended with an
+      error: a ping failed on the closed connection, and the second it then
+      waited to hear how the connection had ended went by while it decoded.
+      It counts now only while it has nothing left to do
 - [ ] What a client says of its decoder, on a decoder that works on the
       card while `decode` returns, as one on Windows may: the time a call
       takes would not be the time a frame takes

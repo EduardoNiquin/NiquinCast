@@ -275,6 +275,42 @@ pub(crate) fn eventually(mut condition: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// The sending half of a client whose host hears its greeting and nothing
+/// after it: the connection fails to take the rest.
+#[derive(Default)]
+pub(crate) struct OnlyGreets {
+    greeted: bool,
+}
+
+impl MessageSender for OnlyGreets {
+    fn send(&mut self, _delivery: Delivery, _message: Vec<u8>) -> Result<(), TransportError> {
+        if std::mem::replace(&mut self.greeted, true) {
+            return Err(TransportError::Lost("the peer is gone".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn is_congested(&mut self) -> bool {
+        false
+    }
+
+    fn capacity(&self) -> Option<u64> {
+        None
+    }
+
+    fn was_interrupted(&mut self) -> bool {
+        false
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        unimplemented!("there is no sound here")
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
 /// A message as the transport hands it over, and when it says the message
 /// arrived.
 pub(crate) type Arrived = (Vec<u8>, Instant);

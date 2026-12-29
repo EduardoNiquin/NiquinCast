@@ -21,12 +21,14 @@ use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_codec::{CodecError, Decoder};
 use cast_frame::{Codec, EncodedFrame, Frame};
+use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_session::{ClientPipeline, HostPipeline, StopSignal};
 use cast_transport::backend::loopback;
+use cast_transport::{Connection, MessageReceiver, Received, TransportError};
 
 use crate::common::{
-    Arrived, NotingClient, RecordingRenderer, SIZE, before_now, eventually, in_background,
-    start_host, video_frame, watched,
+    Arrived, BatchingHost, NotingClient, OnlyGreets, RecordingRenderer, SIZE, before_now,
+    eventually, in_background, start_host, video_frame, video_message, watched,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -228,4 +230,53 @@ fn a_decoder_slower_than_its_host_is_given_the_newest_frames_and_shows_the_last(
     let last = presented.last().map(|frame| frame.pts);
     let last_sent = crossings.frames().last().map(|frame| frame.pts);
     assert_eq!(last, last_sent);
+}
+
+/// The receiving half of a connection whose next message is always a moment
+/// away, as where a network thread fills a queue that was just emptied: who
+/// does not wait at all finds nothing.
+struct AMomentAway(Box<dyn MessageReceiver>);
+
+impl MessageReceiver for AMomentAway {
+    fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
+        if timeout.is_zero() {
+            return Ok(Received::TimedOut);
+        }
+        self.0.recv(timeout)
+    }
+}
+
+#[test]
+fn a_client_that_is_seconds_behind_when_its_host_closes_shows_the_stream_to_its_end() {
+    let (host, connection) = BatchingHost::with_client();
+    let connection = Connection {
+        // Its host is gone by the time it first says something.
+        sender: Box::new(OnlyGreets::default()),
+        receiver: Box::new(AMomentAway(connection.receiver)),
+        route: connection.route,
+    };
+    let slow = Slow {
+        each: 600 * MS,
+        decoded: Arc::default(),
+    };
+    let decoded = Arc::clone(&slow.decoded);
+    let client = in_background(move || {
+        let renderer = Box::new(RecordingRenderer::default());
+        ClientPipeline::new(connection, vec![Box::new(slow)], renderer).run(&StopSignal::new())
+    });
+
+    let hello = Message::Hello {
+        version: PROTOCOL_VERSION,
+        codecs: vec![Codec::Raw],
+    };
+    host.hand(vec![(hello.encode(), Instant::now())]);
+    for frame in 0..4 {
+        host.hand(vec![(video_message(frame), Instant::now())]);
+    }
+    drop(host.close());
+
+    // An error here would mean that a stream which came whole failed.
+    let summary = client.finished().unwrap();
+    assert_eq!(summary.frames_lost, 0);
+    assert!(*decoded.lock().unwrap() >= 2, "it was never behind");
 }
