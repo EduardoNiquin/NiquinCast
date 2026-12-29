@@ -2,8 +2,10 @@
 
 use cast_core::trouble::Trouble;
 use cast_proto::Refusal;
+use cast_rendezvous::{FindError, ReachError};
+use cast_transport::TransportError;
 
-use crate::{PairError, SearchError, SessionError};
+use crate::{NeitherWay, PairError, SearchError, SessionError};
 
 impl From<&SessionError> for Trouble {
     fn from(error: &SessionError) -> Self {
@@ -53,10 +55,27 @@ impl From<&PairError> for Trouble {
 impl From<&SearchError> for Trouble {
     fn from(error: &SearchError) -> Self {
         match error {
-            // The server is not there, the host is not, or no way leads there:
-            // the log says which.
-            SearchError::NotFound(_) | SearchError::NotReached(_) => Self::Unreachable,
+            SearchError::NotFound(why) => match why {
+                FindError::Server(ReachError::AnotherServer { .. }) => Self::AnotherServer,
+                FindError::Server(ReachError::Identity(_)) => Self::Files,
+                FindError::Server(
+                    ReachError::NoAddress(_) | ReachError::NoAnswer(_) | ReachError::TurnedAway(_),
+                )
+                | FindError::HungUp(_) => Self::ServerUnreachable,
+                FindError::NotThere => Self::NotFound,
+                FindError::Setup(_) => Self::Other,
+            },
+            SearchError::NotReached(TransportError::Connect(_)) => Self::NoPath,
+            SearchError::NotReached(_) => Self::Other,
         }
+    }
+}
+
+impl From<&NeitherWay> for Trouble {
+    /// That the address does not answer is no news to who is away from it.
+    /// What came of the server is.
+    fn from(error: &NeitherWay) -> Self {
+        (&error.through_the_server).into()
     }
 }
 
@@ -88,6 +107,36 @@ mod tests {
         for (at, trouble) in troubles.iter().enumerate() {
             assert!(!troubles[..at].contains(trouble), "{trouble} twice");
             assert_ne!(*trouble, Trouble::Other);
+        }
+    }
+
+    #[test]
+    fn what_keeps_a_client_from_a_host_that_a_server_finds_is_told_apart() {
+        let unreachable = |why| SearchError::NotFound(FindError::Server(why));
+        let another = ReachError::AnotherServer {
+            proved: [1; 32].into(),
+            expected: [2; 32].into(),
+        };
+        let no_way = TransportError::Connect("no way opened".to_owned());
+        for (error, trouble) in [
+            (
+                unreachable(ReachError::NoAnswer("silence".to_owned())),
+                Trouble::ServerUnreachable,
+            ),
+            (
+                FindError::HungUp("too soon".to_owned()).into(),
+                Trouble::ServerUnreachable,
+            ),
+            (unreachable(another), Trouble::AnotherServer),
+            (FindError::NotThere.into(), Trouble::NotFound),
+            (no_way.into(), Trouble::NoPath),
+        ] {
+            assert_eq!(Trouble::from(&error), trouble);
+            let neither = NeitherWay {
+                at_its_address: TransportError::Connect("nobody there".to_owned()),
+                through_the_server: error,
+            };
+            assert_eq!(Trouble::from(&neither), trouble);
         }
     }
 }

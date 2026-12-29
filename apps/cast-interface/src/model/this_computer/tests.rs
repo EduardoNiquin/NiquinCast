@@ -211,3 +211,20 @@ fn only_the_client_that_the_user_was_asked_about_is_forgotten() {
     assert_eq!(this.clients().unwrap(), &clients[1..]);
     assert_eq!(this.forgetting, None);
 }
+
+#[test]
+fn a_server_that_is_not_there_is_told_of_once_the_host_had_time_to_connect() {
+    let (machine, mut this) = open();
+    let mut findable = |is_findable, later| {
+        machine.host_says(|status| status.is_findable = is_findable);
+        machine.now.set(machine.now.get() + later);
+        this.refresh(&machine);
+        on(&this, &machine).is_findable
+    };
+
+    assert_eq!(findable(None, CONNECTING), None);
+    assert_eq!(findable(Some(false), Duration::ZERO), None);
+    assert_eq!(findable(Some(false), CONNECTING), Some(false));
+    assert_eq!(findable(Some(true), Duration::ZERO), Some(true));
+    assert_eq!(findable(Some(false), CONNECTING), None);
+}

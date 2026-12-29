@@ -94,6 +94,8 @@ pub(crate) struct Words {
     pub(crate) own_address: &'static str,
     pub(crate) copy: &'static str,
     pub(crate) only_here: &'static str,
+    pub(crate) findable: &'static str,
+    pub(crate) not_findable: &'static str,
     pub(crate) nobody_connected: &'static str,
     /// Who is connected, and what they may do.
     pub(crate) connected: fn(&str, Rights) -> String,
@@ -121,6 +123,9 @@ pub(crate) struct Words {
     pub(crate) vsync: &'static str,
     pub(crate) vsync_note: &'static str,
     pub(crate) connection: &'static str,
+    pub(crate) server: &'static str,
+    pub(crate) server_note: &'static str,
+    pub(crate) wrong_server: &'static str,
     pub(crate) direct: &'static str,
     pub(crate) direct_note: &'static str,
     pub(crate) listen: &'static str,

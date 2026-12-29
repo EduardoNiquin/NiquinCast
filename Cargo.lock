@@ -872,6 +872,7 @@ dependencies = [
  "cast-core",
  "cast-identity",
  "cast-local",
+ "cast-rendezvous",
  "cast-session",
  "cast-transport",
  "dark-light",

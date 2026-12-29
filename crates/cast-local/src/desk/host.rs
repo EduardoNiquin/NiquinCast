@@ -40,6 +40,10 @@ pub trait Attended: Send + Sync {
     /// The client it streams to, and what that one may do.
     fn client(&self) -> Option<(Fingerprint, Rights)>;
 
+    /// Whether it is connected to the server through which clients are to
+    /// find it, if they are.
+    fn is_findable(&self) -> Option<bool>;
+
     /// Makes sure that clients can control this machine, which may take as
     /// long as its user takes to answer the desktop.
     ///
@@ -132,12 +136,14 @@ impl Desk {
         }
     }
 
-    /// Says whom the host streams to, and which code it shows.
+    /// Says who finds the host, whom it streams to and which code it shows.
     fn show(&self, guests: &Guests, host: &dyn Attended) {
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
+        let is_findable = host.is_findable();
         let invited = guests.invited(Instant::now());
         self.say(|status| {
+            status.is_findable = is_findable;
             status.client = client;
             let shown = status.invitation.take();
             status.invitation = invited.map(|invited| {

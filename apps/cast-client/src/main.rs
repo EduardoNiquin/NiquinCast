@@ -16,6 +16,7 @@ mod check;
 mod hosts;
 mod trouble;
 
+use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 
@@ -50,8 +51,7 @@ const WINDOW_TITLE: &str = "NiquinCast";
     reason = "each is a flag of its own on the command line"
 )]
 struct Cli {
-    /// Address of the host, as `ip:port` or `name:port`. With `--signal` it is
-    /// only the name of the host in the list of `--paired`.
+    /// Address of the host, as `ip:port` or `name:port`.
     #[arg(required_unless_present_any = ["paired", "forget"])]
     host: Option<String>,
 
@@ -65,13 +65,13 @@ struct Cli {
     #[arg(long)]
     direct: bool,
 
-    /// Find the host through this server instead of at its address, from any
-    /// network: what `cast-signal` prints when it starts, as
-    /// `name:port/fingerprint`. The host has to be started with the same, and
-    /// be paired with this machine. The two then connect through their
-    /// routers, for which a public STUN server is asked for the address of
-    /// this machine.
-    #[arg(long, value_name = "SERVER", conflicts_with_all = ["direct", "pair"])]
+    /// Find the host through this server, from any network, if it does not
+    /// answer at its address within a second: what `cast-signal` prints when
+    /// it starts, as `name:port/fingerprint`. The host has to be started with
+    /// the same, and be paired with this machine. The two then connect through
+    /// their routers, for which a public STUN server is asked for the address
+    /// of this machine.
+    #[arg(long, value_name = "SERVER", conflicts_with = "pair")]
     signal: Option<ServerAddress>,
 
     /// Receive and count the frames without showing them, as a machine
@@ -162,12 +162,11 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// Presents the stream of `host` until the host ends it, the window is
 /// closed or the process is asked to stop.
 fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
+    // With a server it need not lead anywhere from here.
     let addresses = if cli.signal.is_some() {
         Vec::new()
     } else {
-        host.to_socket_addrs()
-            .with_context(|| format!("`{host}` is not a valid host address"))?
-            .collect()
+        found_at(host).with_context(|| format!("`{host}` is not a valid host address"))?
     };
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this machine")?;
@@ -181,7 +180,7 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
         }
         return Err(why.into());
     };
-    let connection = connect(cli, addresses, expected, &identity)
+    let connection = connect(cli, host, addresses, expected, &identity)
         .with_context(|| format!("could not reach `{host}`"))?;
 
     // Only now is there something to end in an orderly way: until here, a
@@ -206,26 +205,52 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The addresses that `host` leads to, as the user wrote it.
+fn found_at(host: &str) -> io::Result<Vec<SocketAddr>> {
+    Ok(host.to_socket_addrs()?.collect())
+}
+
 /// Connects to the host that proves `expected`, at one of `addresses` or, if
-/// the user named a server, through that.
+/// the user named a server, wherever `host` leads or through that server.
 fn connect(
     cli: &Cli,
+    host: &str,
     addresses: Vec<SocketAddr>,
     expected: Fingerprint,
     identity: &Identity,
 ) -> anyhow::Result<Connection> {
     let limits = ClientPipeline::RECEIVE_LIMITS;
-    let direct = Direct::default();
-    Ok(if let Some(server) = &cli.signal {
-        tracing::info!("looking for the host through the server");
-        cast_session::find(server, expected, identity, |pipe| {
-            quic::connect_introduced(pipe, expected, identity, limits, &direct)
-        })?
-    } else if cli.direct {
-        quic::connect_directly(addresses, expected, identity, limits, &direct)?
-    } else {
-        quic::connect(addresses, expected, identity, limits)?
-    })
+    let is_direct = cli.direct;
+    let straight = move |addresses: Vec<SocketAddr>, identity: &Identity| {
+        if is_direct {
+            quic::connect_directly(addresses, expected, identity, limits, &Direct::default())
+        } else {
+            quic::connect(addresses, expected, identity, limits)
+        }
+    };
+    let Some(server) = cli.signal.clone() else {
+        return Ok(straight(addresses, identity)?);
+    };
+    let at_its_address = {
+        let (host, identity) = (host.to_owned(), identity.clone());
+        move || {
+            let addresses = found_at(&host).unwrap_or_else(|error| {
+                tracing::info!(%error, "the address of the host leads nowhere from here");
+                Vec::new()
+            });
+            straight(addresses, &identity)
+        }
+    };
+    let identity = identity.clone();
+    let through_the_server = move || {
+        cast_session::find(&server, expected, &identity, |pipe| {
+            quic::connect_introduced(pipe, expected, &identity, limits, &Direct::default())
+        })
+    };
+    Ok(cast_session::reach_either_way(
+        at_its_address,
+        through_the_server,
+    )?)
 }
 
 /// A signal that is raised when the process is asked to stop.
@@ -301,6 +326,7 @@ mod tests {
         let plain = ClientOrder {
             address: "--forget:1".to_owned(),
             direct: false,
+            server: None,
             sound: true,
             vsync: true,
             full_screen: false,
@@ -313,33 +339,35 @@ mod tests {
         let cli = parse(&plain);
         assert_eq!(cli.host.as_deref(), Some("--forget:1"));
         assert!(cli.no_explaining && cli.plays_sound() && !cli.direct);
+        assert!(cli.signal.is_none());
         assert_eq!(cli.window.opening().pacing, Pacing::Display);
         assert!(!cli.window.opening().full_screen);
 
+        let server = format!("find.example:443/{}", "ab".repeat(32));
         let cli = parse(&ClientOrder {
             direct: true,
+            server: Some(server.clone()),
             sound: false,
             vsync: false,
             full_screen: true,
             ..plain
         });
         assert!(cli.direct && !cli.plays_sound());
+        assert_eq!(cli.signal.unwrap().to_string(), server);
         assert_eq!(cli.window.opening().pacing, Pacing::Immediate);
         assert!(cli.window.opening().full_screen);
     }
 
     #[test]
-    fn a_host_is_looked_for_through_a_server_alone_or_at_its_address() {
+    fn a_host_is_looked_for_through_a_server_too_once_the_two_are_paired() {
         let server = format!("find.example:443/{}", "ab".repeat(32));
         let parse = |extra: &[&str]| {
             let named = ["cast-client", "192.0.2.1:47800", "--signal", &server];
             Cli::try_parse_from(named.iter().chain(extra))
         };
 
-        let cli = parse(&[]).unwrap();
-
-        assert_eq!(cli.signal.unwrap().to_string(), server);
-        assert!(parse(&["--direct"]).is_err());
+        assert_eq!(parse(&[]).unwrap().signal.unwrap().to_string(), server);
+        assert!(parse(&["--direct"]).is_ok());
         assert!(parse(&["--pair", "1234-5678"]).is_err());
     }
 

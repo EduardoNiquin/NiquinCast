@@ -49,6 +49,9 @@ pub(super) const WORDS: Words = Words {
     own_address: "Address of this computer",
     copy: "Copy",
     only_here: "Only this very computer reaches that address. Change it in Settings.",
+    findable: "On other networks it is found through your server.",
+    not_findable: "Your server does not answer, so this computer is not found from other networks. \
+                   It is tried again until it does.",
     nobody_connected: "Nobody is connected.",
     connected: |name, may| match may {
         Rights::Watch => format!("{name} is watching this computer."),
@@ -79,6 +82,12 @@ pub(super) const WORDS: Words = Words {
     vsync: "Wait for the display with each picture",
     vsync_note: "Without this the picture comes a little sooner, but it may tear.",
     connection: "Connection",
+    server: "Server that finds your computers (optional)",
+    server_note: "With one, computers that are paired find each other from any network. Write the \
+                  line that cast-signal shows when it starts, the same one on both. They also ask \
+                  a public server for their address.",
+    wrong_server: "That is not the whole line of the server, so it does not count yet. It looks \
+                   like find.example:443/ and 64 more letters and digits.",
     direct: "Look for a direct path",
     direct_note: "In case the address leads the long way round, as in a VPN. Turn it on at both \
                   computers. It asks a public server for the address of this one.",
@@ -109,6 +118,22 @@ fn trouble(trouble: Trouble) -> &'static str {
              allows access, and that the address is its own."
         }
         Trouble::BadAddress => "No computer is found at that address.",
+        Trouble::ServerUnreachable => {
+            "It does not answer at its address, and the server that finds it elsewhere does not \
+             answer either. See that this computer is on the Internet and the server is running."
+        }
+        Trouble::AnotherServer => {
+            "It does not answer at its address, and who answers as your server is another one. \
+             Copy the line that your server shows into Settings again."
+        }
+        Trouble::NotFound => {
+            "It is not found. It has to be on, allow access and have the same server in its \
+             settings. If it does, it no longer knows this computer: add it again with a new code."
+        }
+        Trouble::NoPath => {
+            "It is there, but the networks between the two let no connection through. Try from \
+             another network, or with a VPN that both are in."
+        }
         Trouble::Unpaired => {
             "That computer no longer knows this one. Add it again with a new code."
         }

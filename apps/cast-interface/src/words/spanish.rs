@@ -49,6 +49,9 @@ pub(super) const WORDS: Words = Words {
     own_address: "Dirección de este equipo",
     copy: "Copiar",
     only_here: "A esta dirección solo llega este mismo equipo. Cámbiala en Ajustes.",
+    findable: "Desde otras redes se le encuentra por tu servidor.",
+    not_findable: "Tu servidor no responde, así que no se encuentra a este equipo desde otras \
+                   redes. Se seguirá intentando.",
     nobody_connected: "No hay nadie conectado.",
     connected: |name, may| match may {
         Rights::Watch => format!("{name} está viendo este equipo."),
@@ -79,6 +82,12 @@ pub(super) const WORDS: Words = Words {
     vsync: "Esperar a la pantalla en cada imagen",
     vsync_note: "Sin esto la imagen llega un poco antes, pero puede verse cortada.",
     connection: "Conexión",
+    server: "Servidor que encuentra tus equipos (opcional)",
+    server_note: "Con uno, los equipos ya emparejados se encuentran desde cualquier red. Escribe \
+                  la línea que muestra cast-signal al arrancar, la misma en los dos. Además, \
+                  preguntan su dirección a un servidor público.",
+    wrong_server: "Esa no es la línea completa del servidor, así que todavía no cuenta. Es como \
+                   find.example:443/ y otras 64 letras y cifras.",
     direct: "Buscar un camino directo",
     direct_note: "Por si la dirección da un rodeo, como en una VPN. Actívalo en los dos equipos. \
                   Pregunta a un servidor público qué dirección tiene este.",
@@ -110,6 +119,23 @@ fn trouble(trouble: Trouble) -> &'static str {
              acceso y que la dirección sea la suya."
         }
         Trouble::BadAddress => "No se encuentra ningún equipo con esa dirección.",
+        Trouble::ServerUnreachable => {
+            "No responde en su dirección, y tampoco responde el servidor que lo encuentra desde \
+             otras redes. Mira que este equipo tenga Internet y que el servidor esté en marcha."
+        }
+        Trouble::AnotherServer => {
+            "No responde en su dirección, y quien responde como tu servidor es otro. Copia otra \
+             vez en Ajustes la línea que muestra tu servidor."
+        }
+        Trouble::NotFound => {
+            "No se le encuentra. Tiene que estar encendido, permitir el acceso y tener el mismo \
+             servidor en sus ajustes. Si es así, ya no conoce a este equipo: añádelo otra vez con \
+             un código nuevo."
+        }
+        Trouble::NoPath => {
+            "Está ahí, pero las redes entre los dos no dejan pasar la conexión. Prueba desde otra \
+             red, o con una VPN en la que estén los dos."
+        }
         Trouble::Unpaired => {
             "Ese equipo ya no conoce a este. Añádelo otra vez con un código nuevo."
         }

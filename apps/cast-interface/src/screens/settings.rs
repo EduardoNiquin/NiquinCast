@@ -5,7 +5,7 @@ use cast_core::trouble::Trouble;
 use eframe::egui::{RichText, Ui};
 
 use super::Scene;
-use super::parts::{card, colours, field, note, title, wrong};
+use super::parts::{card, colours, field, long_field, note, title, wrong};
 use crate::look::strong;
 use crate::model::preferences::{Check, Preferences};
 use crate::words::Words;
@@ -27,6 +27,13 @@ pub(super) fn show(ui: &mut Ui, preferences: &mut Preferences, scene: &Scene<'_>
     });
     card(ui, |ui| {
         title(ui, words.connection);
+        long_field(ui, words.server, &mut draft.server);
+        if draft.has_a_server_or_none() {
+            note(ui, words.server_note);
+        } else {
+            wrong(ui, words.wrong_server);
+        }
+        ui.add_space(4.0);
         ui.checkbox(&mut draft.direct, words.direct);
         note(ui, words.direct_note);
         ui.add_space(4.0);

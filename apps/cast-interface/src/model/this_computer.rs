@@ -1,7 +1,7 @@
 //! Who comes in to this computer.
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, KnownClient, Rights};
@@ -14,6 +14,10 @@ use crate::settings::Settings;
 /// How many of the first digits of a fingerprint stand for a client that has
 /// no name.
 const DIGITS: usize = 8;
+
+/// How long a host may take to connect to its server before the user is told
+/// that it has not.
+const CONNECTING: Duration = Duration::from_secs(5);
 
 /// The host of this computer, and those it lets in.
 pub(crate) struct ThisComputer {
@@ -36,6 +40,8 @@ pub(crate) struct ThisComputer {
     pub(crate) forgetting: Option<Fingerprint>,
     /// Where others on the network reach this computer.
     reached_at: Option<std::net::IpAddr>,
+    /// Since when the host has been without its server, if it is.
+    without_server_since: Option<SystemTime>,
 }
 
 /// Whether others may come in.
@@ -55,6 +61,9 @@ pub(crate) struct On {
     pub(crate) address: SocketAddr,
     /// Whether only programs on this very computer reach it there.
     pub(crate) is_only_here: bool,
+    /// Whether the server is there through which the others find it on any
+    /// network, if there is to be one and it is known by now.
+    pub(crate) is_findable: Option<bool>,
     /// The client that is connected, by its name, and what it may do.
     pub(crate) client: Option<(String, Rights)>,
     /// The code to give to the next one.
@@ -116,6 +125,7 @@ impl ThisComputer {
             outcome: None,
             forgetting: None,
             reached_at: machine.network_address(),
+            without_server_since: None,
         }
     }
 
@@ -149,6 +159,9 @@ impl ThisComputer {
         On {
             address,
             is_only_here: listens.ip().is_loopback(),
+            is_findable: status
+                .is_findable
+                .filter(|&is| is || self.is_long_without_server(machine)),
             client: client.map(|client| (self.name_of(client.fingerprint), client.may)),
             code: open.map(|open| ShownCode {
                 code: open.code.clone(),
@@ -156,6 +169,12 @@ impl ThisComputer {
                 left: open.until.duration_since(machine.now()).unwrap_or_default(),
             }),
         }
+    }
+
+    fn is_long_without_server(&self, machine: &dyn Machine) -> bool {
+        let since = self.without_server_since;
+        let since = since.and_then(|since| machine.now().duration_since(since).ok());
+        since.is_some_and(|since| since >= CONNECTING)
     }
 
     /// The clients that are let in, whether others may come in now or not.
@@ -258,6 +277,10 @@ impl ThisComputer {
             self.inviting = None;
             self.shown = None;
         }
+        let status = self.status.as_ref().ok().and_then(Option::as_ref);
+        let is_without = status.is_some_and(|status| status.is_findable == Some(false));
+        let since = self.without_server_since.unwrap_or_else(|| machine.now());
+        self.without_server_since = is_without.then_some(since);
         self.hear_the_answer();
         self.look_after_the_code();
     }

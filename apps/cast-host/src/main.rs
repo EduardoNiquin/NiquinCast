@@ -357,11 +357,9 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     }
     .with_context(|| format!("could not listen on {}", cli.listen))?;
 
-    let _presence = cli
-        .signal
-        .as_ref()
-        .map(|server| found_through(server, &listener, &identity, &guests))
-        .transpose()?;
+    if let Some(server) = &cli.signal {
+        desk.is_found_by(found_through(server, &listener, &identity, &guests)?);
+    }
 
     app::on_interrupt({
         let stop = stop.clone();
@@ -430,6 +428,7 @@ mod tests {
         let plain = HostOrder {
             listen: "192.0.2.1:5000".parse().unwrap(),
             direct: false,
+            server: None,
             sound: true,
             megabits: NonZeroU32::new(35).unwrap(),
         };
@@ -441,15 +440,18 @@ mod tests {
         let cli = parse(&plain);
         assert_eq!(cli.listen, plain.listen);
         assert_eq!(cli.encoding.bitrate.get(), 35_000_000);
-        assert!(!cli.direct && !cli.no_sound);
+        assert!(!cli.direct && !cli.no_sound && cli.signal.is_none());
 
+        let server = format!("find.example:443/{}", "ab".repeat(32));
         let cli = parse(&HostOrder {
             listen: "[2001:db8::1]:5000".parse().unwrap(),
             direct: true,
+            server: Some(server.clone()),
             sound: false,
             ..plain
         });
         assert!(cli.listen.is_ipv6() && cli.direct && cli.no_sound);
+        assert_eq!(cli.signal.unwrap().to_string(), server);
     }
 
     #[test]

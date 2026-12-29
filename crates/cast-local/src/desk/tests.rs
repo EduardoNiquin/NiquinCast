@@ -18,6 +18,7 @@ fn fingerprint(number: u8) -> Fingerprint {
 #[derive(Default)]
 struct Pretended {
     client: Mutex<Option<(Fingerprint, Rights)>>,
+    is_findable: Mutex<Option<bool>>,
     /// Whether its desktop says no.
     is_refused: AtomicBool,
     /// Whether nobody answers its desktop.
@@ -29,6 +30,10 @@ struct Pretended {
 impl Attended for Pretended {
     fn client(&self) -> Option<(Fingerprint, Rights)> {
         *self.client.lock().unwrap()
+    }
+
+    fn is_findable(&self) -> Option<bool> {
+        *self.is_findable.lock().unwrap()
     }
 
     fn allow_control(&self) -> Result<(), Trouble> {

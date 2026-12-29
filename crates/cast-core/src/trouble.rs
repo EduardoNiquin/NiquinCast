@@ -47,6 +47,16 @@ troubles! {
     Unreachable,
     /// The address is none, or no machine has that name.
     BadAddress,
+    /// The server that finds hosts cannot be reached.
+    ServerUnreachable,
+    /// Who answers in the place of that server is not the one that the user
+    /// named.
+    AnotherServer,
+    /// The server does not find the host, which is not there or does not
+    /// know this machine: it does not say which.
+    NotFound,
+    /// The host was found, and no way between the two machines opens.
+    NoPath,
     /// The host does not know this machine, or this machine not the host.
     Unpaired,
     /// The host streams to another client.

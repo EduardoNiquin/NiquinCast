@@ -120,8 +120,9 @@ language of the system. It starts the two others, which have to be beside it.
   to share.
 - **Computers** has those that this one can show. "Add a computer" asks for
   the address and the code; from then on one press connects.
-- **Settings** has the address to listen on, the direct path, the sound, how
-  frames wait for the display and the most megabits a second. "Try it" says
+- **Settings** has the server that finds your computers from other networks, the
+  address to listen on, the direct path, the sound, how frames wait for the
+  display and the most megabits a second. "Try it" says
   what this computer can do.
 
 UDP port 47800 has to be allowed through the firewall of the computer that is
@@ -379,9 +380,11 @@ cast-host --signal signal.example:443/<fingerprint of the server>
 cast-client --signal signal.example:443/<fingerprint of the server> 192.0.2.7:47800
 ```
 
-The address is the one that the host was paired at, and only names it here. The
-two connect through their routers, without an open port in either, as with
-`--direct`. The server carries what they need for that and cannot read it, sees
+The address is the one that the host was paired at. If it does not answer there
+within a second, the client looks for it through the server as well, and goes by
+whichever is there first: so the same command works at home and away. Through the
+server the two connect through their routers, without an open port in either, as
+with `--direct`. The server carries what they need for that and cannot read it, sees
 nothing of the stream, and is not needed once it has begun. Where the routers let
 nothing through, the client says so: there is no relay yet. How to set the server
 up is in [packaging/signal](packaging/signal/README.md).

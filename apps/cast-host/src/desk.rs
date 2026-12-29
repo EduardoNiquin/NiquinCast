@@ -1,13 +1,14 @@
 //! This host as the interface reaches it, while it runs.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_identity::{Fingerprint, Guests, Rights};
 use cast_local::desk::{Attended, Desk};
+use cast_rendezvous::Presence;
 use cast_session::{Place, StopSignal};
 
 use crate::controls::Controls;
@@ -27,6 +28,8 @@ struct Host {
     place: Arc<Place>,
     controls: Arc<Controls>,
     stop: StopSignal,
+    /// What has it found through a server, if its user named one.
+    presence: OnceLock<Presence>,
     /// Whether it has got as far as to listen, and ends in an orderly way
     /// when `stop` is raised.
     listens: AtomicBool,
@@ -46,6 +49,7 @@ impl Reachable {
             place: Arc::clone(place),
             controls: Arc::clone(controls),
             stop: stop.clone(),
+            presence: OnceLock::new(),
             listens: AtomicBool::new(false),
         });
         let over = StopSignal::new();
@@ -67,6 +71,13 @@ impl Reachable {
             over,
             attending,
         }
+    }
+
+    /// Keeps `presence`, which has the host found through a server, and says
+    /// from now on how it stands.
+    pub(crate) fn is_found_by(&self, presence: Presence) {
+        // There is one server.
+        let _ = self.host.presence.set(presence);
     }
 
     /// Says that the host listens on `address` from now on.
@@ -109,6 +120,10 @@ fn taken() -> Option<Desk> {
 impl Attended for Host {
     fn client(&self) -> Option<(Fingerprint, Rights)> {
         self.place.holder()
+    }
+
+    fn is_findable(&self) -> Option<bool> {
+        self.presence.get().map(Presence::is_connected)
     }
 
     fn allow_control(&self) -> Result<(), Trouble> {

@@ -34,12 +34,17 @@ const STATUS: &str = "host.json";
 /// Extension of a file with something asked.
 const ASK_EXTENSION: &str = "ask";
 
-/// What a host says of itself.
+/// What a host says of itself. What it does not say, as one of an earlier
+/// version, is as in a host that has yet to begin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Status {
     /// Where it listens, once it does. Until then it is starting, and may
     /// wait for its user to answer the desktop.
     pub address: Option<SocketAddr>,
+    /// Whether it is connected to the server through which its clients are to
+    /// find it, if they are.
+    pub is_findable: Option<bool>,
     /// The client it streams to.
     pub client: Option<Served>,
     /// The code it shows.

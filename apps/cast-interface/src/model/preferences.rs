@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use cast_core::trouble::Trouble;
+use cast_rendezvous::{InvalidServerAddress, ServerAddress};
 
 use super::address;
 use crate::machine::{Checked, Machine};
@@ -31,6 +32,8 @@ pub(crate) struct Draft {
     pub(crate) listen: String,
     pub(crate) megabits: String,
     pub(crate) direct: bool,
+    /// Empty if there is none.
+    pub(crate) server: String,
     pub(crate) sound: bool,
     pub(crate) vsync: bool,
 }
@@ -50,6 +53,10 @@ impl Draft {
             listen: settings.listen.to_string(),
             megabits: settings.megabits.to_string(),
             direct: settings.direct,
+            server: settings
+                .server
+                .as_ref()
+                .map_or_else(String::new, ToString::to_string),
             sound: settings.sound,
             vsync: settings.vsync,
         }
@@ -62,6 +69,7 @@ impl Draft {
             listen: address::to_listen_on(&self.listen).unwrap_or(before.listen),
             megabits: megabits(&self.megabits).unwrap_or(before.megabits),
             direct: self.direct,
+            server: server(&self.server).unwrap_or_else(|_| before.server.clone()),
             sound: self.sound,
             vsync: self.vsync,
         }
@@ -71,9 +79,24 @@ impl Draft {
         address::to_listen_on(&self.listen).is_some()
     }
 
+    /// Whether it names a server, or none on purpose.
+    pub(crate) fn has_a_server_or_none(&self) -> bool {
+        server(&self.server).is_ok()
+    }
+
     pub(crate) fn has_a_rate(&self) -> bool {
         megabits(&self.megabits).is_some()
     }
+}
+
+/// The server that `text` means, or none if there is nothing in it. A line
+/// that was copied out of a window may have been broken there.
+fn server(text: &str) -> Result<Option<ServerAddress>, InvalidServerAddress> {
+    let text: String = text.split_whitespace().collect();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse().map(Some)
 }
 
 /// The rate that `text` means. A host takes them in bits, of which it counts
@@ -131,7 +154,7 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Pretended;
+    use crate::testing::{Pretended, SERVER};
 
     #[test]
     fn what_is_changed_counts_and_is_kept_at_once() {
@@ -167,6 +190,28 @@ mod tests {
         preferences.draft.megabits = " 4294 ".to_owned();
         preferences.changed(&machine);
         assert_eq!(preferences.settings().megabits.get(), 4294);
+    }
+
+    #[test]
+    fn a_server_counts_once_all_of_its_line_is_there_and_until_it_is_taken_out() {
+        let machine = Pretended::default();
+        let mut preferences = Preferences::of(&machine);
+        let mut typed = |text: &str| {
+            preferences.draft.server = text.to_owned();
+            preferences.changed(&machine);
+            let named = preferences.settings().server.as_ref();
+            let is_right = preferences.draft.has_a_server_or_none();
+            (named.map(ToString::to_string), is_right)
+        };
+
+        assert_eq!(typed("find.example:443/5d0c"), (None, false));
+        let whole = Some(SERVER.to_owned());
+        assert_eq!(
+            typed(&format!(" {}\n{}\n", &SERVER[..50], &SERVER[50..])),
+            (whole.clone(), true)
+        );
+        assert_eq!(typed("find.example"), (whole, false));
+        assert_eq!(typed(" "), (None, true));
     }
 
     #[test]

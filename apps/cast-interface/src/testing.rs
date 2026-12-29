@@ -29,6 +29,10 @@ use crate::settings::Settings;
 /// The code that its host shows.
 pub(crate) const CODE: &str = "4821-7730";
 
+/// A server that finds computers, as it prints itself.
+pub(crate) const SERVER: &str =
+    "find.example:443/5d0c1f7a9be24c638f1072ab4cd935e60f8b7a214ce35d9618a2f07be46c93d1";
+
 /// See the module.
 pub(crate) struct Pretended {
     pub(crate) hosts: RefCell<Vec<KnownHost>>,

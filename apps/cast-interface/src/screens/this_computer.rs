@@ -118,6 +118,11 @@ fn show_address(ui: &mut Ui, on: &On, words: &Words) {
     if on.is_only_here {
         wrong(ui, words.only_here);
     }
+    match on.is_findable {
+        Some(true) => note(ui, words.findable),
+        Some(false) => wrong(ui, words.not_findable),
+        None => {}
+    }
 }
 
 /// What the user says of whom they want to let in.
