@@ -106,7 +106,7 @@ captures, again and again.
 
 The pointer in the window follows the hand at once, and looks as that of the
 host does: the picture comes without it on a desktop that can leave it out,
-as KDE can, and is drawn with it on any other. A client that only watches
+as KDE and Windows can, and is drawn with it on any other. A client that only watches
 sees the pointer of the host in the picture, beside its own.
 
 The gamepads of that client's machine are plugged into the host too, four at

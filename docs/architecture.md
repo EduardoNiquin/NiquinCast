@@ -43,7 +43,7 @@ Crates are created when their first real code is written.
 | `cast-core` | Logging, metrics, paths and program start-up shared by everything | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal |
-| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out (Linux) |
+| `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux) |
@@ -236,8 +236,12 @@ encoder, whose video processor turns it into NV12, or through memory. While
 it waits for a picture, Direct3D keeps the device from every other thread,
 so an encoder must have finished a frame when it hands it over. A display
 that Windows keeps to itself, as while the desktop is locked, is asked for
-again every 100 ms, and is a screen that stands still meanwhile. See
-[ADR 0057](adr/0057-the-screen-of-windows.md).
+again every 100 ms, and is a screen that stands still meanwhile. The same
+wait ends when the pointer moves or looks different, which is told without a
+frame. For up to 16 ms after a frame the display is not looked at, nor is its
+pointer. See
+[ADR 0057](adr/0057-the-screen-of-windows.md) and
+[ADR 0062](adr/0062-the-pointer-of-windows.md).
 
 On Windows an encoder of Media Foundation works on its own and says when it
 takes a picture and when it has a frame. A thread of the backend listens to
@@ -548,9 +552,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   or asks for an administrator, the client goes on seeing the last picture,
   and a host started or connected to then has no screen to show. A display
   on another card than the encoder's comes through memory. A pointer that
-  the card does not draw over the desktop is part of the picture. The colours
-  of a display in HDR were not looked at. See
-  [ADR 0057](adr/0057-the-screen-of-windows.md).
+  the card does not draw over the desktop is part of the picture, and as late
+  as it. One that inverts what is under it, as the beam over a text, is
+  shown black with a white edge. A computer without a mouse shows none. The
+  colours of a display in HDR were not looked at. See
+  [ADR 0057](adr/0057-the-screen-of-windows.md) and
+  [ADR 0062](adr/0062-the-pointer-of-windows.md).
 - **Capture on Linux:** one screen, picked by the user of the host,
   from a desktop that draws in BGRX or BGRA. With an NVIDIA card and its
   driver, every frame is copied once on the card, out of the DMA-BUF the
