@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_client_is_not_told_what_it_did_itself_until_it_only_watches() {
-        let asked = Asked::on(SCREEN);
+        let asked = Asked::on_display_of(SCREEN);
         let mut pointer = ToldPointer::to(Some(asked.clone()));
         let own = Place::at(5.0, 5.0, SCREEN).unwrap();
         let elsewhere = Place::at(50.0, 5.0, SCREEN).unwrap();
@@ -205,7 +205,7 @@ mod tests {
     /// A pointer that a program holds since `now`, at a place its client has
     /// asked for meanwhile, and what the client asks for.
     fn held_at(place: Place, now: Instant) -> (ToldPointer, Asked) {
-        let asked = Asked::on(SCREEN);
+        let asked = Asked::on_display_of(SCREEN);
         let mut pointer = ToldPointer::to(Some(asked.clone()));
         pointer.tell(PointerNews::Unseen, now);
         asked.add(place, now);

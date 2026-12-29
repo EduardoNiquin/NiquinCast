@@ -561,8 +561,9 @@ inside; otherwise what happens outside is not sent.
 Once it is told that the pointer is held, a client sends Motion instead of
 Pointer, and none before a Button or a Wheel, until it is told a place (see
 [The pointer of the host](#the-pointer-of-the-host)). A host takes either at
-any time: what was on its way when that changed is done too. It moves its
-pointer by a unit of the desktop for each count, and accelerates nothing.
+any time: what was on its way when that changed is done too. It hands the
+counts on as those of a mouse and accelerates nothing itself; Windows moves
+the pointer by them as its user has set it for a mouse.
 
 Of places that wait to be sent with nothing between them, a client sends only
 the newest; of Motions, likewise, their sum; and of Pads of one slot with the
@@ -573,9 +574,10 @@ messages wait, it drops all of them and sends Let go in their place, and then
 how each gamepad they spoke of is held by now.
 
 A client sends a key that is held once, and not again when its system repeats
-it: the host's own desktop does that. It sends Let go when its window loses
-the focus, and nothing of its gamepads until it has the focus again but which
-of them are there; then it sends a Pad for each on which something is held.
+it: the host repeats it, or its desktop does. It sends Let go when its window
+loses the focus, and nothing of its gamepads until it has the focus again but
+which of them are there; then it sends a Pad for each on which something is
+held.
 
 A host holds down what the client said is down. It ignores a button or key
 that goes down twice, and one that comes up without being down. It lets go

@@ -14,7 +14,7 @@ pub(crate) struct GuestOptions {
     /// Let one more client in, for good: shows a code to give to
     /// `cast-client --pair` on the other machine within five minutes. The
     /// client may watch this machine, or, with `control`, also move its
-    /// pointer, type and play with gamepads.
+    /// pointer, type and, on Linux, play with gamepads.
     #[arg(
         long,
         value_name = "watch|control",

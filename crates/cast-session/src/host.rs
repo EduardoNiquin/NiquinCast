@@ -24,6 +24,7 @@ mod rate;
 mod recovery;
 mod report;
 mod rumbling;
+mod shown;
 mod sound;
 mod still;
 
@@ -49,6 +50,7 @@ use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
 use self::report::{Stages, Window};
 use self::rumbling::Rumbling;
+use self::shown::Shown;
 pub use self::sound::HostSound;
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
@@ -317,7 +319,7 @@ pub(crate) fn stream(
     let rumbles = Arc::new(Rumbles::default());
     let pads = Pads::of(gamepads, Arc::clone(&rumbles));
     let control = injector.and_then(|injector| Control::over(capturer.as_ref(), injector, pads));
-    let controlled = control.is_some();
+    let controls = control.as_ref().map(Control::screen);
     let pointer = ToldPointer::to(control.as_ref().map(Control::asked));
     let clock = HostClock::of(capturer.epoch(), since);
     let Connection { sender, receiver } = connection;
@@ -329,11 +331,14 @@ pub(crate) fn stream(
             capturer: capturer.as_mut(),
             sender: sender.as_mut(),
             said,
+            controls,
             pointer,
             clock,
             rumbling: Rumbling::of(rumbles),
         };
-        if controlled && let Some(ending) = serving.tell_of_control(true)? {
+        if serving.controls.is_some()
+            && let Some(ending) = serving.tell_of_control(true)?
+        {
             return Ok(ending);
         }
         match serving.stream(encoder.as_mut(), until, &mut tally)? {
@@ -404,6 +409,8 @@ struct Serving<'a> {
     capturer: &'a mut dyn Capturer,
     sender: &'a mut dyn MessageSender,
     said: &'a Said,
+    /// What the client controls of the desktop, if it does.
+    controls: Option<Shown>,
     pointer: ToldPointer,
     clock: HostClock,
     /// What the client is told of its gamepads.
@@ -442,6 +449,11 @@ impl Serving<'_> {
             let wait = patience_with_the_source(held.is_some(), &still);
             let captured = self.capturer.next_frame(wait)?;
             let taken = Instant::now();
+            // Before the client is sent a frame of a display that has changed,
+            // and points at what it sees there.
+            if let Some(controls) = &self.controls {
+                controls.follow(self.capturer.region());
+            }
             // Looked at after the wait, so that a frame captured while a
             // stop was requested is not sent.
             if let Some(ending) = until.requested() {

@@ -127,7 +127,8 @@ by was right, and to tell whoever listens nothing at all.
   choice. The stranger is told at once to stay where it is. A client proves
   its identity again over the direct path, and that is the one that counts, as
   before.
-- **Control needs the desktop's leave as well.** If the user asked for it on
+- **Control needs the desktop's leave as well**, where it asks for one, as on
+  Linux. If the user asked for it on
   this command line, a host without it does not start; if it is only that a
   paired client may control, the host starts, and that client watches.
 
