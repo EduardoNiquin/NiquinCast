@@ -16,6 +16,7 @@ use super::notices::Greeted;
 use super::pointer::{HeardPointer, NeverSent};
 use super::reorder::{Delivered, Reorder};
 use super::report::Meter;
+use super::sound::Hearing;
 use super::speed::{Speed, Word};
 use super::steering::Steering;
 use super::verdict::Verdict;
@@ -36,6 +37,8 @@ const REQUEST_PATIENCE: Duration = Duration::from_millis(500);
 pub(super) struct Reception {
     connection: Connection,
     decoders: Vec<Box<dyn Decoder>>,
+    /// Where the sound of the stream is put, if it is played.
+    hearing: Option<Hearing>,
 }
 
 /// What became of the frames of a stream that never reached the renderer.
@@ -59,10 +62,15 @@ enum Ending {
 }
 
 impl Reception {
-    pub(super) fn new(connection: Connection, decoders: Vec<Box<dyn Decoder>>) -> Self {
+    pub(super) fn new(
+        connection: Connection,
+        decoders: Vec<Box<dyn Decoder>>,
+        hearing: Option<Hearing>,
+    ) -> Self {
         Self {
             connection,
             decoders,
+            hearing,
         }
     }
 
@@ -112,6 +120,7 @@ impl Reception {
                     verdict: Verdict::default(),
                     steering,
                     pointer,
+                    hearing: self.hearing,
                 };
                 thread::scope(|threads| {
                     thread::Builder::new()
@@ -172,6 +181,7 @@ struct Receiving<'a> {
     verdict: Verdict,
     steering: &'a Steering,
     pointer: &'a HeardPointer,
+    hearing: Option<Hearing>,
 }
 
 impl Receiving<'_> {
@@ -226,9 +236,7 @@ impl Receiving<'_> {
                 match messaging::recv(self.receiver, deadline, stop)? {
                     Incoming::Message(message, len, arrived_at) => {
                         let heard = Heard { len, arrived_at };
-                        if let Some(frame) =
-                            heard.take(message, &mut clocks, self.steering, self.pointer, meter)?
-                        {
+                        if let Some(frame) = heard.take(message, &mut clocks, self, meter)? {
                             let now = Instant::now();
                             note_a_mended_stream(&reorder, &frame, now, clocks.round_trip());
                             let in_order = reorder.arrive(frame, now);
@@ -521,21 +529,26 @@ struct Heard {
 
 impl Heard {
     /// Takes in `message`: an answer to a ping is noted in `clocks`, whether
-    /// this client controls its host, and what its gamepads are to do, in
-    /// `steering`, what became of the pointer of the host in `pointer`, and a
-    /// frame is returned. A refusal ends the session. What arrives is counted
-    /// in `meter`.
+    /// this client controls its host, and what its gamepads are to do, where
+    /// `receiving` steers, what became of the pointer of the host in its
+    /// pointer, sound is put where it hears, and a frame is returned. A
+    /// refusal ends the session. What arrives is counted in `meter`.
     fn take(
         self,
         message: Message,
         clocks: &mut ClockSync,
-        steering: &Steering,
-        pointer: &HeardPointer,
+        receiving: &mut Receiving<'_>,
         meter: &Meter,
     ) -> Result<Option<Delivered>, SessionError> {
         let kind = message.kind();
         let packet = match message {
             Message::Video(packet) => packet,
+            Message::Sound(packet) => {
+                if let Some(hearing) = &mut receiving.hearing {
+                    hearing.take(packet, Instant::now(), clocks, meter);
+                }
+                return Ok(None);
+            }
             Message::Pong {
                 asked,
                 heard,
@@ -552,15 +565,15 @@ impl Heard {
             }
             Message::Control { allowed } => {
                 tracing::info!(allowed, "whether this client controls its host");
-                steering.allow(allowed);
+                receiving.steering.allow(allowed);
                 return Ok(None);
             }
             Message::Rumble(slot, rumble) => {
-                steering.rumbles.say(slot, rumble);
+                receiving.steering.rumbles.say(slot, rumble);
                 return Ok(None);
             }
             Message::HostPointer(said) => {
-                let heard = pointer.heard(said);
+                let heard = receiving.pointer.heard(said);
                 return heard
                     .map(|()| None)
                     .map_err(|NeverSent| SessionError::UnexpectedMessage(kind));
@@ -649,6 +662,7 @@ mod tests {
     use cast_frame::EncodedFrame;
 
     use super::*;
+    use crate::testing::ScriptedPeer;
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -675,6 +689,16 @@ mod tests {
         let mut clocks = ClockSync::starting_at(start);
         let steering = Steering::default();
         let pointer = HeardPointer::default();
+        let mut connection = ScriptedPeer::silent().connection();
+        let voice = Voice::new(connection.sender);
+        let mut receiving = Receiving {
+            receiver: connection.receiver.as_mut(),
+            voice: &voice,
+            verdict: Verdict::default(),
+            steering: &steering,
+            pointer: &pointer,
+            hearing: None,
+        };
         let heard = |arrived_at| Heard {
             len: 10,
             arrived_at,
@@ -682,7 +706,7 @@ mod tests {
 
         // Before an answer to a ping, nothing is known of the way.
         let frame = heard(start)
-            .take(video(MS), &mut clocks, &steering, &pointer, &meter)
+            .take(video(MS), &mut clocks, &mut receiving, &meter)
             .unwrap();
         assert_eq!(frame.unwrap().queue, None);
 
@@ -696,12 +720,12 @@ mod tests {
             heard: 10 * MS,
             answered: 10 * MS,
         };
-        let answer = heard(start + 20 * MS).take(pong, &mut clocks, &steering, &pointer, &meter);
+        let answer = heard(start + 20 * MS).take(pong, &mut clocks, &mut receiving, &meter);
         assert!(answer.unwrap().is_none());
 
         // Sent at 100 ms, arrived 40 ms later: 10 ms of way and 30 of queue.
         let frame =
-            heard(start + 140 * MS).take(video(100 * MS), &mut clocks, &steering, &pointer, &meter);
+            heard(start + 140 * MS).take(video(100 * MS), &mut clocks, &mut receiving, &meter);
         assert_eq!(frame.unwrap().unwrap().queue, Some(30 * MS));
     }
 }

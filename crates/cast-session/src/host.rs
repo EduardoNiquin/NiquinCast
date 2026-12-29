@@ -5,11 +5,12 @@
 //! asks what that clock reads. Once a second it says how the stream went:
 //! in the metrics and in a line of the log.
 //!
-//! A host runs on two threads. The one that calls [`HostPipeline::run`]
+//! A host runs on three threads. The one that calls [`HostPipeline::run`]
 //! streams, and serves what the client asks for between two frames. The
 //! other listens to the client all the time, and does what the user of a
 //! client that may control the host does: at once, whatever the first is
-//! doing.
+//! doing. The third sends the sound, if the stream has any, which waits for
+//! neither.
 
 mod asked;
 mod clock;
@@ -22,6 +23,7 @@ mod rate;
 mod recovery;
 mod report;
 mod rumbling;
+mod sound;
 mod still;
 
 use std::num::NonZeroU16;
@@ -46,6 +48,7 @@ use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
 use self::report::{Stages, Window};
 use self::rumbling::Rumbling;
+pub use self::sound::HostSound;
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
 use crate::handshake::{self, Outcome};
@@ -89,6 +92,8 @@ pub struct HostStages {
     pub injector: Option<Box<dyn Injector>>,
     /// What such a client plugs its gamepads into, if this machine takes any.
     pub gamepads: Option<Box<dyn Gamepads>>,
+    /// The sound of the stream, if it has any.
+    pub sound: Option<HostSound>,
 }
 
 /// What a finished [`HostPipeline`] did.
@@ -130,6 +135,7 @@ impl HostPipeline {
             encoders,
             injector: None,
             gamepads: None,
+            sound: None,
         };
         Self { stages, connection }
     }
@@ -145,6 +151,13 @@ impl HostPipeline {
     #[must_use]
     pub fn controlled_through(mut self, injector: Box<dyn Injector>) -> Self {
         self.stages.injector = Some(injector);
+        self
+    }
+
+    /// Streams `sound` beside the pictures.
+    #[must_use]
+    pub fn with_sound(mut self, sound: HostSound) -> Self {
+        self.stages.sound = Some(sound);
         self
     }
 
@@ -183,6 +196,10 @@ impl HostPipeline {
     /// is sent is sent no more than that: a frame that is not due yet is
     /// held back and left out as one is for a connection that falls behind,
     /// and the encoder is told the frames a second it is then given.
+    ///
+    /// Sound leaves as soon as it was captured, whatever becomes of the
+    /// frames. When it cannot be captured or encoded any more, the stream
+    /// goes on without it.
     ///
     /// A requested stop, and a client that left, take effect before the next
     /// frame is sent, and soon after they happen even if the source has no
@@ -292,6 +309,7 @@ pub(crate) fn stream(
         encoders,
         injector,
         gamepads,
+        sound,
     } = stages;
     let mut encoder = encoder_for(encoders, shown)?;
     let rumbles = Arc::new(Rumbles::default());
@@ -303,7 +321,8 @@ pub(crate) fn stream(
     let Connection { sender, receiver } = connection;
 
     let mut tally = Tally::default();
-    let ending = hearing::while_listening_to(receiver.as_mut(), control, |said| {
+    let sound = sound.map(|sound| (sound, sender.prompt()));
+    let serve = |said: &Said| {
         let mut serving = Serving {
             capturer: capturer.as_mut(),
             sender: sender.as_mut(),
@@ -319,6 +338,9 @@ pub(crate) fn stream(
             Ending::Finished => serving.close(),
             ending @ (Ending::ClientLeft | Ending::Replaced) => Ok(ending),
         }
+    };
+    let ending = sound::while_sending(sound, clock, || {
+        hearing::while_listening_to(receiver.as_mut(), control, serve)
     })?;
     Ok((ending, tally))
 }

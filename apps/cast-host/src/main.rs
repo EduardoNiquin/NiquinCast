@@ -1,15 +1,19 @@
 //! NiquinCast host: captures, encodes and streams this machine's display.
 //!
 //! A stream is encoded by this machine's hardware when it has an encoder
-//! for a codec the client can show, and sent uncompressed otherwise.
+//! for a codec the client can show, and sent uncompressed otherwise. What
+//! this machine plays goes with it, where it can be captured.
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Context;
+use cast_audio::backend::opus::OpusEncoder;
+use cast_audio::{AudioError, backend::system_sound};
 use cast_capture::Capturer;
 use cast_capture::backend::SCREEN_FRAME_RATE;
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
@@ -20,7 +24,7 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{Codec, GpuDevice, Size};
 use cast_input::{Gamepads, Injector};
-use cast_session::{HostPipeline, HostStages, OpenError, StageFactory, StopSignal};
+use cast_session::{HostPipeline, HostSound, HostStages, OpenError, StageFactory, StopSignal};
 use cast_transport::Fingerprint;
 use cast_transport::backend::quic::{Direct, Identity, QuicListener};
 use clap::{Args, Parser};
@@ -37,6 +41,10 @@ const CONTROL_MEMORY: &str = "shared-pointer";
 /// Streams this machine's display to NiquinCast clients.
 #[derive(Debug, Parser)]
 #[command(version, about)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a flag of its own on the command line"
+)]
 struct Cli {
     /// Address and UDP port to listen on. The default accepts clients from
     /// this machine only; use `0.0.0.0:47800` to accept them from the network.
@@ -60,6 +68,11 @@ struct Cli {
     /// Stream a moving test pattern instead of the screen.
     #[arg(long)]
     test_pattern: bool,
+
+    /// Stream no sound. By default the clients hear what this machine
+    /// plays, also beside a test pattern.
+    #[arg(long)]
+    no_sound: bool,
 
     /// Width of the test pattern, in pixels.
     #[arg(long, default_value_t = 160, requires = "test_pattern")]
@@ -279,6 +292,35 @@ struct Stages {
     device: Option<GpuDevice>,
     encoders: Encoders,
     controllers: Controllers,
+    /// Whether the streams have sound.
+    sound: bool,
+}
+
+impl Stages {
+    /// The sound of a stream whose pictures count from `epoch`, if it is to
+    /// have any. A machine whose sound cannot be captured streams its
+    /// pictures.
+    fn sound_since(&self, epoch: Instant) -> Option<HostSound> {
+        if !self.sound {
+            return None;
+        }
+        match open_sound(epoch) {
+            Ok(sound) => Some(sound),
+            Err(error) => {
+                let error = app::chain(&error);
+                tracing::warn!(error, "the client hears nothing of this machine");
+                None
+            }
+        }
+    }
+}
+
+/// What this machine plays, stamped from `epoch` on.
+fn open_sound(epoch: Instant) -> Result<HostSound, AudioError> {
+    Ok(HostSound {
+        capturer: system_sound(epoch)?,
+        encoder: Box::new(OpusEncoder::new()?),
+    })
 }
 
 impl StageFactory for Stages {
@@ -288,12 +330,14 @@ impl StageFactory for Stages {
 
     fn open(&self, client: Fingerprint) -> Result<HostStages, OpenError> {
         let capturer = self.source.open(self.device.as_ref())?;
+        let sound = self.sound_since(capturer.epoch());
         let injector = self.controllers.injector_for(client);
         Ok(HostStages {
             capturer,
             encoders: self.encoders.for_a_stream(),
             gamepads: injector.as_ref().and_then(|_| Controllers::gamepads()),
             injector,
+            sound,
         })
     }
 }
@@ -358,6 +402,7 @@ fn stream(cli: &Cli) -> anyhow::Result<()> {
         device,
         encoders,
         controllers,
+        sound: !cli.no_sound,
     });
     cast_session::serve(&mut listener, &factory, &stop);
     Ok(())

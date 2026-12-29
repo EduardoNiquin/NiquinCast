@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+cast-audio = { workspace = true, features = ["opus", "pipewire"] }
 cast-capture = { workspace = true, features = ["dxgi", "pipewire"] }
 cast-codec = { workspace = true, features = ["mediafoundation", "nvenc"] }
 cast-core.workspace = true

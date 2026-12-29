@@ -13,6 +13,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cast-audio.workspace = true
 cast-capture.workspace = true
 cast-codec.workspace = true
 cast-core.workspace = true

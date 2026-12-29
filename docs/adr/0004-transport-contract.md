@@ -3,8 +3,8 @@
 - Status: accepted; refined by 0006 (flow, close and limits), 0007
   (receiving with a time limit), 0008 (limits by class, stalled peers
   and the listener), 0030 (unreliable messages in datagrams, with
-  forward error correction) and 0051 (a contract for what waits for
-  clients)
+  forward error correction), 0051 (a contract for what waits for
+  clients) and 0055 (prompt messages)
 - Date: 2026-12-15
 - Refines: 0001 (transport), 0003 (wire format)
 

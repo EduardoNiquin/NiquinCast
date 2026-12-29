@@ -51,6 +51,11 @@ const A_FRAME: i64 = 10_000;
 /// the player or the machine stood still.
 const FAR_TOO_LONG: i64 = 100_000;
 
+/// The most that sound is held beyond what the network calls for because
+/// somebody asked. More would be left out at once, and be heard, when they
+/// ask for it no longer.
+const ASKED_AT_MOST: i64 = FAR_TOO_LONG;
+
 /// The most frames in a row that are guessed: 100 ms, over which the
 /// guesses of Opus get ever fainter. After them it makes noise, which is
 /// worse than nothing.
@@ -92,6 +97,8 @@ pub struct JitterBuffer {
     quiet: bool,
     /// How much sound the player takes at a time, in microseconds.
     period: i64,
+    /// How long sound is to be held at least, in microseconds.
+    asked: i64,
     report: Report,
 }
 
@@ -111,6 +118,9 @@ pub struct Report {
     /// would have brought it until its turn among the samples the player
     /// takes. What the player does with them comes on top.
     pub held: Duration,
+    /// When the sound of that frame was captured, on the clock of the host,
+    /// and when it is its turn. None before there was any.
+    pub taken: Option<(Duration, Instant)>,
 }
 
 impl JitterBuffer {
@@ -129,6 +139,7 @@ impl JitterBuffer {
             guessed: 0,
             quiet: true,
             period: 0,
+            asked: 0,
             report: Report::default(),
         }
     }
@@ -145,6 +156,14 @@ impl JitterBuffer {
         } else {
             self.packets.keep(packet);
         }
+    }
+
+    /// Has sound held for `least`, as [`Report::held`] counts it, even if the
+    /// network does not call for it: for a picture that comes later than its
+    /// sound would. It is brought there unheard, 5 ms each second. Up to
+    /// 100 ms more than the network calls for are granted.
+    pub fn hold_at_least(&mut self, least: Duration) {
+        self.asked = micros(least);
     }
 
     /// What it did so far.
@@ -180,7 +199,8 @@ impl JitterBuffer {
                 gap = packet.pts > self.pts.saturating_add(FRAME_TIME / 2);
                 self.pts = packet.pts;
             }
-            let excess = self.excess(self.pts, at);
+            let pts = self.pts;
+            let excess = self.excess(pts, at);
             if (gap || self.quiet) && excess < -HALF_A_FRAME {
                 break;
             }
@@ -194,7 +214,7 @@ impl JitterBuffer {
                     break;
                 }
                 self.guess(frame);
-                self.note(excess);
+                self.note(excess, (pts, at));
                 return true;
             }
 
@@ -208,7 +228,7 @@ impl JitterBuffer {
                 continue;
             }
             self.report.played += 1;
-            self.note(excess);
+            self.note(excess, (pts, at));
             return true;
         }
         self.pause();
@@ -277,8 +297,10 @@ impl JitterBuffer {
         self.pts = self.pts.saturating_add(FRAME_TIME);
     }
 
-    /// Takes note of how long a frame was held that is played now.
-    fn note(&mut self, excess: i64) {
+    /// Takes note of how long a frame was held that is played now: when it
+    /// was captured, and when it is its turn, says `taken`.
+    fn note(&mut self, excess: i64, taken: (Duration, Instant)) {
+        self.report.taken = Some(taken);
         self.speed.note(excess);
         let held = excess.saturating_add(self.to_be_held());
         self.report.held = Duration::from_micros(held.try_into().unwrap_or_default());
@@ -292,13 +314,18 @@ impl JitterBuffer {
             .saturating_sub(self.to_be_held())
     }
 
-    /// How long sound is to be held: what packets vary by, and a period of
-    /// the player on top. The player takes all samples of a period when it
+    /// How long sound is to be held: what the network calls for, or longer if
+    /// somebody asked.
+    ///
+    /// The network calls for what packets vary by, and a period of the
+    /// player on top. The player takes all samples of a period when it
     /// begins, so a packet whose sound is the last of it has to be there
     /// that much before its turn. Which part of a period a packet falls in
     /// moves with the drift between the clocks.
     fn to_be_held(&self) -> i64 {
-        self.arrivals.hold().saturating_add(self.period)
+        let called_for = self.arrivals.hold().saturating_add(self.period);
+        let most = called_for.saturating_add(ASKED_AT_MOST);
+        self.asked.clamp(called_for, most)
     }
 }
 

@@ -35,9 +35,14 @@ impl HostClock {
     /// `frame`, with its timestamp as the client is to read it.
     pub(super) fn stamped(self, frame: EncodedFrame) -> EncodedFrame {
         EncodedFrame {
-            pts: frame.pts.saturating_add(self.ahead),
+            pts: self.told_of(frame.pts),
             ..frame
         }
+    }
+
+    /// What the client is to read of something the source stamped `pts`.
+    pub(super) fn told_of(self, pts: Duration) -> Duration {
+        pts.saturating_add(self.ahead)
     }
 }
 

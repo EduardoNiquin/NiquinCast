@@ -125,7 +125,9 @@ const fn delivery_of(message: &Message) -> Delivery {
         // The last word of a host: the client waits for nothing after it.
         | Message::Refused(_) => Delivery::Reliable,
         // A frame that arrives late is worthless: a newer one replaces it.
-        Message::Video(_) => Delivery::Unreliable,
+        // So is sound, which leaves through a `PromptSender` for that: here
+        // it would wait behind the frames.
+        Message::Video(_) | Message::Sound(_) => Delivery::Unreliable,
     }
 }
 

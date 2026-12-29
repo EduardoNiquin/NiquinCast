@@ -243,10 +243,21 @@ Then:
       ([ADR 0050](adr/0050-a-crate-for-sound.md)) (#49)
   - [ ] Heard by hand on a sound card, on Linux and on Windows, with what
         SDL says its period is and the delay that is felt
-- [ ] **Audio, second half: sound in the stream.** A message for it, sent
+- [x] **Audio, second half: sound in the stream.** A message for it, sent
       beside the video and played by the client, in time with the picture;
       a host without sound to capture and a client without an output go on
-      without it
+      without it. It goes ahead of the frames, in datagrams that are never
+      sent again, each with the piece before it once more
+      ([ADR 0055](adr/0055-sound-in-the-stream.md))
+  - [ ] What sound takes, off the rate that the encoder is asked for, and less
+        of it on a link too narrow for both
+  - [ ] Heard by hand at the laptop, over the network, beside a video with
+        speech: whether the lips fit, and whether anything crackles
+  - [ ] Host and client on one machine without hearing each other: the
+        output of the client left out of what the host captures
+  - [ ] Sound that comes back by itself when its source or the output of the
+        client failed
+  - [ ] A client that says it plays no sound, so that none is sent to it
   - [ ] Opus told how many packets are lost, once the connection says so:
         it recovers sooner, and is 2 dB worse meanwhile
   - [ ] What Windows plays, captured, by the loopback of WASAPI

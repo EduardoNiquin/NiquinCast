@@ -3,6 +3,7 @@
 mod host_pointer;
 mod input;
 mod pad;
+mod sound;
 
 use std::num::NonZeroU16;
 use std::time::Duration;
@@ -20,6 +21,7 @@ const TAG_DECODE_RATE: u8 = 0x06;
 const TAG_MISSING: u8 = 0x07;
 const TAG_CONTROL: u8 = 0x08;
 const TAG_REFUSED: u8 = 0x10;
+const TAG_SOUND: u8 = 0x11;
 // The other tags are those of what a user does, in `input`, of their
 // gamepads, in `pad`, and of what a host says of its pointer, in
 // `host_pointer`.
@@ -81,6 +83,11 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             bytes.push(flags);
             bytes.push(codec_id(frame.codec));
             bytes.extend_from_slice(&frame.data);
+            bytes
+        }
+        Message::Sound(packet) => {
+            let mut bytes = vec![TAG_SOUND];
+            sound::encode(packet, &mut bytes);
             bytes
         }
         Message::KeyframeRequest => vec![TAG_KEYFRAME_REQUEST],
@@ -165,6 +172,7 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
                 frame,
             }))
         }
+        TAG_SOUND => sound::decode(&mut reader).map(Message::Sound),
         TAG_KEYFRAME_REQUEST => reader.finished(Message::KeyframeRequest),
         TAG_MISSING => {
             let since = u64::from_le_bytes(reader.array()?);
@@ -258,6 +266,15 @@ impl Reader<'_> {
             .ok_or(ProtoError::Truncated)?;
         self.remaining = rest;
         Ok(*head)
+    }
+
+    fn bytes(&mut self, len: usize) -> Result<&[u8], ProtoError> {
+        let (head, rest) = self
+            .remaining
+            .split_at_checked(len)
+            .ok_or(ProtoError::Truncated)?;
+        self.remaining = rest;
+        Ok(head)
     }
 
     fn u8(&mut self) -> Result<u8, ProtoError> {
@@ -522,7 +539,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 14);
+        assert_eq!(PROTOCOL_VERSION, 15);
     }
 
     #[test]
@@ -543,7 +560,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x0E, 0x00, // version
+            0x0F, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];
