@@ -218,7 +218,6 @@ struct WaysHangUp(Arc<Ways>);
 impl HangUp for WaysHangUp {
     fn hang_up(&self) {
         self.0.finish(Err(DROPPED.to_owned()));
-        self.0.state().close_what_is_left();
     }
 }
 
@@ -388,9 +387,16 @@ impl Ways {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Ends the whole connection as `end` says, unless it has ended.
+    /// Ends the whole connection as `end` says, unless it has ended, and closes
+    /// its ways.
     fn finish(&self, end: Result<(), String>) {
-        self.state().end(end);
+        {
+            // At once: a task that hears of the end lets go of its stream, and
+            // on a way that is still open that says that all is in order.
+            let mut state = self.state();
+            state.end(end);
+            state.close_what_is_left();
+        }
         self.tell();
     }
 }

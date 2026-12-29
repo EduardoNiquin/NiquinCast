@@ -71,7 +71,6 @@ impl MessageSender for WaysSender {
         let Owner { ways, endpoint } = &*self.owner;
         endpoint.runtime.block_on(ways.deliver())?;
         ways.finish(Ok(()));
-        ways.state().close_what_is_left();
         Ok(())
     }
 }
