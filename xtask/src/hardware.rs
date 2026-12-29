@@ -27,7 +27,7 @@ const NODE: Need = Need {
     missing: "CAST_PIPEWIRE_NODE names no node, by its id in `pw-cli ls Node`",
 };
 
-const GROUPS: [Group; 11] = [
+const GROUPS: [Group; 12] = [
     Group {
         name: "nvidia",
         about: "NVENC, NVDEC and CUDA, on an NVIDIA card",
@@ -54,6 +54,17 @@ const GROUPS: [Group; 11] = [
         except: &[],
         only_named: None,
         need: None,
+    },
+    Group {
+        name: "wayland",
+        about: "A window in a compositor that the test starts, without a display",
+        tests: &["backend::sdl3::wayland::tests::"],
+        except: &[],
+        only_named: None,
+        need: Some(Need {
+            is_met: |_| answers(Command::new("kwin_wayland").arg("--version")),
+            missing: "there is no kwin_wayland",
+        }),
     },
     Group {
         name: "pipewire",

@@ -52,7 +52,7 @@ mod tests {
         let text = text_in_the_middle(&renderer);
         assert!(text > 100, "{text} pixels of the text are seen");
         // Also once the window was painted again for a reason of its own.
-        renderer.repaint().unwrap();
+        renderer.draw().unwrap();
         assert_eq!(text_in_the_middle(&renderer), text);
         assert_eq!(renderer.presented, 0, "a notice is no frame");
     }

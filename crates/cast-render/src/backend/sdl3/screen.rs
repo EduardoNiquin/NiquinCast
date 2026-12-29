@@ -7,7 +7,7 @@
 //! also those that are not frames of the stream: a window painted again.
 
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::pacing::Refreshes;
 use crate::{OnScreen, Shown};
@@ -23,21 +23,6 @@ const FOLLOWED_AT_MOST: usize = 8;
 /// system may say what it says in a way that does not match its numbers.
 const UNTOLD_AFTER: u64 = 120;
 
-/// What a system says, at one moment, of the last frame it showed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Statistics {
-    /// The number the system gave the last frame it showed, when it was
-    /// presented.
-    pub(super) frame: u32,
-    /// The refresh that began to show it, in the count of `refresh`.
-    pub(super) shown_at: u32,
-    /// The refresh that the system last knew the time of, counted from a
-    /// moment of its own.
-    pub(super) refresh: u32,
-    /// When that refresh came.
-    pub(super) refreshed: Instant,
-}
-
 /// Follows the frames of a renderer to the screen.
 #[derive(Debug, Default)]
 pub(super) struct Screen {
@@ -46,11 +31,8 @@ pub(super) struct Screen {
     followed: VecDeque<(u64, u32)>,
     /// The newest frame known to have reached the screen.
     shown: Option<Shown>,
-    /// What the system said last.
-    last: Option<Statistics>,
-    /// How long a refresh lasts, once the system has said when two of
-    /// them came.
-    refresh: Option<Duration>,
+    /// When the display refreshes, as far as the system says.
+    refreshes: Option<Refreshes>,
     /// Whether the system numbered the last frame presented.
     numbered: bool,
     /// Frames presented since the last one the system said was shown.
@@ -70,24 +52,30 @@ impl Screen {
         self.followed.push_back((frame, number));
     }
 
-    /// Takes in what the system says now.
-    pub(super) fn observe(&mut self, statistics: Statistics) {
-        self.learn_the_refresh(statistics);
-        while let Some(&(frame, number)) = self.followed.front() {
-            if number > statistics.frame {
+    /// Takes note that the last picture the system showed is the one it gave
+    /// `number`, and when the refresh that began to show it came, if that is
+    /// known. One that the system says it never showed has no such moment.
+    pub(super) fn shown(&mut self, number: u32, at: Option<Instant>) {
+        while let Some(&(frame, followed)) = self.followed.front() {
+            if followed > number {
                 break;
             }
             self.followed.pop_front();
-            if number < statistics.frame {
+            if followed < number {
                 // Shown before the system was asked, and replaced since,
                 // or never shown: its time is not known.
                 continue;
             }
-            if let Some(at) = self.time_of(statistics.shown_at, statistics) {
+            if let Some(at) = at {
                 self.shown = Some(Shown { frame, at });
                 self.unmatched = 0;
             }
         }
+    }
+
+    /// Takes note of when the display refreshes, if the system says so now.
+    pub(super) fn refreshing(&mut self, refreshes: Option<Refreshes>) {
+        self.refreshes = refreshes;
     }
 
     /// What is known of when the frames reached the screen.
@@ -99,58 +87,21 @@ impl Screen {
         }
     }
 
-    /// When the display refreshes, once the system has said when two
-    /// refreshes came.
+    /// When the display refreshes, if the system says so.
     pub(super) fn refreshes(&self) -> Option<Refreshes> {
-        Refreshes::new(self.last?.refreshed, self.refresh?)
-    }
-
-    /// Learns how long a refresh lasts from two refreshes the system said
-    /// the time of.
-    fn learn_the_refresh(&mut self, statistics: Statistics) {
-        if let Some(last) = self.last.replace(statistics) {
-            let refreshes = statistics.refresh.checked_sub(last.refresh);
-            let elapsed = statistics.refreshed.checked_duration_since(last.refreshed);
-            self.refresh = match (refreshes, elapsed) {
-                (Some(0), Some(_)) => self.refresh,
-                (Some(refreshes), Some(elapsed)) => Some(elapsed / refreshes),
-                // The count or the clock went back: the system counts
-                // anew, for a window it shows anew.
-                _ => None,
-            };
-        }
-    }
-
-    /// When the refresh numbered `refresh` came, by what `statistics` say.
-    fn time_of(&self, refresh: u32, statistics: Statistics) -> Option<Instant> {
-        let before = statistics.refresh.checked_sub(refresh)?;
-        if before == 0 {
-            return Some(statistics.refreshed);
-        }
-        statistics
-            .refreshed
-            .checked_sub(self.refresh?.checked_mul(before)?)
+        self.refreshes
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
     /// How long a refresh lasts in these tests.
     const REFRESH: Duration = Duration::from_micros(16_667);
-
-    /// What a system says when the last frame it showed is `frame`, shown
-    /// at refresh `shown_at`, and refresh `refresh` came at `refreshed`.
-    fn said(frame: u32, shown_at: u32, refresh: u32, refreshed: Instant) -> Statistics {
-        Statistics {
-            frame,
-            shown_at,
-            refresh,
-            refreshed,
-        }
-    }
 
     #[test]
     fn a_frame_is_shown_at_the_refresh_the_system_names() {
@@ -159,42 +110,13 @@ mod tests {
         screen.presented(1, Some(40));
         assert_eq!(screen.on_screen(), OnScreen::Told(None));
 
-        screen.observe(said(40, 7, 7, start + 5 * MS));
+        screen.shown(40, Some(start + 5 * MS));
 
         let shown = Shown {
             frame: 1,
             at: start + 5 * MS,
         };
         assert_eq!(screen.on_screen(), OnScreen::Told(Some(shown)));
-    }
-
-    #[test]
-    fn a_frame_shown_refreshes_before_the_last_one_timed_is_dated_back_by_them() {
-        let start = Instant::now();
-        let mut screen = Screen::default();
-        // Two refreshes the system said the time of: one lasts REFRESH.
-        screen.observe(said(1, 10, 10, start));
-        screen.presented(1, Some(2));
-
-        screen.observe(said(2, 11, 13, start + 3 * REFRESH));
-
-        let OnScreen::Told(Some(shown)) = screen.on_screen() else {
-            panic!("no frame is known to be shown");
-        };
-        assert_eq!(shown.frame, 1);
-        assert_eq!(shown.at, start + REFRESH);
-    }
-
-    #[test]
-    fn a_frame_shown_before_its_refresh_is_timed_is_not_dated() {
-        let start = Instant::now();
-        let mut screen = Screen::default();
-        screen.presented(1, Some(2));
-
-        // How long a refresh lasts is not known yet.
-        screen.observe(said(2, 11, 13, start));
-
-        assert_eq!(screen.on_screen(), OnScreen::Told(None));
     }
 
     #[test]
@@ -209,10 +131,10 @@ mod tests {
 
         // The system shows that picture: the first two frames came and
         // went, and the third is still to come.
-        screen.observe(said(23, 5, 5, start));
+        screen.shown(23, Some(start));
         assert_eq!(screen.on_screen(), OnScreen::Told(None));
 
-        screen.observe(said(24, 6, 6, start + REFRESH));
+        screen.shown(24, Some(start + REFRESH));
         let shown = Shown {
             frame: 3,
             at: start + REFRESH,
@@ -229,7 +151,7 @@ mod tests {
         screen.presented(1, Some(30));
         screen.presented(2, Some(30));
 
-        screen.observe(said(30, 4, 4, start));
+        screen.shown(30, Some(start));
 
         let OnScreen::Told(Some(shown)) = screen.on_screen() else {
             panic!("no frame is known to be shown");
@@ -260,39 +182,8 @@ mod tests {
         assert_eq!(screen.on_screen(), OnScreen::Untold);
 
         // Until it says it again.
-        screen.observe(said(1_000, 1, 1, start));
+        screen.shown(1_000, Some(start));
         assert!(matches!(screen.on_screen(), OnScreen::Told(Some(_))));
-    }
-
-    #[test]
-    fn a_system_that_counts_refreshes_anew_is_timed_anew() {
-        let start = Instant::now();
-        let mut screen = Screen::default();
-        screen.observe(said(1, 100, 100, start));
-        screen.observe(said(1, 100, 101, start + REFRESH));
-        screen.presented(1, Some(2));
-
-        // The count starts again: what a refresh lasts is not known until
-        // two more have been timed.
-        screen.observe(said(2, 1, 3, start + 2 * REFRESH));
-
-        assert_eq!(screen.on_screen(), OnScreen::Told(None));
-    }
-
-    #[test]
-    fn the_refreshes_are_known_once_two_were_timed() {
-        let start = Instant::now();
-        let mut screen = Screen::default();
-        assert_eq!(screen.refreshes(), None);
-        screen.observe(said(0, 10, 10, start));
-        assert_eq!(screen.refreshes(), None);
-
-        screen.observe(said(0, 10, 13, start + 3 * REFRESH));
-
-        assert_eq!(
-            screen.refreshes(),
-            Refreshes::new(start + 3 * REFRESH, REFRESH)
-        );
     }
 
     #[test]

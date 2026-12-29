@@ -951,9 +951,13 @@ dependencies = [
  "cast-core",
  "cast-frame",
  "libloading",
+ "rustix 1.1.6",
  "sdl3",
  "thiserror 2.0.21",
  "tracing",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "windows 0.101.0",
 ]
 

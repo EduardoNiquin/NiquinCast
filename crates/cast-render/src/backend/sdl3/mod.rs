@@ -32,9 +32,9 @@ mod full_screen;
 mod held_mouse;
 mod input;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+mod no_feedback;
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod no_gpu;
-#[cfg(not(target_os = "windows"))]
-mod no_swap_chain;
 mod notice;
 mod pacing;
 mod pads;
@@ -42,9 +42,13 @@ mod pointer;
 mod report;
 mod scale;
 mod screen;
+#[cfg(any(target_os = "windows", test))]
+mod statistics;
 #[cfg(target_os = "windows")]
 mod swap_chain;
 mod text;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use std::error::Error;
 use std::fmt;
@@ -72,16 +76,20 @@ use self::full_screen::SystemKeys;
 use self::held_mouse::HeldMouse;
 use self::input::Doings;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+use self::no_feedback::Feedback;
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use self::no_gpu as gpu;
-#[cfg(not(target_os = "windows"))]
-use self::no_swap_chain as swap_chain;
 use self::notice::Notice;
-use self::pacing::Drawing;
+use self::pacing::Handovers;
 use self::pads::Pads;
 use self::pointer::Pointer;
 use self::report::Report;
 use self::scale::Scale;
 use self::screen::Screen;
+#[cfg(target_os = "windows")]
+use self::swap_chain::Feedback;
+#[cfg(target_os = "linux")]
+use self::wayland::Feedback;
 use crate::{OnScreen, RenderError, Renderer, SurfaceState};
 
 /// How the desktop knows the window: by the name of the entry in its menu,
@@ -112,6 +120,9 @@ pub struct Sdl3Renderer {
     picture: Option<Picture>,
     /// The pointer of the host, where it is drawn over the picture.
     drawn_pointer: DrawnPointer,
+    /// What the system says of the frames it showed. Declared before the
+    /// canvas, whose window it is about.
+    feedback: Feedback,
     canvas: WindowCanvas,
     events: EventPump,
     /// Set once the user has asked for the window to close.
@@ -122,8 +133,10 @@ pub struct Sdl3Renderer {
     screen: Screen,
     /// Whether frames wait for the display.
     pacing: Pacing,
-    /// How long presenting a frame took of late.
-    drawing: Drawing,
+    /// When to hand over the next one.
+    handovers: Handovers,
+    /// Whether SDL waits for the display before it shows what was drawn.
+    sdl_waits: bool,
     /// What the user did to the picture.
     doings: Doings,
     /// The gamepads of this machine.
@@ -266,13 +279,15 @@ impl Sdl3Renderer {
             cursor: Cursor::new(sdl.mouse()),
             picture: None,
             drawn_pointer: DrawnPointer::default(),
+            feedback: Feedback::of(&canvas),
             canvas,
             events,
             closed: false,
             presented: 0,
             screen: Screen::default(),
             pacing: opening.pacing,
-            drawing: Drawing::default(),
+            handovers: Handovers::default(),
+            sdl_waits: opening.pacing == Pacing::Display,
             doings: Doings::default(),
             pads: Pads::of(gamepads.ok()),
             pointer: Pointer::default(),
@@ -324,13 +339,25 @@ impl Sdl3Renderer {
         })
     }
 
-    /// Paints the window again as it is, with no new frame.
+    /// Has SDL wait for the display before it shows a frame where that is
+    /// what keeps it whole.
     ///
-    /// The system numbers the picture as it does a frame, but nobody follows
-    /// it to the screen: the frames counted are those of the stream.
-    fn repaint(&mut self) -> Result<(), RenderError> {
-        self.draw()?;
-        self.drawing.painted_again();
+    /// A system that shows every picture whole and says when the display
+    /// refreshes needs none of that: a frame is handed over in time, and one
+    /// that comes too late for its refresh is replaced by the next, where SDL
+    /// would have the next wait behind it.
+    fn wait_for_the_display_or_not(&mut self) -> Result<(), RenderError> {
+        let waits = self.pacing == Pacing::Display
+            && !(Feedback::IS_ALWAYS_WHOLE && self.screen.refreshes().is_some());
+        if waits != self.sdl_waits {
+            let pacing = if waits {
+                Pacing::Display
+            } else {
+                Pacing::Immediate
+            };
+            pace(&self.canvas, pacing)?;
+            self.sdl_waits = waits;
+        }
         Ok(())
     }
 
@@ -365,6 +392,10 @@ impl Sdl3Renderer {
     /// Paints the window: the picture, if there is one, surrounded by black,
     /// and over it the pointer of the host and the notice, if there is one,
     /// or else the report, if they are to be shown.
+    ///
+    /// The system numbers a window that is painted again without a new frame
+    /// as it does a frame, but nobody follows it to the screen: the frames
+    /// counted are those of the stream.
     fn draw(&mut self) -> Result<(), RenderError> {
         self.canvas.set_draw_color(SURROUND);
         self.canvas.clear();
@@ -381,6 +412,7 @@ impl Sdl3Renderer {
             Some(notice) => notice.draw(&mut self.canvas)?,
             None => self.report.draw(&mut self.canvas)?,
         }
+        self.feedback.before_present();
         if self.canvas.present() {
             self.pointer.is_drawn();
             self.report.is_drawn();
@@ -393,7 +425,6 @@ impl Sdl3Renderer {
 
 impl Renderer for Sdl3Renderer {
     fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
-        let started = Instant::now();
         let picture = match self.picture.take() {
             Some(picture) if picture.holds(frame) => picture,
             // The stream changed size, or this is its first frame.
@@ -435,11 +466,12 @@ impl Renderer for Sdl3Renderer {
         }
 
         self.notice = None;
+        self.wait_for_the_display_or_not()?;
         self.draw()?;
-        self.drawing.drew(started.elapsed());
         self.presented += 1;
+        self.handovers.handed_over(self.presented, Instant::now());
         self.screen
-            .presented(self.presented, swap_chain::last_present(&self.canvas));
+            .presented(self.presented, self.feedback.last_present(&self.canvas));
         Ok(())
     }
 
@@ -495,7 +527,7 @@ impl Renderer for Sdl3Renderer {
         self.show_pointer();
         let now = Instant::now();
         if stale || self.pointer.is_overdue(now) || self.report.is_overdue(now) {
-            self.repaint()?;
+            self.draw()?;
         }
 
         Ok(if self.closed {
@@ -514,7 +546,7 @@ impl Renderer for Sdl3Renderer {
 
     fn notice(&mut self, notice: &str) -> Result<bool, RenderError> {
         self.notice = Some(Notice::saying(notice, self.way_out));
-        self.repaint()?;
+        self.draw()?;
         Ok(true)
     }
 
@@ -541,15 +573,18 @@ impl Renderer for Sdl3Renderer {
     }
 
     fn on_screen(&mut self) -> OnScreen {
-        if let Some(statistics) = swap_chain::statistics(&self.canvas) {
-            self.screen.observe(statistics);
+        self.feedback.tell(&self.canvas, &mut self.screen);
+        let on_screen = self.screen.on_screen();
+        if let (OnScreen::Told(Some(shown)), Some(refreshes)) = (on_screen, self.screen.refreshes())
+        {
+            self.handovers.reached(shown, refreshes);
         }
-        self.screen.on_screen()
+        on_screen
     }
 
     fn next_handover(&mut self, now: Instant) -> Option<Instant> {
         match self.pacing {
-            Pacing::Display => self.drawing.handover(now, self.screen.refreshes()?),
+            Pacing::Display => self.handovers.next(now, self.screen.refreshes()?),
             Pacing::Immediate => None,
         }
     }
@@ -1116,14 +1151,9 @@ mod tests {
     /// Tells `renderer` that its display refreshes every `REFRESH`, one of
     /// them at `at`, as a system that says so would.
     fn refreshing(renderer: &mut Sdl3Renderer, at: Instant) {
-        for refresh in 0..2 {
-            renderer.screen.observe(screen::Statistics {
-                frame: 0,
-                shown_at: 0,
-                refresh,
-                refreshed: at + refresh * REFRESH,
-            });
-        }
+        renderer
+            .screen
+            .refreshing(pacing::Refreshes::new(at + REFRESH, REFRESH));
     }
 
     #[test]
@@ -1134,7 +1164,8 @@ mod tests {
 
         let handover = renderer.next_handover(start + REFRESH).unwrap();
 
-        assert!(handover > start + REFRESH, "{handover:?}");
+        // Nothing is learned yet: a whole refresh before the next.
+        assert!(handover >= start + REFRESH, "{handover:?}");
         assert!(handover < start + 2 * REFRESH, "{handover:?}");
     }
 
@@ -1192,7 +1223,7 @@ mod tests {
         renderer.present(&frame).unwrap();
 
         for _ in 0..3 {
-            renderer.repaint().unwrap();
+            renderer.draw().unwrap();
         }
         renderer.present(&frame).unwrap();
 

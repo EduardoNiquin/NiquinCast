@@ -16,7 +16,43 @@ use windows::Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain1};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::Interface;
 
-use super::screen::Statistics;
+use super::screen::Screen;
+use super::statistics::{Counts, Statistics};
+
+/// Follows the pictures of a window to the screen by the statistics of its
+/// swap chain.
+#[derive(Debug)]
+pub(super) struct Feedback(Counts);
+
+impl Feedback {
+    /// A picture that does not wait for the display may be torn where
+    /// nothing stands between the swap chain and the display.
+    pub(super) const IS_ALWAYS_WHOLE: bool = false;
+
+    pub(super) fn of(_canvas: &WindowCanvas) -> Self {
+        Self(Counts::default())
+    }
+
+    /// The statistics are kept without being asked for.
+    pub(super) const fn before_present(&mut self) {}
+
+    /// The number of the picture that was handed over last, if the swap
+    /// chain numbers them.
+    #[allow(
+        clippy::unused_self,
+        reason = "other systems keep the number themselves"
+    )]
+    pub(super) fn last_present(&self, canvas: &WindowCanvas) -> Option<u32> {
+        last_present(canvas)
+    }
+
+    /// Tells `screen` what the statistics say now.
+    pub(super) fn tell(&mut self, canvas: &WindowCanvas, screen: &mut Screen) {
+        if let Some(statistics) = statistics(canvas) {
+            self.0.tell(statistics, screen);
+        }
+    }
+}
 
 /// The number the swap chain gave the frame it was last asked to present.
 /// None when SDL draws with something else than Direct3D 11.
@@ -24,7 +60,7 @@ use super::screen::Statistics;
     unsafe_code,
     reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
 )]
-pub(super) fn last_present(canvas: &WindowCanvas) -> Option<u32> {
+fn last_present(canvas: &WindowCanvas) -> Option<u32> {
     let raw = raw_swap_chain(canvas);
     // SAFETY: what SDL keeps under this name is a swap chain of DXGI,
     // alive while its renderer is, which the canvas borrowed shows.
@@ -39,7 +75,7 @@ pub(super) fn last_present(canvas: &WindowCanvas) -> Option<u32> {
     unsafe_code,
     reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
 )]
-pub(super) fn statistics(canvas: &WindowCanvas) -> Option<Statistics> {
+fn statistics(canvas: &WindowCanvas) -> Option<Statistics> {
     let raw = raw_swap_chain(canvas);
     // SAFETY: as in `last_present`.
     let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }?;

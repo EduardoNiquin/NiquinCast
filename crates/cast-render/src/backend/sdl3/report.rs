@@ -155,7 +155,7 @@ mod tests {
     fn a_report_is_drawn_over_the_picture_when_it_is_asked_for() {
         let mut renderer = white_window();
         renderer.caption("60 fps \u{b7} 12.3").unwrap();
-        renderer.repaint().unwrap();
+        renderer.draw().unwrap();
         assert_eq!(dark_and_light(&renderer).0, 0, "nobody asked for it");
 
         press(&mut renderer, Scancode::S, false);
@@ -200,7 +200,7 @@ mod tests {
         let mut renderer = white_window();
         renderer.caption("60 fps").unwrap();
         press(&mut renderer, Scancode::S, false);
-        renderer.repaint().unwrap();
+        renderer.draw().unwrap();
         assert!(dark_and_light(&renderer).0 > 0);
 
         // The picture is shown at 20 times its size.

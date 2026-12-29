@@ -1,0 +1,248 @@
+//! Frames handed over to displays that are made up, and shown by them as a
+//! desktop shows them.
+
+use super::*;
+
+const MS: Duration = Duration::from_millis(1);
+const REFRESH: Duration = Duration::from_micros(16_667);
+
+/// A display and the desktop in front of it, with a clock of their own.
+struct Desktop {
+    /// How long before a refresh the desktop takes the newest frame, and how
+    /// many refreshes after that one it shows it, by the count of the frame.
+    takes: fn(u64) -> (Duration, u32),
+    /// Whether a frame waits for the desktop to take the one before it, and
+    /// whoever hands it over with it. Otherwise it takes its place.
+    queues: bool,
+    /// How long the `n`-th frame takes to draw.
+    draws: fn(u64) -> Duration,
+    /// How long after one frame of the stream the next one is ready.
+    stream: Duration,
+}
+
+/// What became of a frame that was shown.
+#[derive(Debug, Clone, Copy)]
+struct Passed {
+    /// Which of the frames handed over it was, from 1.
+    frame: u64,
+    /// From the moment it was taken from the stream until it was shown.
+    to_the_screen: Duration,
+    /// From when it was ready.
+    in_all: Duration,
+}
+
+impl Desktop {
+    /// Shows a stream for `seconds`, and says what became of its frames.
+    fn show(&self, seconds: u32) -> Vec<Passed> {
+        let start = Instant::now();
+        let refreshes = Refreshes::new(start, REFRESH).unwrap();
+        let end = start + Duration::from_secs(seconds.into());
+        let mut handovers = Handovers::default();
+        let mut now = start + MS;
+        let mut last_ready = None;
+        // When the desktop takes the frame before.
+        let mut taken: Option<Instant> = None;
+        let mut on_the_way: VecDeque<Shown> = VecDeque::new();
+        let mut passed = Vec::new();
+        let mut presented = 0;
+        while now < end {
+            while on_the_way.front().is_some_and(|shown| shown.at <= now) {
+                handovers.reached(on_the_way.pop_front().unwrap(), refreshes);
+            }
+            // The refreshes stay known, as on a display that shows them.
+            let refreshes = Refreshes::new(refreshes.first_after(now).unwrap(), REFRESH).unwrap();
+            now = handovers.next(now, refreshes).unwrap().max(now);
+            let frame = (now - start).as_nanos() / self.stream.as_nanos();
+            if last_ready == Some(frame) {
+                now += MS / 10;
+                continue;
+            }
+            last_ready = Some(frame);
+            let ready = start + self.stream * u32::try_from(frame).unwrap();
+
+            let from = now;
+            presented += 1;
+            let (takes_ahead, shows_later) = (self.takes)(presented);
+            now += (self.draws)(presented);
+            if self.queues {
+                now = taken.map_or(now, |taken| now.max(taken));
+            }
+            handovers.handed_over(presented, now);
+            let mut refresh = refreshes.first_after(now + takes_ahead).unwrap();
+            if taken == refresh.checked_sub(takes_ahead) {
+                if self.queues {
+                    // It takes one frame for each refresh.
+                    refresh += REFRESH;
+                } else {
+                    // It takes the place of the one before, which is never
+                    // shown.
+                    on_the_way.pop_back();
+                }
+            }
+            taken = refresh.checked_sub(takes_ahead);
+            let at = refresh + REFRESH * shows_later;
+            on_the_way.push_back(Shown {
+                frame: presented,
+                at,
+            });
+            passed.push(Passed {
+                frame: presented,
+                to_the_screen: at - from,
+                in_all: at - ready,
+            });
+        }
+        passed
+    }
+}
+
+/// The mean of `time` over the last half of `passed`, by when everything is
+/// learned.
+fn settled(passed: &[Passed], time: impl Fn(&Passed) -> Duration) -> Duration {
+    let last = &passed[passed.len() / 2..];
+    let frames = u32::try_from(last.len()).unwrap();
+    last.iter().map(time).sum::<Duration>() / frames
+}
+
+#[test]
+fn a_frame_is_handed_over_as_late_as_the_desktop_takes_it() {
+    let ways: [fn(u64) -> (Duration, u32); 4] = [
+        |_| (MS, 0),
+        |_| (5 * MS, 0),
+        |_| (9 * MS, 0),
+        |_| (3 * MS, 1),
+    ];
+    for queues in [false, true] {
+        for takes in ways {
+            let desktop = Desktop {
+                takes,
+                queues,
+                draws: |_| 2 * MS,
+                // A little slower than the display, so that a frame is ready
+                // at every moment of a refresh in turn.
+                stream: Duration::from_micros(16_700),
+            };
+
+            let passed = desktop.show(20);
+
+            let to_the_screen = settled(&passed, |frame| frame.to_the_screen);
+            let (takes_ahead, shows_later) = takes(0);
+            let least = 2 * MS + takes_ahead + REFRESH * shows_later;
+            assert!(
+                (least..least + 2 * MS).contains(&to_the_screen),
+                "{to_the_screen:?} to the screen where {least:?} would do, \
+                 queues: {queues}, shown {shows_later} later"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slow_frame_does_not_leave_the_others_waiting_behind_one_another() {
+    let desktop = Desktop {
+        takes: |_| (MS, 1),
+        queues: true,
+        // One in two hundred misses its refresh, and is still to be taken
+        // when the next one is handed over.
+        draws: |frame| if frame % 200 == 0 { 8 * MS } else { 2 * MS },
+        stream: REFRESH,
+    };
+
+    let passed = desktop.show(20);
+
+    let is_late = |frame: &&Passed| frame.to_the_screen > 2 * REFRESH;
+    let last = &passed[passed.len() / 2..];
+    let late = last.iter().filter(is_late).count();
+    assert!(late * 15 < last.len(), "{late} of {} were late", last.len());
+    // And the stream is no older than one without slow frames.
+    let in_all = settled(&passed, |frame| frame.in_all);
+    assert!(in_all < 2 * REFRESH + 4 * MS, "{in_all:?}");
+}
+
+#[test]
+fn drawing_that_takes_longer_from_now_on_is_allowed_for_soon() {
+    const FROM: u64 = 200;
+    for queues in [false, true] {
+        let desktop = Desktop {
+            takes: |_| (MS, 0),
+            queues,
+            draws: |frame| if frame < FROM { MS } else { 7 * MS },
+            stream: REFRESH,
+        };
+
+        let passed = desktop.show(20);
+
+        let is_late = |frame: &&Passed| frame.to_the_screen > REFRESH;
+        let after = passed
+            .iter()
+            .filter(|frame| (FROM..FROM + 120).contains(&frame.frame));
+        let late = after.filter(is_late).count();
+        assert!(late <= 25, "{late} frames were late, queues: {queues}");
+    }
+}
+
+/// `KWin` does it where it draws slowly: it begins a whole refresh ahead, and
+/// goes back once it is faster.
+#[test]
+fn a_desktop_that_goes_another_way_about_it_is_learned_anew() {
+    const FROM: u64 = 200;
+    let ways: [fn(u64) -> (Duration, u32); 2] = [
+        |frame| {
+            if frame < FROM {
+                (3 * MS, 0)
+            } else {
+                (15 * MS, 0)
+            }
+        },
+        |frame| (2 * MS, u32::from(frame >= FROM)),
+    ];
+    for takes in ways {
+        for queues in [false, true] {
+            let desktop = Desktop {
+                takes,
+                queues,
+                draws: |_| MS / 2,
+                stream: REFRESH,
+            };
+
+            let passed = desktop.show(20);
+
+            let to_the_screen = settled(&passed, |frame| frame.to_the_screen);
+            let (takes_ahead, shows_later) = takes(FROM);
+            let least = MS / 2 + takes_ahead + REFRESH * shows_later;
+            assert!(
+                (least..least + 2 * MS).contains(&to_the_screen),
+                "{to_the_screen:?} to the screen where {least:?} would do, queues: {queues}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_frame_is_handed_over_at_most_a_refresh_ahead() {
+    let start = Instant::now();
+    let refreshes = Refreshes::new(start, REFRESH).unwrap();
+    let mut handovers = Handovers::default();
+    for frame in 1..=3 {
+        let handover = handovers.next(start + REFRESH * u32::try_from(frame).unwrap(), refreshes);
+        // One that waited for the display, or drew for as long.
+        let handed = handover.unwrap() + 40 * MS;
+        handovers.handed_over(frame, handed);
+        let at = refreshes.first_after(handed).unwrap();
+        handovers.reached(Shown { frame, at }, refreshes);
+    }
+
+    handovers.next(start + 10 * REFRESH + MS, refreshes);
+
+    let named = handovers.named.unwrap();
+    assert_eq!(named.refresh - named.handover, REFRESH);
+}
+
+#[test]
+fn no_moment_is_named_once_it_is_long_ago_that_the_display_was_seen_to_refresh() {
+    let start = Instant::now();
+    let refreshes = Refreshes::new(start, REFRESH).unwrap();
+    let mut handovers = Handovers::default();
+
+    assert!(handovers.next(start + 500 * MS, refreshes).is_some());
+    assert_eq!(handovers.next(start + 5_000 * MS, refreshes), None);
+}
