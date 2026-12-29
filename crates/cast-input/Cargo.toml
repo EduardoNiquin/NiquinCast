@@ -15,6 +15,8 @@ workspace = true
 [features]
 # The pointer and the keyboard, through the desktop portal and the protocol of libei.
 libei = ["dep:ashpd", "dep:cast-core", "dep:reis", "dep:rustix", "dep:tokio", "dep:tracing"]
+# The pointer and the keyboard of Windows, through SendInput.
+sendinput = ["dep:tracing", "dep:windows"]
 # Gamepads, through the kernel's uinput.
 uinput = ["dep:evdev", "dep:rustix", "dep:tracing"]
 
@@ -33,3 +35,9 @@ reis = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+
+# SendInput, and what it goes by: how the displays are arranged and what the
+# user has set for the mouse and the keyboard.
+[target.'cfg(target_os = "windows")'.dependencies]
+tracing = { workspace = true, optional = true }
+windows = { workspace = true, optional = true, features = ["Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

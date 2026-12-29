@@ -20,9 +20,9 @@ card the window draws with, where that is the card of a Windows machine or an
 NVIDIA card of a Linux one and takes the stream, and in software otherwise.
 Where either side lacks a codec the other has, the stream is sent
 uncompressed. A client that the host was told
-to let control it moves the pointer of a Linux desktop, clicks, scrolls and
-types from its window, turns the view of its games, and plugs its gamepads
-into the host, where games have them rumble. Real backends replace the rest
+to let control it moves the pointer of its desktop, clicks, scrolls and
+types from its window. On a Linux host it also turns the view of games, and
+plugs its gamepads into the host, where games have them rumble. Real backends replace the rest
 one layer at a time.
 
 ## Workspace layout
@@ -46,7 +46,7 @@ Crates are created when their first real code is written.
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides |
-| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux) |
+| `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux); `SendInput` (Windows) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
@@ -133,6 +133,14 @@ frames. What the user of the client does it does itself, at once, and it
 lets go of what they hold down when the client leaves, is lost or falls
 silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
+
+The thread that streams asks the source after each wait which part of the
+desktop it shows, and leaves the answer for the one that listens, so that the
+pointer goes by a display that has changed its size as it is by then. On a
+Windows host one more thread repeats the key that the client holds down, as a
+keyboard does there, and goes on letting go of what Windows would not let go
+of at first. It outlasts the client if it has to. See
+[ADR 0061](adr/0061-a-windows-host-under-control.md).
 
 Each gamepad a client plugs into a Linux host has a thread there that answers
 the games that have it rumble, and nothing else: they wait for it in the
@@ -370,8 +378,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0005](adr/0005-host-identity.md),
   [ADR 0012](adr/0012-first-audit.md) and
   [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
-- **Control:** of a Linux desktop alone, whose portal hands out a socket for
-  libei, and with the pointer over the display that is shown. The pointer
+- **Control:** of a Linux desktop whose portal hands out a socket for libei,
+  or of Windows 10, version 1703, or later, and with the pointer over the
+  display that is shown. Nothing of it was tried on Windows yet. Windows takes
+  nothing from a client for a program with more rights than the host, a
+  question for an administrator or the lock screen, and does not always say
+  so. There a game that holds the pointer is not found out, and gets places. The pointer
   follows the hand at once, and what it does is seen as late as the picture;
   on a desktop that only draws it into the picture, it is as late too. KDE
   says that it looks different only when it moves or the picture changes.
@@ -388,8 +400,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0046](adr/0046-moving-the-pointer-on-linux.md),
   [ADR 0047](adr/0047-the-pointer-end-to-end.md),
   [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md),
-  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md) and
-  [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md).
+  [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
+  [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md) and
+  [ADR 0061](adr/0061-a-windows-host-under-control.md).
 - **Gamepads:** four at the most, on a Linux host whose user may write to
   `/dev/uinput`; games see each as one of the Xbox 360, without paddles,
   touchpads, motion or motors in the triggers. A game on a screen that stands

@@ -4,8 +4,9 @@
   host, and takes the keys of the system in full screen), 0048 (a queue
   instead of the slot, for what may not be left out), 0053 (the pointer
   of the client has the looks of the host's, and follows the hand), 0054
-  (what a host tells of its games to the client's gamepads) and 0059
-  (motion instead of places while a program holds the pointer)
+  (what a host tells of its games to the client's gamepads), 0059 (motion
+  instead of places while a program holds the pointer) and 0061 (a part of
+  the desktop that changes while it is shown)
 - Date: 2026-12-24
 - Refines: 0010 (a third thread in a client), 0044 (what a proven identity
   is for) and 0045 (what the listening thread does itself)

@@ -754,24 +754,33 @@ Then:
   - [ ] That pointer tried on the laptop, by the procedure of
         [ADR 0062](adr/0062-the-pointer-of-windows.md): each way it is drawn,
         a display that is scaled and one that is turned, and a game that
-        holds it, once there is `SendInput`
+        holds it
   - [ ] How often a mouse that somebody moves at a Windows host wakes it. If
         it is as often as the mouse reports, a client that only watches is
         sent as many places, and one for each refresh would do
   - [ ] A Windows host without a mouse: whether it shows a pointer once input
         is injected. If not, its client sees none and has its mouse caught
   - [ ] The display chosen by the user, and not the primary one alone
-  - [ ] The region that control goes by follows a display that changes its
-        size or place while it is streamed: it is read once, when the
-        stream starts. With `SendInput`
+  - [x] Control of a Windows host, through `SendInput`: the pointer, its
+        buttons, the wheel and the keyboard, on displays of any scale. The
+        region that control goes by follows a display that changes its size
+        or place while it is streamed
+        ([ADR 0061](adr/0061-a-windows-host-under-control.md))
+  - [ ] Tried on the laptop, by the procedure of
+        [ADR 0061](adr/0061-a-windows-host-under-control.md): with one
+        display, with a scaled one, with two of different scales, and with
+        what Windows refuses
+  - [ ] Whether another primary display, chosen while it is streamed, ends the
+        duplication of the one before, as a change of its mode does. If not,
+        the stream and the region stay with the old one
+  - [ ] A client that clicks into the console the host runs in stops the host,
+        until a key is pressed there
+  - [ ] Gamepads on a Windows host, which take a driver
   - [ ] The display kept from going to sleep while it is streamed, and
         woken when a client connects
   - [ ] The lock screen and the questions for an administrator, which only
         a program that runs as the system may duplicate: with unattended
         access (M6)
-  - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
-        Foundation, from memory or from textures of Direct3D 11
-        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
   - [x] What a Windows host plays: the default output through the loopback of
         WASAPI, whichever it is and whatever its format, with silence played
         beside it so that an idle one behaves as on Linux
@@ -780,6 +789,9 @@ Then:
         [ADR 0063](adr/0063-the-sound-of-windows.md): speech beside the
         picture, a pause, another output, another rate, a muted output, and
         what `powercfg` says of a machine whose client listens to nothing
+  - [x] An encoder on cards that are not NVIDIA's: H.264 through Media
+        Foundation, from memory or from textures of Direct3D 11
+        ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md))
   - [ ] That encoder tried on the laptop with the Iris Xe: its ignored tests,
         a stream of the test pattern, and what the log says it refuses
   - [ ] What the laptop's decoder and Fedora's make of its long-term
