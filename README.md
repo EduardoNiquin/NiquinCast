@@ -327,6 +327,9 @@ programs with `--direct`. They then look for a path between the public
 addresses of the two machines, through the routers of both and without
 opening a port in either, and use it if it is the faster one. Each asks a
 public STUN server for its own address. The client says which way it took.
+When that path stops working, the picture stands still for a moment and goes
+on by the address you gave; the two look for a direct path again and take it
+once there is one.
 
 To try a stream over a link worse than the network, put `cast-link` between
 the two. It carries what they send each way at a chosen rate, delays it, and

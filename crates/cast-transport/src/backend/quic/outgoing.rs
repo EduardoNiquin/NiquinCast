@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use quinn::SendDatagramError;
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -76,7 +76,7 @@ impl Outgoing {
     pub(super) fn start(
         connection: quinn::Connection,
         kept: Arc<Mutex<Kept>>,
-        runtime: &Runtime,
+        runtime: &Handle,
     ) -> Self {
         let (messages, messages_queue) = mpsc::channel(SEND_QUEUE_CAPACITY);
         let (repairs, repairs_queue) = mpsc::channel(REPAIRS_WAITING);

@@ -65,6 +65,14 @@ pub trait MessageSender: Send {
     /// and by sending a lost packet of a reliable message again.
     fn capacity(&self) -> Option<u64>;
 
+    /// Whether much of what was sent since the last call, or since the start,
+    /// may have been lost at once, because the connection had to go on by
+    /// another path. Reliable messages were not.
+    ///
+    /// A source of messages that build on one another should begin anew with
+    /// the next: the peer will say only later that it lacks some, if it can.
+    fn was_interrupted(&mut self) -> bool;
+
     /// Another way of sending on this connection, on any thread, for small
     /// messages that leave at once or not at all.
     fn prompt(&self) -> Box<dyn PromptSender>;

@@ -39,6 +39,8 @@ pub struct Relay {
     /// What the link carries each second, each way: the rate of the
     /// conditions it started in, until it is set to another.
     rate: Arc<AtomicU32>,
+    /// Whether the way to the host, and the one to the client, are cut.
+    cut: [Arc<AtomicBool>; 2],
     stopped: Arc<AtomicBool>,
     /// The sockets the lanes receive from, to wake them at the end.
     entrances: [UdpSocket; 2],
@@ -145,6 +147,7 @@ impl Relay {
         let mut relay = Self {
             address,
             rate: Arc::new(AtomicU32::new(conditions.bytes_per_second.get())),
+            cut: Default::default(),
             stopped: Arc::new(AtomicBool::new(false)),
             entrances: [try_clone(&towards_clients)?, try_clone(&towards_host)?],
             threads: Vec::new(),
@@ -166,6 +169,7 @@ impl Relay {
             client: Arc::clone(&client),
             host,
             filter: Arc::clone(&filter),
+            cut: Arc::clone(relay.cut_of(Way::ToHost)),
             counters: Arc::clone(&relay.to_host),
             stopped: Arc::clone(&relay.stopped),
         };
@@ -179,6 +183,7 @@ impl Relay {
             client,
             host,
             filter,
+            cut: Arc::clone(relay.cut_of(Way::ToClient)),
             counters: Arc::clone(&relay.to_client),
             stopped: Arc::clone(&relay.stopped),
         };
@@ -192,6 +197,28 @@ impl Relay {
     #[must_use]
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// The address at which the host sees the client: what a router in the
+    /// place of this relay would be found to have given it.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the system says when it does not know.
+    pub fn address_of_the_client(&self) -> io::Result<SocketAddr> {
+        self.entrances[1].local_addr()
+    }
+
+    /// From now on, the link carries nothing `way`, as one that broke would,
+    /// until it is [mended](Self::mend). What it has taken already still
+    /// arrives. What is sent meanwhile is not counted.
+    pub fn cut(&self, way: Way) {
+        self.cut_of(way).store(true, Ordering::Relaxed);
+    }
+
+    /// From now on, the link carries again what is sent `way`.
+    pub fn mend(&self, way: Way) {
+        self.cut_of(way).store(false, Ordering::Relaxed);
     }
 
     /// From now on, the link carries `bytes_per_second` each way, as a
@@ -241,6 +268,14 @@ impl Relay {
         let totals = self.totals();
         totals.publish_totals();
         totals
+    }
+
+    fn cut_of(&self, way: Way) -> &Arc<AtomicBool> {
+        let [to_host, to_client] = &self.cut;
+        match way {
+            Way::ToHost => to_host,
+            Way::ToClient => to_client,
+        }
     }
 
     /// Stops every lane and waits for its threads. Those that receive wait

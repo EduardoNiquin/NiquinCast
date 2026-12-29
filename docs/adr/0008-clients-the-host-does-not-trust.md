@@ -9,10 +9,11 @@
   where to), 0044 (every client proves who it is), 0045 (a thread listens to
   the client all the time), 0048 (what a client holds down is let go of when
   it is gone), 0051 (a busy host says so, and what is logged of a client),
-  0054 (how many gamepads a client may have a host make up) and 0064 (a host
+  0054 (how many gamepads a client may have a host make up), 0064 (a host
   streams to nobody it does not know, has more places to wait and few for one
   address, gives a handshake a deadline, and hangs up on a client that has to
-  leave)
+  leave) and 0065 (a client that the host knows may have it look for a direct
+  path again)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)

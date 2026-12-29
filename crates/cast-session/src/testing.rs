@@ -97,6 +97,10 @@ impl MessageSender for Sink {
         None
     }
 
+    fn was_interrupted(&mut self) -> bool {
+        false
+    }
+
     fn prompt(&self) -> Box<dyn PromptSender> {
         unimplemented!("there is no sound here")
     }

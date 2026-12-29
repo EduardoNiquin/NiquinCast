@@ -12,9 +12,11 @@ use tokio::sync::mpsc;
 
 use super::assembly::{Assembly, MALFORMED, MOST_REQUESTS, OVERSIZED, Timing};
 use super::code;
-use super::config::MAX_ACK_DELAY;
-use super::fragment::{PROMPT, REQUEST, Request};
-use super::link::{Fate, Link, RELIABLE_STREAM, Violation};
+use super::config::{MAX_ACK_DELAY, NUMBER_LEN};
+use super::fragment::{BEAT, PROMPT, REQUEST, Request};
+use super::inbox::{End, Event, Inbox};
+use super::line::{Line, RELIABLE_STREAM, Violation};
+use super::link::Endpoint;
 use super::outgoing::Outgoing;
 use super::repair::Kept;
 use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
@@ -28,31 +30,31 @@ const ABANDONED: Violation = "the peer abandoned its reliable stream";
 const DUPLICATED: Violation = "the peer opened a second reliable stream";
 const UNKNOWN_KIND: Violation = "the peer opened a stream of an unknown kind";
 
-/// What the background task reports to the receiver.
-pub(super) enum Event {
-    /// A message, and when the last of it was read off the connection.
-    Message(Vec<u8>, Instant),
-    /// The connection ended in an orderly way.
-    Ended,
-    /// The connection ended any other way, for the reason given.
-    Lost(String),
-}
-
 pub(super) struct QuicReceiver {
     /// Keeps the connection open while this half is alive.
-    link: Arc<Link>,
+    _open: Arc<dyn Send + Sync>,
     events: mpsc::Receiver<Event>,
     /// How the connection ended, once it has: in order, or lost for the
     /// reason given. Every later call reports the same.
     end: Option<Result<(), String>>,
+    /// Whose runtime times the waits. Declared last, because it is what the
+    /// connection runs on.
+    endpoint: Arc<Endpoint>,
 }
 
 impl QuicReceiver {
-    pub(super) fn new(link: Arc<Link>, events: mpsc::Receiver<Event>) -> Self {
+    /// The receiving half of the connection that `open` keeps open and whose
+    /// `events` these are.
+    pub(super) fn new(
+        open: Arc<dyn Send + Sync>,
+        endpoint: Arc<Endpoint>,
+        events: mpsc::Receiver<Event>,
+    ) -> Self {
         Self {
-            link,
+            _open: open,
             events,
             end: None,
+            endpoint,
         }
     }
 }
@@ -71,12 +73,14 @@ impl MessageReceiver for QuicReceiver {
                 Err(mpsc::error::TryRecvError::Disconnected) => None,
             },
             None => {
-                let Self { link, events, .. } = self;
+                let Self {
+                    endpoint, events, ..
+                } = self;
                 // The timer has to be created inside the runtime that drives
                 // it. A message that is already waiting wins over a timeout
                 // that has run out: the queue is looked at first.
                 let waited = async { tokio::time::timeout(timeout, events.recv()).await };
-                match link.endpoint.runtime.block_on(waited) {
+                match endpoint.runtime.block_on(waited) {
                     Ok(event) => event,
                     Err(_) => return Ok(Received::TimedOut),
                 }
@@ -99,8 +103,8 @@ impl MessageReceiver for QuicReceiver {
     }
 }
 
-/// Reads everything the peer sends and reports it through `events`, until the
-/// connection ends.
+/// Reads everything the peer sends by `line` and leaves it in `inbox`, until
+/// the connection ends, and then how it did.
 ///
 /// All streams and datagrams are read by this one task, in the order their
 /// data arrives. Unreliable messages are put together from their datagrams
@@ -108,14 +112,10 @@ impl MessageReceiver for QuicReceiver {
 /// are delivered in order, and one overtakes another only while that other
 /// is incomplete.
 ///
-/// A violation by the peer is also left in `fate`, for the sending half.
-pub(super) async fn run(
-    connection: quinn::Connection,
-    events: mpsc::Sender<Event>,
-    limits: ReceiveLimits,
-    fate: Arc<Fate>,
-    repairs: Repairs,
-) {
+/// A violation by the peer is also left in the fate of `line`, for the
+/// sending half.
+pub(super) async fn run(line: Line, inbox: Inbox, limits: ReceiveLimits, repairs: Repairs) {
+    let connection = &line.connection;
     let reliable = Arc::new(ReliableStream::default());
     let mut reads = FuturesUnordered::new();
     let mut assembly = Assembly::new(limits);
@@ -133,10 +133,9 @@ pub(super) async fn run(
             accepted = connection.accept_uni() => match accepted {
                 Ok(stream) => {
                     let reader = Reader {
-                        connection: connection.clone(),
-                        events: events.clone(),
+                        line: line.clone(),
+                        inbox: inbox.clone(),
                         reliable: Arc::clone(&reliable),
-                        fate: Arc::clone(&fate),
                         limits,
                     };
                     reads.push(reader.read(stream));
@@ -148,7 +147,7 @@ pub(super) async fn run(
             // that opens a connection is a reliable message.
             datagram = connection.read_datagram() => match datagram {
                 Ok(datagram) => {
-                    take(&connection, &mut assembly, &repairs, &datagram, &events, &fate).await;
+                    take(&line, &mut assembly, &repairs, &datagram, &inbox).await;
                 }
                 Err(error) => break error,
             },
@@ -165,29 +164,22 @@ pub(super) async fn run(
 
     // What arrived before the connection ended can still be read.
     while let Some(Ok(datagram)) = connection.read_datagram().now_or_never() {
-        take(
-            &connection,
-            &mut assembly,
-            &repairs,
-            &datagram,
-            &events,
-            &fate,
-        )
-        .await;
+        take(&line, &mut assembly, &repairs, &datagram, &inbox).await;
     }
     while reads.next().await.is_some() {}
 
     // The frame that closes a connection travels once and may be lost. A
     // peer that finished its reliable stream was closing in an orderly way,
     // however the connection ended afterwards.
-    let finished_in_order = reliable.finished.load(Ordering::Relaxed) && !fate.is_a_violation();
-    let event = match fate.of(&end) {
-        Ok(()) => Event::Ended,
-        Err(_) if finished_in_order => Event::Ended,
-        Err(reason) => Event::Lost(reason),
+    let finished_in_order =
+        reliable.finished.load(Ordering::Relaxed) && !line.fate.is_a_violation();
+    let end = match line.fate.of(&end) {
+        Ok(()) => End::InOrder,
+        Err(_) if finished_in_order => End::InOrder,
+        Err(reason) if line.fate.is_for_good(&end) => End::Broken(reason),
+        Err(reason) => End::Lost(reason),
     };
-    // Nobody is listening if the receiver is already gone.
-    let _ = events.send(event).await;
+    inbox.end(end).await;
 }
 
 /// What a side keeps of what it sent, and where it sends again what its
@@ -197,23 +189,23 @@ pub(super) struct Repairs {
     pub(super) outgoing: Outgoing,
 }
 
-/// Takes a datagram: puts a fragment towards its message, and hands the
-/// message on through `events` if it is complete; hands on a prompt message,
-/// which is complete; or answers a request for fragments.
+/// Takes a datagram: puts a fragment towards its message, and leaves the
+/// message in `inbox` if it is complete; leaves a prompt message there,
+/// which is complete, and a beat; or answers a request for fragments.
 async fn take(
-    connection: &quinn::Connection,
+    line: &Line,
     assembly: &mut Assembly,
     repairs: &Repairs,
     datagram: &Bytes,
-    events: &mpsc::Sender<Event>,
-    fate: &Fate,
+    inbox: &Inbox,
 ) {
     let limits = assembly.limits();
-    let timing = timing(connection.rtt());
+    let timing = timing(line.connection.rtt());
     let now = Instant::now();
     let taken = match datagram.first() {
         Some(&REQUEST) => answer(repairs, datagram, now, timing).map(|()| None),
         Some(&PROMPT) => prompt(&datagram[1..], limits).map(Some),
+        Some(&BEAT) => inbox.beat(&datagram[1..]).map(|()| None),
         _ => assembly.take(datagram, now, timing),
     };
     match taken {
@@ -221,12 +213,9 @@ async fn take(
         // Waiting for a place in the queue bounds how many messages are
         // held when the receiver falls behind. Meanwhile QUIC holds what
         // else arrives, and drops the oldest of it beyond its buffer.
-        // Nobody is listening if the receiver is already gone.
-        Ok(Some(message)) => {
-            let _ = events.send(Event::Message(message, now)).await;
-        }
+        Ok(Some(message)) => inbox.leave(message, now).await,
         Err(violation) => {
-            fate.disconnect(connection, violation);
+            line.fate.disconnect(&line.connection, violation);
         }
     }
 }
@@ -308,10 +297,9 @@ struct ReliableStream {
 
 /// Reads one incoming stream.
 struct Reader {
-    connection: quinn::Connection,
-    events: mpsc::Sender<Event>,
+    line: Line,
+    inbox: Inbox,
     reliable: Arc<ReliableStream>,
-    fate: Arc<Fate>,
     limits: ReceiveLimits,
 }
 
@@ -336,7 +324,7 @@ impl Reader {
             _ => Err(UNKNOWN_KIND),
         };
         if let Err(violation) = outcome {
-            self.fate.disconnect(&self.connection, violation);
+            self.line.fate.disconnect(&self.line.connection, violation);
         }
     }
 
@@ -357,15 +345,19 @@ impl Reader {
                 return Err(OVERSIZED);
             }
 
+            let mut number = [0; NUMBER_LEN];
+            if self.inbox.numbers_messages()
+                && let Err(error) = stream.read_exact(&mut number).await
+            {
+                return reliable_failure(&error);
+            }
             let mut message = Vec::with_capacity(length.saturating_add(self.limits.tailroom));
             message.resize(length, 0);
             if let Err(error) = stream.read_exact(&mut message).await {
                 return reliable_failure(&error);
             }
-            let event = Event::Message(message, Instant::now());
-            if self.events.send(event).await.is_err() {
-                return Ok(());
-            }
+            let number = u64::from_le_bytes(number);
+            self.inbox.leave_reliable(number, message).await?;
         }
     }
 }

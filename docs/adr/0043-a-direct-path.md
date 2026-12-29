@@ -1,7 +1,10 @@
 # 0043. A direct path between two machines that have a slower one
 
 - Status: accepted; refined by 0064 (only a client that the host knows is
-  helped to a direct path)
+  helped to a direct path) and 0065 (the first connection stays, for when the
+  path stops working, a path is looked for again, and each side has two ends
+  while it is, so that it opens whichever side is behind a network that
+  learns)
 - Date: 2026-12-23
 - Refines: 0005 (a host may be reached by a second connection, which
   proves the same identity) and 0008 (what a client can make a host send,
