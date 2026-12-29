@@ -3,17 +3,37 @@
 use std::fmt;
 use std::str::FromStr;
 
+use ring::digest::{SHA256, digest};
+use serde::{Deserialize, Serialize};
+
 /// Length of a fingerprint, in bytes.
 const LEN: usize = 32;
 
 /// What a peer is recognized by: a digest of the identity it proved when it
 /// connected.
 ///
-/// What an identity is and how it is proved is for the transport to say.
-/// To everyone else a fingerprint is a name nobody else can take. It is
-/// written as 64 hexadecimal digits.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// How an identity is proved is for the transport to say. To everyone else a
+/// fingerprint is a name nobody else can take. It is written as 64
+/// hexadecimal digits.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct Fingerprint([u8; LEN]);
+
+impl Fingerprint {
+    /// The fingerprint of a DER-encoded `certificate`: its SHA-256 digest.
+    #[must_use]
+    pub fn of_certificate(certificate: &[u8]) -> Self {
+        let mut bytes = [0; LEN];
+        bytes.copy_from_slice(digest(&SHA256, certificate).as_ref());
+        Self(bytes)
+    }
+
+    /// The digest itself.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; LEN] {
+        &self.0
+    }
+}
 
 impl From<[u8; LEN]> for Fingerprint {
     fn from(digest: [u8; LEN]) -> Self {
@@ -49,6 +69,20 @@ impl FromStr for Fingerprint {
             *byte = u8::from_str_radix(pair, 16).map_err(|_| InvalidFingerprint)?;
         }
         Ok(Self(bytes))
+    }
+}
+
+impl From<Fingerprint> for String {
+    fn from(fingerprint: Fingerprint) -> Self {
+        fingerprint.to_string()
+    }
+}
+
+impl TryFrom<String> for Fingerprint {
+    type Error = InvalidFingerprint;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
     }
 }
 

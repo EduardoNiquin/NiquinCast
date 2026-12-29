@@ -40,6 +40,7 @@ use cast_transport::{Connection, ReceiveLimits};
 
 use self::awaiting::Awaiting;
 use self::journey::Journey;
+pub use self::notices::explain;
 use self::notices::{Greeted, Waiting};
 use self::pointer::HeardPointer;
 use self::reception::Reception;

@@ -7,7 +7,9 @@
 //! client does is done here, at once: it has nothing to do with the frames.
 
 use std::num::NonZeroU16;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +17,7 @@ use cast_frame::Input;
 use cast_proto::Message;
 use cast_transport::MessageReceiver;
 
+use super::Until;
 use super::control::Control;
 use crate::messaging::{self, Incoming};
 use crate::stop::RequestOnDrop;
@@ -32,6 +35,10 @@ pub(super) const MOST_WAITING: usize = 64;
 /// silent for so long is held up or gone, which the transport tells only
 /// seconds later. A key it held would repeat on the desktop until then.
 const MOST_SILENCE: Duration = Duration::from_millis(1_500);
+
+/// How long to wait before looking again whether there is room for what a
+/// client said.
+const ROOM_INTERVAL: Duration = Duration::from_millis(5);
 
 /// What a client said after its greeting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +99,7 @@ impl Heard {
             | Message::Control { .. }
             | Message::Rumble(..)
             | Message::HostPointer(_)
+            | Message::Pairing(_)
             | Message::Refused(_) => return Err(unexpected()),
         }))
     }
@@ -152,7 +160,8 @@ impl Said {
 /// `receiver` says while it runs, which another thread listens for. That
 /// one does what the user of a client that has `control` does, and lets go
 /// of what they hold down when the client is silent, gone or no longer
-/// served.
+/// served. The control ends as soon as `until` asks the stream to, also
+/// while `serve` waits for a client that takes what it is sent slowly.
 ///
 /// What the client has said by now is there when `serve` starts: what it
 /// says together with its greeting holds from the first frame on.
@@ -164,6 +173,7 @@ impl Said {
 pub(super) fn while_listening_to<T>(
     receiver: &mut dyn MessageReceiver,
     control: Option<Control>,
+    until: Until<'_>,
     serve: impl FnOnce(&Said) -> Result<T, SessionError>,
 ) -> Result<T, SessionError> {
     let over = StopSignal::new();
@@ -173,6 +183,7 @@ pub(super) fn while_listening_to<T>(
         control,
         heard_at: Instant::now(),
         saying,
+        until,
         over: &over,
     };
     let mut next = Next::MayCome;
@@ -226,6 +237,8 @@ struct Listening<'a> {
     heard_at: Instant,
     /// Where what it said is left to be served.
     saying: SyncSender<Result<Heard, SessionError>>,
+    /// What ends the control before the stream is over.
+    until: Until<'a>,
     /// Requested once the stream is over.
     over: &'a StopSignal,
 }
@@ -233,10 +246,19 @@ struct Listening<'a> {
 impl Listening<'_> {
     /// Takes what the client says next, and leaves it to be served unless
     /// it is served here. Waits for it until `deadline`, if there is one,
-    /// and no longer than until the stream is over.
+    /// and otherwise for a moment, but no longer than until the stream is
+    /// over.
     fn pass_on(&mut self, deadline: Option<Instant>) -> Next {
-        let deadline = deadline.or_else(|| self.lets_go_at());
-        let said = match messaging::recv(self.receiver, deadline, self.over) {
+        let deadline = deadline.unwrap_or_else(|| {
+            let moment = Instant::now() + StopSignal::CHECK_INTERVAL;
+            self.lets_go_at().map_or(moment, |at| at.min(moment))
+        });
+        let said = messaging::recv(self.receiver, Some(deadline), self.over);
+        // Looked at after the wait, so that nothing is done that was said
+        // while the stream was asked to end.
+        let is_to_end = self.end_control_if_asked();
+        let said = match said {
+            Ok(Incoming::Message(Message::Input(_), ..)) if is_to_end => None,
             Ok(Incoming::Message(message, _, arrived)) => {
                 self.heard_at = Instant::now();
                 Heard::from(&message, arrived, self.control.as_mut()).transpose()
@@ -258,12 +280,37 @@ impl Listening<'_> {
             // there is room to say that it left.
             self.control = None;
         }
-        // Fails once nobody serves the client any more.
-        if self.saying.send(said).is_err() || last {
-            Next::Never
-        } else {
+        if self.leave_to_be_served(said) && !last {
             Next::MayCome
+        } else {
+            Next::Never
         }
+    }
+
+    /// Leaves `said` to be served once there is room for it. Returns whether
+    /// anybody still serves the client.
+    fn leave_to_be_served(&mut self, mut said: Result<Heard, SessionError>) -> bool {
+        loop {
+            said = match self.saying.try_send(said) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(said)) => said,
+            };
+            // The thread that serves may be waiting for the client, for as
+            // long as that one likes.
+            self.end_control_if_asked();
+            thread::sleep(ROOM_INTERVAL);
+        }
+    }
+
+    /// Lets go of what the client controls if the stream is to end, and
+    /// returns whether it is.
+    fn end_control_if_asked(&mut self) -> bool {
+        let is_to_end = self.until.requested().is_some();
+        if is_to_end {
+            self.control = None;
+        }
+        is_to_end
     }
 
     /// When what the client holds down is let go of, if it holds anything
@@ -303,6 +350,31 @@ mod tests {
         Received::Message(message.encode(), Instant::now())
     }
 
+    /// Runs `serve` for a stream that nobody asks to end.
+    fn listening_to<T>(
+        receiver: &mut dyn MessageReceiver,
+        control: Option<Control>,
+        serve: impl FnOnce(&Said) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        let never = StopSignal::new();
+        let until = Until {
+            stop: &never,
+            evicted: &never,
+        };
+        while_listening_to(receiver, control, until, serve)
+    }
+
+    /// Waits for `count` things to be done on `desktop`, and returns all that
+    /// were a while later.
+    fn done_on(desktop: &PlayedDesktop, count: usize) -> Vec<Action> {
+        let deadline = Instant::now() + PATIENCE;
+        while desktop.done().len() < count && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(2 * StopSignal::CHECK_INTERVAL);
+        desktop.done()
+    }
+
     /// Waits for what the client says next.
     fn next(said: &Said) -> Result<Heard, SessionError> {
         let deadline = Instant::now() + PATIENCE;
@@ -323,7 +395,7 @@ mod tests {
             Received::Ended,
         ]);
 
-        while_listening_to(&mut client, None, |said| {
+        listening_to(&mut client, None, |said| {
             assert_eq!(next(said)?, Heard::Missing { since: 3 });
             assert_eq!(next(said)?, Heard::KeyframeRequest);
             assert_eq!(next(said)?, Heard::Left);
@@ -339,7 +411,7 @@ mod tests {
             message(&Message::Missing { since: 3 }),
         ]);
 
-        while_listening_to(&mut client, None, |said| {
+        listening_to(&mut client, None, |said| {
             assert_eq!(said.next()?, Some(Heard::KeyframeRequest));
             assert_eq!(said.next()?, Some(Heard::Missing { since: 3 }));
             Ok(())
@@ -355,7 +427,7 @@ mod tests {
         let waits = Arc::clone(&client.waits);
         let taken = || waits.lock().unwrap().len();
 
-        while_listening_to(&mut client, None, |_unserved| {
+        listening_to(&mut client, None, |_unserved| {
             // As many as may wait, and the one there is no room for.
             let deadline = Instant::now() + PATIENCE;
             while taken() <= MOST_WAITING && Instant::now() < deadline {
@@ -382,7 +454,7 @@ mod tests {
         let desktop = PlayedDesktop::default();
         let control = Control::over(&desktop, Box::new(desktop.clone()), Pads::none());
 
-        let done = while_listening_to(&mut client, control, |_unserved| {
+        let done = listening_to(&mut client, control, |_unserved| {
             let deadline = Instant::now() + PATIENCE;
             while desktop.done().len() < 2 && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(1));
@@ -401,7 +473,7 @@ mod tests {
             ScriptedPeer::saying(std::iter::repeat_with(|| message(&request)).take(10));
         let wait = Duration::from_millis(50);
 
-        let (left, waited) = while_listening_to(&mut client, None, |said| {
+        let (left, waited) = listening_to(&mut client, None, |said| {
             let started = Instant::now();
             let left = said.that_it_left_by(started + wait);
             Ok((left, started.elapsed()))
@@ -422,9 +494,66 @@ mod tests {
         }
 
         let outcome = std::panic::catch_unwind(|| {
-            while_listening_to(&mut Broken, None, |said| next(said).map(drop))
+            listening_to(&mut Broken, None, |said| next(said).map(drop))
         });
 
         assert!(outcome.is_err(), "the panic went unnoticed: {outcome:?}");
+    }
+
+    /// A client that holds a button down, says `then`, and is asked to leave
+    /// while the thread that serves it waits for something else. Returns
+    /// what was done on the desktop.
+    fn done_for_one_asked_to_leave(then: impl IntoIterator<Item = Message>) -> Vec<Action> {
+        let press = Message::Input(Input::Down(Switch::Button(Button::Left)));
+        let said = std::iter::once(press).chain(then);
+        let mut client = ScriptedPeer::saying(said.map(|said| message(&said)));
+        let desktop = PlayedDesktop::default();
+        let control = Control::over(&desktop, Box::new(desktop.clone()), Pads::none());
+        let (stop, evicted) = (StopSignal::new(), StopSignal::new());
+        let until = Until {
+            stop: &stop,
+            evicted: &evicted,
+        };
+        while_listening_to(&mut client, control, until, |_unserved| {
+            assert_eq!(done_on(&desktop, 1).len(), 1);
+            evicted.request();
+            Ok(done_on(&desktop, 2))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_client_that_is_to_leave_lets_go_though_nobody_serves_what_it_said() {
+        let button = Switch::Button(Button::Left);
+        let requests = std::iter::repeat_n(Message::KeyframeRequest, 2 * MOST_WAITING);
+
+        for done in [
+            done_for_one_asked_to_leave([]),
+            done_for_one_asked_to_leave(requests),
+        ] {
+            assert_eq!(done, [Action::Press(button), Action::Release(button)]);
+        }
+    }
+
+    #[test]
+    fn what_the_user_does_of_a_client_that_is_to_leave_is_not_done_and_no_error() {
+        let button = Switch::Button(Button::Left);
+        let desktop = PlayedDesktop::default();
+        let control = Control::over(&desktop, Box::new(desktop.clone()), Pads::none());
+        let mut client = ScriptedPeer::saying([
+            message(&Message::Input(Input::Down(button))),
+            message(&Message::KeyframeRequest),
+        ]);
+        let (stop, evicted) = (StopSignal::new(), StopSignal::new());
+        stop.request();
+        let until = Until {
+            stop: &stop,
+            evicted: &evicted,
+        };
+
+        let heard = while_listening_to(&mut client, control, until, next).unwrap();
+
+        assert_eq!(heard, Heard::KeyframeRequest);
+        assert_eq!(desktop.done(), []);
     }
 }

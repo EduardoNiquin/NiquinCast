@@ -20,10 +20,11 @@ use std::time::{Duration, Instant};
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
 use cast_codec::{CodecError, Encoder, Target};
 use cast_frame::{Codec, EncodedFrame, Frame};
+use cast_identity::Identity;
 use cast_impair::{Conditions, Relay};
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_session::{ClientPipeline, HostPipeline, HostSummary, SessionError, StopSignal};
-use cast_transport::backend::quic::{self, Identity, QuicListener};
+use cast_transport::backend::quic::{self, QuicListener};
 use cast_transport::{Connection, Delivery, Listener, Received};
 
 use crate::common::{Background, PATIENCE, Pauses, in_background};

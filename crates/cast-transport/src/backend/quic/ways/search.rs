@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use super::super::direct::{self, Direct, Found};
+use super::super::direct::{self, Direct, Found, Offer};
 use super::{State, Ways};
 
 /// How long a client waits before it looks for a path again: after a path
@@ -29,8 +29,8 @@ const LASTED: Duration = Duration::from_mins(1);
 pub(in super::super) enum Search {
     /// A client looks for one, and connects over it with this.
     Client(Direct, Box<quinn::ClientConfig>),
-    /// A host helps, and accepts its client's connection over it with this.
-    Host(Direct, Box<quinn::ServerConfig>),
+    /// A host helps its client, if this is for it.
+    Host(Arc<Offer>),
 }
 
 impl Search {
@@ -41,7 +41,7 @@ impl Search {
         let looking = async {
             match self {
                 Self::Client(direct, config) => look(&ways, &first, direct, *config, found).await,
-                Self::Host(direct, config) => help(&ways, &first, direct, *config).await,
+                Self::Host(offer) => help(&ways, &first, &offer).await,
             }
         };
         let over = ways.until(|state| state.ended.is_some().then_some(()));
@@ -82,17 +82,12 @@ async fn look(
 }
 
 /// The host's side. A client is helped no more often than it has any reason
-/// to ask.
-async fn help(
-    ways: &Arc<Ways>,
-    first: &quinn::Connection,
-    direct: Direct,
-    config: quinn::ServerConfig,
-) {
+/// to ask, and only while the host knows it.
+async fn help(ways: &Arc<Ways>, first: &quinn::Connection, offer: &Arc<Offer>) {
     while let Ok(streams) = first.accept_bi().await {
         let next = tokio::time::Instant::now() + FIRST_WAIT;
-        let (first, direct, config) = (first.clone(), direct.clone(), config.clone());
-        let search = move || direct::help_the_client(&first, streams, &direct, config);
+        let (first, offer) = (first.clone(), Arc::clone(offer));
+        let search = move || direct::help_the_client(&first, streams, &offer);
         if let Some(path) = on_a_thread(search).await {
             ways.adopt(path);
         }

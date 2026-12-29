@@ -67,7 +67,7 @@ impl Queue {
     /// Adds `message`, once there is room for it.
     pub(super) fn put(&self, message: Vec<u8>, now: Instant) -> Result<(), Over> {
         let no_room =
-            |state: &mut State| !state.receiver_gone && state.messages.len() >= self.capacity;
+            |state: &mut State| state.open().is_ok() && state.messages.len() >= self.capacity;
         let mut state = self
             .changed
             .wait_while(self.state(), no_room)

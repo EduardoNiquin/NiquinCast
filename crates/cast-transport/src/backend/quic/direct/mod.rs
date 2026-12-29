@@ -9,6 +9,7 @@
 //! the path stops working (ADR 0065). See ADR 0043.
 
 mod ends;
+mod offer;
 mod path;
 mod stun;
 
@@ -23,6 +24,7 @@ use tokio::runtime::Runtime;
 use tokio::time::timeout;
 
 use self::ends::{Addresses, End, Ends};
+pub(super) use self::offer::Offer;
 use self::path::{Heard, Path};
 use super::SERVER_NAME;
 use super::line::CLOSE_MOVED;
@@ -268,40 +270,46 @@ async fn checked(path: &mut Path, host: SocketAddrV4, given: Duration) -> Option
 ///
 /// Returns `None` when the client stays with `first`. Blocks, and must not
 /// be called inside an async runtime.
-pub(super) fn to_the_client(
-    first: &quinn::Connection,
-    direct: &Direct,
-    config: quinn::ServerConfig,
-) -> Option<Found> {
+pub(super) fn to_the_client(first: &quinn::Connection, offer: &Offer) -> Option<Found> {
     // One search at a time, for as long as the connection lasts.
     first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
     let runtime = Endpoint::runtime().ok()?;
     let asked = runtime.block_on(async { timeout(WORD_TIMEOUT, first.accept_bi()).await });
     give_back(runtime);
-    help_the_client(first, asked.ok()?.ok()?, direct, config)
+    help_the_client(first, asked.ok()?.ok()?, offer)
 }
 
 /// Helps the client at the other end of `first`, which asked on `streams`,
-/// to open a direct path, and accepts its connection over it with `config`,
-/// if it proves the identity it proved on `first`.
+/// to open a direct path, if the `offer` is for it, and accepts its
+/// connection over that if it proves the identity it proved on `first`.
 ///
 /// Returns `None` when the client stays with `first`. Blocks, and must not
 /// be called inside an async runtime.
 pub(super) fn help_the_client(
     first: &quinn::Connection,
     (send, receive): (SendStream, RecvStream),
-    direct: &Direct,
-    config: quinn::ServerConfig,
+    offer: &Offer,
 ) -> Option<Found> {
     let runtime = Endpoint::runtime().ok()?;
     let mut talk = Talk::over(send, receive);
     let number = talk.number()?;
+    if !offer.is_for(first) {
+        runtime.block_on(talk.say(Word::Stay));
+        give_back(runtime);
+        return None;
+    }
 
-    let Some((path, client)) = runtime.block_on(open_to_the_client(direct, &mut talk)) else {
+    let Some((path, client)) = runtime.block_on(open_to_the_client(&offer.direct, &mut talk))
+    else {
         give_back(runtime);
         return None;
     };
-    let endpoint = Endpoint::on(path.into_socket().ok()?, runtime, Some(config)).ok()?;
+    let endpoint = Endpoint::on(
+        path.into_socket().ok()?,
+        runtime,
+        Some(offer.config.clone()),
+    )
+    .ok()?;
     let connection = endpoint.runtime.block_on(async {
         timeout(HANDSHAKE_TIMEOUT, accept_only(&endpoint, client.into()))
             .await
@@ -315,6 +323,11 @@ pub(super) fn help_the_client(
             tracing::warn!("another client than the one that asked came by the direct path");
             return None;
         }
+        // Looking took a while, in which it may have been forgotten.
+        if !offer.is_for(&connection) {
+            connection.close(CLOSE_MOVED, b"not for this client");
+            return None;
+        }
         return Some(Found {
             number,
             endpoint,
@@ -326,6 +339,17 @@ pub(super) fn help_the_client(
         .runtime
         .block_on(timeout(WORD_TIMEOUT, talk.hear()));
     None
+}
+
+/// Tells the client at the other end of `first`, which looks for a direct
+/// path, that this host does not help it to one.
+pub(super) async fn decline(first: &quinn::Connection) {
+    first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
+    let asked = timeout(WORD_TIMEOUT, first.accept_bi()).await;
+    first.set_max_concurrent_bi_streams(VarInt::from_u32(0));
+    if let Ok(Ok((send, receive))) = asked {
+        Talk::over(send, receive).say(Word::Stay).await;
+    }
 }
 
 /// Ends `runtime` without waiting for what it still does: the name of a

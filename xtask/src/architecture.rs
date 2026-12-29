@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::process;
 
 /// Crates every other crate may build on, in dependency order.
-const FOUNDATION_CRATES: [&str; 2] = ["cast-core", "cast-frame"];
+const FOUNDATION_CRATES: [&str; 3] = ["cast-core", "cast-identity", "cast-frame"];
 /// Crates allowed to wire layers together.
 const ASSEMBLER_CRATES: [&str; 1] = ["cast-session"];
 /// Crates that make conditions to test the product in, for apps and tests.

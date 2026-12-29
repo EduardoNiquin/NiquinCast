@@ -1,10 +1,11 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use cast_identity::Identity;
 use cast_impair::{Conditions, Relay, Way};
 
 use super::beat::Beat;
@@ -12,11 +13,11 @@ use crate::backend::quic::direct::tests::{NOBODY, honest, stun_server_that_says}
 use crate::backend::quic::direct::{self, Direct, Found};
 use crate::backend::quic::line::{CLOSE_ABORTED, CLOSE_MOVED};
 use crate::backend::quic::link::Endpoint;
-use crate::backend::quic::{Identity, QuicListener, SERVER_NAME, connect_directly, tls};
+use crate::backend::quic::{QuicListener, SERVER_NAME, connect_directly, tls};
 use crate::testing::{PATIENCE, bounded};
 use crate::{
-    Connection, Delivery, Listener, MessageReceiver, MessageSender, ReceiveLimits, Received,
-    TransportError,
+    Connection, Delivery, HangUp, Listener, MessageReceiver, MessageSender, ReceiveLimits,
+    Received, TransportError,
 };
 
 const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -79,6 +80,19 @@ struct Machines {
     client: Connection,
     first: Relay,
     path: Relay,
+    /// What ends the connection at the host.
+    hang_up: Box<dyn HangUp>,
+    /// Whether the host knows the client.
+    known: Arc<AtomicBool>,
+    /// How often each side asked where the internet sees it.
+    asked: Asked,
+}
+
+/// How often the host and the client asked their STUN servers.
+#[derive(Default)]
+struct Asked {
+    host: Arc<AtomicU32>,
+    client: Arc<AtomicU32>,
 }
 
 impl Machines {
@@ -99,16 +113,34 @@ impl Machines {
         };
         // The link leads to the end that the host keeps, and to no other.
         let kept = port.port();
-        let of_the_host =
-            stun_server_that_says(move |end| if end.port() == kept { to_host } else { NOBODY });
+        let asked = Asked::default();
+        let by_the_host = Arc::clone(&asked.host);
+        let of_the_host = stun_server_that_says(move |end| {
+            by_the_host.fetch_add(1, Ordering::Relaxed);
+            if end.port() == kept { to_host } else { NOBODY }
+        });
         let of_the_host = Direct::within_this_machine(vec![of_the_host], kept);
-        let of_the_client = stun_server_that_says(move |_| to_client);
+        let by_the_client = Arc::clone(&asked.client);
+        let of_the_client = stun_server_that_says(move |_| {
+            by_the_client.fetch_add(1, Ordering::Relaxed);
+            to_client
+        });
         let of_the_client = Direct::within_this_machine(vec![of_the_client], 0);
 
         let identity = Identity::generate().unwrap();
-        let mut listener =
-            QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, of_the_host)
-                .unwrap();
+        let known = Arc::new(AtomicBool::new(true));
+        let is_known = {
+            let known = Arc::clone(&known);
+            move |_| known.load(Ordering::Relaxed)
+        };
+        let mut listener = QuicListener::bind_with_direct_paths(
+            LOCALHOST,
+            &identity,
+            LIMITS,
+            of_the_host,
+            is_known,
+        )
+        .unwrap();
         let first = Relay::start(LOCALHOST, listener.local_address(), first).unwrap();
         let client = connect_directly(
             [first.address()],
@@ -124,6 +156,9 @@ impl Machines {
             client,
             first,
             path,
+            hang_up: host.hang_up,
+            known,
+            asked,
         };
         assert!(machines.go_by_the_path(), "no direct path was found");
         machines
@@ -208,6 +243,9 @@ fn count_while(machines: Machines, happens: impl FnOnce(&Machines)) -> Machines 
         client,
         first,
         path,
+        hang_up,
+        known,
+        asked,
     } = machines;
     let (from_host, from_client) = (Counting::on(host.sender), Counting::on(client.sender));
     // Taken at once, so that nobody waits for whoever is to hear.
@@ -230,6 +268,9 @@ fn count_while(machines: Machines, happens: impl FnOnce(&Machines)) -> Machines 
         client: idle.1,
         first,
         path,
+        hang_up,
+        known,
+        asked,
     };
     thread::sleep(Duration::from_millis(100));
     happens(&machines);
@@ -321,6 +362,7 @@ fn a_connection_that_loses_one_path_after_another_loses_no_reliable_message() {
         mut client,
         first: _first,
         path: _path,
+        ..
     } = machines;
     bounded(move || host.sender.close()).unwrap();
     assert_eq!(client.receiver.recv(PATIENCE).unwrap(), Received::Ended);
@@ -386,6 +428,7 @@ fn a_sender_of_frames_is_never_told_of_an_error_while_the_connection_moves() {
         client,
         first: _first,
         path,
+        ..
     } = Machines::connected();
     let Connection {
         mut receiver,
@@ -422,6 +465,7 @@ fn a_close_delivers_everything_although_the_path_dies_under_it() {
         mut client,
         first: _first,
         path,
+        ..
     } = Machines::connected();
     cut(&path);
     for count in 0..20_u32 {
@@ -470,6 +514,7 @@ fn an_end_that_is_dropped_is_noticed_at_once_by_the_other() {
         mut client,
         first: _first,
         path: _path,
+        ..
     } = Machines::connected();
     let started = Instant::now();
 
@@ -478,6 +523,126 @@ fn an_end_that_is_dropped_is_noticed_at_once_by_the_other() {
     let lost = client.receiver.recv(PATIENCE);
     assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
     assert!(started.elapsed() < NOTICED, "{:?}", started.elapsed());
+}
+
+/// What has just happened to the path of a connection when it is hung up.
+#[derive(Debug, Clone, Copy)]
+enum Moment {
+    /// Nothing: messages go by it.
+    InUse,
+    /// It died, and nobody has noticed.
+    Dying,
+    /// It was given up, and messages go by the first way.
+    GivenUp,
+    /// It works again, and both sides look for it.
+    LookedFor,
+}
+
+#[test]
+fn a_connection_that_is_hung_up_ends_by_every_way_whatever_becomes_of_its_path() {
+    use Moment::{Dying, GivenUp, InUse, LookedFor};
+    // At once, because most of it is waiting.
+    thread::scope(|threads| {
+        for moment in [InUse, Dying, GivenUp, LookedFor] {
+            threads.spawn(move || hung_up_at(moment));
+        }
+    });
+}
+
+/// Hangs up a connection at `moment`, and checks that nobody goes on with it.
+fn hung_up_at(moment: Moment) {
+    use Moment::{GivenUp, InUse, LookedFor};
+    let mut machines = Machines::connected();
+    if !matches!(moment, InUse) {
+        cut(&machines.path);
+    }
+    if matches!(moment, GivenUp | LookedFor) {
+        assert!(interrupted_after(&mut machines.host).is_some());
+    }
+    if matches!(moment, LookedFor) {
+        let asked = machines.asked.host.load(Ordering::Relaxed);
+        mend(&machines.path);
+        assert!(eventually(|| {
+            machines.asked.host.load(Ordering::Relaxed) > asked
+        }));
+    }
+    let Machines {
+        host,
+        client,
+        hang_up,
+        path,
+        first: _first,
+        ..
+    } = machines;
+    // They wait for their peer when it happens: one for a message, and
+    // the other for room, since nobody takes what it sends.
+    let Connection {
+        mut sender,
+        mut receiver,
+    } = host;
+    let receiving = thread::spawn(move || receiver.recv(PATIENCE));
+    let sending = thread::spawn(move || {
+        loop {
+            if let Err(error) = sender.send(Delivery::Reliable, vec![0; 10_000]) {
+                return error;
+            }
+        }
+    });
+    thread::sleep(Duration::from_millis(20));
+
+    let hung_up = Instant::now();
+    hang_up.hang_up();
+
+    let received = bounded(move || receiving.join().unwrap());
+    assert!(
+        matches!(received, Err(TransportError::Lost(_))),
+        "{moment:?}: {received:?}"
+    );
+    let sent = bounded(move || sending.join().unwrap());
+    assert!(matches!(sent, TransportError::Lost(_)), "{moment:?}");
+    let took = hung_up.elapsed();
+    assert!(took < NOTICED / 2, "{moment:?}: it took {took:?}");
+    let mut client = client;
+    // What had arrived comes first. It may have to find out by itself: QUIC
+    // does not say that it closes a connection while that has no room.
+    let told = loop {
+        match client.receiver.recv(PATIENCE) {
+            Ok(Received::Message(..)) => {}
+            end => break end,
+        }
+    };
+    assert!(
+        matches!(told, Err(TransportError::Lost(_))),
+        "{moment:?}: {told:?}"
+    );
+
+    // Longer than the client waits before it looks for a path.
+    mend(&path);
+    thread::sleep(NOTICED / 8);
+    let carried = || path.totals().to_client.forwarded;
+    let before = carried();
+    thread::sleep(NOTICED / 2);
+    assert_eq!(carried(), before, "{moment:?}: the path is used");
+}
+
+#[test]
+fn a_client_that_was_forgotten_is_helped_to_no_other_path() {
+    count_while(Machines::connected(), |machines| {
+        let asked = |by: &AtomicU32| by.load(Ordering::Relaxed);
+        machines.known.store(false, Ordering::Relaxed);
+        let by_the_host = asked(&machines.asked.host);
+        let by_the_client = asked(&machines.asked.client);
+        cut(&machines.path);
+        thread::sleep(NOTICED / 4);
+        mend(&machines.path);
+
+        // Two questions for each search, one for either end of the client.
+        let asks_again = eventually(|| asked(&machines.asked.client) >= by_the_client + 4);
+
+        assert!(asks_again, "the client never looked for another path");
+        thread::sleep(NOTICED / 8);
+        assert_eq!(asked(&machines.asked.host), by_the_host, "the host helped");
+    });
 }
 
 /// A client that speaks QUIC but none of this transport's rules, over two
@@ -493,11 +658,12 @@ impl RawClient {
     fn connected() -> (Self, Connection) {
         let identity = Identity::generate().unwrap();
         let mut listener =
-            QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest()).unwrap();
+            QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
+                .unwrap();
         let address = listener.local_address();
         let own = Identity::generate().unwrap();
         let config = |direct| {
-            let config = tls::client(identity.fingerprint(), &own, LIMITS, direct);
+            let config = tls::client(Some(identity.fingerprint()), &own, LIMITS, direct);
             config.unwrap().0
         };
         let endpoint = Endpoint::open(LOCALHOST, None).unwrap();

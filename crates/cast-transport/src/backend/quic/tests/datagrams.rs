@@ -6,11 +6,13 @@ use std::ops::RangeInclusive;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cast_identity::Identity;
+
 use super::rate::{ATTEMPTS, Pauses, connected_through};
 use super::slow_link::{Conditions, Loss, QUEUE_BYTES, SlowLink};
 use super::{LOCALHOST, ROOMY, SETTLE, accept, connect, next, pattern, receive_all};
+use crate::backend::quic::QuicListener;
 use crate::backend::quic::congestion::QUEUE_LIMIT;
-use crate::backend::quic::{Identity, QuicListener};
 use crate::testing::PATIENCE;
 use crate::{Connection, Delivery};
 

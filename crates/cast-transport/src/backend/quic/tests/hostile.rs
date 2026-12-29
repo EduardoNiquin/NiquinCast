@@ -5,15 +5,17 @@
 
 use std::time::Duration;
 
+use cast_identity::Identity;
+
 use super::raw_peer::RawPeer;
 use super::{LOCALHOST, ROOMY, accept, message, next, recv};
+use crate::backend::quic::QuicListener;
 use crate::backend::quic::code::{Encoder, Shape};
 use crate::backend::quic::config::transport;
 use crate::backend::quic::direct::Direct;
 use crate::backend::quic::fragment::{BEAT, HEADER_LEN, Request};
 use crate::backend::quic::line::RELIABLE_STREAM;
 use crate::backend::quic::repair::MOST_KEPT;
-use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, ReceiveLimits, TransportError};
 
 /// A host and a raw peer connected to it.
@@ -35,7 +37,8 @@ fn host_with_ways_and_raw_peer() -> (Connection, RawPeer) {
     let identity = Identity::generate().unwrap();
     let nowhere = Direct::within_this_machine(Vec::new(), 0);
     let mut listener =
-        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, ROOMY, nowhere).unwrap();
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, ROOMY, nowhere, |_| true)
+            .unwrap();
 
     let peer = RawPeer::connect_and_find_no_path(
         listener.local_address(),

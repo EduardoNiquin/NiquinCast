@@ -2,13 +2,15 @@
 //!
 //! A stream is encoded by this machine's hardware when it has an encoder
 //! for a codec the client can show, and sent uncompressed otherwise. What
-//! this machine plays goes with it, where it can be captured.
+//! this machine plays goes with it, where it can be captured. Only clients
+//! that were paired with this machine are streamed to.
 
 mod check;
+mod guests;
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,11 +27,13 @@ use cast_codec::backend::Hardware;
 use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{Codec, GpuDevice, Size};
+use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights, StoreError};
 use cast_input::{Gamepads, Injector};
 use cast_session::{HostPipeline, HostSound, HostStages, OpenError, StageFactory, StopSignal};
-use cast_transport::Fingerprint;
-use cast_transport::backend::quic::{Direct, Identity, QuicListener};
+use cast_transport::backend::quic::{Direct, QuicListener};
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
+
+use crate::guests::GuestOptions;
 
 /// File, inside the application's data directory, in which the screen is
 /// remembered that the user of this machine agreed to share.
@@ -59,13 +63,6 @@ struct Cli {
     /// is asked for the one of this machine.
     #[arg(long)]
     direct: bool,
-
-    /// Let the client with this fingerprint control this machine: its user
-    /// moves the pointer, clicks, scrolls, types and, on Linux, plays with
-    /// gamepads. A client prints its fingerprint when it starts. Can be given
-    /// more than once; any other client only watches.
-    #[arg(long, value_name = "FINGERPRINT", conflicts_with = "test_pattern")]
-    allow_control: Vec<Fingerprint>,
 
     /// Stream a moving test pattern instead of the screen.
     #[arg(long)]
@@ -99,6 +96,9 @@ struct Cli {
     /// them wrong.
     #[arg(long, conflicts_with = "test_pattern")]
     through_memory: bool,
+
+    #[command(flatten)]
+    guests: GuestOptions,
 
     #[command(flatten)]
     encoding: Encoding,
@@ -176,40 +176,80 @@ impl Source {
     }
 }
 
-/// Which clients control this machine.
-#[derive(Debug)]
-struct Controllers {
-    allowed: Vec<Fingerprint>,
-    /// Where it is remembered that the user of this machine agreed to it.
-    memory: PathBuf,
+/// How much a host needs that clients can control this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// No client will.
+    None,
+    /// A client that is known may, if it comes.
+    Known,
+    /// The user has just asked for it.
+    Asked,
 }
 
-impl Controllers {
-    fn chosen_by(cli: &Cli) -> anyhow::Result<Self> {
-        Ok(Self {
-            allowed: cli.allow_control.clone(),
-            memory: paths::data_dir()?.join(CONTROL_MEMORY),
+impl Need {
+    /// That of a host with these `guests`, started with `options`, that
+    /// streams `source`. Nobody is asked for anything yet.
+    fn of(options: &GuestOptions, guests: &Guests, source: &Source) -> Result<Self, StoreError> {
+        // Read also when it does not matter: a host that does not know its
+        // guests must say so when it starts.
+        let is_known = guests.may_be_controlled()?;
+        let is_asked = options.pair == Some(Rights::Control) || !options.allow_control.is_empty();
+        Ok(match source {
+            Source::Screen(_) if is_asked => Self::Asked,
+            Source::Screen(_) if is_known => Self::Known,
+            // There is nothing in a test pattern to control.
+            Source::Screen(_) | Source::TestPattern(_) => Self::None,
         })
     }
+}
 
-    /// Asks the user of this machine for its pointer and keyboard, if any
-    /// client is to control it, so that they are asked while they are there
-    /// to answer. Says so if there are no gamepads to go with them.
-    fn ask(&self) -> anyhow::Result<()> {
-        if self.allowed.is_empty() {
-            return Ok(());
-        }
-        cast_input::backend::injector(&self.memory)
-            .map(drop)
-            .context(
-                "this machine cannot be controlled; without `--allow-control` clients only watch",
-            )?;
+/// What clients control this machine through.
+#[derive(Debug)]
+struct Controls {
+    /// Where it is remembered that the user of this machine agreed to it, or
+    /// nothing if it is not to be controlled.
+    memory: Option<PathBuf>,
+}
+
+impl Controls {
+    /// No client controls this machine, whatever it may do.
+    const NONE: Self = Self { memory: None };
+
+    /// Asks the user of this machine for its pointer and keyboard, so that
+    /// they are asked while they are there to answer. Says so if there are
+    /// no gamepads to go with them.
+    fn asked_for() -> anyhow::Result<Self> {
+        let memory = paths::data_dir()?.join(CONTROL_MEMORY);
+        cast_input::backend::injector(&memory).map(drop)?;
         // Said now, and not to every client that comes.
         if let Err(error) = cast_input::backend::gamepads() {
             let error = app::chain(&error);
             tracing::warn!(error, "clients control this machine without gamepads");
         }
-        Ok(())
+        Ok(Self {
+            memory: Some(memory),
+        })
+    }
+
+    /// Those of a host that needs them as `need` says.
+    fn opened(need: Need) -> anyhow::Result<Self> {
+        match need {
+            Need::None => Ok(Self::NONE),
+            Need::Asked => Self::asked_for().context(
+                "this machine cannot be controlled; without `--allow-control`, and with `--pair` \
+                 alone, clients only watch",
+            ),
+            // Wanted some other day: no reason not to stream today.
+            Need::Known => Ok(Self::asked_for().unwrap_or_else(|error| {
+                let error = app::chain(error.as_ref());
+                tracing::warn!(
+                    error,
+                    "clients only watch: this machine cannot be controlled"
+                );
+                Self::NONE
+            })),
+        }
     }
 
     /// What a client that controls this machine plugs its gamepads into, if
@@ -218,13 +258,17 @@ impl Controllers {
         cast_input::backend::gamepads().ok()
     }
 
-    /// What `client` controls this machine through, if it may. A desktop
-    /// that no longer agrees leaves it to watch.
-    fn injector_for(&self, client: Fingerprint) -> Option<Box<dyn Injector>> {
-        if !self.allowed.contains(&client) {
-            return None;
-        }
-        match cast_input::backend::injector(&self.memory) {
+    /// Where the leave is remembered that a client goes by which may do what
+    /// `may` says, if it controls this machine.
+    fn leave_for(&self, may: Rights) -> Option<&Path> {
+        self.memory.as_deref().filter(|_| may == Rights::Control)
+    }
+
+    /// What a client that may do what `may` says controls this machine
+    /// through, if it may. A desktop that no longer agrees leaves it to
+    /// watch.
+    fn injector_for(&self, may: Rights) -> Option<Box<dyn Injector>> {
+        match cast_input::backend::injector(self.leave_for(may)?) {
             Ok(injector) => {
                 tracing::info!("the client controls this machine");
                 Some(injector)
@@ -293,7 +337,7 @@ struct Stages {
     /// Where the source puts its pictures, if not in memory.
     device: Option<GpuDevice>,
     encoders: Encoders,
-    controllers: Controllers,
+    controls: Controls,
     /// Whether the streams have sound.
     sound: bool,
 }
@@ -330,14 +374,14 @@ impl StageFactory for Stages {
         self.encoders.codecs()
     }
 
-    fn open(&self, client: Fingerprint) -> Result<HostStages, OpenError> {
+    fn open(&self, _client: Fingerprint, may: Rights) -> Result<HostStages, OpenError> {
         let capturer = self.source.open(self.device.as_ref())?;
         let sound = self.sound_since(capturer.epoch());
-        let injector = self.controllers.injector_for(client);
+        let injector = self.controls.injector_for(may);
         Ok(HostStages {
             capturer,
             encoders: self.encoders.for_a_stream(),
-            gamepads: injector.as_ref().and_then(|_| Controllers::gamepads()),
+            gamepads: injector.as_ref().and_then(|_| Controls::gamepads()),
             injector,
             sound,
         })
@@ -351,12 +395,26 @@ fn main() -> ExitCode {
             check::report();
             return Ok(());
         }
-        stream(&Cli::from_arg_matches(&asked)?)
+        run(&Cli::from_arg_matches(&asked)?)
     })
 }
 
-/// Serves clients until the process is asked to stop.
-fn stream(cli: &Cli) -> anyhow::Result<()> {
+/// Does what the command line asks for.
+fn run(cli: &Cli) -> anyhow::Result<()> {
+    let known = KnownClients::in_directory(&paths::paired_dir()?);
+    if cli.guests.manage(&known)? {
+        return Ok(());
+    }
+    stream(cli, known)
+}
+
+/// Serves the clients in `known`, and those that the command line lets in,
+/// until the process is asked to stop.
+fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
+    let identity = Identity::load_or_generate(&paths::identity_dir()?)
+        .context("could not load the identity of this host")?;
+    let named = cli.guests.allow_control.clone();
+    let guests = Arc::new(Guests::new(identity.fingerprint(), known, named));
     let source = Source::chosen_by(cli)?;
     let target = Target {
         bitrate: cli.encoding.bitrate,
@@ -375,14 +433,16 @@ fn stream(cli: &Cli) -> anyhow::Result<()> {
     // the user of this machine is asked for the screen, while they are
     // there to answer.
     drop(source.open(device.as_ref())?);
-    let controllers = Controllers::chosen_by(cli)?;
-    controllers.ask()?;
+    let controls = Controls::opened(Need::of(&cli.guests, &guests, &source)?)?;
 
-    let identity = Identity::load_or_generate(&paths::identity_dir()?)
-        .context("could not load the identity of this host")?;
     let limits = HostPipeline::RECEIVE_LIMITS;
     let mut listener = if cli.direct {
-        QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, Direct::default())
+        let is_known = {
+            let guests = Arc::clone(&guests);
+            move |client| guests.admits(client).is_some()
+        };
+        let direct = Direct::default();
+        QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, direct, is_known)
     } else {
         QuicListener::bind(cli.listen, &identity, limits)
     }
@@ -393,10 +453,11 @@ fn stream(cli: &Cli) -> anyhow::Result<()> {
         let stop = stop.clone();
         move || stop.request()
     })?;
-    if matches!(source, Source::Screen(_)) && !cli.listen.ip().is_loopback() {
+    // The last thing before it can be used: its time runs from here.
+    cli.guests.invite(&guests, listener.local_address())?;
+    if guests.is_nobody()? {
         tracing::warn!(
-            address = %listener.local_address(),
-            "any client is served, whoever it is: anyone who reaches this address can watch the screen"
+            "no client is paired with this host, so none is let in; `--pair` lets one in"
         );
     }
     tracing::info!(
@@ -409,10 +470,10 @@ fn stream(cli: &Cli) -> anyhow::Result<()> {
         source,
         device,
         encoders,
-        controllers,
+        controls,
         sound: !cli.no_sound,
     });
-    cast_session::serve(&mut listener, &factory, &stop);
+    cast_session::serve(&mut listener, &guests, &factory, &stop);
     Ok(())
 }
 
@@ -439,26 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_clients_named_control_this_machine() {
-        let fingerprint = |digit: &str| digit.repeat(64).parse::<Fingerprint>().unwrap();
-        let named = ["a".repeat(64), "b".repeat(64)];
-        let arguments = [
-            "cast-host",
-            "--allow-control",
-            &named[0],
-            "--allow-control",
-            &named[1],
-        ];
-
-        let cli = Cli::try_parse_from(arguments).unwrap();
-        let controllers = Controllers::chosen_by(&cli).unwrap();
-
-        assert_eq!(controllers.allowed, [fingerprint("a"), fingerprint("b")]);
-        // Turned down before the desktop is asked for anything.
-        assert!(controllers.injector_for(fingerprint("c")).is_none());
-    }
-
-    #[test]
     fn the_codecs_a_client_is_told_are_those_of_the_encoders_it_then_gets() {
         // On a machine with a card and on one without.
         let target = Target {
@@ -474,12 +515,70 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_host_without_a_client_that_controls_it_asks_for_no_pointer() {
-        let cli = Cli::try_parse_from(["cast-host"]).unwrap();
+    /// A directory for the list of the clients that a host knows.
+    fn home() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
 
-        // Asked, this machine would show its user a question.
-        Controllers::chosen_by(&cli).unwrap().ask().unwrap();
+    /// How much a host needs to be controlled that is started with
+    /// `arguments` and has its list in `home`.
+    fn need_of(arguments: &[&str], home: &tempfile::TempDir) -> Result<Need, StoreError> {
+        let cli = Cli::try_parse_from([&["cast-host"], arguments].concat()).unwrap();
+        let known = KnownClients::in_directory(home.path());
+        let named = cli.guests.allow_control.clone();
+        let guests = Guests::new(Fingerprint::from([1; 32]), known, named);
+        let source = Source::chosen_by(&cli).unwrap();
+        Need::of(&cli.guests, &guests, &source)
+    }
+
+    #[test]
+    fn the_desktop_is_asked_for_control_only_if_a_client_may_have_it() {
+        let nobody = home();
+        let named = "ab".repeat(32);
+        for (arguments, need) in [
+            (&[][..], Need::None),
+            (&["--pair"], Need::None),
+            (&["--pair", "control"], Need::Asked),
+            (&["--allow-control", &named], Need::Asked),
+            (&["--test-pattern", "--pair", "control"], Need::None),
+        ] {
+            assert_eq!(need_of(arguments, &nobody).unwrap(), need, "{arguments:?}");
+        }
+
+        let list = |may: &str| {
+            format!(
+                r#"{{"form":1,"known":[{{"fingerprint":"{named}","may":"{may}","name":null}}]}}"#
+            )
+        };
+        for (may, need) in [("watch", Need::None), ("control", Need::Known)] {
+            let home = home();
+            std::fs::write(home.path().join("clients.json"), list(may)).unwrap();
+            assert_eq!(need_of(&[], &home).unwrap(), need, "{may}");
+            assert_eq!(need_of(&["--test-pattern"], &home).unwrap(), Need::None);
+        }
+    }
+
+    #[test]
+    fn a_host_that_cannot_read_whom_it_knows_does_not_start() {
+        let home = home();
+        std::fs::write(home.path().join("clients.json"), "{").unwrap();
+
+        for arguments in [&[][..], &["--test-pattern"]] {
+            assert!(need_of(arguments, &home).is_err());
+        }
+    }
+
+    #[test]
+    fn only_a_client_that_may_control_this_machine_gets_what_that_takes() {
+        // Not opened here: that would ask the desktop.
+        let agreed = PathBuf::from("agreed");
+        let controls = Controls {
+            memory: Some(agreed.clone()),
+        };
+
+        assert_eq!(controls.leave_for(Rights::Control), Some(&*agreed));
+        assert_eq!(controls.leave_for(Rights::Watch), None);
+        assert_eq!(Controls::NONE.leave_for(Rights::Control), None);
     }
 
     #[test]

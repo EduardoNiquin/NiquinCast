@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod arriving;
 mod capacity;
 mod datagrams;
 mod hostile;
@@ -15,18 +16,20 @@ mod slow_link;
 mod socket_buffers;
 mod stalled;
 
+use cast_identity::{Fingerprint, Identity};
+
 use self::slow_link::SlowLink;
+use super::QuicListener;
 use super::assembly::{MOST_PARTIAL, MOST_REQUESTS};
 use super::config::{
     MAX_ACK_DELAY, MAX_CONCURRENT_STREAMS, MAX_MESSAGE_LEN, PROMPT_QUEUE_CAPACITY,
-    RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_CLIENTS,
+    RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY, STALL_TIMEOUT, WAITING_FROM_ONE_ADDRESS,
 };
 use super::fragment::{FRAGMENT, HEADER_LEN, MOST_ASKED, PROMPT, REQUEST};
 use super::line::{CLOSE_ABORTED, CLOSE_DONE, CLOSE_VIOLATION, RELIABLE_STREAM};
 use super::repair::{KEPT_BYTES, MOST_KEPT};
-use super::{Identity, QuicListener};
 use crate::testing::{PATIENCE, bounded};
-use crate::{Connection, Delivery, Fingerprint, Listener, ReceiveLimits, Received, TransportError};
+use crate::{Connection, Delivery, Listener, ReceiveLimits, Received, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
@@ -432,6 +435,23 @@ fn a_host_with_another_identity_is_refused() {
             && reason.contains(&expected.to_string()),
         "unhelpful reason: {reason}"
     );
+}
+
+#[test]
+fn a_client_that_knows_no_host_yet_learns_which_identity_answered() {
+    let identity = Identity::generate().unwrap();
+    let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
+    let own = Identity::generate().unwrap();
+
+    let met = super::meet([listener.local_address()], &own, ROOMY);
+
+    let (mut client, proved) = met.unwrap();
+    assert_eq!(proved, identity.fingerprint());
+    let mut accepted = listener.accept(PATIENCE).expect("no client arrived");
+    assert_eq!(accepted.client, own.fingerprint());
+    let sender = &mut client.sender;
+    sender.send(Delivery::Reliable, b"hello".to_vec()).unwrap();
+    assert_eq!(message(&mut accepted.connection), b"hello");
 }
 
 #[test]
@@ -860,7 +880,7 @@ fn clients_wait_their_turn_and_the_excess_is_refused() {
     let fingerprint = identity.fingerprint();
 
     // Nobody accepts yet: the clients connect anyway and wait.
-    let mut clients: Vec<Connection> = (0..WAITING_CLIENTS)
+    let mut clients: Vec<Connection> = (0..WAITING_FROM_ONE_ADDRESS)
         .map(|_| connect(address, fingerprint, ROOMY).unwrap())
         .collect();
 
@@ -874,7 +894,7 @@ fn clients_wait_their_turn_and_the_excess_is_refused() {
             .send(Delivery::Reliable, vec![number])
             .unwrap();
     }
-    for number in (0u8..).take(WAITING_CLIENTS) {
+    for number in (0u8..).take(WAITING_FROM_ONE_ADDRESS) {
         let mut host = accept(&mut listener);
         assert_eq!(next(&mut host), Some(vec![number]));
     }
@@ -889,7 +909,7 @@ fn clients_that_arrive_together_get_no_more_places_than_there_are() {
 
     // A place is taken from the moment a client starts to connect, not from
     // the moment it has connected: these all start before any has finished.
-    let arriving: Vec<_> = (0..2 * WAITING_CLIENTS)
+    let arriving: Vec<_> = (0..2 * WAITING_FROM_ONE_ADDRESS)
         .map(|_| thread::spawn(move || connect(address, fingerprint, ROOMY)))
         .collect();
     let outcomes: Vec<_> = arriving
@@ -898,7 +918,7 @@ fn clients_that_arrive_together_get_no_more_places_than_there_are() {
         .collect();
 
     let connected = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
-    assert_eq!(connected, WAITING_CLIENTS);
+    assert_eq!(connected, WAITING_FROM_ONE_ADDRESS);
     for outcome in outcomes.iter().filter(|outcome| outcome.is_err()) {
         assert_refused(outcome);
     }
@@ -910,7 +930,7 @@ fn a_client_that_left_frees_its_place_for_another() {
     let mut listener = QuicListener::bind(LOCALHOST, &identity, ROOMY).unwrap();
     let address = listener.local_address();
     let fingerprint = identity.fingerprint();
-    let mut clients: Vec<Connection> = (0..WAITING_CLIENTS)
+    let mut clients: Vec<Connection> = (0..WAITING_FROM_ONE_ADDRESS)
         .map(|_| connect(address, fingerprint, ROOMY).unwrap())
         .collect();
 
@@ -933,7 +953,7 @@ fn a_client_that_left_frees_its_place_for_another() {
             .send(Delivery::Reliable, vec![number])
             .unwrap();
     }
-    for number in (0u8..).take(WAITING_CLIENTS) {
+    for number in (0u8..).take(WAITING_FROM_ONE_ADDRESS) {
         let mut host = accept(&mut listener);
         assert_eq!(next(&mut host), Some(vec![number]));
     }
@@ -1039,7 +1059,7 @@ fn a_first_packet_is_answered_with_less_than_a_handshake() {
 fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     // Spelled out, not read from the code under test: a value that changes
     // here has to change in `docs/protocol.md`, with the version it names.
-    assert_eq!(super::tls::ALPN, b"niquincast/7");
+    assert_eq!(super::tls::ALPN, b"niquincast/6");
     assert_eq!(RELIABLE_STREAM, 0x00);
     assert_eq!(
         [CLOSE_DONE, CLOSE_ABORTED, CLOSE_VIOLATION].map(u64::from),

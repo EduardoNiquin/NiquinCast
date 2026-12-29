@@ -5,9 +5,10 @@
 - Refines: 0004 (a connection of more than one way, and a sender that says
   it was interrupted), 0008 (a client may have a host look for a path
   again), 0043 (the first connection stays, a path is looked for again, and
-  each side has two ends while it is),
-  0044 (one client proves the same identity on every connection of its
-  stream) and 0055 (by which way prompt messages go)
+  each side has two ends while it is), 0044 (one client proves the same
+  identity on every connection of its stream), 0055 (by which way prompt
+  messages go) and 0064 (whom the host knows is looked up for every path, and
+  a client is hung up on by every way)
 
 ## Context
 
@@ -147,6 +148,12 @@ one in front of the host a new one: every attempt was a first session.
   proved on the first connection. Another client that knew where and when to
   come would be turned away, with an identity of its own as well. The client
   accepts nothing but the identity of its host, as always.
+- A client that the host forgets stays by no way. The host looks up whom it
+  knows for every search, and once more when a path is there, before it takes
+  it. Its session evicts the client whichever way the messages go (ADR 0064),
+  since it is one connection to it.
+- What hangs up on a client closes all the ways of its connection at once,
+  and ends the search. A path that is found at that moment is not taken.
 - Somebody who can stop the packets of the path can have the stream go by
   the first connection. Before, they could end it. They gain nothing by it but
   a longer way.
@@ -205,12 +212,17 @@ times are from the last picture before the cut to the next one.
   leaving it does. This was tried: the path was given as long again as both
   had been silent, and after that second a test saw a first probe come
   through and the path say nothing more for another quarter of a second.
+- A host that hangs up while a way has no room for more cannot say so: QUIC
+  keeps the packet that closes a connection back while its window is full and
+  something waits to leave. The host is done with the client at once all the
+  same, and the client finds out by the silence, after five seconds. That is
+  so for a connection of one way too.
 - The first connection is not made again when it is lost while the path
   works. The stream goes on by the path, and ends with it. The roadmap has
   it.
 - Host and client that go through the same thing that broke lose both ways,
   and the stream ends as before.
-- The QUIC mapping has a new number, 7, and programs of another one cannot
+- The QUIC mapping has a new number, 6, and programs of another one cannot
   connect. The messages of the protocol are the same.
 - Ruled out:
   - **Moving the QUIC connection itself.** QUIC lets a client change its

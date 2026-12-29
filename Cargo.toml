@@ -18,6 +18,7 @@ cast-capture = { path = "crates/cast-capture" }
 cast-codec = { path = "crates/cast-codec" }
 cast-core = { path = "crates/cast-core" }
 cast-frame = { path = "crates/cast-frame" }
+cast-identity = { path = "crates/cast-identity" }
 cast-impair = { path = "crates/cast-impair" }
 cast-input = { path = "crates/cast-input" }
 cast-proto = { path = "crates/cast-proto" }
@@ -31,6 +32,9 @@ ashpd = { version = "0.14", default-features = false, features = ["remote_deskto
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
+# Only to check a point that a peer sent before `spake2` takes it, which does
+# not. The same version as that of `spake2`.
+curve25519-dalek = { version = "5.1", default-features = false }
 directories = "6"
 # The devices of the Linux kernel's input: makes up a gamepad through uinput,
 # and answers the games that have it rumble (ADR 0054).
@@ -69,6 +73,10 @@ sdl3 = { version = "0.23", features = ["unsafe_textures"] }
 socket2 = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The exchange by which two machines find out that they were given the same
+# code (ADR 0064). A release to come, named exactly: the last one stands on a
+# version of `curve25519-dalek` that the advisories reject.
+spake2 = { version = "=0.5.0-pre.0", default-features = false, features = ["getrandom"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

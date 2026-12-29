@@ -14,10 +14,10 @@ workspace = true
 
 [dependencies]
 bytes.workspace = true
+cast-identity.workspace = true
 futures-util.workspace = true
 quinn.workspace = true
 quinn-proto.workspace = true
-rcgen.workspace = true
 reed-solomon-simd.workspace = true
 ring.workspace = true
 rustls.workspace = true

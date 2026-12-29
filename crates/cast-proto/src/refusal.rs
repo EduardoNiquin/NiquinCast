@@ -15,4 +15,14 @@ pub enum Refusal {
     /// The same client connected again, and the new connection took the
     /// place of this one.
     Replaced,
+    /// The host does not know the client: the two were never paired, or the
+    /// host has forgotten it, which may happen in the middle of a stream.
+    Unpaired,
+    /// The client came to pair with the host, which has no code to pair
+    /// with: it shows none, or the one it showed was used, ran out or was
+    /// guessed wrong too often.
+    NotInviting,
+    /// The client came to pair with the host with another code than the
+    /// host has, or somebody is between the two.
+    WrongCode,
 }

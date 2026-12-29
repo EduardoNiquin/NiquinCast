@@ -55,9 +55,11 @@ use super::line::{CLOSE_MOVED, Line, Violation};
 use super::link::{self, Endpoint};
 use super::outgoing::Outgoing;
 use super::receiver::QuicReceiver;
-use crate::{Connection, ReceiveLimits, TransportError};
+use crate::{Connection, HangUp, ReceiveLimits, TransportError};
 
 const NO_BEAT: Violation = "the peer sent a malformed beat";
+/// Why a connection ended that this side did not close.
+const DROPPED: &str = "this side dropped the connection";
 const SKIPPED: Violation = "the peer left out a reliable message";
 
 /// The number of the first way. Direct paths count from 1.
@@ -142,7 +144,7 @@ struct Owner {
 /// Wraps the first connection to a peer, on `endpoint`, in the two halves of
 /// a [`Connection`] that may move to a direct path and back. It begins on
 /// the one `found` already, if there is one, and others are found by
-/// `search`.
+/// `search`. Returns with it what ends it from outside.
 pub(super) fn establish(
     endpoint: &Arc<Endpoint>,
     first: quinn::Connection,
@@ -150,7 +152,7 @@ pub(super) fn establish(
     search: Search,
     limits: ReceiveLimits,
     stall_timeout: Duration,
-) -> Connection {
+) -> (Connection, Box<dyn HangUp>) {
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
     let ways = Arc::new(Ways {
         limits,
@@ -180,13 +182,26 @@ pub(super) fn establish(
         .runtime
         .spawn(search.run(Arc::clone(&ways), first, begins_on_a_path));
 
+    let hang_up = Box::new(WaysHangUp(Arc::clone(&ways)));
     let owner = Arc::new(Owner {
         ways,
         endpoint: Arc::clone(endpoint),
     });
-    Connection {
+    let connection = Connection {
         sender: Box::new(WaysSender::new(Arc::clone(&owner))),
         receiver: Box::new(QuicReceiver::new(owner, Arc::clone(endpoint), queue)),
+    };
+    (connection, hang_up)
+}
+
+/// Ends a connection by all its ways, and with it the search for others. A
+/// path that is found just then is not taken.
+struct WaysHangUp(Arc<Ways>);
+
+impl HangUp for WaysHangUp {
+    fn hang_up(&self) {
+        self.0.finish(Err(DROPPED.to_owned()));
+        self.0.state().close_what_is_left();
     }
 }
 
@@ -257,6 +272,10 @@ impl Ways {
     /// reason `why`: what it carried goes on by the first way.
     fn give_up(&self, number: u32, why: &str) {
         let mut state = self.state();
+        // A connection that has ended goes on by no way.
+        if state.ended.is_some() {
+            return;
+        }
         let Some(path) = state.direct.take_if(|path| path.number == number) else {
             return;
         };
@@ -538,8 +557,7 @@ impl Owner {
     /// Closes every way, and waits until their last packets have left, but
     /// for those of the first, whose endpoint does.
     fn let_go(&self) {
-        self.ways
-            .finish(Err("this side dropped the connection".to_owned()));
+        self.ways.finish(Err(DROPPED.to_owned()));
         let (direct, first) = {
             let mut state = self.ways.state();
             (state.direct.take(), state.first.take())

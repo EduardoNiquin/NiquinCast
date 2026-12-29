@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 pub use self::listener::{LoopbackAddress, LoopbackListener, listen};
 use self::queue::{End, Next, Queue};
 use crate::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
+    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received,
+    TransportError,
 };
 
 /// Creates the two ends of a connection.
@@ -26,11 +27,19 @@ use crate::{
 /// from them.
 #[must_use]
 pub fn pair(capacity: NonZeroUsize) -> (Connection, Connection) {
+    let (first, second, _) = pair_to_hang_up(capacity);
+    (first, second)
+}
+
+/// Like [`pair`], with what ends the connection from outside.
+fn pair_to_hang_up(capacity: NonZeroUsize) -> (Connection, Connection, LoopbackHangUp) {
     let (first_sender, second_receiver) = half(capacity);
     let (second_sender, first_receiver) = half(capacity);
+    let hang_up = LoopbackHangUp([&first_sender, &second_sender].map(|s| Arc::clone(&s.queue)));
     (
         connection(first_sender, first_receiver),
         connection(second_sender, second_receiver),
+        hang_up,
     )
 }
 
@@ -112,6 +121,18 @@ impl PromptSender for LoopbackPromptSender {
                 peer_gone()
             }
         })
+    }
+}
+
+/// Ends both directions of a connection.
+struct LoopbackHangUp([Arc<Queue>; 2]);
+
+impl HangUp for LoopbackHangUp {
+    fn hang_up(&self) {
+        for queue in &self.0 {
+            // Changes nothing if it has ended already.
+            let _ = queue.end(End::Dropped);
+        }
     }
 }
 
@@ -341,6 +362,31 @@ mod tests {
         assert_eq!(message(&mut client), &[1]);
         assert_eq!(message(&mut client), &[2]);
         assert!(blocked.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_connection_that_is_hung_up_lets_go_of_whoever_waits_on_it() {
+        let (mut host, mut client, hang_up) = pair_to_hang_up(ONE);
+        send(&mut host, &[1]).unwrap();
+        let Connection {
+            mut sender,
+            mut receiver,
+        } = host;
+        let sending = std::thread::spawn(move || sender.send(Delivery::Reliable, vec![2]));
+        let receiving = std::thread::spawn(move || receiver.recv(PATIENCE));
+        // Long enough for both to wait.
+        std::thread::sleep(Duration::from_millis(50));
+
+        hang_up.hang_up();
+
+        let sent = bounded(move || sending.join().unwrap());
+        assert!(matches!(sent, Err(TransportError::Lost(_))), "{sent:?}");
+        let received = bounded(move || receiving.join().unwrap());
+        assert!(matches!(received, Err(TransportError::Lost(_))));
+        assert!(matches!(
+            send(&mut client, &[3]),
+            Err(TransportError::Lost(_))
+        ));
     }
 
     #[test]

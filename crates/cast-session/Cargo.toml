@@ -18,6 +18,7 @@ cast-capture.workspace = true
 cast-codec.workspace = true
 cast-core.workspace = true
 cast-frame.workspace = true
+cast-identity.workspace = true
 cast-input.workspace = true
 cast-proto.workspace = true
 cast-render.workspace = true
@@ -29,3 +30,4 @@ tracing.workspace = true
 # A link of a chosen rate between a host and its client, for the tests of
 # rate control: test equipment, which no shipped library depends on.
 cast-impair.workspace = true
+tempfile.workspace = true

@@ -5,23 +5,32 @@
 //! - **Console** (stderr): compact, human-readable. Filtered by the environment variable `CAST_LOG`.
 //! - **File**: one JSON object per line, rotated daily. Filtered by `CAST_LOG_FILE`.
 //!
+//! A file takes so much in a day and no more: whoever finds a way to have a
+//! program log without end does not fill the disk with it.
+//!
 //! Both filters use the [`EnvFilter`] directive syntax, e.g. `info,cast_core=trace`.
 //!
 //! Metrics are events too ([`crate::metrics`]). They are many and made for
 //! programs to read, so unless `CAST_LOG` asks for them they go to the file
-//! alone.
+//! alone. What is meant for the user in front of the console
+//! ([`crate::console`]) goes there alone, whatever the filters say.
 //!
 //! Panics are logged as `ERROR` events before the usual panic report is
 //! printed, so a crash on any thread leaves a trace in the log file.
+
+mod bounded;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
-use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::filter::{FilterExt, filter_fn};
+use tracing_subscriber::layer::{Filter, SubscriberExt};
 use tracing_subscriber::{EnvFilter, Layer, Registry};
 
+use self::bounded::Bounded;
+use crate::console;
 use crate::paths::{self, NoHomeDirectory};
 
 /// Environment variable holding the console filter directives.
@@ -30,7 +39,9 @@ const CONSOLE_FILTER_ENV: &str = "CAST_LOG";
 const FILE_FILTER_ENV: &str = "CAST_LOG_FILE";
 
 const DEFAULT_CONSOLE_FILTER: &str = "info,cast::metrics=off";
-const DEFAULT_FILE_FILTER: &str = "debug";
+/// QUIC says something at `debug` of every packet that makes no sense, which
+/// anybody can send as often as they like.
+const DEFAULT_FILE_FILTER: &str = "debug,quinn=warn,quinn_proto=warn,quinn_udp=warn";
 const LOG_FILE_SUFFIX: &str = "jsonl";
 const MAX_LOG_FILES: usize = 14;
 
@@ -116,8 +127,8 @@ pub enum LogError {
 /// Returns a [`LogError`] when a filter is invalid, the log file cannot be
 /// created, or a global logger is already installed.
 pub fn init(config: &LogConfig) -> Result<LogGuard, LogError> {
-    let console_filter = parse_filter(&config.console_filter)?;
-    let file_filter = parse_filter(&config.file_filter)?;
+    let console_filter = console_filter(&config.console_filter)?;
+    let file_filter = file_filter(&config.file_filter)?;
 
     std::fs::create_dir_all(&config.directory).map_err(|source| LogError::CreateDirectory {
         path: config.directory.clone(),
@@ -129,6 +140,9 @@ pub fn init(config: &LogConfig) -> Result<LogGuard, LogError> {
         .filename_suffix(LOG_FILE_SUFFIX)
         .max_log_files(MAX_LOG_FILES)
         .build(&config.directory)?;
+    let prefix = format!("{}.", config.app_name);
+    let written = bounded::size_of_the_newest(&config.directory, &prefix);
+    let appender = Bounded::over(appender, written);
     let (file_writer, guard) = tracing_appender::non_blocking(appender);
 
     let console = tracing_subscriber::fmt::layer()
@@ -178,6 +192,20 @@ fn filter_or(chosen: Option<String>, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// What the console shows: what `directives` ask for, and what is said to
+/// its user.
+fn console_filter(directives: &str) -> Result<impl Filter<Registry> + use<>, LogError> {
+    let is_for_the_user = filter_fn(|event| event.target() == console::TARGET);
+    Ok(parse_filter(directives)?.or(is_for_the_user))
+}
+
+/// What the file keeps: what `directives` ask for, but nothing of what is
+/// said to the user alone.
+fn file_filter<S>(directives: &str) -> Result<impl Filter<S> + use<S>, LogError> {
+    let is_for_the_file = filter_fn(|event| event.target() != console::TARGET);
+    Ok(parse_filter(directives)?.and(is_for_the_file))
+}
+
 fn parse_filter(directives: &str) -> Result<EnvFilter, LogError> {
     EnvFilter::try_new(directives).map_err(|source| LogError::InvalidFilter {
         directives: directives.to_owned(),
@@ -199,10 +227,10 @@ mod tests {
         assert_eq!(filter_or(Some("debug".to_owned()), "info"), "debug");
     }
 
-    /// Keeps what a console would show.
-    struct Console(Arc<Mutex<Vec<u8>>>);
+    /// Keeps what a sink would show.
+    struct Sink(Arc<Mutex<Vec<u8>>>);
 
-    impl std::io::Write for Console {
+    impl std::io::Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(bytes);
             Ok(bytes.len())
@@ -213,21 +241,22 @@ mod tests {
         }
     }
 
-    /// What a console filtered by `directives` shows of an event and of a
-    /// metric.
-    fn shown_with(directives: &str) -> String {
+    /// What a sink with `filter` shows of an event, of a metric and of what
+    /// is said to the user.
+    fn shown_with(filter: impl Filter<Registry> + Send + Sync + 'static) -> String {
         let written = Arc::new(Mutex::new(Vec::new()));
-        let console = tracing_subscriber::fmt::layer()
+        let sink = tracing_subscriber::fmt::layer()
             .with_ansi(false)
             .with_writer({
                 let written = Arc::clone(&written);
-                move || Console(Arc::clone(&written))
+                move || Sink(Arc::clone(&written))
             })
-            .with_filter(parse_filter(directives).unwrap());
+            .with_filter(filter);
 
-        tracing::subscriber::with_default(Registry::default().with(console), || {
+        tracing::subscriber::with_default(Registry::default().with(sink), || {
             tracing::info!("the stream started");
             crate::metrics::count("frames_shown", 3);
+            console::say("the code is 1234-5678");
         });
         let written = written.lock().unwrap().clone();
         String::from_utf8(written).unwrap()
@@ -235,13 +264,28 @@ mod tests {
 
     #[test]
     fn the_console_leaves_metrics_out_unless_it_is_asked_for_them() {
-        let by_default = shown_with(DEFAULT_CONSOLE_FILTER);
+        let by_default = shown_with(console_filter(DEFAULT_CONSOLE_FILTER).unwrap());
         assert!(by_default.contains("the stream started"), "{by_default}");
         assert!(!by_default.contains("frames_shown"), "{by_default}");
 
-        let asked = shown_with("info");
+        let asked = shown_with(console_filter("info").unwrap());
         assert!(asked.contains("the stream started"), "{asked}");
         assert!(asked.contains("frames_shown"), "{asked}");
+    }
+
+    #[test]
+    fn what_is_said_to_the_user_is_on_the_console_whatever_its_filter_and_in_no_file() {
+        for directives in ["error", "off", "info,cast::console=off"] {
+            let shown = shown_with(console_filter(directives).unwrap());
+            assert!(shown.contains("1234-5678"), "{directives}: {shown}");
+        }
+
+        for directives in ["trace", "cast::console=trace"] {
+            let kept = shown_with(file_filter(directives).unwrap());
+            assert!(!kept.contains("1234-5678"), "{directives}: {kept}");
+        }
+        let kept = shown_with(file_filter(DEFAULT_FILE_FILTER).unwrap());
+        assert!(kept.contains("the stream started"), "{kept}");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! clock, which counts from a moment the host fixes for the stream.
 
 mod host_pointer;
+mod pairing;
 mod refusal;
 mod wire;
 
@@ -17,13 +18,14 @@ use std::time::Duration;
 use cast_frame::{Codec, EncodedFrame, EncodedSound, Input, PadSlot, Rumble, Switch};
 
 pub use self::host_pointer::HostPointer;
+pub use self::pairing::Pairing;
 pub use self::refusal::Refusal;
 
 /// Version of the protocol this build speaks.
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 16;
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +36,8 @@ pub enum Message {
         /// The sender's [`PROTOCOL_VERSION`].
         version: u16,
         /// The codecs a host can send, most wanted first, or the ones a
-        /// client can show.
+        /// client can show. A client that comes to pair with its host, and
+        /// not to be streamed to, has none.
         ///
         /// Empty when `version` is not this build's: what follows the
         /// version belongs to that version, and is not read.
@@ -98,6 +101,9 @@ pub enum Message {
     /// Sent by a host whose pointer is no part of its picture: what became
     /// of it.
     HostPointer(HostPointer),
+    /// Sent by a client that comes to pair with its host, and by that host:
+    /// a step of the exchange that shows that both have the same code.
+    Pairing(Pairing),
 }
 
 impl Message {
@@ -123,6 +129,8 @@ impl Message {
             Self::Input(Input::LetGo) => "let go",
             Self::Rumble(..) => "rumble",
             Self::Refused(_) => "refusal",
+            Self::Pairing(Pairing::Share(_)) => "pairing share",
+            Self::Pairing(Pairing::Proof(_)) => "pairing proof",
             Self::HostPointer(HostPointer::Unseen) => "pointer unseen",
             Self::HostPointer(HostPointer::Looks { .. }) => "pointer look",
             Self::HostPointer(HostPointer::LooksNew { .. }) => "pointer shape",
