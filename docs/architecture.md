@@ -19,8 +19,9 @@ the encoder. The client decodes it and shows it in a window: on the graphics
 card the window draws with, where that is the card of a Windows machine or an
 NVIDIA card of a Linux one and takes the stream, and in software otherwise.
 Where either side lacks a codec the other has, the stream is sent
-uncompressed. A client that the host was told
-to let control it moves the pointer of its desktop, clicks, scrolls and
+uncompressed. The host lets in clients alone that it was paired with, over a
+code that its user reads there and types at the client. One that was paired to
+control it moves the pointer of its desktop, clicks, scrolls and
 types from its window. On a Linux host it also turns the view of games, and
 plugs its gamepads into the host, where games have them rumble. Real backends replace the rest
 one layer at a time.
@@ -41,15 +42,16 @@ Crates are created when their first real code is written.
 | Crate | Responsibility | Status |
 |---|---|---|
 | `cast-core` | Logging, metrics, paths, program start-up and the form in which a layer says what a machine can do, shared by everything | exists |
+| `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, and what a client may do | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
-| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal |
+| `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux); `SendInput` (Windows) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux) and the loopback of WASAPI (Windows), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
-| `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
+| `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, and pairs the two | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
 
@@ -58,7 +60,7 @@ Crates are created when their first real code is written.
 | `cast-host` | Streams this machine's display | streams the screen, or a test pattern |
 | `cast-client` | Displays a host's stream | shows it in a window or in full screen |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
-| `cast-signal` | Signaling and pairing service | planned |
+| `cast-signal` | Signaling service | planned |
 
 ## Dependency rules
 
@@ -66,7 +68,7 @@ Every workspace package has a role, and the role decides what it may depend on.
 
 | Role | Packages | May depend on |
 |---|---|---|
-| Foundation | `cast-core`, `cast-frame` | Foundation crates listed before it |
+| Foundation | `cast-core`, `cast-identity`, `cast-frame` | Foundation crates listed before it |
 | Layer | Every other crate in `crates/` | Foundation |
 | Assembler | `cast-session` | Foundation, layers |
 | Test equipment | `cast-impair` | Foundation |
@@ -127,13 +129,24 @@ a client before it opens the screen for it, on one more thread, because a
 desktop may ask its user and nothing interrupts that. See
 [ADR 0051](adr/0051-a-host-that-says-why-not.md).
 
+Whom the host lets in is read anew for each client, from a file. One it does
+not know is refused after the greeting of the host, before anything is opened
+for it. While the host shows a code it listens to strangers too, to at most
+four at once: one that has the code is paired on the thread it is attended to
+on, also while another client is streamed to. The thread that calls `serve`
+looks twice a second whether the client that is streamed to may still do what
+it could when it came, and ends its stream if not. It also ends the
+connection of a client that should have left and has not, because a client
+that is slow on purpose holds the thread it is attended to on. See
+[ADR 0064](adr/0064-pairing.md).
+
 A host streams on the thread of its client. A second one listens to the
 client all the time, so that what it says is taken as it arrives, however
 long the other waits for a frame or takes to encode one. It leaves what it
 heard in a queue of 64, which the thread that streams empties between two
 frames. What the user of the client does it does itself, at once, and it
-lets go of what they hold down when the client leaves, is lost or falls
-silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
+lets go of what they hold down when the client leaves, is lost, falls
+silent or has to leave. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 
 The thread that streams asks the source after each wait which part of the
@@ -288,12 +301,14 @@ Every client proves an identity, as its host does, and the listener tells
 the program which, by a fingerprint. The session tells clients apart by it:
 one that connects again while it is streamed to, as after a crash, takes
 over from its own older connection, and from nobody else's. What a client
-may do is for the program to decide, by that: it hands the pipeline of a
+may do is what it was paired to do, or what the command line says of its
+fingerprint: the program hands the pipeline of a
 client that may control the machine what acts on its desktop, and the
 pipeline of any other turns such input away. The part of the desktop that is
 shown comes from the capture source. See
-[ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
-[ADR 0047](adr/0047-the-pointer-end-to-end.md).
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md),
+[ADR 0047](adr/0047-the-pointer-end-to-end.md) and
+[ADR 0064](adr/0064-pairing.md).
 
 The host treats its client as a stranger. Before every frame it serves what
 the client has said: the end of the connection ends the stream, a request
@@ -372,16 +387,24 @@ and [ADR 0032](adr/0032-the-display-in-the-measured-latency.md).
 
 These gaps are deliberate and are closed by the step that first needs them.
 
-- **Security:** host and client prove their identities to each other, and
-  the host serves a client whichever it proves, so it listens on the
-  loopback address by default. Whoever reaches it can watch the screen and
-  hold its only place for as long as they like. Eight that say nothing keep
-  the next one from being greeted, five seconds at a time.
-  The private key of a machine is readable by its owner alone on Linux; on
-  Windows it has the protection of the directory it is kept in. See
+- **Security:** whoever reaches a host learns that it is one, its version and
+  its codecs, and no more. While it shows a code, they can spoil the pairing,
+  with three wrong guesses or four connections held for twenty seconds at a
+  time. From the address of a client, or from sixteen others, they can keep
+  that client out before its handshake. A client that was paired can hold the
+  only place for as long as it likes. The host listens on the loopback address by default. The
+  code is on the command line of the client, where other users of its machine
+  may read it before it is used. The exchange is by a crate that nobody has
+  audited independently, in a version before its release.
+  The private key of a machine and the lists of what it is paired with are
+  readable by its owner alone on Linux; on
+  Windows they have the protection of the directory they are kept in. See
   [ADR 0005](adr/0005-host-identity.md),
-  [ADR 0012](adr/0012-first-audit.md) and
-  [ADR 0044](adr/0044-a-client-proves-who-it-is.md).
+  [ADR 0012](adr/0012-first-audit.md),
+  [ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
+  [ADR 0064](adr/0064-pairing.md).
+- **Pairing:** a client knows a host by the address it was paired at, letter
+  for letter. A new code takes a new start of the host.
 - **Control:** of a Linux desktop whose portal hands out a socket for libei,
   or of Windows 10, version 1703, or later, and with the pointer over the
   display that is shown. Nothing of it was tried on Windows yet. Windows takes
@@ -499,11 +522,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
-  every few seconds holds a `send` or a `close`, and a request to stop
-  behind it, for as long as it keeps that up. See
+  every few seconds holds a `send` or a `close` for as long as it keeps that
+  up. A host that serves ends that for a client that has to leave, and when it
+  stops itself; a client that the host may stream to keeps its place, and a
+  client that is told to stop waits behind such a host. See
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
-- **Protocol:** all a client can say after its greeting is that it needs a
+- **Protocol:** all a client that is streamed to can say after its greeting is that it needs a
   keyframe, which frames it lacks, how many frames a second it decodes and,
   if it may, what its user does, with their gamepads too, and ask what the
   clock of its host reads.

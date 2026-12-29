@@ -5,14 +5,16 @@
 
 use std::time::Duration;
 
+use cast_identity::Identity;
+
 use super::raw_peer::RawPeer;
 use super::{LOCALHOST, ROOMY, accept, message, next, recv};
+use crate::backend::quic::QuicListener;
 use crate::backend::quic::code::{Encoder, Shape};
 use crate::backend::quic::config::transport;
 use crate::backend::quic::fragment::{HEADER_LEN, Request};
 use crate::backend::quic::link::RELIABLE_STREAM;
 use crate::backend::quic::repair::MOST_KEPT;
-use crate::backend::quic::{Identity, QuicListener};
 use crate::{Connection, ReceiveLimits, TransportError};
 
 /// A host and a raw peer connected to it.

@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **16**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **17**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -41,6 +41,7 @@ provides:
 | Pad, Pad gone, Rumble | Reliable | Each holds until the next one |
 | Pointer unseen, look, shape, place, following, held | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
+| Pairing share, pairing proof | Reliable | Each step waits for the one before it |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -86,6 +87,8 @@ it receives a larger one:
 | `0x23` | Pointer place |
 | `0x24` | Pointer following |
 | `0x25` | Pointer held |
+| `0x30` | Pairing share |
+| `0x31` | Pairing proof |
 
 Any other tag is an error.
 
@@ -101,7 +104,8 @@ The first message each side sends.
 | codecs | `count` × `u8` | Codec identifiers, see [Video](#video) |
 
 A host lists the codecs it can send, the one it wants most first. A client
-lists the codecs it can show.
+lists the codecs it can show. One that lists none comes to
+[pair](#pairing), and is streamed nothing.
 
 There is no stream between sides whose magic or version differ.
 Versions must match exactly. What follows the version belongs to that
@@ -195,7 +199,8 @@ call for is an error.
    such message, ends the connection.
 3. The two greetings settle the codec of the stream: the first of the host's
    codecs that the client lists too. Each side works it out for itself. If
-   there is none, there is no stream.
+   there is none, there is no stream. A client that listed no codec at all
+   goes on with [Pairing](#pairing) instead.
 4. The host opens its screen, which takes as long as its user takes to allow
    it. The client waits, without a limit: a host that has greeted it and has
    not [refused](#refusing-a-client) it will send it a stream. Until then the
@@ -215,7 +220,8 @@ never sends Refused.
 
 ## Refusing a client
 
-A host streams to one client at a time, and tells the others why not.
+A host streams to one client at a time, of those it knows, and tells the
+others why not.
 
 **Refused**, sent by a host after its Hello, as its last message:
 
@@ -225,19 +231,76 @@ A host streams to one client at a time, and tells the others why not.
 
 | Reason | Identifier | When |
 |---|---|---|
-| Busy | `0x00` | Another client is streamed to. Sent right after Hello, without waiting for the client's |
+| Busy | `0x00` | Another client is streamed to |
 | No screen | `0x01` | The screen could not be opened, or could no longer be captured or encoded |
-| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one. It may come in the middle of a stream |
+| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one, or it may do something else from now on and has to connect again. It may come in the middle of a stream |
+| Unpaired | `0x03` | The host does not know the client. It may come in the middle of a stream, when the host has forgotten it |
+| Not inviting | `0x04` | The client came to [pair](#pairing), and the host has no code: it shows none, or the one it showed was used, ran out or was guessed wrong too often |
+| Wrong code | `0x05` | The client came to pair, and its proof was not the right one |
 
 Any other reason, and extra bytes, are errors.
+
+A host that has no code to pair with sends Unpaired and Busy right after its
+Hello, without waiting for that of the client: whatever the client came for,
+it is not to be had. One that has a code waits for the Hello first.
 
 That the versions differ, or that there is no codec in common, has no reason
 here: the Hello of the host says it, and a client reads no further.
 
 In all these cases it is the client that ends the connection, once it has
-read why. The host keeps it open until then, for at most 5 seconds, and
-listens to nothing the client says. It drops a client that breaks the rules
+read why. The host keeps it open until then, for at most 5 seconds, or 3 in
+all from when it takes the stream from a client, and listens to nothing the
+client says. A client that is not let in within 20 seconds is hung up on. It drops a client that breaks the rules
 of this document at once.
+
+## Pairing
+
+A client and a host that do not know each other find out that their users
+gave them the same code, and that nobody is between them
+([ADR 0064](adr/0064-pairing.md)).
+
+| Message | Body |
+|---|---|
+| Pairing share | 33 bytes: the letter `A` from the client or `B` from the host, and a point |
+| Pairing proof | 32 bytes |
+
+1. The client sends its share after its Hello, which lists no codec.
+2. The host answers with its own, or with [Refused](#refusing-a-client).
+3. The client sends its proof.
+4. If that is right, the host remembers the client and sends its own proof. If
+   it is not, it sends Refused, with *wrong code*.
+5. If the proof of the host is right, the client remembers the host. It then
+   closes the connection, and makes another one to be streamed to.
+
+Each side waits for the next step for at most 5 seconds. Anything else in the
+place of a step is an error and ends the connection, and so is a share that is
+no point of the group of prime order. The host counts a guess when a proof is
+wrong, and at no other time.
+
+What is computed is SPAKE2 over edwards25519 as python-spake2 and the crate
+`spake2` do it, with the constants `M` and `N` of theirs:
+
+- The password is the eight digits of the code, in ASCII, without the hyphen.
+- The identity of A is the ASCII text `niquincast pairing 1 client `, with the
+  space at its end, followed by the 32 bytes of the fingerprint that the
+  client proved on this connection. That of B is `niquincast pairing 1 host `,
+  followed by those of the fingerprint of the host. Each side takes its own and
+  the one that the other proved to it.
+- Both get a key `K` of 32 bytes: the SHA-256 of the SHA-256 of the password,
+  the SHA-256 of the identity of A and that of B, the point of A, the point of
+  B and the one they share, in this order.
+
+The proofs are the confirmation of RFC 9382, section 4, over the two shares
+in the place of the transcript, which `K` has in it already:
+
+- `KcA || KcB` = HKDF-SHA-256 of `K`, without a salt, with the info
+  `ConfirmationKeys`, 64 bytes long, cut in two halves.
+- The proof of the client is HMAC-SHA-256 with `KcA` over the share of the
+  client followed by that of the host, 66 bytes. The proof of the host is the
+  same with `KcB`.
+
+`crates/cast-identity/testdata/exchange.py` computes all of it once more, and
+the tests of `cast-identity` hold the crate to its values.
 
 ## Sending video
 
@@ -677,7 +740,9 @@ client recognizes by its fingerprint
 ([ADR 0005](adr/0005-host-identity.md)). The client proves an identity of the
 same kind: the host asks for its certificate in the handshake, and turns away
 a client that shows none or does not hold its private key. Which identity it
-is does not matter to the connection; the host is told.
+is does not matter to the connection; the host is told, and
+[refuses](#refusing-a-client) one it does not know. Only a client that comes
+to [pair](#pairing) may take a host whose fingerprint it does not know.
 
 Reliable messages travel on a unidirectional stream opened by their
 sender, and unreliable and prompt ones in QUIC datagrams (RFC 9221), which
@@ -870,7 +935,8 @@ other on it where the internet sees them
 
 1. The client says at which address the internet sees a socket it has just
    opened. The host answers with the address of a socket of its own, the
-   same one each time, or with *stay* if it does not know it.
+   same one each time, or with *stay* if it does not know it, or does not
+   know the client ([ADR 0064](adr/0064-pairing.md)).
 2. Both send STUN binding requests (RFC 8489, no attributes) from those
    sockets to the address the other named, every 50 ms, and answer each
    other's with a success response that has `XOR-MAPPED-ADDRESS`.

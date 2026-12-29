@@ -1,10 +1,11 @@
 # 0005. Host identity by pinned fingerprint
 
 - Status: accepted; refined by 0012 (the real screen may be streamed before
-  pairing; input may not), 0043 (a second connection to the same host,
-  over a direct path, proves the same identity), 0044 (a client proves
-  an identity in the same way) and 0051 (the fingerprint leaves the QUIC
-  backend, the certificate and the key do not)
+  pairing; input may not), 0043 (a second connection to the same host, over a
+  direct path, proves the same identity), 0044 (a client proves an identity in
+  the same way), 0051 (the fingerprint leaves the QUIC backend, the
+  certificate and the key do not) and 0064 (a client learns the fingerprint of
+  its host by pairing, and the identity leaves the QUIC backend)
 - Date: 2026-12-15
 
 ## Context

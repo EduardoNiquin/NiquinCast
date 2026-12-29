@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use cast_identity::{Fingerprint, Identity};
 use quinn::{SendStream, TransportConfig, VarInt};
 use tokio::runtime::Runtime;
 
 use super::ROOMY;
-use crate::Fingerprint;
 use crate::backend::quic::link::RELIABLE_STREAM;
-use crate::backend::quic::{Identity, SERVER_NAME, tls};
+use crate::backend::quic::{SERVER_NAME, tls};
 
 pub(super) struct RawPeer {
     runtime: Runtime,
@@ -33,7 +33,7 @@ impl RawPeer {
     ) -> Self {
         // The limits only shape how QUIC runs, which `transport` replaces.
         let identity = Identity::generate().unwrap();
-        let (mut config, _refused) = tls::client(host, &identity, ROOMY, false).unwrap();
+        let (mut config, _refused) = tls::client(Some(host), &identity, ROOMY, false).unwrap();
         config.transport_config(transport);
 
         // With a thread of its own, so that what the peer does keeps
@@ -127,7 +127,8 @@ impl RawPeer {
     }
 
     /// Takes the next stream the host opens, `pace` bytes every `interval`,
-    /// until it has taken `len` bytes or the stream ends, and returns how
+    /// until it has taken `len` bytes or the stream or the connection
+    /// ends, and returns how
     /// many bytes it took.
     pub(super) fn take_a_stream_slowly(
         &self,
@@ -140,7 +141,7 @@ impl RawPeer {
             let mut part = vec![0; pace];
             let mut taken = 0;
             while taken < len
-                && let Some(read) = stream.read(&mut part).await.unwrap()
+                && let Ok(Some(read)) = stream.read(&mut part).await
             {
                 taken += read;
                 tokio::time::sleep(interval).await;

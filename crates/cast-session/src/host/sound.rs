@@ -13,6 +13,7 @@ use cast_frame::EncodedSound;
 use cast_proto::{Message, SoundPacket};
 use cast_transport::PromptSender;
 
+use super::Until;
 use super::clock::HostClock;
 use crate::stop::RequestOnDrop;
 use crate::{SessionError, StopSignal};
@@ -33,7 +34,8 @@ impl std::fmt::Debug for HostSound {
 }
 
 /// Runs `serve` on this thread while another one sends `sound`, if there is
-/// any, through the sender it comes with, stamped by `clock`.
+/// any, through the sender it comes with, stamped by `clock`. No more of it
+/// is sent once `until` asks the stream to end, whatever `serve` waits for.
 ///
 /// # Errors
 ///
@@ -42,6 +44,7 @@ impl std::fmt::Debug for HostSound {
 pub(super) fn while_sending<T>(
     sound: Option<(HostSound, Box<dyn PromptSender>)>,
     clock: HostClock,
+    until: Until<'_>,
     serve: impl FnOnce() -> Result<T, SessionError>,
 ) -> Result<T, SessionError> {
     let Some((sound, sender)) = sound else {
@@ -57,7 +60,7 @@ pub(super) fn while_sending<T>(
     thread::scope(|threads| {
         thread::Builder::new()
             .name("cast-sound".to_owned())
-            .spawn_scoped(threads, || sending.send_until(&over))
+            .spawn_scoped(threads, || sending.send_until(until, &over))
             .map_err(SessionError::Thread)?;
         // However serving ends, the scope waits for that thread.
         let _over = RequestOnDrop(&over);
@@ -75,11 +78,17 @@ struct Sending {
 }
 
 impl Sending {
-    /// Sends every piece of sound until `over` is requested, the source
-    /// ends, the connection does or something fails.
-    fn send_until(mut self, over: &StopSignal) {
-        while !over.is_requested() {
-            match self.next() {
+    /// Sends every piece of sound until `until` or `over` asks to end, the
+    /// source ends, the connection does or something fails.
+    fn send_until(mut self, until: Until<'_>, over: &StopSignal) {
+        loop {
+            let next = self.next();
+            // Looked at after the wait, so that nothing is sent that was
+            // heard while the stream was asked to end.
+            if over.is_requested() || until.requested().is_some() {
+                return;
+            }
+            match next {
                 Ok(Some(message)) => {
                     // How the connection ended is for the thread that
                     // streams to find out.
@@ -201,6 +210,15 @@ mod tests {
     /// have asked for the time 300 ms before there was a source. The stream
     /// lasts for 100 ms.
     fn sent(times: Vec<Duration>) -> Vec<(Duration, Option<Duration>)> {
+        sent_by_a_stream(times, false)
+    }
+
+    /// Like [`sent`], of a stream that may be one that is to end, and whose
+    /// client takes those 100 ms to let it.
+    fn sent_by_a_stream(
+        times: Vec<Duration>,
+        is_to_end: bool,
+    ) -> Vec<(Duration, Option<Duration>)> {
         let greeted = Instant::now();
         let clock = HostClock::of(greeted + 300 * MS, greeted);
         let kept = Kept::default();
@@ -208,7 +226,15 @@ mod tests {
             capturer: Box::new(Scripted(times)),
             encoder: Box::<Numbering>::default(),
         };
-        while_sending(Some((sound, Box::new(kept.clone()))), clock, || {
+        let (stop, evicted) = (StopSignal::new(), StopSignal::new());
+        let until = Until {
+            stop: &stop,
+            evicted: &evicted,
+        };
+        if is_to_end {
+            evicted.request();
+        }
+        while_sending(Some((sound, Box::new(kept.clone()))), clock, until, || {
             thread::sleep(100 * MS);
             Ok(())
         })
@@ -244,6 +270,11 @@ mod tests {
     #[test]
     fn a_stream_whose_source_is_quiet_ends_when_it_is_over() {
         assert_eq!(sent(Vec::new()), []);
+    }
+
+    #[test]
+    fn a_stream_that_is_to_end_sends_no_sound_while_its_client_is_waited_for() {
+        assert_eq!(sent_by_a_stream(vec![100 * MS, 110 * MS], true), []);
     }
 
     #[test]

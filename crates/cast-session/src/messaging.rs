@@ -120,6 +120,8 @@ const fn delivery_of(message: &Message) -> Delivery {
         // A button that is let go of has to come up, and the last place is
         // where the pointer stays: all of it must arrive, in order.
         | Message::Input(_)
+        // Each step waits for the one before it.
+        | Message::Pairing(_)
         // A gamepad told to stop has to.
         | Message::Rumble(..)
         // The last word of a host: the client waits for nothing after it.

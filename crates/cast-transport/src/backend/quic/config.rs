@@ -36,8 +36,20 @@ pub(super) const PROMPT_QUEUE_CAPACITY: usize = 8;
 pub(super) const MAX_ACK_DELAY: Duration = Duration::from_millis(25);
 
 /// Clients that may wait to be accepted at once, counting those that are
-/// still connecting.
-pub(super) const WAITING_CLIENTS: usize = 4;
+/// still connecting. Each may have the host hold about a reliable message
+/// and what a handshake takes: some megabytes for all of them.
+pub(super) const WAITING_CLIENTS: usize = 64;
+
+/// How many of those may be from one address, so that nobody holds all the
+/// places from one machine.
+pub(super) const WAITING_FROM_ONE_ADDRESS: usize = 4;
+
+/// How long a client may take to connect, from when it has proved its
+/// address. One 300 ms away whose host has to answer three times, because
+/// the first two answers were lost, takes six seconds; a third loss in a
+/// row would take six more. Silence alone is not enough of a limit: a client
+/// that says a little now and then is never silent.
+pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// How long a peer may go without taking or acknowledging data that waits
 /// for it. A peer that is silent is gone sooner, through the idle timeout:

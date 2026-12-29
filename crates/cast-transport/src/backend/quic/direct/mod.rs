@@ -233,6 +233,17 @@ pub(super) fn to_the_client(
     None
 }
 
+/// Tells the client at the other end of `first`, which looks for a direct
+/// path, that this host does not help it to one.
+pub(super) async fn decline(first: &quinn::Connection) {
+    first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
+    let asked = timeout(WORD_TIMEOUT, first.accept_bi()).await;
+    first.set_max_concurrent_bi_streams(VarInt::from_u32(0));
+    if let Ok(Ok((send, receive))) = asked {
+        Talk::over(send, receive).say(Word::Stay).await;
+    }
+}
+
 /// Ends `runtime` without waiting for what it still does: the name of a
 /// server may take the system long to look up, or for ever.
 fn give_back(runtime: Runtime) {

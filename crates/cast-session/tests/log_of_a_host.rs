@@ -108,6 +108,11 @@ fn a_stranger_that_is_not_streamed_to_leaves_nothing_in_the_log_that_is_read() {
         ] {
             drop(say(&address, 1, greeting));
         }
+        // One that the host does not know.
+        let mut unknown = say(&address, 20, hello(PROTOCOL_VERSION, &[Codec::Raw]));
+        next_message(&mut unknown);
+        let why = next_message(&mut unknown);
+        assert_eq!(why, Some(Message::Refused(Refusal::Unpaired)));
     }
     let mut served = say(&address, 2, hello(PROTOCOL_VERSION, &[Codec::Raw]));
     assert!(matches!(

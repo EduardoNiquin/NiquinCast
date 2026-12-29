@@ -6,6 +6,7 @@
 pub mod ability;
 pub mod answers;
 pub mod app;
+pub mod console;
 pub mod logging;
 pub mod metrics;
 pub mod paths;

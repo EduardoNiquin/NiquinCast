@@ -4,8 +4,9 @@
 //! their capturer, codec, connection and renderer already built, so they work
 //! the same with hardware backends and with the synthetic ones.
 //!
-//! [`serve`] makes a host of them: it streams to the clients that come, one
-//! at a time, and has a factory open the stages of each stream.
+//! [`serve`] makes a host of them: it streams to the clients it knows, one
+//! at a time, and has a factory open the stages of each stream. A client gets
+//! to be known with [`pair`].
 //!
 //! A pipeline blocks the thread that runs it. It ends when its stream does,
 //! or when the [`StopSignal`] it runs with is raised from another thread.
@@ -21,6 +22,7 @@ mod host;
 mod latest;
 mod measure;
 mod messaging;
+mod pairing;
 mod rumbles;
 mod server;
 mod stop;
@@ -32,12 +34,14 @@ use std::time::Duration;
 use cast_capture::CaptureError;
 use cast_codec::CodecError;
 use cast_frame::Codec;
+use cast_identity::InvalidShare;
 use cast_proto::{ProtoError, Refusal};
 use cast_render::RenderError;
 use cast_transport::TransportError;
 
-pub use self::client::{ClientPipeline, ClientSound, ClientSummary};
+pub use self::client::{ClientPipeline, ClientSound, ClientSummary, explain};
 pub use self::host::{HostPipeline, HostSound, HostStages, HostSummary};
+pub use self::pairing::pair;
 pub use self::server::{OpenError, StageFactory, serve};
 pub use self::stop::StopSignal;
 
@@ -104,6 +108,21 @@ pub enum SessionError {
     /// The host streams nothing to this client, or nothing more.
     #[error("the host refused this client: {}", in_words(*.0))]
     Refused(Refusal),
+    /// The peer has left in the middle of a pairing.
+    #[error("the other side ended the connection before the two were paired")]
+    ClosedWhilePairing,
+    /// The peer did not take the next step of a pairing in time.
+    #[error("the other side did not go on with the pairing within {0:?}")]
+    PairingTimedOut(Duration),
+    /// The peer sent something in a pairing that is no part of it.
+    #[error("the pairing failed")]
+    Pairing(#[source] InvalidShare),
+    /// The peer took this client's proof that it has the code, and has none.
+    #[error(
+        "the other side does not have the code, so it is not the host: somebody may be between \
+         the two machines"
+    )]
+    Unproven,
     /// The peer sent a valid message at a point where it is not allowed.
     #[error("the peer sent an unexpected `{0}` message")]
     UnexpectedMessage(&'static str),
@@ -129,6 +148,10 @@ impl SessionError {
                 | Self::IncompatibleVersion { .. }
                 | Self::NoCommonCodec { .. }
                 | Self::AnotherCodec { .. }
+                | Self::ClosedWhilePairing
+                | Self::PairingTimedOut(_)
+                | Self::Pairing(_)
+                | Self::Unproven
                 | Self::UnexpectedMessage(_)
         )
     }
@@ -148,6 +171,18 @@ const fn in_words(refusal: Refusal) -> &'static str {
         Refusal::Replaced => {
             "this machine connected to it again, and the newer connection took over; close the \
              other client to go on with this one"
+        }
+        Refusal::Unpaired => {
+            "it does not know this machine; start the host with `--pair`, and then this client \
+             with `--pair` and the code that the host shows"
+        }
+        Refusal::NotInviting => {
+            "it has no code to pair with; start it with `--pair`, and give this client the code \
+             it shows: each is good for one client and a few minutes"
+        }
+        Refusal::WrongCode => {
+            "it shows another code; look at the host, and try again with the one it shows now. \
+             If the code was right, somebody is between the two machines"
         }
     }
 }
@@ -170,6 +205,9 @@ mod tests {
             (Refusal::Busy, "try again once that one has left"),
             (Refusal::NoScreen, "look at the host"),
             (Refusal::Replaced, "close the other client"),
+            (Refusal::Unpaired, "start the host with `--pair`"),
+            (Refusal::NotInviting, "start it with `--pair`"),
+            (Refusal::WrongCode, "try again with the one it shows now"),
         ] {
             let told = SessionError::Refused(refusal).to_string();
 

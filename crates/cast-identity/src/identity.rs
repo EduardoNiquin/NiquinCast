@@ -2,21 +2,16 @@
 //!
 //! An identity is a self-signed certificate with its private key. Peers do
 //! not trust it through a certificate authority: they recognize it by its
-//! [`Fingerprint`], which the user carries from one machine to the other.
+//! [`Fingerprint`], which pairing brings from one machine to the other.
 
 use std::fmt;
-use std::fs::File;
-use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use ring::digest::{SHA256, SHA256_OUTPUT_LEN, digest};
-
 use crate::Fingerprint;
+use crate::backend::{private_dir, private_file};
 
 const CERTIFICATE_FILE: &str = "certificate.der";
-const PRIVATE_KEY_FILE: &str = "private-key.der";
-/// Extension of a file of the identity while it is being written.
-const UNFINISHED_EXTENSION: &str = "unfinished";
+pub(crate) const PRIVATE_KEY_FILE: &str = "private-key.der";
 
 /// Name written into the certificate. Peers ignore it: only the fingerprint
 /// identifies a machine.
@@ -24,10 +19,8 @@ const SUBJECT_NAME: &str = "niquincast";
 
 /// A certificate and the private key that proves ownership of it.
 pub struct Identity {
-    /// DER-encoded X.509 certificate.
-    pub(super) certificate: Vec<u8>,
-    /// DER-encoded PKCS#8 private key.
-    pub(super) private_key: Vec<u8>,
+    certificate: Vec<u8>,
+    private_key: Vec<u8>,
 }
 
 impl Identity {
@@ -60,13 +53,16 @@ impl Identity {
 
         let stored = |path: &Path| path.try_exists().map_err(io_error(path));
         match (stored(&certificate_path)?, stored(&private_key_path)?) {
-            (true, true) => Ok(Self {
-                certificate: read(&certificate_path)?,
-                private_key: read(&private_key_path)?,
-            }),
+            (true, true) => {
+                private_dir::make(directory).map_err(io_error(directory))?;
+                Ok(Self {
+                    certificate: read(&certificate_path)?,
+                    private_key: read(&private_key_path)?,
+                })
+            }
             (false, false) => {
                 let identity = Self::generate()?;
-                std::fs::create_dir_all(directory).map_err(io_error(directory))?;
+                private_dir::make(directory).map_err(io_error(directory))?;
                 // The key goes first: a certificate without its key is useless.
                 store(&private_key_path, &identity.private_key)?;
                 store(&certificate_path, &identity.certificate)?;
@@ -79,7 +75,20 @@ impl Identity {
     /// The fingerprint by which peers recognize this identity.
     #[must_use]
     pub fn fingerprint(&self) -> Fingerprint {
-        fingerprint_of(&self.certificate)
+        Fingerprint::of_certificate(&self.certificate)
+    }
+
+    /// The X.509 certificate that peers are shown, DER-encoded.
+    #[must_use]
+    pub fn certificate(&self) -> &[u8] {
+        &self.certificate
+    }
+
+    /// The private key that proves the certificate to be this machine's, as
+    /// DER-encoded PKCS#8. For whoever signs with it, and nobody else.
+    #[must_use]
+    pub fn private_key(&self) -> &[u8] {
+        &self.private_key
     }
 }
 
@@ -112,13 +121,6 @@ pub enum IdentityError {
     Incomplete(PathBuf),
 }
 
-/// The fingerprint of a DER-encoded certificate: its SHA-256 digest.
-pub(super) fn fingerprint_of(certificate: &[u8]) -> Fingerprint {
-    let mut bytes = [0; SHA256_OUTPUT_LEN];
-    bytes.copy_from_slice(digest(&SHA256, certificate).as_ref());
-    Fingerprint::from(bytes)
-}
-
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> IdentityError {
     |source| IdentityError::Io {
         path: path.to_owned(),
@@ -130,35 +132,8 @@ fn read(path: &Path) -> Result<Vec<u8>, IdentityError> {
     std::fs::read(path).map_err(io_error(path))
 }
 
-/// Stores a new file that only the current user can read.
-///
-/// The file gets its name once it is complete, so an interrupted run never
-/// leaves half an identity to be loaded later.
 fn store(path: &Path, contents: &[u8]) -> Result<(), IdentityError> {
-    let unfinished = path.with_extension(UNFINISHED_EXTENSION);
-    match std::fs::remove_file(&unfinished) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            return Err(io_error(&unfinished)(error));
-        }
-        // Nothing was left behind, or it is gone now.
-        _ => {}
-    }
-    write_private(&unfinished, contents)?;
-    std::fs::rename(&unfinished, path).map_err(io_error(path))
-}
-
-/// Writes a new file that only the current user can read.
-fn write_private(path: &Path, contents: &[u8]) -> Result<(), IdentityError> {
-    let mut options = File::options();
-    options.write(true).create_new(true);
-    // On Windows a file in the user's profile is already private to the user.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-
-    options
-        .open(path)
-        .and_then(|mut file| file.write_all(contents))
-        .map_err(io_error(path))
+    private_file::write(path, contents).map_err(io_error(path))
 }
 
 #[cfg(test)]
@@ -186,22 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn what_an_interrupted_run_left_behind_does_not_get_in_the_way() {
-        let directory = tempfile::tempdir().unwrap();
-        let unfinished = directory
-            .path()
-            .join(PRIVATE_KEY_FILE)
-            .with_extension(UNFINISHED_EXTENSION);
-        std::fs::write(&unfinished, b"half a key").unwrap();
-
-        let created = Identity::load_or_generate(directory.path()).unwrap();
-        let loaded = Identity::load_or_generate(directory.path()).unwrap();
-
-        assert_eq!(created.fingerprint(), loaded.fingerprint());
-        assert!(!unfinished.exists());
-    }
-
-    #[test]
     fn an_incomplete_identity_is_reported_and_left_untouched() {
         let directory = tempfile::tempdir().unwrap();
         Identity::load_or_generate(directory.path()).unwrap();
@@ -215,19 +174,6 @@ mod tests {
             std::fs::read(directory.path().join(CERTIFICATE_FILE)).unwrap(),
             certificate
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_private_key_is_readable_by_its_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory = tempfile::tempdir().unwrap();
-        Identity::load_or_generate(directory.path()).unwrap();
-
-        let metadata = std::fs::metadata(directory.path().join(PRIVATE_KEY_FILE)).unwrap();
-
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

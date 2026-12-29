@@ -232,19 +232,19 @@ fn a_client_that_says_nothing_keeps_no_other_waiting() {
 }
 
 #[test]
-fn no_more_strangers_are_attended_to_at_once_than_a_host_has_room_for() {
+fn no_more_clients_are_attended_to_at_once_than_a_host_has_room_for() {
     /// One that could be streamed to and eight at the door.
     const MOST: usize = 9;
     let factory = Factory::of_a_test_pattern();
     let (host, address) = host_with(&factory);
 
-    let mut silent: Vec<_> = (0..12)
+    let mut silent: Vec<_> = (1..=12)
         .map(|number| address.connect(client(number)))
         .collect();
     let mut greeted = 0;
     let mut count_the_greeted = || {
-        for stranger in &mut silent {
-            let heard = stranger.receiver.recv(Duration::ZERO).unwrap();
+        for client in &mut silent {
+            let heard = client.receiver.recv(Duration::ZERO).unwrap();
             greeted += usize::from(matches!(heard, Received::Message(..)));
         }
         greeted

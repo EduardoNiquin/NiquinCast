@@ -628,3 +628,20 @@ impl Pauses {
         self.thread.join().unwrap()
     }
 }
+
+/// Passes on what the two ends say to each other, until one is gone, and
+/// returns how much that was.
+pub(crate) fn pass_on(mut host: Connection, mut client: Connection) -> usize {
+    const SHORT: Duration = Duration::from_millis(5);
+    let mut passed = 0;
+    let mut pass = |from: &mut Connection, to: &mut Connection| match from.receiver.recv(SHORT) {
+        Ok(Received::Message(message, _)) => {
+            passed += 1;
+            to.sender.send(Delivery::Reliable, message).is_ok()
+        }
+        Ok(Received::TimedOut) => true,
+        Ok(Received::Ended) | Err(_) => false,
+    };
+    while pass(&mut host, &mut client) && pass(&mut client, &mut host) {}
+    passed
+}

@@ -5,19 +5,21 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use super::config::{STALL_TIMEOUT, WAITING_CLIENTS};
+use cast_identity::{Fingerprint, Identity};
+
+use super::config::{HANDSHAKE_TIMEOUT, STALL_TIMEOUT, WAITING_CLIENTS};
 use super::direct::{self, Direct};
-use super::identity::Identity;
-use super::link::{self, Endpoint, setup_error};
+use super::link::{self, CLOSE_ABORTED, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Place, WaitingRoom};
-use crate::{Accepted, Listener, ReceiveLimits, TransportError};
+use crate::{Accepted, HangUp, Listener, ReceiveLimits, TransportError};
 
 /// Accepts connections from clients.
 ///
 /// Clients are admitted in the background as they arrive and wait to be taken
-/// with [`accept`](Listener::accept). A few may wait at once; beyond that, new
-/// clients are refused before anything is spent on them.
+/// with [`accept`](Listener::accept). Some may wait at once, and few of them
+/// from one address; beyond that, new clients are refused before anything is
+/// spent on them.
 ///
 /// Dropping the listener turns away the clients that wait and refuses those
 /// that arrive later. Connections that were accepted live on.
@@ -50,6 +52,10 @@ impl QuicListener {
     /// clients that ask for it to find a `direct` path, as
     /// [`connect_directly`](super::connect_directly) does.
     ///
+    /// It takes some seconds, and packets sent to where the client says, so
+    /// the host does it for those clients alone that `is_known` says yes to.
+    /// Any other goes on with the connection it has.
+    ///
     /// # Errors
     ///
     /// Those of [`bind`](Self::bind).
@@ -58,9 +64,11 @@ impl QuicListener {
         identity: &Identity,
         limits: ReceiveLimits,
         direct: Direct,
+        is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
     ) -> Result<Self, TransportError> {
         let offer = Offer {
             direct,
+            is_known: Arc::new(is_known),
             config: tls::server(identity, limits, false)?,
         };
         Self::start(address, identity, limits, STALL_TIMEOUT, Some(offer))
@@ -126,20 +134,42 @@ impl Listener for QuicListener {
         // The handshake fails without one, so this lets nobody go.
         let fingerprint = tls::proved_by(&client.connection)?;
         let endpoint = client.endpoint.as_ref().unwrap_or(endpoint);
+        let hang_up = Box::new(client.connection.clone());
         let connection = link::establish(endpoint, client.connection, *limits, *stall_timeout);
         Some(Accepted {
             connection,
             client: fingerprint,
+            hang_up,
         })
     }
 }
 
+impl HangUp for quinn::Connection {
+    fn hang_up(&self) {
+        self.close(CLOSE_ABORTED, b"dropped");
+    }
+}
+
 /// What a listener offers the clients that look for a direct path.
-#[derive(Debug)]
 struct Offer {
     direct: Direct,
+    /// Whether it is for the client with this fingerprint.
+    is_known: Arc<dyn Fn(Fingerprint) -> bool + Send + Sync>,
     /// For the connection over that path.
     config: quinn::ServerConfig,
+}
+
+impl Offer {
+    /// Whether the offer is for the client at the other end of `connection`.
+    async fn is_for(&self, connection: &quinn::Connection) -> bool {
+        let Some(client) = tls::proved_by(connection) else {
+            return false;
+        };
+        // It may look into a file, which must not hold up the connections.
+        let is_known = Arc::clone(&self.is_known);
+        let asked = tokio::task::spawn_blocking(move || is_known(client));
+        asked.await.unwrap_or(false)
+    }
 }
 
 impl Drop for QuicListener {
@@ -168,26 +198,35 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
             continue;
         }
 
-        let Some(place) = room.hold_a_place() else {
+        let Some(place) = room.hold_a_place(remote.ip()) else {
             tracing::debug!(%remote, "refused a client: there is no place to wait");
             incoming.refuse();
             continue;
         };
         let offer = offer.clone();
         tokio::spawn(async move {
-            match incoming.await {
-                Ok(client) => {
+            // Connecting stops when it is given up on: what waits for it is
+            // dropped.
+            let connecting = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming.into_future());
+            match connecting.await {
+                Ok(Ok(client)) => {
                     tracing::debug!(%remote, "a client connected");
+                    let offer = offer.filter(|_| direct::is_wanted_by_both(&client));
                     match offer {
-                        Some(offer) if direct::is_wanted_by_both(&client) => {
+                        Some(offer) if offer.is_for(&client).await => {
                             // It blocks, and the client holds its place
                             // while it lasts, so few of these run at once.
                             thread::spawn(move || seat_closer(client, &offer, place));
                         }
-                        _ => place.seat(client.into()),
+                        Some(_) => {
+                            place.seat(client.clone().into());
+                            direct::decline(&client).await;
+                        }
+                        None => place.seat(client.into()),
                     }
                 }
-                Err(error) => tracing::debug!(%remote, %error, "a connection attempt failed"),
+                Ok(Err(error)) => tracing::debug!(%remote, %error, "a connection attempt failed"),
+                Err(_) => tracing::debug!(%remote, "a client took too long to connect"),
             }
         });
     }

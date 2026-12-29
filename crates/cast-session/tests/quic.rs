@@ -15,10 +15,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use cast_codec::backend::raw::RawDecoder;
 use cast_codec::{BITSTREAM_PADDING, CodecError, Decoder};
 use cast_frame::{Codec, EncodedFrame, Frame, Payload};
+use cast_identity::Identity;
 use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
-use cast_transport::backend::quic::{self, Identity, QuicListener};
+use cast_transport::backend::quic::{self, QuicListener};
 use cast_transport::{Connection, Delivery, Listener, MessageSender, PromptSender, TransportError};
 
 use crate::common::{
