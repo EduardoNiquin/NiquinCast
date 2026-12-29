@@ -134,10 +134,10 @@ pub(super) struct Doing {
 }
 
 impl Relays {
-    /// Opens the port of the relay on the UDP `address`, for the server that
-    /// proves `identity` and the streams of `hosts`.
+    /// Passes on by `port` the streams of `hosts`, for the server that proves
+    /// `identity`.
     pub(super) fn open(
-        address: SocketAddr,
+        port: UdpSocket,
         identity: &Identity,
         hosts: Vec<Fingerprint>,
         relaying: Relaying,
@@ -152,13 +152,9 @@ impl Relays {
             ledger,
         } = relaying;
         let traffic = Traffic::continued(ledger, month, SystemTime::now())?;
-        let port = UdpSocket::bind(address)
-            .and_then(|port| {
-                port.set_read_timeout(Some(LOOK_INTERVAL))?;
-                port.set_write_timeout(Some(SEND_PATIENCE))?;
-                Ok(port)
-            })
-            .map_err(|source| ServerError::Listen { address, source })?;
+        port.set_read_timeout(Some(LOOK_INTERVAL))
+            .and_then(|()| port.set_write_timeout(Some(SEND_PATIENCE)))
+            .map_err(ServerError::Setup)?;
         let _ = SockRef::from(&port).set_recv_buffer_size(RECEIVE_BUFFER);
         let rate = u64::from(kilobits) * 1_000 / 8;
         Ok(Self {

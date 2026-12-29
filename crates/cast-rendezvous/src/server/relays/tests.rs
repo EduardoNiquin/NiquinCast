@@ -18,7 +18,13 @@ fn relays(home: &tempfile::TempDir, month: Option<u64>) -> Relays {
         ledger: home.path().join("traffic"),
     };
     let identity = Identity::generate().unwrap();
-    Relays::open(LOCALHOST, &identity, vec![machine(0)], relaying).unwrap()
+    Relays::open(
+        UdpSocket::bind(LOCALHOST).unwrap(),
+        &identity,
+        vec![machine(0)],
+        relaying,
+    )
+    .unwrap()
 }
 
 /// A machine at an address of its own, whose relay hears it only when it is
@@ -158,7 +164,12 @@ fn no_stream_is_passed_on_for_a_host_that_is_not_named() {
         month: None,
         ledger: home.path().join("another"),
     };
-    let for_all = Relays::open(LOCALHOST, &identity, Vec::new(), relaying);
+    let for_all = Relays::open(
+        UdpSocket::bind(LOCALHOST).unwrap(),
+        &identity,
+        Vec::new(),
+        relaying,
+    );
     assert!(matches!(for_all, Err(ServerError::ForAnybody)));
 }
 

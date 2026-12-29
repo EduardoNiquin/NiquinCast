@@ -77,7 +77,15 @@ impl Waiting {
     /// Waits until the other machine is there. Returns whether it is, and not
     /// the relay closed before.
     async fn is_ready(&mut self) -> bool {
-        matches!(self.0.recv().await, Some(ToEnd::Ready))
+        loop {
+            match self.0.recv().await {
+                Some(ToEnd::Ready) => return true,
+                // The other was there all the time, and did not wait for this
+                // one to be told.
+                Some(ToEnd::Datagram(..)) => {}
+                Some(ToEnd::Closed) | None => return false,
+            }
+        }
     }
 
     /// What is to be sent of `next`, if anything is.
@@ -147,6 +155,23 @@ mod tests {
     }
 
     #[test]
+    fn one_that_comes_back_to_a_stream_that_goes_on_is_told_that_it_may() {
+        let ready_after = |queued: Vec<ToEnd>| {
+            let (give, queue) = mpsc::channel(8);
+            for waits in queued {
+                give.try_send(waits).unwrap();
+            }
+            drop(give);
+            runtime().unwrap().block_on(Waiting(queue).is_ready())
+        };
+        let datagram = || ToEnd::Datagram(Instant::now(), Bytes::from_static(b"on its way"));
+
+        assert!(ready_after(vec![datagram(), datagram(), ToEnd::Ready]));
+        assert!(!ready_after(vec![datagram(), ToEnd::Closed, ToEnd::Ready]));
+        assert!(!ready_after(vec![datagram()]));
+    }
+
+    #[test]
     fn a_pass_is_good_for_nobody_but_the_machine_it_was_given_to() {
         let home = tempfile::tempdir().unwrap();
         let [host, client] = [1, 2].map(|number| Fingerprint::from([number; 32]));
@@ -156,9 +181,9 @@ mod tests {
             month: None,
             ledger: home.path().join("traffic"),
         };
-        let localhost = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        let port = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let identity = Identity::generate().unwrap();
-        let relays = Relays::open(localhost, &identity, vec![host], relaying).unwrap();
+        let relays = Relays::open(port, &identity, vec![host], relaying).unwrap();
         let passes = relays.introduce(host, client).unwrap();
         let of_the_client = &passes[Side::Client.index()].sealed;
         // What somebody who proved `who` hears first, if anything.

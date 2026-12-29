@@ -14,7 +14,7 @@ mod visitor;
 
 use std::fmt;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -45,6 +45,9 @@ const BREATH: Duration = Duration::from_millis(200);
 
 /// How long the server may take to let go of what it has when it ends.
 const LAST_BREATH: Duration = Duration::from_secs(1);
+
+/// How many ports are tried when any will do.
+const PORT_ATTEMPTS: u32 = 16;
 
 /// How often is looked who is gone from the relay, and how often its traffic
 /// is written down.
@@ -120,14 +123,14 @@ impl Server {
             .enable_all()
             .build()
             .map_err(ServerError::Setup)?;
-        let listening = |source| ServerError::Listen { address, source };
-        let listener = runtime
-            .block_on(TcpListener::bind(address))
-            .map_err(listening)?;
-        let address = listener.local_addr().map_err(listening)?;
+        let (listener, port) = runtime
+            .block_on(listen(address, relaying.is_some()))
+            .map_err(|source| ServerError::Listen { address, source })?;
+        let address = listener.local_addr().map_err(ServerError::Setup)?;
 
-        let relays = relaying
-            .map(|relaying| Relays::open(address, identity, hosts.clone(), relaying))
+        let relays = port
+            .zip(relaying)
+            .map(|(port, relaying)| Relays::open(port, identity, hosts.clone(), relaying))
             .transpose()?;
         let service = Arc::new(Service {
             tls: TlsAcceptor::from(Arc::new(config)),
@@ -187,6 +190,27 @@ impl Drop for Server {
                 tracing::error!("the thread of the relay ended badly");
             }
             relays.write_down();
+        }
+    }
+}
+
+/// Listens on the TCP `address`, and with `and_udp` on the UDP one with the same
+/// number too. If any port will do, one is looked for that is free for both.
+async fn listen(
+    address: SocketAddr,
+    and_udp: bool,
+) -> io::Result<(TcpListener, Option<UdpSocket>)> {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let listener = TcpListener::bind(address).await?;
+        if !and_udp {
+            return Ok((listener, None));
+        }
+        match UdpSocket::bind(listener.local_addr()?) {
+            Ok(port) => return Ok((listener, Some(port))),
+            Err(_) if address.port() == 0 && attempts < PORT_ATTEMPTS => {}
+            Err(error) => return Err(error),
         }
     }
 }
