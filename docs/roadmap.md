@@ -992,7 +992,9 @@ Then:
   - [ ] Tried by hand over the internet: from a mobile network, from one that lets
         out nothing but TCP 443, the server started again in the middle, and
         what the traffic of an hour comes to beside what the provider counts
-  - [ ] The interface shows that a stream goes through the server
+  - [x] The interface shows how a stream goes at both machines: by the address,
+        by a direct path or through the server, and how late it is
+        ([ADR 0080](adr/0080-less-to-do-by-hand.md))
   - [ ] By TCP a packet that is lost costs a round trip in which nothing arrives:
         whether BBR on the server makes that better, measured over the internet
   - [ ] A side that began by UDP goes over to TCP when a network stops UDP in the

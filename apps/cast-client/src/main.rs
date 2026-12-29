@@ -30,6 +30,7 @@ use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_frame::GpuDevice;
 use cast_identity::{Fingerprint, Identity, KnownHosts};
+use cast_local::{Teller, Watched};
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
@@ -91,6 +92,11 @@ struct Cli {
     /// the exit code.
     #[arg(long)]
     no_explaining: bool,
+
+    /// Write to the output, once a second, how the stream goes and how long a
+    /// picture takes, for the program that started this one to read.
+    #[arg(long)]
+    tell: bool,
 
     #[command(flatten)]
     window: WindowOptions,
@@ -198,6 +204,10 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
         ClientPipeline::new(connection, decoders(device.as_ref()), renderer).speaking(language);
     if cli.no_explaining {
         client = client.without_explaining();
+    }
+    if cli.tell {
+        let teller = Teller::begin().context("could not say how the stream goes")?;
+        client = client.telling(move |going, latency| teller.tell(Watched { going, latency }));
     }
     if cli.plays_sound() {
         match sound() {
@@ -348,7 +358,7 @@ mod tests {
 
         let cli = parse(&plain);
         assert_eq!(cli.host.as_deref(), Some("--forget:1"));
-        assert!(cli.no_explaining && cli.plays_sound() && !cli.no_direct);
+        assert!(cli.no_explaining && cli.plays_sound() && cli.tell && !cli.no_direct);
         assert!(cli.signal.is_none());
         assert_eq!(
             cli.window.opening(Language::English).pacing,

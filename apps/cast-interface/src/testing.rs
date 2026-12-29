@@ -23,7 +23,7 @@ use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::desk::{Answer, Ask, AskId, Invitation, Served, Status};
 use cast_local::login::AtLogin;
-use cast_local::{ClientOrder, HostOrder};
+use cast_local::{ClientOrder, HostOrder, Watched};
 use cast_updates::{Known, Version};
 
 use crate::machine::{Checked, Machine, Newest, Running};
@@ -57,6 +57,8 @@ pub(crate) struct Pretended {
     /// How each program ended that it started, by what it shows. The host has
     /// no name.
     ends: Rc<RefCell<BTreeMap<String, Result<(), Trouble>>>>,
+    /// What each client says of its stream.
+    pub(crate) watched: Rc<Cell<Option<Watched>>>,
     /// Why no program can be started, if none can.
     pub(crate) starts_nothing: Cell<Option<Trouble>>,
     settings: RefCell<Settings>,
@@ -87,6 +89,7 @@ impl Default for Pretended {
             host_orders: RefCell::default(),
             client_orders: RefCell::default(),
             ends: Rc::default(),
+            watched: Rc::default(),
             starts_nothing: Cell::default(),
             settings: RefCell::new(Settings::default()),
             has_broken_files: Cell::default(),
@@ -302,6 +305,7 @@ impl Pretended {
         self.ends.borrow_mut().remove(name);
         Ok(Box::new(Started {
             name: name.to_owned(),
+            watched: Rc::clone(&self.watched),
             ends: Rc::clone(&self.ends),
         }))
     }
@@ -320,12 +324,17 @@ struct Pairing {
 
 struct Started {
     name: String,
+    watched: Rc<Cell<Option<Watched>>>,
     ends: Rc<RefCell<BTreeMap<String, Result<(), Trouble>>>>,
 }
 
 impl Running for Started {
     fn ended(&mut self) -> Option<Result<(), Trouble>> {
         self.ends.borrow().get(&self.name).copied()
+    }
+
+    fn watched(&self) -> Option<Watched> {
+        self.watched.get()
     }
 }
 

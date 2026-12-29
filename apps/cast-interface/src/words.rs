@@ -5,6 +5,7 @@
 mod english;
 mod spanish;
 
+use cast_core::going::By;
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
 use cast_local::login::Obstacle;
@@ -49,6 +50,11 @@ pub(crate) struct Words {
     /// What went wrong, and what the user can do.
     pub(crate) trouble: fn(Trouble) -> &'static str,
 
+    /// By which way a stream goes.
+    pub(crate) goes_by: fn(By) -> &'static str,
+    /// It goes a long way, and the other computer looks for no shorter one.
+    pub(crate) no_path: &'static str,
+
     // The computers.
     pub(crate) no_computers: &'static str,
     pub(crate) how_to_add: &'static str,
@@ -60,6 +66,8 @@ pub(crate) struct Words {
     /// beside which it is.
     pub(crate) of_computer: fn(&str, &str) -> String,
     pub(crate) is_open: &'static str,
+    /// How many milliseconds a picture takes from the other computer.
+    pub(crate) picture_takes: fn(u64) -> String,
     pub(crate) address: &'static str,
     pub(crate) address_note: &'static str,
     pub(crate) code: &'static str,
@@ -103,6 +111,8 @@ pub(crate) struct Words {
     pub(crate) nobody_connected: &'static str,
     /// Who is connected, and what they may do.
     pub(crate) connected: fn(&str, Rights) -> String,
+    /// How many milliseconds the way there and back takes.
+    pub(crate) network_takes: fn(u64) -> String,
     pub(crate) let_in: &'static str,
     pub(crate) let_in_to: &'static str,
     /// What somebody may do.

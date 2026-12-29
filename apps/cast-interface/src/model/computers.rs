@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, KnownHost};
+use cast_local::Watched;
 
 use super::{address, name_in};
 use crate::machine::{Machine, Running};
@@ -75,6 +76,8 @@ pub(crate) struct Entry {
     pub(crate) name: Option<String>,
     /// Whether it is being shown, or is about to be.
     pub(crate) is_running: bool,
+    /// How that goes, once its client has said so.
+    pub(crate) watched: Option<Watched>,
     /// Why it is not shown any more.
     pub(crate) trouble: Option<Trouble>,
 }
@@ -114,6 +117,10 @@ impl Computers {
             address: host.address.clone(),
             name: host.name.clone(),
             is_running: self.streams.contains_key(&host.address),
+            watched: self
+                .streams
+                .get(&host.address)
+                .and_then(|stream| stream.watched()),
             trouble: self.troubles.get(&host.address).copied(),
         };
         Ok(known.iter().map(entry).collect())

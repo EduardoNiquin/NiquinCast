@@ -4,7 +4,8 @@ use eframe::egui::{RichText, Ui};
 
 use super::Scene;
 use super::parts::{
-    begin_in, card, colours, field, known_as, main_button, note, title, was_entered, wrong,
+    begin_in, card, colours, field, in_millis, known_as, main_button, note, title, was_entered,
+    way, wrong,
 };
 use crate::look::strong;
 use crate::model::Model;
@@ -92,6 +93,12 @@ fn show_entry(
     if entry.is_running {
         let open = colours(ui).open;
         ui.label(RichText::new(words.is_open).color(open));
+        if let Some(watched) = &entry.watched {
+            way(ui, &watched.going, words);
+            if let Some(latency) = watched.latency {
+                note(ui, &(words.picture_takes)(in_millis(latency)));
+            }
+        }
         return;
     }
     ui.add_space(4.0);

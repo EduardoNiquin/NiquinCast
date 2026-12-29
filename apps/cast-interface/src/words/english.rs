@@ -1,5 +1,6 @@
 //! What the interface says in English.
 
+use cast_core::going::By;
 use cast_identity::Rights;
 use cast_local::login::Obstacle;
 use cast_words::Language;
@@ -22,6 +23,14 @@ pub(super) const WORDS: Words = Words {
     name_if_any: "Name (optional)",
     trouble: Language::English.words().trouble,
 
+    goes_by: |way| match way {
+        By::Address => "The connection goes by the address of the computer.",
+        By::DirectPath => "The connection goes by a direct path between the two computers.",
+        By::Server => "The connection goes through your server.",
+    },
+    no_path: "There may be a shorter way, but the other computer has the direct path turned off. \
+              Turn it on there, in Settings.",
+
     no_computers: "No computers yet",
     how_to_add: "On the computer you want to see, open NiquinCast, go to “This computer” and \
                  choose “Let somebody in”. It gives you an address and a code.",
@@ -31,6 +40,7 @@ pub(super) const WORDS: Words = Words {
     change: "Change",
     of_computer: |what, name| format!("{what}: {name}"),
     is_open: "Open in a window of its own",
+    picture_takes: |millis| format!("The picture is about {millis} ms late."),
     address: "Address",
     address_note: "The one that the other computer shows beside the code.",
     code: "Code",
@@ -72,6 +82,7 @@ pub(super) const WORDS: Words = Words {
               somebody comes in.",
     nobody_connected: "Nobody is connected.",
     connected: Language::English.words().host.connected,
+    network_takes: |millis| format!("The network takes about {millis} ms there and back."),
     let_in: "Let somebody in",
     let_in_to: "What may they do?",
     may: |may| match may {

@@ -2,8 +2,8 @@
 
 - Status: accepted; refined by 0071 (installers, and an icon), 0073 (the
   tray icon is the host's, one window, and words shared by the programs), 0074
-  (it asks GitHub for newer versions), 0075 (a host that starts at login) and
-  0079 (the display is chosen there)
+  (it asks GitHub for newer versions), 0075 (a host that starts at login),
+  0079 (the display is chosen there) and 0080 (it says how a stream goes)
 - Date: 2026-12-29
 - Refines: 0051 (who says why there is no stream), 0064 (a code without
   starting the host again, and names for hosts) and 0066 (what a machine can

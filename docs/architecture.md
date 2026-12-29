@@ -167,7 +167,10 @@ the desktop has to agree first, a thread of its own asks it, so that a host
 can still be told to stop. The interface looks at the desk four times a
 second, and starts hosts and clients as programs of their own: a driver that
 crashes takes only those along, and a host goes on when the interface is
-closed. They say by their exit code what went wrong. Pairing alone is done in
+closed. They say by their exit code what went wrong. How a stream goes, by which
+way and how fast, a host says at its desk, and a client in lines of JSON on its
+output, which the interface reads
+([ADR 0080](adr/0080-less-to-do-by-hand.md)). Pairing alone is done in
 the interface, on a thread. See [ADR 0069](adr/0069-an-interface.md).
 
 From when it listens until it ends, a host shows an icon on the desktop, which

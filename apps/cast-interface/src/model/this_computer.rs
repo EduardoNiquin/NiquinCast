@@ -5,6 +5,7 @@ mod firewall;
 use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
 
+use cast_core::going::Going;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, KnownClient, Rights};
 use cast_local::desk::{Ask, AskId, Status};
@@ -73,6 +74,8 @@ pub(crate) struct On {
     pub(crate) remedy: Option<String>,
     /// The client that is connected, by its name, and what it may do.
     pub(crate) client: Option<(String, Rights)>,
+    /// How the stream gets to it.
+    pub(crate) going: Option<Going>,
     /// The code to give to the next one.
     pub(crate) code: Option<ShownCode>,
 }
@@ -174,6 +177,7 @@ impl ThisComputer {
             has_icon: status.has_icon,
             remedy: self.firewall.remedy.clone(),
             client: client.map(|client| (self.name_of(client.fingerprint), client.may)),
+            going: status.going,
             code: open.map(|open| ShownCode {
                 code: open.code.clone(),
                 may: open.may,

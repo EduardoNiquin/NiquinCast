@@ -15,6 +15,7 @@ type Sight = (&'static str, Pretended, fn(&mut Window));
 
 fn sights() -> Vec<Sight> {
     let mut sights = of_the_computers();
+    sights.extend(of_the_streams());
     sights.extend(of_this_computer());
     sights.extend(of_the_screen());
     sights.extend(of_nobody());
@@ -22,16 +23,73 @@ fn sights() -> Vec<Sight> {
     sights
 }
 
+/// A computer that knows some others.
+fn some_computers() -> Pretended {
+    let machine = knows_a_desk();
+    let more = [
+        a_host("192.0.2.23:47800", Some("Portátil")),
+        a_host("studio.example:47800", None),
+    ];
+    machine.hosts.borrow_mut().extend(more);
+    machine
+}
+
+/// A computer that lets some others in, of which one is connected.
+fn some_clients() -> Pretended {
+    let machine = runs_a_host();
+    let clients = [
+        a_client(1, Some("Portátil"), Rights::Control),
+        a_client(0xAB, None, Rights::Watch),
+    ];
+    machine.host_streams_to(&clients[0]);
+    machine.clients.borrow_mut().extend(clients);
+    machine
+}
+
+/// Has a stream of the laptop be open that goes `by` that way.
+fn shows_the_laptop(window: &mut Window, by: By, is_path_declined: bool) {
+    let settings = crate::settings::Settings::default();
+    let machine = Rc::clone(&window.machine);
+    let computers = &mut window.harness.state_mut().computers;
+    computers.connect(machine.as_ref(), &settings, "192.0.2.23:47800", false);
+    let millis = if by == By::DirectPath { 20 } else { 163 };
+    machine.watched.set(Some(Watched {
+        going: going(by, is_path_declined),
+        latency: Some(Duration::from_millis(millis)),
+    }));
+}
+
+/// How streams go, at either end.
+fn of_the_streams() -> Vec<Sight> {
+    vec![
+        ("computers-by-a-direct-path", some_computers(), |window| {
+            shows_the_laptop(window, By::DirectPath, false);
+        }),
+        ("computers-through-the-server", some_computers(), |window| {
+            shows_the_laptop(window, By::Server, false);
+        }),
+        ("computers-without-a-path", some_computers(), |window| {
+            shows_the_laptop(window, By::Address, true);
+        }),
+        ("this-computer-by-a-direct-path", some_clients(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.machine.host_says(|status| {
+                status.going = Some(Going {
+                    round_trip: Duration::from_millis(17),
+                    ..going(By::DirectPath, false)
+                });
+            });
+        }),
+        ("this-computer-without-a-path", some_clients(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window
+                .machine
+                .host_says(|status| status.going = Some(going(By::Address, true)));
+        }),
+    ]
+}
+
 fn of_the_computers() -> Vec<Sight> {
-    let some_computers = || {
-        let machine = knows_a_desk();
-        let more = [
-            a_host("192.0.2.23:47800", Some("Portátil")),
-            a_host("studio.example:47800", None),
-        ];
-        machine.hosts.borrow_mut().extend(more);
-        machine
-    };
     vec![
         ("computers-none", Pretended::default(), |_| {}),
         ("computers-new-version", knows_a_newer_version(), |_| {}),
@@ -68,16 +126,6 @@ fn of_the_computers() -> Vec<Sight> {
 }
 
 fn of_this_computer() -> Vec<Sight> {
-    let some_clients = || {
-        let machine = runs_a_host();
-        let clients = [
-            a_client(1, Some("Portátil"), Rights::Control),
-            a_client(0xAB, None, Rights::Watch),
-        ];
-        machine.host_streams_to(&clients[0]);
-        machine.clients.borrow_mut().extend(clients);
-        machine
-    };
     vec![
         ("this-computer-off", Pretended::default(), |window| {
             window.turn_to(Page::ThisComputer);

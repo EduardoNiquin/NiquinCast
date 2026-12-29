@@ -1,5 +1,6 @@
 //! What the interface says in Spanish.
 
+use cast_core::going::By;
 use cast_identity::Rights;
 use cast_local::login::Obstacle;
 use cast_words::Language;
@@ -22,6 +23,14 @@ pub(super) const WORDS: Words = Words {
     name_if_any: "Nombre (opcional)",
     trouble: Language::Spanish.words().trouble,
 
+    goes_by: |way| match way {
+        By::Address => "La conexión va por la dirección del equipo.",
+        By::DirectPath => "La conexión va por un camino directo entre los dos equipos.",
+        By::Server => "La conexión pasa por tu servidor.",
+    },
+    no_path: "Podría haber un camino más corto, pero el otro equipo tiene desactivado el camino \
+              directo. Se activa allí, en Ajustes.",
+
     no_computers: "Todavía no hay equipos",
     how_to_add: "En el equipo que quieras ver, abre NiquinCast, entra en «Este equipo» y elige \
                  «Dejar entrar a alguien». Te dará una dirección y un código.",
@@ -31,6 +40,7 @@ pub(super) const WORDS: Words = Words {
     change: "Cambiar",
     of_computer: |what, name| format!("{what}: {name}"),
     is_open: "Abierto en su propia ventana",
+    picture_takes: |millis| format!("La imagen llega con unos {millis} ms de retraso."),
     address: "Dirección",
     address_note: "La que muestra el otro equipo junto al código.",
     code: "Código",
@@ -73,6 +83,7 @@ pub(super) const WORDS: Words = Words {
               avisa cuando entra alguien.",
     nobody_connected: "No hay nadie conectado.",
     connected: Language::Spanish.words().host.connected,
+    network_takes: |millis| format!("La red tarda unos {millis} ms en ir y volver."),
     let_in: "Dejar entrar a alguien",
     let_in_to: "¿Qué podrá hacer?",
     may: |may| match may {

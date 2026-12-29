@@ -1,8 +1,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use cast_core::going::{By, Going};
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
+use cast_local::Watched;
 use cast_local::desk::{Ask, Status};
 use cast_local::login::{AtLogin, Obstacle};
 use cast_words::Language;
@@ -162,6 +164,61 @@ fn a_computer_is_connected_to_in_a_window_or_over_the_whole_display() {
         assert!(window.says("Open in a window of its own"));
         assert!(!window.says(button));
     }
+}
+
+/// A stream that goes `by` that way, 150 ms there and back, to somebody who
+/// would look for a path, whether the other side would or not.
+fn going(by: By, is_path_declined: bool) -> Going {
+    Going {
+        by,
+        round_trip: Duration::from_millis(150),
+        is_path_declined,
+    }
+}
+
+#[test]
+fn how_a_stream_goes_is_said_while_it_is_open() {
+    let mut window = Window::of(knows_a_desk());
+    window.press("Connect: Desk");
+    let no_path = "the other computer has the direct path turned off";
+    let ways = [
+        (going(By::Address, false), "by the address", false),
+        (going(By::Address, true), "by the address", true),
+        (going(By::Server, false), "through your server", false),
+        (going(By::DirectPath, true), "by a direct path", false),
+    ];
+    for (going, said, misses_a_path) in ways {
+        window.machine.watched.set(Some(Watched {
+            going,
+            latency: Some(Duration::from_micros(20_400)),
+        }));
+        window.settle();
+
+        assert!(window.says(said), "{going:?}");
+        assert!(window.says("about 20 ms late"));
+        assert_eq!(window.says(no_path), misses_a_path, "{going:?}");
+    }
+
+    window.machine.client_ends("192.0.2.1:47800", Ok(()));
+    window.settle();
+    assert!(!window.says("by a direct path"));
+}
+
+#[test]
+fn how_the_stream_of_somebody_who_came_in_goes_is_said_too() {
+    let machine = runs_a_host();
+    let laptop = a_client(1, Some("Laptop"), Rights::Watch);
+    machine.host_streams_to(&laptop);
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+
+    window
+        .machine
+        .host_says(|status| status.going = Some(going(By::Address, true)));
+    window.settle();
+
+    assert!(window.says("about 150 ms there and back"));
+    assert!(window.says("the other computer has the direct path turned off"));
 }
 
 #[test]

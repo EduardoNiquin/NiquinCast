@@ -141,7 +141,8 @@ language of the system. It starts the two others, which have to be beside it.
   would take to reach a locked Windows, or to wake a machine, is in
   [ADR 0075](docs/adr/0075-access-when-nobody-is-there.md).
 - **Computers** has those that this one can show. "Add a computer" asks for
-  the address and the code; from then on one press connects.
+  the address and the code; from then on one press connects. While a computer is
+  shown, it says by which way and how late the picture is.
 - **Settings** has the server that finds your computers from other networks, the
   address to listen on, the direct path, the sound, how frames wait for the
   display, the most megabits a second, and whether to ask for newer versions.
@@ -396,7 +397,8 @@ a path between the public addresses of both machines, through the routers of
 both and without opening a port in either, and go over to it if it is the faster
 one. Each asks a public STUN server for its own address then. They do so only
 when the way by the address takes 10 ms there and back or more, so in one house
-nobody is asked. The title of the window says which way the stream goes. `--no-direct`, or the switch in *Settings*,
+nobody is asked. The title of the window says which way the stream goes, and so
+does the interface at either machine. `--no-direct`, or the switch in *Settings*,
 turns that off, at one machine for both; the other says so where a path might
 have helped. When that path stops working, the picture stands still for a moment and goes
 on by the address you gave; the two look for a direct path again and take it

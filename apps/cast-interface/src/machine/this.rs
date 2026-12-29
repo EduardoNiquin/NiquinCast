@@ -98,7 +98,9 @@ impl Machine for ThisMachine {
     }
 
     fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble> {
-        started(CLIENT, &order.arguments())
+        tracing::info!(name = CLIENT, "starting a program");
+        let program = Program::start_to_watch(CLIENT, &order.arguments());
+        Ok(Box::new(program.map_err(not_started)?))
     }
 
     fn start_host(&self, order: &HostOrder) -> Result<Box<dyn Running>, Trouble> {

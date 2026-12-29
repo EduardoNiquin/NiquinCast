@@ -80,8 +80,9 @@ impl ClientOrder {
     /// What follows the name of the program.
     #[must_use]
     pub fn arguments(&self) -> Vec<String> {
-        // Whoever gives the order tells the user why there is no stream.
-        let mut arguments = vec!["--no-explaining".to_owned()];
+        // Whoever gives the order tells the user why there is no stream, and
+        // how it goes.
+        let mut arguments = ["--no-explaining", "--tell"].map(str::to_owned).to_vec();
         arguments.extend((!self.direct).then(|| "--no-direct".to_owned()));
         arguments.extend(self.server.as_deref().map(found_through));
         arguments.extend((!self.sound).then(|| "--no-sound".to_owned()));

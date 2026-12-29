@@ -3,7 +3,8 @@
 - Status: accepted
 - Date: 2026-12-29
 - Refines: 0043 and 0065 (a direct path is looked for unless somebody turned
-  that off, once the stream has begun)
+  that off, once the stream has begun), 0069 (the interface says how a stream
+  goes) and 0072 (what the desk of a host says of a relay)
 
 ## Context
 
@@ -53,7 +54,24 @@ traffic for good, and the addresses go to the server of the user.
 
 The names in the handshake say so to both. It is worth a word only where a path
 would have helped: the stream goes by the address, and takes 10 ms or more. The
-client then says it in the title of its window.
+client then says it in the title of its window, and the interface of either
+machine under the stream, with where it is turned on.
+
+**The interface says how a stream goes**
+
+- By the address, by a direct path or through the server, and what the network
+  takes there and back at the host, or how late the picture is at the client.
+  Each is what that side knows. In words, for whoever wonders why it feels slow
+  today; the numbers for whoever looks into it are in the report, as before.
+- **A host says it at its desk** (0069), in place of whether it is relayed. The
+  time there and back is never twice the same, and each change is a file
+  written. So it is said anew when it has changed by more than a fifth and 3 ms.
+- **A client says it on its output**, one line of JSON a second, if it is told
+  to by `--tell`, as the interface does. The interface has started it, so there
+  is a pipe already and no desk is needed, which would have to be found, locked
+  and cleaned up for each. Its log goes to the other output.
+- A client goes on when the interface is closed. It writes on a thread of its
+  own, drops what is not read, and stops writing when nobody can read any more.
 
 ## Alternatives
 

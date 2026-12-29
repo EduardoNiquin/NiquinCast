@@ -5,7 +5,8 @@ use cast_identity::{KnownClient, Rights};
 use eframe::egui::{RichText, Ui};
 
 use super::parts::{
-    begin_in, card, colours, dot, field, known_as, main_button, note, title, was_entered, wrong,
+    begin_in, card, colours, dot, field, in_millis, known_as, main_button, note, title,
+    was_entered, way, wrong,
 };
 use super::{Scene, screen, unattended};
 use crate::look::strong;
@@ -102,9 +103,17 @@ fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, settings: &Settings, s
         title(ui, words.on);
     });
     match &on.client {
-        Some((name, may)) => ui.label((words.connected)(name, *may)),
-        None => ui.label(words.nobody_connected),
-    };
+        Some((name, may)) => {
+            ui.label((words.connected)(name, *may));
+            if let Some(going) = &on.going {
+                way(ui, going, words);
+                note(ui, &(words.network_takes)(in_millis(going.round_trip)));
+            }
+        }
+        None => {
+            ui.label(words.nobody_connected);
+        }
+    }
     note(ui, words.on_note);
     match on.has_icon {
         Some(true) => note(ui, words.icon),
