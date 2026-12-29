@@ -130,8 +130,8 @@ one in front of the host a new one: every attempt was a first session.
   dies over and over costs a still picture each time.
 - A search costs each side up to five questions to its STUN server, one for
   each end, and up to about two hundred packets of 20 bytes to the other,
-  within five seconds. After the
-  first ten minutes without a path that is one search every five minutes.
+  within five seconds. After the first ten minutes without a path that is one
+  search every five minutes.
 - It goes on where the first search found none too: what stood in the way may
   be gone later.
 - The picture goes on by the first connection meanwhile. When a path is
@@ -148,8 +148,8 @@ one in front of the host a new one: every attempt was a first session.
   come would be turned away, with an identity of its own as well. The client
   accepts nothing but the identity of its host, as always.
 - Somebody who can stop the packets of the path can have the stream go by
-  the first connection, which is what they could do before by breaking
-  neither: they gain nothing but a longer way.
+  the first connection. Before, they could end it. They gain nothing by it but
+  a longer way.
 - A client can have its host send checks to an address, as it could before,
   and now as long as it stays connected: 40 small packets a second at the
   most, to addresses that are not of a private network. The host begins no
@@ -219,8 +219,8 @@ times are from the last picture before the cut to the next one.
     it takes every pause of a machine for a dead path; set long the picture
     stands still for that long.
   - **A second connection made when it is needed.** It takes two trips
-    there and back of the long way before it says anything, and a network that has just changed may
-    not let it through.
+    there and back of the long way before it says anything, and a network that
+    has just changed may not let it through.
   - **Sending everything by both ways** for as long as there are two. It
     loses nothing when one dies, and has the long way carry a stream of 20
     Mbit/s for the whole time.
