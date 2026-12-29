@@ -815,8 +815,14 @@ Then:
   - [x] Until there is a signaling service, host and client hand each other
         their addresses over a connection they already have, such as the one
         through Tailscale: `--direct` on both (#40)
-  - [ ] A stream whose direct path stops working goes back to the first
-        connection instead of ending
+  - [x] A stream whose direct path stops working goes back to the first
+        connection instead of ending, and takes a direct path again once
+        one opens
+        ([ADR 0065](adr/0065-a-direct-path-that-may-fail.md))
+  - [ ] That tried by hand between two machines, with the port of the path
+        blocked in the middle of a stream
+  - [ ] The first connection made again when it is lost while the stream
+        goes by the direct path: until then nothing is left to go back to
   - [ ] Without being asked, once the user has lived with `--direct` for a
         while: it asks a public STUN server, and costs some seconds where
         no path opens

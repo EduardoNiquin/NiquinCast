@@ -656,17 +656,18 @@ way.
 
 ## QUIC mapping
 
-Version: **5**. Implemented by the `quic` backend of `cast-transport`; its
+Version: **7**. Implemented by the `quic` backend of `cast-transport`; its
 tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0008](adr/0008-clients-the-host-does-not-trust.md),
 [ADR 0030](adr/0030-video-on-datagrams.md),
-[ADR 0044](adr/0044-a-client-proves-who-it-is.md) and
-[ADR 0055](adr/0055-sound-in-the-stream.md).
+[ADR 0044](adr/0044-a-client-proves-who-it-is.md),
+[ADR 0055](adr/0055-sound-in-the-stream.md) and
+[ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
 
-The connection uses TLS 1.3 with the ALPN name `niquincast/5`, where the
+The connection uses TLS 1.3 with the ALPN name `niquincast/7`, where the
 number is the version of this mapping. A side that looks for a
-[direct path](#a-direct-path) offers or takes `niquincast/5+direct` too,
+[direct path](#a-direct-path) offers or takes `niquincast/7+direct` too,
 and prefers it. The host proves an identity that the
 client recognizes by its fingerprint
 ([ADR 0005](adr/0005-host-identity.md)). The client proves an identity of the
@@ -703,6 +704,7 @@ The first byte of a datagram says what it carries:
 | `0x00` | A fragment of an unreliable message |
 | `0x01` | A request for fragments of a message, from its receiver |
 | `0x02` | A prompt message, which is all of the rest |
+| `0x03` | A beat, of a connection that may [move](#a-connection-that-moves), and of no other |
 
 An unreliable message is cut into fragments, each in a datagram of its
 own: `k` of data, which hold the message, then `m` of parity. After its
@@ -837,6 +839,7 @@ fragment, or a stall.
 | 1 | Orderly close, after delivering every message |
 | 2 | The connection was dropped without being closed |
 | 3 | The peer broke the rules above |
+| 4 | This direct path is given up, or was never taken. What it carried goes on by the first connection |
 
 A host answers the first packet from an address with a QUIC Retry, and goes
 on only with a client that proves it receives there. It lets a few clients
@@ -852,7 +855,7 @@ stream or closed with code 1. Any other end means the connection was lost.
 
 ### A direct path
 
-With the ALPN name `niquincast/5+direct`, and only then, the client opens a
+With the ALPN name `niquincast/7+direct`, and only then, the client opens a
 bidirectional stream before anything else, and the two sides tell each
 other on it where the internet sees them
 ([ADR 0043](adr/0043-a-direct-path.md)). It carries words of seven bytes:
@@ -872,14 +875,68 @@ other on it where the internet sees them
 3. If none of the client's is answered in a second it opens another socket
    and starts again at 1, up to four times.
 4. If one is, and the path is the faster one, the client opens a second
-   QUIC connection over it, with the ALPN name `niquincast/5`. Everything
-   in this document then happens on that connection, and the client closes
-   the first with code 1.
-5. Otherwise the client says *stay*, and everything happens on the first
-   connection.
+   QUIC connection over it, with the ALPN name `niquincast/7`, on which it
+   proves the identity it proved on the first. The host closes one that
+   proves another.
+5. Otherwise the client says *stay*, and there is no direct path for now.
 
 A host takes no address of a private network, and accepts on that socket
 nothing but one connection from the address the client named last.
+
+The first message waits for the end of that. From then on the client may
+begin a search again, on another bidirectional stream, whenever there is no
+direct path; one such stream may be open at a time. This client waits a
+second after a path stopped working, and twice as long after every search
+that finds none, up to five minutes; a path that lasted a minute has it
+begin with a second again. This host begins no more than one search a
+second.
+
+### A connection that moves
+
+Where both sides named `niquincast/7+direct`, what this document calls the
+connection may go by more than one QUIC connection, its ways
+([ADR 0065](adr/0065-a-direct-path-that-may-fail.md)). The first connection
+is way 0, and stays open until the end. The direct path that the `n`th
+search found is way `n`, counted from 1 by the streams the searches ran on.
+Messages go by the direct path while there is one, and by way 0 otherwise.
+
+**Unreliable and prompt messages** belong to the way they were sent by: each
+way numbers its own from 0, and what was not whole when a way ended is
+lost. Whatever arrives whole counts, by whichever way.
+
+**Reliable messages** are numbered from 0 by their sender, whichever way
+they go, and each comes with its number, a `u64`, between its length and its
+content. When messages go by another way, the sender begins there with the
+oldest that its peer has not confirmed. A receiver ignores one that it has.
+One that leaves out a number breaks the rules. Each way has its own reliable
+stream.
+
+**A beat** goes by every open way at once, every 50 ms, ahead of whatever
+waits. After its first byte it holds:
+
+| Field | Type | Meaning |
+|---|---|---|
+| number | `u32` | Counts the beats of its sender, from 0 |
+| taken | `u64` | How many reliable messages its sender has taken: it confirms all those numbered below this. More than were sent breaks the rules |
+| over | `u32` | The last direct path that its sender gave up, or 0. Those before it are given up too |
+
+**A direct path is given up** by either side, when
+
+- way 0 has brought five beats, no two of them within 20 ms, since the
+  direct path last brought a packet of any kind, and the newest beat is
+  five ahead of what the path had brought by then;
+- the QUIC connection over it ends without being closed; or
+- its peer gave it up: closed it with code 4, or says so in a beat.
+
+A side that gives a path up closes it with code 4, sends a beat at once,
+and never uses that path again.
+
+**The end** of the connection is that of any of its ways that was closed in
+order, or with code 2 or 3. A side that closes in order finishes the
+reliable stream of the way in use, and closes every way once that is
+acknowledged; if the way fails before, it does so on way 0. The connection
+is lost when no way is left. If way 0 is, the connection goes on by the
+direct path for as long as that works.
 
 ## Changing the protocol
 

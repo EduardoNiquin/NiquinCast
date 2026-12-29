@@ -9,8 +9,9 @@
   look for a direct path, and where to), 0044 (every client proves who
   it is), 0045 (a thread listens to the client all the time), 0048 (what a
   client holds down is let go of when it is gone), 0051 (a busy host
-  says so, and what is logged of a client) and 0054 (how many gamepads a
-  client may have a host make up)
+  says so, and what is logged of a client), 0054 (how many gamepads a
+  client may have a host make up) and 0065 (a client may have a host look
+  for a direct path again)
 - Date: 2026-12-15
 - Refines: 0004 (transport contract), 0006 (real-time flow), 0007 (bounded
   waits)

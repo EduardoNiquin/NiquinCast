@@ -1,6 +1,7 @@
 # 0043. A direct path between two machines that have a slower one
 
-- Status: accepted
+- Status: accepted; refined by 0065 (the first connection stays, for when
+  the path stops working, and a path is looked for again)
 - Date: 2026-12-23
 - Refines: 0005 (a host may be reached by a second connection, which
   proves the same identity) and 0008 (what a client can make a host send,

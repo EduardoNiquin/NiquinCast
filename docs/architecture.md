@@ -45,13 +45,13 @@ Crates are created when their first real code is written.
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out (Linux) |
 | `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
-| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides |
+| `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides, with the first connection kept for when it stops working |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux) |
 | `cast-audio` | Sound: capture, coding, the buffer that evens out the network, and playback | exists: synthetic, null, raw; PipeWire (Linux), Opus, SDL3 |
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, and serves the clients that come to a host | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
-| `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss | exists; the transport's tests and `cast-link` use it |
+| `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |
 
 | App | Responsibility | Status |
 |---|---|---|
@@ -311,6 +311,18 @@ internet sees them, open a path between those addresses with the
 connectivity checks of ICE, and go on over it if it is the faster one. See
 [ADR 0043](adr/0043-a-direct-path.md).
 
+The first connection stays open beside the path. Both sides say twenty times
+a second over each that it works; when the first goes on saying so and
+nothing comes by the path any more, the path is dead, and what is said goes
+on by the first connection. A quarter of a second of that is enough,
+plus what the first connection takes longer. Reliable messages have numbers,
+so that each arrives once whichever way it went. The host is told that it was
+interrupted and sends a keyframe without being asked. The client then looks
+for a direct path again, less and less often, and both take it as soon as
+there is one. Nothing above the transport knows of any of it but the host's
+keyframe. See
+[ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
+
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
 fifths of it, up to what the user of the host allows, and told how many
@@ -396,6 +408,15 @@ These gaps are deliberate and are closed by the step that first needs them.
   so by TLS, not in words for their users, and the window of a client that
   loses its connection closes without a word. See
   [ADR 0051](adr/0051-a-host-that-says-why-not.md).
+- **Direct paths:** the picture stands still while a path that died is
+  noticed. A path that carries nothing for longer than a quarter of a
+  second is taken for dead even if it would have come back. The first
+  connection is not made again when it is lost: from then on the stream
+  ends with its path. Two ways that share what broke, as the network at
+  home, fail together, and the stream with them. A path that loses nearly
+  everything but not all of it is kept. Until the first connection has shown
+  what it carries, the frames that go by it are small or few. See
+  [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
 - **Flow:** the host asks its encoder for what the connection carries, in
   steps, which were made seldom while every change cost a keyframe; NVENC
   no longer needs one, and the steps and waits were not measured anew. On a
