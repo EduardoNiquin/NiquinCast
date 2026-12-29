@@ -66,6 +66,9 @@ pub(super) enum Heard {
         /// When it said so.
         arrived: Instant,
     },
+    /// That its user, who controls this machine, wants to see its next
+    /// display.
+    NextDisplay,
     /// What its user did, to a desktop that takes no more input: it does
     /// not control this machine any longer.
     ControlEnded,
@@ -105,8 +108,11 @@ impl Heard {
     }
 
     /// Does `input` by `control`. Leaves nothing to serve, unless that is
-    /// where the control ends.
+    /// where the control ends, or it is about what is shown.
     fn of(input: Input, control: &mut Control) -> Option<Self> {
+        if input == Input::NextDisplay {
+            return Some(Self::NextDisplay);
+        }
         let error = control.act(input).err()?;
         let error = cast_core::app::chain(&error);
         tracing::warn!(error, "the client no longer controls this machine");

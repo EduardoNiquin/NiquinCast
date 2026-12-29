@@ -620,6 +620,7 @@ impl Serving<'_> {
                 Some(Heard::KeyframeRequest) => requests.keyframes.ask(),
                 Some(Heard::Missing { since }) => requests.recovery.ask(since),
                 Some(Heard::DecodeRate { most, arrived }) => pace.asked(most, arrived),
+                Some(Heard::NextDisplay) => self.capturer.show_next_display(),
                 Some(Heard::ControlEnded) => {
                     let ending = self.tell_of_control(false)?;
                     let watched = self.pointer.only_watched();

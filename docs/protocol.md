@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **17**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **19**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -37,7 +37,7 @@ provides:
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
-| Pointer, Motion, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
+| Pointer, Motion, Wheel, Button, Key, Let go, Next display | Reliable | A button that goes down has to come up, where the pointer was by then |
 | Pad, Pad gone, Rumble | Reliable | Each holds until the next one |
 | Pointer unseen, look, shape, place, following, held | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
@@ -81,6 +81,7 @@ it receives a larger one:
 | `0x14` | Pad |
 | `0x15` | Pad gone |
 | `0x16` | Rumble |
+| `0x17` | Next display |
 | `0x20` | Pointer unseen |
 | `0x21` | Pointer look |
 | `0x22` | Pointer shape |
@@ -538,6 +539,11 @@ for a slot says that one was plugged in:
 
 **Let go**, the user holds nothing down any more, on their gamepads neither,
 has no body.
+
+**Next display**, the user wants to see the next of the displays of the host,
+has none either. A host that has another one to show goes on with that, and
+after the last with the first; its frames may have another size from then on.
+One that has not, or whose desktop has its user choose, goes on as it was.
 
 And the other way, sent by a host to a client that controls it, **Rumble**, a
 game has one of its gamepads rumble like this from now on:

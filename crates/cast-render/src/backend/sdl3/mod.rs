@@ -473,6 +473,9 @@ impl Renderer for Sdl3Renderer {
                                 full_screen::switch(self.canvas.window_mut());
                             }
                             Some(Command::Report) => self.report.switch(Instant::now()),
+                            Some(Command::NextDisplay) => {
+                                self.doings.add(Input::NextDisplay);
+                            }
                             Some(Command::Close) => self.closed = true,
                             None => {}
                         }

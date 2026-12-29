@@ -75,6 +75,7 @@ fn messages() -> Vec<Vec<u8>> {
         Input::Pad(slot, Some(Pad::default())),
         Input::Pad(slot, None),
         Input::LetGo,
+        Input::NextDisplay,
     ];
     let pointers = [
         HostPointer::Unseen,

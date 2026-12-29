@@ -561,7 +561,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 17);
+        assert_eq!(PROTOCOL_VERSION, 19);
     }
 
     #[test]
@@ -582,7 +582,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x11, 0x00, // version
+            0x13, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];

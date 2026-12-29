@@ -25,7 +25,7 @@ pub use self::refusal::Refusal;
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 17;
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +127,7 @@ impl Message {
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
             Self::Input(Input::Pad(..)) => "gamepad",
             Self::Input(Input::LetGo) => "let go",
+            Self::Input(Input::NextDisplay) => "next display",
             Self::Rumble(..) => "rumble",
             Self::Refused(_) => "refusal",
             Self::Pairing(Pairing::Share(_)) => "pairing share",

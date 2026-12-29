@@ -95,7 +95,8 @@ impl Control {
             Input::Up(switch) if self.held.remove(&switch) => {
                 injector.inject(Action::Release(switch)).map(drop)
             }
-            Input::Up(_) => Ok(()),
+            // The display is for the thread that streams, which has it.
+            Input::Up(_) | Input::NextDisplay => Ok(()),
             Input::Pad(slot, held) => {
                 if let Some(pads) = &mut self.pads {
                     pads.hold(slot, held, Instant::now());
