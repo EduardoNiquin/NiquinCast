@@ -53,7 +53,7 @@ Crates are created when their first real code is written.
 
 | Crate | Responsibility | Status |
 |---|---|---|
-| `cast-core` | Logging, metrics, paths, program start-up, whom a server takes for one and the same, the troubles that a program tells another by its exit code, and the form in which a layer says what a machine can do, shared by everything | exists |
+| `cast-core` | Logging, metrics, paths, program start-up, whom a server takes for one and the same, the troubles that a program tells another by its exit code, what is said of how a stream goes, and the form in which a layer says what a machine can do, shared by everything | exists |
 | `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, what a client may do, and how an identity is proved over TLS | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
@@ -69,7 +69,7 @@ Crates are created when their first real code is written.
 | `cast-awake` | Keeps a machine from going to sleep, with its screen or without, for as long as somebody needs it | exists: the desktop's portal (Linux), power requests (Windows) |
 | `cast-updates` | Whether there is a newer version of the program, asked of GitHub once a day at the most | exists |
 | `cast-words` | What more than one program says to its user, in English and Spanish: a sentence for each trouble, what the window of a stream says, and who is connected | exists |
-| `cast-local` | The programs of one machine: how one starts another and learns how it ended, the desk where a host that runs is seen and asked for something, and whether one starts when its user logs in | exists |
+| `cast-local` | The programs of one machine: how one starts another and learns how it ended, the desk where a host that runs is seen and asked for something, what a client says of its stream, and whether one starts when its user logs in | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |
 

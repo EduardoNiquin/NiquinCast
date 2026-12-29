@@ -165,3 +165,33 @@ that it has the code.
   address and port, and would not find it any more.
 - **To look for a path always.** In one house it finds one no better than what
   there is, and a server hears of every stream.
+
+## What was not tried
+
+Nothing here ran between two machines, over the internet or on Windows. The two
+programs streamed a test pattern to each other on one machine: what each says of
+the stream, the server that is handed over at a pairing, a client whose reader
+goes away, and the two errors of a port. The mode of the console was compiled
+for Windows and not run there.
+
+By hand:
+
+1. With both machines on networks that are far from each other, and no option
+   given: the first picture is there as soon as without a path, and some seconds
+   later the title of the window and the page of either machine say *by a direct
+   path*, with the time there and back going down.
+2. *Look for a direct path* off in the settings of one, and its host started
+   again: the other says that the first has it off.
+3. On *Computers*, *Change* beside the other computer, *Watch and control*,
+   *Save*: on Linux the desktop asks, if a host runs. At the other computer, *See
+   it from here* on *This computer*, its address: it is shown, without a code.
+4. A computer without a server is paired with a host that has one: *Settings*
+   has the server of that host.
+5. On Windows, `cast-host` in a console that is not Windows Terminal, and a click
+   into it from the client: the stream goes on. After the host has ended, the
+   mouse selects text there again.
+6. On Windows, a host on a port that `netsh interface ipv4 show
+   excludedportrange protocol=udp` lists: the page says that the system does not
+   give it out, and *Use another port* works.
+7. A second computer connects while one is connected: it is told that only one
+   can be at a time.
