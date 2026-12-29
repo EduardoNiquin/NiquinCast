@@ -33,7 +33,49 @@ the web server, and what one address may have is all that keeps strangers from
 taking the rest: whoever opens 16 connections and proves a made-up identity on
 each would shut out your machines and everybody else.
 
-## Installing it
+## In a container
+
+With podman or Docker, in the root of the repository. It listens on TCP 8443,
+which needs no right:
+
+```bash
+podman build -t localhost/cast-signal -f packaging/signal/Containerfile .
+podman run -d --name cast-signal --network host --restart unless-stopped \
+  --read-only --cap-drop all --security-opt no-new-privileges \
+  --memory 256m --pids-limit 64 -v cast-signal:/data localhost/cast-signal
+podman logs cast-signal
+```
+
+or `podman compose -f packaging/signal/compose.yaml up -d`, or the same with
+`docker`. The log has the line that both machines need, as below.
+
+- **Options** go at the end of `podman run`, or into `command` of
+  `compose.yaml`, and replace what is there:
+  `--listen 0.0.0.0:8443 --host 1b22…`.
+- **`--network host` stays.** Through a network of containers all connections
+  may seem to come from one address, with what is said above of a web server.
+- **The volume `cast-signal` is the identity of the server.** To move the
+  server with its line to another machine, stop it and take both along:
+
+  ```bash
+  podman volume export cast-signal -o identity.tar
+  podman save localhost/cast-signal -o cast-signal.tar
+  ```
+
+  and there, before `podman run`:
+
+  ```bash
+  podman load -i cast-signal.tar
+  podman volume create cast-signal
+  podman volume import cast-signal identity.tar
+  ```
+
+  `identity.tar` is a secret: whoever has it can pass for the server. Only the
+  name or the address in the line changes.
+- **After a restart of the machine**, podman without root starts it again only
+  with `systemctl --user enable podman-restart` and `loginctl enable-linger`.
+
+## Installing it without one
 
 Build it on the server, or on a machine whose C library is not newer. It needs
 the Rust toolchain and a C compiler, and none of the libraries of the other
