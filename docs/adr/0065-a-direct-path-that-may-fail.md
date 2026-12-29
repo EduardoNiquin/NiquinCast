@@ -53,10 +53,10 @@ one in front of the host a new one: every attempt was a first session.
   for each new end.
 - With such a network in front of both sides none of it helps: the new end of
   each is then a new destination for the other's network.
-- That the network in front of the host is what kept the path from opening is
-  what fits, and was not measured. A network that behaves so was made up for
-  the tests: behind it no path opened with the host's one port, and one does
-  with two ends, whichever side it is in front of.
+- A network that behaves so was made up for the tests: behind it no path
+  opened with the host's one port, and one does with two ends, whichever side
+  it is in front of. Between the two machines, with the host on the real one,
+  the path then opened too (below).
 
 **The first connection stays open**
 
@@ -195,6 +195,17 @@ times are from the last picture before the cut to the next one.
   and a first connection of 260 ms, and with one in 10 and one of 20 ms.
 - The first connection carried 1.1 to 1.3 kB a second to the client while it
   was not used.
+
+Between two machines, on the same day, with the host on the network that takes
+a first session the long way:
+
+- The path opened in three runs of three, each time at the second attempt and
+  from the end that the client keeps. With one end on each side it had not
+  opened once. That the first attempt failed each time is what such a network
+  would do.
+- It took 5, 6 and 13 ms there and back, where the first connection took 280
+  to 299. The whole latency went from 160 to 185 ms down to 21 to 36.
+- A path that dies was not tried there.
 
 ## Consequences
 
