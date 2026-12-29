@@ -24,3 +24,6 @@ cast-session.workspace = true
 cast-transport.workspace = true
 clap.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

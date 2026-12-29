@@ -283,6 +283,7 @@ dependencies = [
  "cast-session",
  "cast-transport",
  "clap",
+ "tempfile",
  "tracing",
 ]
 
@@ -335,6 +336,7 @@ dependencies = [
  "cast-session",
  "cast-transport",
  "clap",
+ "tempfile",
  "tracing",
 ]
 

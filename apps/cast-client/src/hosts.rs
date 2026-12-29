@@ -1,0 +1,193 @@
+//! The part of the command line about which host this is.
+
+use std::net::SocketAddr;
+
+use anyhow::Context;
+use cast_core::console;
+use cast_identity::{Code, Fingerprint, Identity, KnownHost, KnownHosts, Parties};
+use cast_session::ClientPipeline;
+use cast_transport::backend::quic;
+use clap::Args;
+
+/// Which host this client takes for the right one.
+#[derive(Debug, Args)]
+pub(crate) struct HostOptions {
+    /// Pair with the host first, over the code that `cast-host --pair` shows
+    /// there. From then on the address is enough.
+    #[arg(long, value_name = "CODE", conflicts_with = "fingerprint")]
+    pair: Option<Code>,
+
+    /// Fingerprint of the host, which it prints when it starts, for a host
+    /// that this machine was not paired with, or at another address. The
+    /// connection is refused if the host proves any other identity.
+    #[arg(long)]
+    fingerprint: Option<Fingerprint>,
+
+    /// List the hosts that this machine was paired with, and stop.
+    #[arg(long, exclusive = true)]
+    paired: bool,
+
+    /// Forget the host at this address, and stop. The host still knows this
+    /// machine until it is told to forget it too.
+    #[arg(long, value_name = "ADDRESS", exclusive = true)]
+    forget: Option<String>,
+}
+
+impl HostOptions {
+    /// Does what the user wants with `known`, if it is that and not a stream
+    /// that they want. Says whether it was.
+    pub(crate) fn manage(&self, known: &KnownHosts) -> anyhow::Result<bool> {
+        if self.paired {
+            console::say(list(&known.all()?));
+        } else if let Some(address) = &self.forget {
+            let host = known.forget(address)?;
+            console::say(format_args!("forgotten: {}", described(&host)));
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// The identity that the host has to prove which the user calls `name`,
+    /// if one is known there. It is found at `addresses`, and paired with
+    /// first if the user has a code for it.
+    pub(crate) fn expected_of(
+        &self,
+        name: &str,
+        addresses: &[SocketAddr],
+        own: &Identity,
+        known: &KnownHosts,
+    ) -> anyhow::Result<Option<Fingerprint>> {
+        if let Some(fingerprint) = self.fingerprint {
+            return Ok(Some(fingerprint));
+        }
+        let Some(code) = &self.pair else {
+            return Ok(known.at(name)?);
+        };
+        // Better said before the host has spent its code on this machine.
+        known.all()?;
+        let limits = ClientPipeline::RECEIVE_LIMITS;
+        let (connection, host) = quic::meet(addresses.iter().copied(), own, limits)
+            .with_context(|| format!("could not reach `{name}`"))?;
+        let parties = Parties {
+            client: own.fingerprint(),
+            host,
+        };
+        cast_session::pair(connection, &parties, code)
+            .with_context(|| format!("could not pair with `{name}`"))?;
+        known.remember(name, host)?;
+        tracing::info!(fingerprint = %host, "paired with the host: from now on its address is enough");
+        Ok(Some(host))
+    }
+}
+
+/// What the user is told who wants to see the host called `name` and has not
+/// been paired with it.
+pub(crate) fn how_to_pair(name: &str) -> String {
+    format!(
+        "this machine is not paired with `{name}`; start the host with `--pair`, and then this \
+         client with `--pair` and the code that the host shows"
+    )
+}
+
+fn list(known: &[KnownHost]) -> String {
+    if known.is_empty() {
+        return "this machine is paired with no host".to_owned();
+    }
+    let lines = known.iter().map(described);
+    lines.fold("paired with these hosts:".to_owned(), |list, host| {
+        format!("{list}\n  {host}")
+    })
+}
+
+fn described(host: &KnownHost) -> String {
+    format!("{}  {}", host.fingerprint, host.address)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+    use crate::Cli;
+
+    const HOST: &str = "192.0.2.1:47800";
+
+    fn parsed(arguments: &[&str]) -> Result<HostOptions, clap::Error> {
+        Cli::try_parse_from([&["cast-client"], arguments].concat()).map(|cli| cli.which)
+    }
+
+    fn fingerprint(digit: u8) -> Fingerprint {
+        Fingerprint::from([digit; 32])
+    }
+
+    #[test]
+    fn an_address_is_needed_unless_there_is_nothing_to_connect_to() {
+        assert!(parsed(&[]).is_err());
+        assert!(parsed(&["--pair", "1234-5678"]).is_err());
+        assert!(parsed(&[HOST]).is_ok());
+        assert!(parsed(&["--paired"]).is_ok());
+        assert!(parsed(&["--forget", HOST]).is_ok());
+    }
+
+    #[test]
+    fn a_code_is_taken_as_the_host_shows_it_and_is_no_match_for_a_fingerprint() {
+        assert!(
+            parsed(&["--pair", "1234-5678", HOST])
+                .unwrap()
+                .pair
+                .is_some()
+        );
+        assert!(parsed(&["--pair", "1234", HOST]).is_err());
+        let named = fingerprint(1).to_string();
+        assert!(parsed(&["--pair", "1234-5678", "--fingerprint", &named, HOST]).is_err());
+    }
+
+    #[test]
+    fn a_host_is_the_one_the_user_names_or_the_one_paired_at_its_address_or_none() {
+        let directory = tempfile::tempdir().unwrap();
+        let known = KnownHosts::in_directory(directory.path());
+        let own = Identity::generate().unwrap();
+        let expected = |arguments: &[&str]| {
+            let options = parsed(arguments).unwrap();
+            options.expected_of(HOST, &[], &own, &known).unwrap()
+        };
+
+        assert_eq!(expected(&[HOST]), None);
+        known.remember(HOST, fingerprint(1)).unwrap();
+        assert_eq!(expected(&[HOST]), Some(fingerprint(1)));
+        let other = fingerprint(2).to_string();
+        let by_hand = expected(&["--fingerprint", &other, HOST]);
+        assert_eq!(by_hand, Some(fingerprint(2)));
+    }
+
+    #[test]
+    fn a_program_that_lists_or_forgets_does_not_go_on_to_be_a_client() {
+        let directory = tempfile::tempdir().unwrap();
+        let known = KnownHosts::in_directory(directory.path());
+        known.remember(HOST, fingerprint(1)).unwrap();
+
+        assert!(parsed(&["--paired"]).unwrap().manage(&known).unwrap());
+        assert!(!parsed(&[HOST]).unwrap().manage(&known).unwrap());
+        let forget = parsed(&["--forget", HOST]).unwrap();
+        assert!(forget.manage(&known).unwrap());
+        assert_eq!(known.at(HOST).unwrap(), None);
+        // It is gone, and the user is told so.
+        assert!(forget.manage(&known).is_err());
+    }
+
+    #[test]
+    fn a_list_says_where_each_host_is_and_what_it_proves() {
+        let host = KnownHost {
+            address: HOST.to_owned(),
+            fingerprint: fingerprint(1),
+        };
+
+        let list = list(&[host]);
+
+        assert!(
+            list.contains(HOST) && list.contains(&"01".repeat(32)),
+            "{list}"
+        );
+    }
+}

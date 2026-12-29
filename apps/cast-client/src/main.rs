@@ -8,9 +8,13 @@
 //! The window waits for the display to refresh before it shows a frame,
 //! unless it is told to show each one at once. It can cover the whole
 //! display, and show over the picture how the stream is doing. What the host
-//! plays is heard beside it, where this machine has an output.
+//! plays is heard beside it, where this machine has an output. The host is
+//! one that this machine was paired with, or whose fingerprint its user
+//! gives.
 
-use std::net::ToSocketAddrs;
+mod hosts;
+
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -21,13 +25,15 @@ use cast_codec::Decoder;
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::{app, paths};
 use cast_frame::GpuDevice;
+use cast_identity::{Identity, KnownHosts};
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 use cast_session::{ClientPipeline, ClientSound, StopSignal};
-use cast_transport::Fingerprint;
-use cast_transport::backend::quic::{self, Direct, Identity};
+use cast_transport::backend::quic::{self, Direct};
 use clap::{Args, Parser};
+
+use crate::hosts::HostOptions;
 
 /// What the title bar of the window says.
 const WINDOW_TITLE: &str = "NiquinCast";
@@ -37,12 +43,11 @@ const WINDOW_TITLE: &str = "NiquinCast";
 #[command(version, about)]
 struct Cli {
     /// Address of the host, as `ip:port` or `name:port`.
-    host: String,
+    #[arg(required_unless_present_any = ["paired", "forget"])]
+    host: Option<String>,
 
-    /// Fingerprint of the host, which it prints when it starts. The
-    /// connection is refused if the host proves any other identity.
-    #[arg(long)]
-    fingerprint: Fingerprint,
+    #[command(flatten)]
+    which: HostOptions,
 
     /// Look for a shorter way to the host than the address given, between
     /// the public addresses of both machines and through their routers. A
@@ -111,44 +116,50 @@ impl WindowOptions {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    app::run(env!("CARGO_PKG_NAME"), || watch(&cli))
+    app::run(env!("CARGO_PKG_NAME"), || run(&cli))
 }
 
-/// Presents the host's stream until the host ends it, the window is closed
-/// or the process is asked to stop.
-fn watch(cli: &Cli) -> anyhow::Result<()> {
-    let addresses = cli
-        .host
+/// Does what the command line asks for.
+fn run(cli: &Cli) -> anyhow::Result<()> {
+    let known = KnownHosts::in_directory(&paths::paired_dir()?);
+    if cli.which.manage(&known)? {
+        return Ok(());
+    }
+    let host = cli.host.as_deref().context("no host was named")?;
+    watch(cli, host, &known)
+}
+
+/// Presents the stream of `host` until the host ends it, the window is
+/// closed or the process is asked to stop.
+fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
+    let addresses: Vec<SocketAddr> = host
         .to_socket_addrs()
-        .with_context(|| format!("`{}` is not a valid host address", cli.host))?;
+        .with_context(|| format!("`{host}` is not a valid host address"))?
+        .collect();
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this machine")?;
     tracing::info!(fingerprint = %identity.fingerprint(), "this machine proves this identity");
+    let expected = cli.which.expected_of(host, &addresses, &identity, known)?;
+    let Some(expected) = expected else {
+        let why = hosts::how_to_pair(host);
+        let (mut renderer, _) = renderer(cli)?;
+        cast_session::explain(renderer.as_mut(), &why, &stop_on_interrupt()?)?;
+        anyhow::bail!(why);
+    };
     let limits = ClientPipeline::RECEIVE_LIMITS;
     let connection = if cli.direct {
         let direct = Direct::default();
-        quic::connect_directly(addresses, cli.fingerprint, &identity, limits, &direct)
+        quic::connect_directly(addresses, expected, &identity, limits, &direct)
     } else {
-        quic::connect(addresses, cli.fingerprint, &identity, limits)
+        quic::connect(addresses, expected, &identity, limits)
     }
-    .with_context(|| format!("could not reach `{}`", cli.host))?;
+    .with_context(|| format!("could not reach `{host}`"))?;
 
     // Only now is there something to end in an orderly way: until here, a
     // request to stop ends the process at once.
-    let stop = StopSignal::new();
-    app::on_interrupt({
-        let stop = stop.clone();
-        move || stop.request()
-    })?;
+    let stop = stop_on_interrupt()?;
     // Opened last, so that a host that cannot be reached shows no window.
-    let (renderer, device): (Box<dyn Renderer>, _) = if cli.no_window {
-        (Box::new(NullRenderer), None)
-    } else {
-        let window = Sdl3Renderer::open(WINDOW_TITLE, cli.window.opening())
-            .context("could not open a window; `--no-window` runs without one")?;
-        let device = window.gpu_device();
-        (Box::new(window), device)
-    };
+    let (renderer, device) = renderer(cli)?;
     let mut client = ClientPipeline::new(connection, decoders(device.as_ref()), renderer);
     if cli.plays_sound() {
         match sound() {
@@ -161,6 +172,28 @@ fn watch(cli: &Cli) -> anyhow::Result<()> {
     }
     client.run(&stop)?;
     Ok(())
+}
+
+/// A signal that is raised when the process is asked to stop.
+fn stop_on_interrupt() -> anyhow::Result<StopSignal> {
+    let stop = StopSignal::new();
+    app::on_interrupt({
+        let stop = stop.clone();
+        move || stop.request()
+    })?;
+    Ok(stop)
+}
+
+/// What the user sees the stream on, and the graphics card it draws with if
+/// there is one that decoders can share.
+fn renderer(cli: &Cli) -> anyhow::Result<(Box<dyn Renderer>, Option<GpuDevice>)> {
+    if cli.no_window {
+        return Ok((Box::new(NullRenderer), None));
+    }
+    let window = Sdl3Renderer::open(WINDOW_TITLE, cli.window.opening())
+        .context("could not open a window; `--no-window` runs without one")?;
+    let device = window.gpu_device();
+    Ok((Box::new(window), device))
 }
 
 /// The output of this machine, and what it needs of the sound of a host.
@@ -199,8 +232,7 @@ mod tests {
     #[test]
     fn sound_is_played_beside_a_window_unless_the_user_wants_none() {
         let plays = |extra: &[&str]| {
-            let fingerprint = "00".repeat(32);
-            let host = ["cast-client", "host:1", "--fingerprint", &fingerprint];
+            let host = ["cast-client", "host:1"];
             Cli::try_parse_from(host.iter().chain(extra))
                 .unwrap()
                 .plays_sound()
@@ -214,13 +246,7 @@ mod tests {
     #[test]
     fn the_window_opens_as_the_command_line_says() {
         let parse = |extra: &[&str]| {
-            let fingerprint = "00".repeat(32);
-            let arguments = [
-                "cast-client",
-                "127.0.0.1:47800",
-                "--fingerprint",
-                &fingerprint,
-            ];
+            let arguments = ["cast-client", "127.0.0.1:47800"];
             Cli::try_parse_from(arguments.iter().chain(extra))
                 .unwrap()
                 .window
