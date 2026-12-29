@@ -25,7 +25,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::core::{GUID, Interface};
 
-use super::call::{CallError, called};
+use super::call::{CallError, called, chain};
 use super::h264::Finished;
 use super::library::{Library, LoadError};
 use super::rate::Rate;
@@ -231,14 +231,6 @@ fn name_of(encoder: &IMFActivate) -> String {
     }
     name.pop();
     String::from_utf16_lossy(&name)
-}
-
-/// `failure` and what caused it, in one line.
-fn chain(failure: &dyn std::error::Error) -> String {
-    std::iter::successors(Some(failure), |failure| failure.source())
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(": ")
 }
 
 /// Why no stream could be started on a card.

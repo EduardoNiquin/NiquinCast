@@ -10,7 +10,6 @@ use std::time::Duration;
 use cast_frame::Frame;
 
 use super::h264::{Finished, Malformed, Stream};
-use super::rate::Rate;
 use super::references::{Order, References};
 use super::turns::{Event, TurnError, Turns};
 
@@ -29,8 +28,10 @@ pub(super) trait Transform {
     /// that were.
     fn order(&mut self, order: Order) -> Result<(), Self::Error>;
 
-    /// Keeps to `rate` from the next picture on.
-    fn set_rate(&mut self, rate: Rate) -> Result<(), Self::Error>;
+    /// Keeps to `bitrate` from the next picture on. It is no higher than
+    /// [the highest](super::rate::Rate::highest) of the rate it was set up
+    /// for.
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), Self::Error>;
 
     /// Gives it `frame`, the picture `number` of the stream.
     fn give(&mut self, frame: &Frame, number: u64) -> Result<(), Self::Error>;
@@ -118,9 +119,9 @@ impl<T: Transform> Session<T> {
         Ok(finished)
     }
 
-    /// Keeps to `rate` from the next frame on.
-    pub(super) fn retarget(&mut self, rate: Rate) -> Result<(), T::Error> {
-        self.transform.set_rate(rate)
+    /// Keeps to `bitrate` from the next frame on.
+    pub(super) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), T::Error> {
+        self.transform.set_bitrate(bitrate)
     }
 
     /// Leaves the frame shown at `lost` and those after it out of what the
@@ -179,7 +180,7 @@ mod tests {
     enum Asked {
         Keyframe,
         Order(Order),
-        Rate(u32),
+        Bitrate(u32),
         Give(u64),
     }
 
@@ -213,8 +214,8 @@ mod tests {
             Ok(())
         }
 
-        fn set_rate(&mut self, rate: Rate) -> Result<(), Refused> {
-            self.asked.push(Asked::Rate(rate.bitrate));
+        fn set_bitrate(&mut self, bitrate: u32) -> Result<(), Refused> {
+            self.asked.push(Asked::Bitrate(bitrate));
             Ok(())
         }
 
@@ -386,13 +387,9 @@ mod tests {
         let mut session = session(false);
         encode(&mut session, 0..2);
 
-        let rate = Rate {
-            bitrate: 2_000_000,
-            buffer: 1,
-        };
-        session.retarget(rate).unwrap();
+        session.set_bitrate(2_000_000).unwrap();
 
         assert_eq!(encode(&mut session, 2..4), []);
-        assert_eq!(session.transform.asked[2], Asked::Rate(2_000_000));
+        assert_eq!(session.transform.asked[2], Asked::Bitrate(2_000_000));
     }
 }

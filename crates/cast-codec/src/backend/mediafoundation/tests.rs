@@ -10,7 +10,8 @@
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use cast_frame::{EncodedFrame, Frame, PixelFormat, Size};
 use windows::Win32::Media::MediaFoundation::{MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT};
@@ -179,8 +180,8 @@ impl Transform for OnCall {
         self.encoder.order(order)
     }
 
-    fn set_rate(&mut self, rate: Rate) -> Result<(), MftError> {
-        self.encoder.set_rate(rate)
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<(), MftError> {
+        self.encoder.set_bitrate(bitrate)
     }
 
     fn give(&mut self, frame: &Frame, number: u64) -> Result<(), MftError> {
@@ -285,10 +286,7 @@ fn windows_own_encoder_goes_on_without_a_keyframe_at_a_new_rate() {
     };
     let mut bytes = |rate: Option<u32>, indices: std::ops::Range<u32>| {
         if let Some(rate) = rate {
-            let frame_rate = target(rate).frame_rate;
-            session
-                .retarget(Rate::of(target(rate), frame_rate))
-                .unwrap();
+            session.set_bitrate(rate).unwrap();
         }
         let first = indices.start;
         let made: Vec<Finished> = indices
@@ -442,6 +440,63 @@ fn a_card_keeps_to_a_cut_in_its_rate_without_a_keyframe() {
         "asked for and spent in the second after, in Mbit/s: {spent:.2?}"
     );
     assert_eq!(keyframes_among(&made), [0]);
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_bitrate_that_grows_starts_the_stream_anew_only_where_it_has_no_room() {
+    let mut encoder = on_the_card(2_000_000, false);
+    let mut made = Vec::new();
+
+    // Up to seven quarters of the first is within the stream.
+    for (place, bitrate) in (0..).zip([2_000_000, 3_500_000, 4_000_000, 7_000_000, 20_000_000]) {
+        encoder.retarget(target(bitrate));
+        made.extend(stream(&mut encoder, place * 10..(place + 1) * 10, moving));
+    }
+
+    assert_eq!(keyframes_among(&made), [0, 20, 40]);
+}
+
+/// What ended a real stream after seconds: an encoder that dies of one of
+/// its changes of rate. Here one that dies shows as a keyframe nobody asked
+/// for, the first of the stream that takes over.
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on, and five minutes"]
+fn a_rate_that_changes_for_minutes_under_frames_that_come_when_they_like() {
+    const PICTURES: u32 = 8;
+    let size = Size::new(1920, 1080);
+    let pictures: Vec<Frame> = (0..PICTURES)
+        .map(|index| frame(size, index, moving))
+        .collect();
+    let mut encoder = on_the_card(12_000_000, false);
+    let started = Instant::now();
+    let (mut made, mut changes) = (0, 0);
+
+    while started.elapsed() < Duration::from_mins(5) {
+        let [chance, more, ..] = noise(made, changes, 0);
+        if started.elapsed().as_secs() > u64::from(changes) {
+            changes += 1;
+            // From 2 to 20 Mbit/s, for all of which the stream has room.
+            encoder.retarget(target(2_000_000 + 70_000 * u32::from(chance)));
+        }
+        // Most come more or less on time, some at once, some after a pause.
+        thread::sleep(Duration::from_millis(match chance % 8 {
+            0 => 0,
+            1 => 120,
+            _ => u64::from(more % 20),
+        }));
+        let picture = &pictures[usize::try_from(made % PICTURES).unwrap()];
+        let frame = encoder
+            .encode(picture)
+            .unwrap_or_else(|failure| panic!("frame {made}, after {changes} changes: {failure:?}"));
+        assert_eq!(
+            frame.keyframe,
+            made == 0,
+            "frame {made}, after {changes} changes"
+        );
+        made += 1;
+    }
+    assert!(changes >= 299, "only {changes} changes, over {made} frames");
 }
 
 /// A desktop with a corner of noise, new in every frame: more than a small
