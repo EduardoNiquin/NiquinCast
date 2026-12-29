@@ -1,4 +1,4 @@
-//! Windows: a tree of programs is a job object.
+//! A tree of programs on Windows: a job object.
 
 use std::ffi::c_void;
 use std::io;

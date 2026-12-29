@@ -1,4 +1,4 @@
-//! Linux: a tree of programs is everything below this one.
+//! A tree of programs on Linux: everything below this one.
 //!
 //! The programs stay in the process group of this one, so that an interrupt
 //! from the terminal, or from `timeout`, still reaches them all. What

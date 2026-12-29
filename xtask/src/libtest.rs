@@ -43,6 +43,12 @@ pub(crate) fn going_on(output: &str) -> Option<String> {
     })
 }
 
+/// Whether `output` says that a program was killed, as the kernel does to one
+/// that goes past a limit on memory.
+pub(crate) fn tells_of_a_kill(output: &str) -> bool {
+    output.contains("(signal: 9, SIGKILL")
+}
+
 /// `text` without the escape codes that colour it, which Cargo writes to a
 /// file too when it is told to.
 fn without_colours(text: &str) -> String {
@@ -96,6 +102,22 @@ test quick ... ok
 
         assert!(!going_on.contains("waits"), "{going_on}");
         assert!(going_on.contains("`Doc-tests first`"), "{going_on}");
+    }
+
+    #[test]
+    fn a_program_that_was_killed_is_told_from_one_that_failed() {
+        let ended = |how: &str| {
+            format!(
+                "error: test failed, to rerun pass `-p first --lib`\n\n\
+                 Caused by:\n  process didn't exit successfully: `first-1` ({how})\n"
+            )
+        };
+
+        assert!(tells_of_a_kill(&ended("signal: 9, SIGKILL: kill")));
+        assert!(!tells_of_a_kill(&ended(
+            "signal: 6, SIGABRT: process abort signal"
+        )));
+        assert!(!tells_of_a_kill(&ended("exit status: 101")));
     }
 
     #[test]

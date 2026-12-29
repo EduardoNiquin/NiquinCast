@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 
 use crate::report::{Report, Status, StepResult};
-use crate::{libtest, process};
+use crate::{backend, libtest, process};
 
 /// Directory, relative to the workspace root, that receives logs and the report.
 const OUTPUT_DIRECTORY: &str = "target/xtask";
@@ -23,6 +23,8 @@ pub(crate) struct Step {
     pub(crate) name: &'static str,
     /// How long the program behind the step may run.
     pub(crate) time_limit: Duration,
+    /// How many bytes of memory it may take, where that can be limited.
+    pub(crate) memory_limit: Option<u64>,
     /// What must be there for the step to run at all.
     pub(crate) need: Option<Need>,
     pub(crate) action: Action,
@@ -172,7 +174,7 @@ impl Step {
             });
         }
         match &self.action {
-            Action::Run(command) => self.run_program(&mut command(root)?, log),
+            Action::Run(command) => self.run_program(command(root)?, log),
             Action::Check(check) => {
                 let problems = check(root)?;
                 std::fs::write(log, problems.join("\n")).context("could not write the log file")?;
@@ -185,30 +187,49 @@ impl Step {
         }
     }
 
-    fn run_program(&self, command: &mut Command, log: &Path) -> anyhow::Result<Outcome> {
+    fn run_program(&self, mut command: Command, log: &Path) -> anyhow::Result<Outcome> {
+        let mut notes = Vec::new();
+        if let Some(limit) = self.memory_limit {
+            let (within_limit, note) = backend::within_memory(command, limit);
+            command = within_limit;
+            notes.push(note);
+        }
         // The program writes straight to the log, so one that is stopped
         // leaves its output on disk and both streams keep their order.
         let stdout = File::create(log).context("could not create the log file")?;
         let stderr = stdout.try_clone().context("could not share the log file")?;
         command.stdout(stdout).stderr(stderr);
 
-        Ok(match process::run(command, self.time_limit)? {
-            Some(status) if status.success() => Outcome::from(Status::Passed),
-            Some(_) => Outcome::from(Status::Failed),
-            None => {
-                let output = std::fs::read(log).context("could not read the log file")?;
-                let going_on = libtest::going_on(&String::from_utf8_lossy(&output));
-                let note = format!(
+        let ended = process::run(&mut command, self.time_limit)?;
+        let passed = ended.is_some_and(|status| status.success());
+        if !passed {
+            let output = std::fs::read(log).context("could not read the log file")?;
+            let output = String::from_utf8_lossy(&output);
+            let reason = if ended.is_none() {
+                Some(format!(
                     "stopped after {} s, {}",
                     self.time_limit.as_secs(),
-                    going_on.as_deref().unwrap_or("without a word")
-                );
-                append(log, &note);
-                Outcome {
-                    status: Status::Failed,
-                    note: Some(note),
-                }
+                    libtest::going_on(&output)
+                        .as_deref()
+                        .unwrap_or("without a word")
+                ))
+            } else if self.memory_limit.is_some() && libtest::tells_of_a_kill(&output) {
+                Some("a program was killed, as one that goes past the limit is".to_owned())
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                append(log, &reason);
+                notes.push(reason);
             }
+        }
+        Ok(Outcome {
+            status: if passed {
+                Status::Passed
+            } else {
+                Status::Failed
+            },
+            note: (!notes.is_empty()).then(|| notes.join("; ")),
         })
     }
 }
@@ -226,6 +247,7 @@ mod tests {
         Step {
             name,
             time_limit: Duration::from_secs(60),
+            memory_limit: None,
             need: None,
             action: Action::Run(Box::new(move |_| Ok(command()))),
         }
@@ -315,6 +337,26 @@ mod tests {
         assert!(note.starts_with("stopped after"), "{note}");
         assert!(log_in(root.path(), "hangs").contains(note));
         assert_eq!(report["steps"][1]["status"], "passed");
+    }
+
+    #[test]
+    fn a_step_with_a_limit_on_memory_says_what_became_of_it() {
+        let root = tempfile::tempdir().unwrap();
+        let limited = Step {
+            memory_limit: Some(1 << 30),
+            ..step("limited", child_that_ends)
+        };
+
+        let report = run(root.path(), &[limited], Unmet::Skip).unwrap();
+
+        assert!(report.passed());
+        let report = report_in(root.path());
+        let note = report["steps"][0]["note"].as_str().unwrap();
+        assert!(
+            note.contains("at most 1 GiB") || note.contains("no limit"),
+            "{note}"
+        );
+        assert!(log_in(root.path(), "limited").contains("the end"));
     }
 
     #[test]

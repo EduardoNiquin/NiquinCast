@@ -10,6 +10,10 @@ use std::time::Duration;
 use crate::pipeline::{Action, Need, Step};
 use crate::{architecture, cargo, process};
 
+/// How much memory tests may take, with the build before them. One that
+/// allocated without end took the whole machine down twice.
+const MEMORY_LIMIT: u64 = 8 << 30;
+
 /// Every gate, cheapest first.
 pub(crate) fn all() -> Vec<Step> {
     vec![fmt(), arch(), lint(), test(), doc(), deny()]
@@ -19,6 +23,7 @@ pub(crate) fn fmt() -> Step {
     Step {
         name: "fmt",
         time_limit: minutes(2),
+        memory_limit: None,
         need: None,
         action: cargo_with(&["fmt", "--all", "--check"]),
     }
@@ -28,6 +33,7 @@ pub(crate) fn arch() -> Step {
     Step {
         name: "arch",
         time_limit: minutes(2),
+        memory_limit: None,
         need: None,
         action: Action::Check(architecture::check),
     }
@@ -37,6 +43,7 @@ pub(crate) fn lint() -> Step {
     Step {
         name: "lint",
         time_limit: minutes(20),
+        memory_limit: None,
         need: None,
         action: cargo_with(&[
             "clippy",
@@ -55,6 +62,7 @@ pub(crate) fn test() -> Step {
     Step {
         name: "test",
         time_limit: minutes(20),
+        memory_limit: Some(MEMORY_LIMIT),
         need: None,
         action: cargo_with(&[
             "test",
@@ -72,6 +80,7 @@ pub(crate) fn doc() -> Step {
     Step {
         name: "doc",
         time_limit: minutes(10),
+        memory_limit: None,
         need: None,
         action: Action::Run(Box::new(|root| {
             let mut command = cargo::command(root);
@@ -90,6 +99,7 @@ pub(crate) fn deny() -> Step {
         name: "deny",
         // It fetches the advisories.
         time_limit: minutes(5),
+        memory_limit: None,
         need: Some(Need {
             is_met: |root| {
                 process::answer(cargo::command(root).args(["deny", "--version"]))
