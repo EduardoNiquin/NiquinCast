@@ -332,6 +332,7 @@ impl Reception<'_> {
             Ok((ending, tally)) => {
                 host::summary(ending, &tally, arrived);
                 if let Some(why) = evicted.filter(|_| ending == Ending::Evicted) {
+                    tracing::info!(fingerprint = %client, ?why, "the client had to leave");
                     farewell::refuse(connection, why, self.stop);
                 }
             }

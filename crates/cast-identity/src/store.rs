@@ -103,7 +103,12 @@ impl<T: Serialize + DeserializeOwned> Store<T> {
         let path = self.path.with_extension(LOCK_EXTENSION);
         let locked = || {
             let mut options = File::options();
-            let file = options.create(true).append(true).open(&path)?;
+            // Windows locks no file that is opened to append to alone.
+            let file = options
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&path)?;
             file.lock()?;
             Ok(file)
         };
