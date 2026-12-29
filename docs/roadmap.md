@@ -813,15 +813,29 @@ Then:
         and its reference pictures kept by this program; Fedora leaves
         H.264 and HEVC out of what its Mesa decodes on AMD's. No software
         driver decodes there, so it needs such a machine
-  - [ ] A stream that the card gives up on goes on on the processor, as on
+  - [x] A stream that the card gives up on goes on on the processor, as on
         Windows, where the processor decodes its codec
+        ([ADR 0066](adr/0066-what-a-machine-can-do.md))
+  - [ ] A stream of HEVC that the card gives up on where the processor
+        decodes H.264 alone, as on Fedora: the client would have to tell its
+        host anew what it decodes
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
       SDL does not use
       ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
       [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
-- [ ] Run-time choice among the backends compiled in (`probe()`)
+- [x] Run-time choice among the backends compiled in. Most of it was there:
+      this step let the processor go on where a card gives up, kept H.264
+      within the level its decoders know, and gave both programs `check`,
+      which says what the machine can do and why it cannot do the rest
+      ([ADR 0066](adr/0066-what-a-machine-can-do.md))
+  - [ ] `check` run on the laptop, as a host and as a client, and on a real
+        desktop of Linux, by the procedure of
+        [ADR 0066](adr/0066-what-a-machine-can-do.md)
+  - [ ] A host whose encoder does not take the size of its screen in the codec
+        agreed on, as NVENC takes no H.264 wider than 4,096: the stream ends
+        at its first frame. The codec is agreed on before the screen is open
 - [ ] All four combinations tested
 
 ## M5 Internet
@@ -935,11 +949,11 @@ it is in the way, or between steps.
       set by the brightness of one made for the purpose
       ([ADR 0021](adr/0021-a-still-picture-and-the-floor-on-quality.md))
 - [ ] A client on Linux without an NVIDIA card that decodes HEVC, and H.264
-      without being a frame late: Fedora's FFmpeg does neither. It also ends
-      the stream at the first keyframe of what NVENC makes in H.264 of a
-      1440p picture, seen on 2026-12-28; the level that the 16 pictures kept
-      call for, 6.0, is the first thing to look at
-      ([ADR 0036](adr/0036-nvenc-by-its-own-interface.md))
+      without being a frame late: Fedora's FFmpeg does neither
+- [x] A client that decodes with OpenH264 ended at the first keyframe of what
+      NVENC makes in H.264 of a 1440p picture, for its level, 6.0. NVENC keeps
+      as many pictures as level 5.2 has room for now
+      ([ADR 0066](adr/0066-what-a-machine-can-do.md))
 - [ ] The CUDA driver is loaded and bound by hand in three crates, each with
       the functions it calls: `cast-capture`, `cast-codec` and `cast-render`.
       One home for it would be a foundation crate

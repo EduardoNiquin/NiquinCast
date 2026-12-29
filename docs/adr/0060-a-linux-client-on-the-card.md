@@ -1,6 +1,7 @@
 # 0060. A Linux client on the graphics card
 
-- Status: accepted
+- Status: accepted; refined by 0066 (the processor goes on with a stream
+  that the card gives up on)
 - Date: 2026-12-28
 - Refines: 0009 (another library of a card's driver, loaded when a program
   runs), 0014 (decoding on the client, without FFmpeg), 0017 (decoding on
