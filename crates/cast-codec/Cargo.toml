@@ -16,6 +16,9 @@ workspace = true
 # The decoders of FFmpeg, which on Windows decode on the graphics card
 # through Direct3D 11.
 ffmpeg = ["dep:ffmpeg-sys-next", "dep:tracing", "dep:windows"]
+# The decoder of NVIDIA's cards, through its own interface, on Linux
+# (ADR 0060). Elsewhere it adds nothing.
+nvdec = ["dep:libloading", "dep:tracing"]
 # The encoder of NVIDIA's cards, through its own interface (ADR 0036).
 nvenc = ["dep:libloading", "dep:tracing"]
 # The encoders of any vendor's cards on Windows, through Media Foundation
@@ -25,10 +28,11 @@ mediafoundation = ["dep:libloading", "dep:tracing", "dep:windows"]
 [dependencies]
 cast-frame.workspace = true
 ffmpeg-sys-next = { workspace = true, optional = true }
-# NVENC's library and the CUDA driver are those of the card's driver,
-# loaded when a host looks for its encoders: a build needs no package of
-# theirs, and a host without them starts and streams uncompressed
-# (ADR 0031, ADR 0036).
+# NVENC's and NVDEC's libraries and the CUDA driver are those of the card's
+# driver, loaded when a program looks for its encoders or decoders: a build
+# needs no package of theirs, a host without them starts and streams
+# uncompressed, and a client decodes with FFmpeg (ADR 0031, ADR 0036,
+# ADR 0060).
 libloading = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing = { workspace = true, optional = true }

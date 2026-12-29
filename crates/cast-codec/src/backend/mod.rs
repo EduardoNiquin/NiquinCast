@@ -1,19 +1,30 @@
 //! Codec implementations.
 
+#[cfg(all(target_os = "linux", any(feature = "nvdec", feature = "nvenc")))]
+mod cuda;
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
 #[cfg(all(feature = "mediafoundation", any(target_os = "windows", test)))]
 mod mediafoundation;
+#[cfg(all(target_os = "linux", feature = "nvdec"))]
+mod nvdec;
 #[cfg(feature = "nvenc")]
 mod nvenc;
 pub mod raw;
 #[cfg(test)]
-#[cfg(any(feature = "ffmpeg", feature = "nvenc"))]
+#[cfg(any(
+    feature = "ffmpeg",
+    feature = "nvenc",
+    all(target_os = "linux", feature = "nvdec")
+))]
 mod testdata;
 
 use cast_frame::{Codec, GpuDevice};
 
 use crate::{Decoder, Encoder, Target};
+
+/// The video codecs a decoder is looked for, most wanted first.
+const DECODED: [Codec; 2] = [Codec::Hevc, Codec::H264];
 
 /// The encoders of this machine's hardware.
 #[derive(Debug, Clone)]
@@ -152,29 +163,38 @@ impl Hardware {
 }
 
 /// A decoder for every video codec this build decodes on this machine, most
-/// wanted first. Which codecs those are depends on the system.
+/// wanted first. Which codecs those are depends on the system and on its
+/// graphics card.
 ///
 /// Given the graphics card a renderer draws with, a decoder decodes on it
 /// where the card decodes the stream, and its pictures stay there for the
-/// renderer to show. Elsewhere, and without a card, it decodes on the
-/// processor.
+/// renderer to show. Elsewhere it decodes on the processor.
+///
+/// Without a card given, every picture comes in memory. On Linux an NVIDIA
+/// card that nobody shares decodes it all the same.
 ///
 /// A build without a backend has none.
 #[must_use]
 pub fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
-    #[cfg(feature = "ffmpeg")]
-    {
-        let boxed = |decoder| Box::new(decoder) as Box<dyn Decoder>;
-        ffmpeg::FfmpegDecoder::every(device)
-            .into_iter()
-            .map(boxed)
-            .collect()
-    }
-    #[cfg(not(feature = "ffmpeg"))]
-    {
-        let _ = device;
-        Vec::new()
-    }
+    #[cfg(all(target_os = "linux", feature = "nvdec"))]
+    let card = nvdec::Card::open(device)
+        .inspect_err(|failure| {
+            tracing::info!(%failure, "this machine has no graphics card that NVDEC decodes on");
+        })
+        .ok();
+    let decoder = |codec: &Codec| -> Option<Box<dyn Decoder>> {
+        #[cfg(all(target_os = "linux", feature = "nvdec"))]
+        if let Some(decoder) = card.as_ref().and_then(|card| card.decoder(*codec)) {
+            return Some(Box::new(decoder));
+        }
+        #[cfg(feature = "ffmpeg")]
+        if let Some(decoder) = ffmpeg::FfmpegDecoder::of(*codec, device) {
+            return Some(Box::new(decoder));
+        }
+        let _ = (codec, device);
+        None
+    };
+    DECODED.iter().filter_map(decoder).collect()
 }
 
 #[cfg(test)]
@@ -195,6 +215,12 @@ mod tests {
         // decoder of their own, which is not found here.
         assert!(codecs.contains(&Codec::H264), "found {codecs:?}");
         assert!(!codecs.contains(&Codec::Raw), "found {codecs:?}");
+        // One of each, whatever decodes it, for a host to choose from.
+        let known: Vec<Codec> = DECODED
+            .into_iter()
+            .filter(|codec| codecs.contains(codec))
+            .collect();
+        assert_eq!(codecs, known);
     }
 
     #[test]

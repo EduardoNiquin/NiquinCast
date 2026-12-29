@@ -26,10 +26,11 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, Size};
 
+pub(crate) use self::card::Device;
 #[cfg(target_os = "linux")]
-pub(crate) use self::cuda::Device;
+use self::cuda as card;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use self::no_device::Device;
+use self::no_device as card;
 use self::session::{FLOOR, Input, Pixels, REFERENCES, Session, SessionError, Shape};
 use crate::{CodecError, Encoder, Target};
 
@@ -178,7 +179,7 @@ impl Encoder for NvencEncoder {
         let (pixels, input) = match frame.buffer() {
             FrameBuffer::Cpu(pixels) => (Pixels::Memory(pixels), Input::Memory),
             FrameBuffer::Gpu(picture) if self.device.holds(picture) => {
-                let resource = Device::resource_of(picture).ok_or(CodecError::UnsupportedFrame(
+                let resource = card::resource_of(picture).ok_or(CodecError::UnsupportedFrame(
                     "a picture on the card that NVENC cannot reach",
                 ))?;
                 (Pixels::Card(resource), Input::Card)

@@ -9,10 +9,11 @@ NVIDIA card; with NVIDIA's own driver the screen goes from the desktop to
 the encoder without leaving the card. A host on Windows streams its primary
 display, encoded in H.264 by any graphics card whose driver brings an
 encoder for Media Foundation. The client decodes the stream and shows it in
-a window. On Windows it decodes on the graphics card where the card takes
-the stream, and in software elsewhere. Without such a card on the host, or a
-codec both sides have, the stream is sent uncompressed. What a Linux host
-plays is heard at the client, in time with the picture.
+a window. On Windows, and on Linux with an NVIDIA card and its own driver, it
+decodes on the graphics card where the card takes the stream, and in software
+elsewhere. Without a card that encodes on the host, or a codec both sides
+have, the stream is sent uncompressed. What a Linux host plays is heard at
+the client, in time with the picture.
 
 ## Requirements
 
@@ -40,6 +41,9 @@ plays is heard at the client, in time with the picture.
   captures in memory where EGL is missing. On Windows it encodes through
   Media Foundation, which the N editions lack until their Media Feature Pack
   is installed, and Windows Server until `Server-Media-Foundation` is.
+- Nothing more for a Linux client that decodes on an NVIDIA card: it loads
+  `libnvcuvid.so.1` and `libcuda.so.1`, which NVIDIA's driver brings, when it
+  starts. Without them FFmpeg decodes, and on Fedora that is H.264 alone.
 - Optional: [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) for the
   dependency audit. The gate is skipped locally when it is missing and always
   runs in CI.
@@ -125,9 +129,12 @@ or `place=Card` on Windows, when it stays on the graphics card,
 `place=Memory` when it comes through memory; a warning says why where the card could have been used and was not.
 `--through-memory` takes it through memory in any case, for a card or a
 desktop that shows it wrong on the way over the card.
-The client says which codecs its system decodes, and with the first
-picture whether it decodes on the graphics card or on the processor. The stream uses the
-first of the host's that the client has. `--bitrate` sets the most megabits
+The client says which codecs it decodes, with the first picture whether it
+decodes on the graphics card or on the processor, and on Linux why not on the
+card. There, with `CUDA_VISIBLE_DEVICES=-1` in its environment, it leaves an
+NVIDIA card alone and decodes on the processor, for a card that shows the
+stream wrong. The stream uses the first of the host's codecs that the client
+has. `--bitrate` sets the most megabits
 per second an encoded stream may take, 20 by default. The host asks its
 encoder for less when the connection carries less, so that on a slow link
 the picture gets coarser instead of late, down to a floor below which it

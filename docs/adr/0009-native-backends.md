@@ -4,8 +4,9 @@
   without naming it), 0013 (FFmpeg), 0014 (FFmpeg on Windows), 0031
   (the libraries of a card's driver, loaded when a program runs), 0036
   (bindings of a driver's library, written by hand and held to its
-  header), 0046 (a backend that links no library), 0050 (Opus) and 0058
-  (a library of Windows' own, loaded when a program runs)
+  header), 0046 (a backend that links no library), 0050 (Opus), 0058
+  (a library of Windows' own, loaded when a program runs) and 0060 (NVDEC's,
+  the same way as NVENC's)
 - Date: 2026-12-16
 - Refines: 0001 (technology stack), 0002 (injected backends)
 
