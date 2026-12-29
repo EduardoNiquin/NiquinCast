@@ -29,8 +29,8 @@ pub enum SearchError {
 /// Has the clients that `guests` admit find the host that proves `identity`
 /// through `server`, for as long as what is returned lives.
 ///
-/// `meet` is given this side's end of what the server carries to each of them,
-/// and has the transport connect to it there. It has to return at once.
+/// `meet` is given each of them that asks, and this side's end of what the
+/// server carries to it, and has the transport connect to it there. It has to return at once.
 ///
 /// # Errors
 ///
@@ -40,11 +40,13 @@ pub fn be_found(
     server: ServerAddress,
     identity: &Identity,
     guests: &Arc<Guests>,
-    meet: impl Fn(Introduced<DuplexStream>) + Send + Sync + 'static,
+    meet: impl Fn(Fingerprint, Introduced<DuplexStream>) + Send + Sync + 'static,
 ) -> Result<Presence, PresenceError> {
     let guests = Arc::clone(guests);
     let is_known = move |client| guests.admits(client).is_some();
-    Presence::begin(server, identity, is_known, move |met| meet(introduced(met)))
+    Presence::begin(server, identity, is_known, move |client, met| {
+        meet(client, introduced(met));
+    })
 }
 
 /// Finds the host that proves `host` through `server`, as the client that

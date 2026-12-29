@@ -3,6 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+/// Bytes of the headers of IP and UDP, which each datagram has on its way
+/// beside what it carries. A small one is little else.
+pub const DATAGRAM_HEADERS: usize = 28;
+
 /// Lets bytes pass at a rate, and as many at once as the rate carries in some
 /// time.
 ///

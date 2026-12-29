@@ -15,7 +15,7 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use cast_core::allowance::Allowance;
+use cast_core::allowance::{Allowance, DATAGRAM_HEADERS};
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, UdpPoller};
 use tokio::sync::mpsc;
@@ -79,7 +79,9 @@ impl AsyncUdpSocket for Socket {
             // QUIC finds out by the silence, as of any network that is gone.
             Err(TrySendError::Closed(())) => return Ok(()),
         };
-        let taken = lock(&self.allowance).take(transmit.contents.len(), Instant::now());
+        // The server counts the headers too.
+        let len = transmit.contents.len() + DATAGRAM_HEADERS;
+        let taken = lock(&self.allowance).take(len, Instant::now());
         if taken.is_err() {
             return Err(io::ErrorKind::WouldBlock.into());
         }

@@ -71,7 +71,7 @@ impl Presence {
     /// When the server says that a client asks for the host, `is_known` is
     /// asked whether the host knows it, on a thread that may block. To one
     /// that it does not know nothing is said, not even that the host is
-    /// there. For one that it does, `meet` is given this side's end of a pipe
+    /// there. For one that it does, `meet` is given it and this side's end of a pipe
     /// to it, or of a relay, as the server says, and has to return at once.
     /// Nobody has proved yet that it is that client. The pipe lasts for some
     /// seconds and carries some kilobytes.
@@ -84,7 +84,7 @@ impl Presence {
         server: ServerAddress,
         identity: &Identity,
         is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
-        meet: impl Fn(Met<DuplexStream>) + Send + Sync + 'static,
+        meet: impl Fn(Fingerprint, Met<DuplexStream>) + Send + Sync + 'static,
     ) -> Result<Self, PresenceError> {
         let host = Arc::new(Host {
             reaching: Arc::new(Reaching::of(server, identity)?),
@@ -121,7 +121,7 @@ impl Drop for Presence {
 struct Host {
     reaching: Arc<Reaching>,
     is_known: Box<dyn Fn(Fingerprint) -> bool + Send + Sync>,
-    meet: Box<dyn Fn(Met<DuplexStream>) + Send + Sync>,
+    meet: Box<dyn Fn(Fingerprint, Met<DuplexStream>) + Send + Sync>,
     /// Places for clients that are attended to. They are those of the host
     /// and not of a connection: a lookup goes on when that ends.
     places: Arc<Semaphore>,
@@ -336,12 +336,12 @@ async fn attend(
     }
     match timeout(ANSWER_TIME, carried_by).await {
         Ok(Ok(Some(pass))) => match relay::enter(Arc::clone(&host.reaching), server, pass).await {
-            Ok(relayed) => (host.meet)(Met::Relay(relayed)),
+            Ok(relayed) => (host.meet)(client, Met::Relay(relayed)),
             Err(error) => tracing::debug!(%error, "a client did not come by the relay"),
         },
         Ok(Ok(None)) => {
             let (pipe, other_end) = duplex(PIPE_ROOM);
-            (host.meet)(Met::Pipe(other_end));
+            (host.meet)(client, Met::Pipe(other_end));
             carry(pipe, visit, words, &say).await;
             let _ = say.send(Message::Over(visit)).await;
         }
@@ -413,7 +413,7 @@ mod tests {
                 drop(gate.read());
                 false
             }),
-            meet: Box::new(|_| {}),
+            meet: Box::new(|_, _| {}),
             places: Arc::new(Semaphore::new(MOST_VISITS)),
         };
         (Arc::new(host), begun)
@@ -487,7 +487,7 @@ mod tests {
         let host = Arc::new(Host {
             reaching: nowhere(),
             is_known: Box::new(|client| client.as_bytes()[0] % 2 == 0),
-            meet: Box::new(move |pipe| {
+            meet: Box::new(move |_, pipe| {
                 // Some are met for longer than others.
                 let mut pipes = pipes.lock().unwrap();
                 pipes.push(pipe);

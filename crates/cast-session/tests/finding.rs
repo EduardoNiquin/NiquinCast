@@ -61,7 +61,7 @@ impl Host {
         let limits = HostPipeline::RECEIVE_LIMITS;
         let listener = QuicListener::bind(LOCALHOST, &identity, limits).unwrap();
         let introducer = introducer(&listener, &identity, &door.guests);
-        let meet = move |met| introducer.introduce(met);
+        let meet = move |client, met| introducer.introduce(client, met);
         let presence = be_found(server.clone(), &identity, &door.guests, meet).unwrap();
         Self {
             address: listener.local_address(),
@@ -169,6 +169,8 @@ fn lying_server(identity: &Identity, another: Introducer) -> ServerAddress {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut client = acceptor.accept(stream).await.unwrap();
+            let shown = client.get_ref().1.peer_certificates().unwrap();
+            let who = tls::proved_by(shown).unwrap();
             // The length, the kind and the host.
             let mut asked = [0; 2 + 1 + 32];
             client.read_exact(&mut asked).await.unwrap();
@@ -177,7 +179,7 @@ fn lying_server(identity: &Identity, another: Introducer) -> ServerAddress {
             client.write_all(&[5, 0, 0x05, 0, 0, 0, 0]).await.unwrap();
 
             let (mut pipe, theirs) = duplex(64 * 1024);
-            another.introduce(Introduced::Pipe(theirs));
+            another.introduce(who, Introduced::Pipe(theirs));
             let mut words = Words::default();
             let _ = words.pass(&mut client, &mut pipe).await;
         });
@@ -259,7 +261,7 @@ fn a_server_that_lies_about_who_asks_does_not_get_anybody_in() {
     let introducer = introducer(&listener, &host, &door.guests);
     // What a host is given whose server says that its friend asks for it.
     let (theirs, pipe) = duplex(64 * 1024);
-    introducer.introduce(Introduced::Pipe(pipe));
+    introducer.introduce(friend.fingerprint(), Introduced::Pipe(pipe));
 
     let stranger = Identity::generate().unwrap();
     let limits = ClientPipeline::RECEIVE_LIMITS;

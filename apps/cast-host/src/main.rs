@@ -429,7 +429,7 @@ fn found_through(
         move |client| guests.admits(client).is_some()
     };
     let introducer = listener.introducer(identity, Direct::default(), is_known)?;
-    let meet = move |met| introducer.introduce(met);
+    let meet = move |client, met| introducer.introduce(client, met);
     Ok(cast_session::be_found(
         server.clone(),
         identity,

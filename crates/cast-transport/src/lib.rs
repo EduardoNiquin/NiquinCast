@@ -227,7 +227,8 @@ pub enum Introduced<P> {
 }
 
 /// Datagrams that somebody else carries between two machines, each whole or
-/// not at all, for as long as this lasts.
+/// not at all, for as long as this lasts. Both queues end when nobody carries
+/// them any more.
 ///
 /// It lets go of what it cannot carry soon: a queue that is full is no reason
 /// to wait for more than a moment.
@@ -237,7 +238,8 @@ pub struct Relay {
     pub outgoing: mpsc::Sender<Bytes>,
     /// Gives those of the peer.
     pub incoming: mpsc::Receiver<Bytes>,
-    /// Bits a second that each side may send, which it is to keep to.
+    /// Bits a second that each side may send, which it is to keep to. The
+    /// headers of IP and UDP are among them.
     pub rate: u64,
 }
 

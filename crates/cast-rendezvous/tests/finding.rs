@@ -57,7 +57,7 @@ impl Host {
         let clients: Vec<_> = clients.iter().map(|client| client.fingerprint()).collect();
         let (met, pipes) = mpsc::channel();
         let is_known = move |client| clients.contains(&client);
-        let presence = Presence::begin(server.clone(), &identity, is_known, move |by| {
+        let presence = Presence::begin(server.clone(), &identity, is_known, move |_, by| {
             let Met::Pipe(pipe) = by else {
                 panic!("the server has no relay")
             };

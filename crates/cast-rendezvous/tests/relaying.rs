@@ -81,7 +81,7 @@ impl Setting {
             address_of(server, &self.server),
             &self.host,
             move |client| client == known,
-            move |by| {
+            move |_, by| {
                 if let Met::Relay(relayed) = by {
                     let _ = met.send(relayed);
                 }

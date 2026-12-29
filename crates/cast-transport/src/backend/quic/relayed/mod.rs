@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use cast_core::allowance::DATAGRAM_HEADERS;
 use cast_identity::{Fingerprint, Identity};
 use quinn::VarInt;
 use tokio::time::timeout;
@@ -29,6 +30,9 @@ use crate::{Connection, ReceiveLimits, Relay, TransportError};
 /// here: this one is for documentation, and so nobody's.
 const PEER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 443);
 
+/// Bytes of the datagrams that QUIC cuts a message into here.
+const DATAGRAM: u64 = 1_200;
+
 /// How long a client waits for the host to answer, which is at the relay by
 /// then.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,7 +47,7 @@ pub(super) fn connect(
     direct: &Direct,
 ) -> Result<Connection, TransportError> {
     let (mut config, refused) = tls::client(Some(host), identity, limits, true)?;
-    config.transport_config(transport_within(limits, Some(relay.rate / 8)));
+    config.transport_config(transport_within(limits, Some(ceiling(&relay))));
     let runtime = Endpoint::runtime()?;
     let endpoint = Endpoint::relayed(Socket::over(relay), runtime, None)?;
     let connected = endpoint.runtime.block_on(async {
@@ -79,30 +83,46 @@ pub(super) fn connect(
     Ok(connection)
 }
 
-/// The client that comes through `relay`, which is accepted with `config` if
-/// the `offer` is for it.
+/// The most that QUIC may send through `relay`, in bytes a second: its rate
+/// without the headers of the datagrams, which count too.
+fn ceiling(relay: &Relay) -> u64 {
+    let headers = u64::try_from(DATAGRAM_HEADERS).unwrap_or(u64::MAX);
+    relay.rate / 8 * DATAGRAM / (DATAGRAM + headers)
+}
+
+/// The `client` that comes through `relay`, which is accepted with `config` if
+/// it is that one and the `offer` is for it. It is not waited for once the
+/// relay is over, as it is when the client has left.
 pub(super) fn accept(
+    client: Fingerprint,
     relay: Relay,
     mut config: quinn::ServerConfig,
     limits: ReceiveLimits,
     offer: &Arc<Offer>,
 ) -> Option<Client> {
-    config.transport_config(transport_within(limits, Some(relay.rate / 8)));
+    config.transport_config(transport_within(limits, Some(ceiling(&relay))));
     let runtime = Endpoint::runtime().ok()?;
+    let outgoing = relay.outgoing.clone();
     let endpoint = Endpoint::relayed(Socket::over(relay), runtime, Some(config)).ok()?;
     let connection = endpoint.runtime.block_on(async {
-        timeout(HANDSHAKE_TIMEOUT, direct::accept_only(&endpoint, PEER))
-            .await
-            .ok()?
+        tokio::select! {
+            accepted = timeout(HANDSHAKE_TIMEOUT, direct::accept_only(&endpoint, PEER)) => {
+                accepted.ok()?
+            }
+            () = outgoing.closed() => None,
+        }
     });
+    // The relay lasts for as long as anybody has this.
+    drop(outgoing);
     let Some(connection) = connection else {
         tracing::debug!("nobody came through the relay");
         return None;
     };
     // The relay is for one client, and it is here.
     endpoint.quic.set_server_config(None);
-    if !offer.is_for(&connection) || !direct::is_wanted_by_both(&connection) {
-        tracing::debug!("whoever came through the relay is not known");
+    let is_there = tls::proved_by(&connection) == Some(client);
+    if !is_there || !offer.is_for(&connection) || !direct::is_wanted_by_both(&connection) {
+        tracing::debug!("whoever came through the relay is not known, or another one");
         return None;
     }
     // One search at a time.

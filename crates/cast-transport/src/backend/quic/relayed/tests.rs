@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 
 use super::super::direct::tests::{NOBODY, honest, stun_server_that_says};
 use super::*;
+use crate::backend::quic::config::INTRODUCED_CLIENTS;
 use crate::backend::quic::{Introducer, QuicListener, connect_introduced};
 use crate::testing::{PATIENCE, bounded};
 use crate::{Accepted, Delivery, HangUp, Introduced, Listener, Received};
@@ -37,6 +38,8 @@ const A_MOMENT: Duration = Duration::from_millis(300);
 struct Carrier {
     /// Bytes that were carried, both ways.
     carried: Arc<AtomicU64>,
+    /// Held by each of the two ways that is in use.
+    in_use: Arc<()>,
     runtime: Option<Runtime>,
 }
 
@@ -45,16 +48,19 @@ impl Carrier {
     fn between_two(rate: u64) -> (Self, Relay, Relay) {
         let runtime = Endpoint::runtime().unwrap();
         let bytes = Arc::new(AtomicU64::new(0));
+        let in_use = Arc::new(());
         let lane = || {
             let (enter, mut entered) = mpsc::channel::<Bytes>(32);
             let (leave, left) = mpsc::channel(256);
             let bytes = Arc::clone(&bytes);
+            let in_use = Arc::clone(&in_use);
             runtime.spawn(async move {
                 while let Some(datagram) = entered.recv().await {
                     let len = u64::try_from(datagram.len()).unwrap();
                     bytes.fetch_add(len, Ordering::Relaxed);
                     let _ = leave.try_send(datagram);
                 }
+                drop(in_use);
             });
             (enter, left)
         };
@@ -67,6 +73,7 @@ impl Carrier {
         let ends = (end(to_client, at_host), end(to_host, at_client));
         let carrier = Self {
             carried: bytes,
+            in_use,
             runtime: Some(runtime),
         };
         (carrier, ends.0, ends.1)
@@ -105,9 +112,9 @@ impl Host {
         }
     }
 
-    fn meets(&self, relay: Relay) {
+    fn meets(&self, client: Fingerprint, relay: Relay) {
         self.introducer
-            .introduce(Introduced::<DuplexStream>::Relay(relay));
+            .introduce(client, Introduced::<DuplexStream>::Relay(relay));
     }
 
     fn accepted(&mut self) -> Accepted {
@@ -138,8 +145,8 @@ impl Pair {
     fn connected(rate: u64, host: Direct, client: &Direct) -> Self {
         let mut host = Host::that(true, host);
         let (carrier, at_host, at_client) = Carrier::between_two(rate);
-        host.meets(at_host);
         let who = Identity::generate().unwrap();
+        host.meets(who.fingerprint(), at_host);
         let client = connected(at_client, host.identity.fingerprint(), &who, client).unwrap();
         let accepted = host.accepted();
         assert_eq!(accepted.client, who.fingerprint());
@@ -278,9 +285,9 @@ fn whoever_is_at_the_other_end_of_a_relay_in_the_place_of_the_host_is_refused() 
     let another = Host::that(true, honest());
     let expected = Identity::generate().unwrap().fingerprint();
     let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
-    another.meets(at_host);
-
     let client = Identity::generate().unwrap();
+    another.meets(client.fingerprint(), at_host);
+
     let refused = connected(at_client, expected, &client, &honest()).unwrap_err();
 
     let proved = another.identity.fingerprint().to_string();
@@ -291,9 +298,9 @@ fn whoever_is_at_the_other_end_of_a_relay_in_the_place_of_the_host_is_refused() 
 fn a_client_that_the_host_does_not_know_is_not_let_in_by_a_relay() {
     let mut host = Host::that(false, honest());
     let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
-    host.meets(at_host);
-
     let client = Identity::generate().unwrap();
+    host.meets(client.fingerprint(), at_host);
+
     // It is done with the handshake before the host turns it away.
     let met = connected(at_client, host.identity.fingerprint(), &client, &honest());
 
@@ -302,6 +309,78 @@ fn a_client_that_the_host_does_not_know_is_not_let_in_by_a_relay() {
         let lost = bounded(move || client.receiver.recv(PATIENCE));
         assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
     }
+}
+
+#[test]
+fn whoever_proves_another_identity_than_was_introduced_is_not_let_in_by_a_relay() {
+    let mut host = Host::that(true, honest());
+    let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
+    host.meets(Identity::generate().unwrap().fingerprint(), at_host);
+
+    let client = Identity::generate().unwrap();
+    let _met = connected(at_client, host.identity.fingerprint(), &client, &honest());
+
+    assert!(host.listener.accept(A_MOMENT).is_none());
+}
+
+#[test]
+fn a_client_that_comes_by_many_relays_and_says_nothing_keeps_no_other_out() {
+    let mut host = Host::that(true, honest());
+    let silent = Identity::generate().unwrap().fingerprint();
+    // More than there are places for clients that are being met.
+    let _held: Vec<_> = (0..2 * INTRODUCED_CLIENTS)
+        .map(|_| {
+            let (carrier, at_host, at_client) = Carrier::between_two(PLENTY);
+            host.meets(silent, at_host);
+            (carrier, at_client)
+        })
+        .collect();
+
+    let another = Identity::generate().unwrap();
+    let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
+    host.meets(another.fingerprint(), at_host);
+    let fingerprint = host.identity.fingerprint();
+    let _client = connected(at_client, fingerprint, &another, &honest()).unwrap();
+
+    assert_eq!(host.accepted().client, another.fingerprint());
+}
+
+#[test]
+fn a_client_that_leaves_the_relay_before_it_is_met_can_come_again_at_once() {
+    let mut host = Host::that(true, honest());
+    let client = Identity::generate().unwrap();
+    let (carrier, at_host, at_client) = Carrier::between_two(PLENTY);
+    host.meets(client.fingerprint(), at_host);
+    thread::sleep(A_MOMENT);
+
+    drop((carrier, at_client));
+
+    let left_at = Instant::now();
+    let fingerprint = host.identity.fingerprint();
+    // The host finds out in a moment, and not when it has waited in vain.
+    thread::sleep(A_MOMENT);
+    let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
+    host.meets(client.fingerprint(), at_host);
+    let _client = connected(at_client, fingerprint, &client, &honest()).unwrap();
+    assert_eq!(host.accepted().client, client.fingerprint());
+    assert!(left_at.elapsed() < HANDSHAKE_TIMEOUT / 2);
+}
+
+#[test]
+fn a_relay_is_let_go_of_by_both_once_their_connection_is_over() {
+    let mut pair = Pair::kept_apart(PLENTY);
+    pair.talks();
+    let Pair {
+        client,
+        host,
+        hang_up,
+        carrier,
+    } = pair;
+    assert_eq!(Arc::strong_count(&carrier.in_use), 3);
+
+    drop((client, host, hang_up));
+
+    assert!(eventually(|| Arc::strong_count(&carrier.in_use) == 1));
 }
 
 #[test]
@@ -318,7 +397,8 @@ fn a_client_that_is_hung_up_on_is_gone_from_the_relay_too() {
 
 #[test]
 fn a_socket_over_a_relay_takes_no_more_than_the_rate_and_says_when_it_takes_more() {
-    // 1,000 bytes a millisecond, and a tenth of a second of them at once.
+    // 1,000 bytes a millisecond, headers and all, and a tenth of a second of
+    // them at once.
     let (outgoing, mut left) = mpsc::channel(1_000);
     let relay = Relay {
         outgoing,
@@ -329,7 +409,7 @@ fn a_socket_over_a_relay_takes_no_more_than_the_rate_and_says_when_it_takes_more
     let transmit = Transmit {
         destination: PEER,
         ecn: None,
-        contents: &[7; 1_000],
+        contents: &[7; 1_000 - DATAGRAM_HEADERS],
         segment_size: None,
         src_ip: None,
     };
@@ -354,7 +434,7 @@ fn a_socket_over_a_relay_takes_no_more_than_the_rate_and_says_when_it_takes_more
     });
     assert!(matches!(writable, Ok(Ok(()))));
     assert_eq!(sent(1), 1);
-    assert_eq!(left.try_recv().unwrap(), [7; 1_000][..]);
+    assert_eq!(left.try_recv().unwrap(), transmit.contents);
 }
 
 #[test]
@@ -386,4 +466,16 @@ fn a_side_that_has_much_to_say_keeps_to_the_rate_of_the_relay() {
     assert!(u128::from(carried) > most / 2, "{carried} of {most}");
     // An encoder that asks is told to stay within it.
     assert!(found.is_some_and(|found| found <= RATE), "{found:?}");
+}
+
+#[test]
+fn quic_leaves_room_in_the_rate_for_the_headers_that_count_too() {
+    let relay = Relay {
+        outgoing: mpsc::channel(1).0,
+        incoming: mpsc::channel(1).1,
+        // A thousand datagrams of 1,200 bytes a second.
+        rate: 8 * 1_228_000,
+    };
+
+    assert_eq!(ceiling(&relay), 1_200_000);
 }

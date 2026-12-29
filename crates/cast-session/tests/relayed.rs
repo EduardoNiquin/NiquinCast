@@ -82,7 +82,7 @@ impl Setting {
         let guests = Arc::clone(&door.guests);
         let is_known = move |client| guests.admits(client).is_some();
         let introducer = listener.introducer(&host, of_the_host, is_known).unwrap();
-        let meet = move |met| introducer.introduce(met);
+        let meet = move |client, met| introducer.introduce(client, met);
         let address = address_of(at, &server);
         let presence = be_found(address, &host, &door.guests, meet).unwrap();
         let paired_at = listener.local_address();
