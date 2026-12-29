@@ -1,5 +1,6 @@
 //! The page of who comes in to this computer.
 
+use cast_core::trouble::Trouble;
 use cast_identity::{KnownClient, Rights};
 use eframe::egui::{RichText, Ui};
 
@@ -16,14 +17,18 @@ use crate::words::Words;
 const NAME_WIDTH: f32 = 280.0;
 
 pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
+    let words = scene.words;
     let settings = model.preferences.settings();
     let this = &mut model.this_computer;
-    let words = scene.words;
+    let mut wants_another_port = false;
     match this.state(scene.machine) {
         Ok(state) => card(ui, |ui| match state {
+            State::Off if this.trouble == Some(Trouble::PortTaken) => {
+                wants_another_port = without_a_port(ui, this, settings, scene);
+            }
             State::Off => off(ui, this, settings, scene),
             State::Starting => starting(ui, this, scene),
-            State::On(on) => show_on(ui, this, &on, scene),
+            State::On(on) => show_on(ui, this, &on, settings, scene),
             State::Stopping => {
                 ui.label(words.stopping);
             }
@@ -32,6 +37,9 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     }
     ui.add_space(12.0);
     clients(ui, this, scene);
+    if wants_another_port {
+        model.start_on_another_port(scene.machine);
+    }
 }
 
 fn off(ui: &mut Ui, this: &mut ThisComputer, settings: &Settings, scene: &Scene<'_>) {
@@ -48,6 +56,32 @@ fn off(ui: &mut Ui, this: &mut ThisComputer, settings: &Settings, scene: &Scene<
     }
 }
 
+/// Nobody can come in for want of a port. Says whether the user wants to use
+/// another one.
+fn without_a_port(
+    ui: &mut Ui,
+    this: &mut ThisComputer,
+    settings: &Settings,
+    scene: &Scene<'_>,
+) -> bool {
+    let words = scene.words;
+    ui.horizontal(|ui| {
+        dot(ui, colours(ui).faded, false);
+        title(ui, words.off);
+    });
+    show_trouble(ui, this, words);
+    ui.label(words.another_port_note);
+    ui.add_space(8.0);
+    let pressed = ui.horizontal_wrapped(|ui| {
+        let wants_another = main_button(ui, words.another_port).clicked();
+        if ui.button(words.try_again).clicked() {
+            this.start(scene.machine, settings);
+        }
+        wants_another
+    });
+    pressed.inner
+}
+
 fn starting(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
     title(ui, scene.words.starting);
     ui.label(scene.words.starting_note);
@@ -58,7 +92,7 @@ fn starting(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
 }
 
 /// Others may come in.
-fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
+fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, settings: &Settings, scene: &Scene<'_>) {
     let words = scene.words;
     ui.horizontal(|ui| {
         dot(ui, colours(ui).open, true);
@@ -69,6 +103,11 @@ fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
         None => ui.label(words.nobody_connected),
     };
     note(ui, words.on_note);
+    match on.has_icon {
+        Some(true) => note(ui, words.icon),
+        Some(false) => note(ui, words.no_icon),
+        None => {}
+    }
     ui.add_space(8.0);
 
     if let Some(code) = &on.code {
@@ -88,6 +127,7 @@ fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
         }
         show_trouble(ui, this, words);
         show_address(ui, on, words);
+        offer_to_restart(ui, this, settings, scene);
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if main_button(ui, words.let_in).clicked() {
@@ -98,6 +138,29 @@ fn show_on(ui: &mut Ui, this: &mut ThisComputer, on: &On, scene: &Scene<'_>) {
             }
         });
     }
+}
+
+/// Says that the host runs by other settings than `settings`, if it does, and
+/// has it start again if the user wants that. Says whether it does.
+pub(super) fn offer_to_restart(
+    ui: &mut Ui,
+    this: &mut ThisComputer,
+    settings: &Settings,
+    scene: &Scene<'_>,
+) -> bool {
+    if !this.runs_otherwise(settings) {
+        return false;
+    }
+    let words = scene.words;
+    ui.add_space(4.0);
+    ui.label(words.other_settings);
+    if this.has_somebody() {
+        note(ui, words.cuts_off);
+    }
+    if ui.button(words.restart).clicked() {
+        this.restart(scene.machine);
+    }
+    true
 }
 
 /// What the other computer is told to connect to.
@@ -117,6 +180,17 @@ fn show_address(ui: &mut Ui, on: &On, words: &Words) {
     });
     if on.is_only_here {
         wrong(ui, words.only_here);
+    }
+    if let Some(remedy) = &on.remedy {
+        wrong(ui, words.firewall);
+        if ui.button(words.copy_command).clicked() {
+            ui.copy_text(remedy.clone());
+        }
+    }
+    match on.is_findable {
+        Some(true) => note(ui, words.findable),
+        Some(false) => wrong(ui, words.not_findable),
+        None => {}
     }
 }
 

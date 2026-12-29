@@ -13,6 +13,8 @@ use cast_core::app;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Guests, Rights, private};
 
+use crate::HostOrder;
+
 use super::{
     ASK_EXTENSION, Answer, Ask, AskId, DeskError, Invitation, LOCK, STATUS, Served, Status, about,
 };
@@ -43,6 +45,13 @@ pub trait Attended: Send + Sync {
     /// Whether that stream goes through a server.
     fn is_relayed(&self) -> bool;
 
+    /// Whether it is connected to the server through which clients are to
+    /// find it, if they are.
+    fn is_findable(&self) -> Option<bool>;
+
+    /// Whether its icon is on the desktop, once that is known.
+    fn has_icon(&self) -> Option<bool>;
+
     /// Makes sure that clients can control this machine, which may take as
     /// long as its user takes to answer the desktop.
     ///
@@ -63,26 +72,31 @@ struct Pending {
 }
 
 impl Desk {
-    /// Takes the desk in `directory`, or nothing if another host has it.
-    /// What somebody asked of a host before is not asked of this one.
+    /// Takes the desk in `directory` for a host that runs by `order`, or
+    /// nothing if another host has it. What somebody asked of a host before is
+    /// not asked of this one.
     ///
     /// # Errors
     ///
     /// Returns a [`DeskError`] when there can be no desk there.
-    pub fn taken_in(directory: &Path) -> Result<Option<Self>, DeskError> {
+    pub fn taken_in(directory: &Path, order: HostOrder) -> Result<Option<Self>, DeskError> {
         private::make_dir(directory).map_err(about(directory))?;
         let Some(lock) = lock(&directory.join(LOCK))? else {
             return Ok(None);
         };
+        let said = Status {
+            order: Some(order),
+            ..Status::default()
+        };
         let desk = Self {
             directory: directory.to_owned(),
-            said: Mutex::default(),
+            said: Mutex::new(said.clone()),
             lock,
         };
         for (_, path) in desk.asks()? {
             remove(&path);
         }
-        desk.write(&Status::default())?;
+        desk.write(&said)?;
         Ok(Some(desk))
     }
 
@@ -135,13 +149,16 @@ impl Desk {
         }
     }
 
-    /// Says whom the host streams to, and which code it shows.
+    /// Says who finds the host, whom it streams to and which code it shows.
     fn show(&self, guests: &Guests, host: &dyn Attended) {
         let is_relayed = host.is_relayed();
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
+        let (is_findable, has_icon) = (host.is_findable(), host.has_icon());
         let invited = guests.invited(Instant::now());
         self.say(|status| {
+            status.is_findable = is_findable;
+            status.has_icon = has_icon;
             status.client = client;
             status.is_relayed = is_relayed;
             let shown = status.invitation.take();
@@ -267,7 +284,7 @@ fn leave_to_control(host: &Arc<dyn Attended>) -> Receiver<Result<(), Trouble>> {
 }
 
 /// Locks the file at `path`, or gives up when somebody else has it for long.
-fn lock(path: &Path) -> Result<Option<File>, DeskError> {
+pub(super) fn lock(path: &Path) -> Result<Option<File>, DeskError> {
     let file = private::open_to_lock(path).map_err(about(path))?;
     let deadline = Instant::now() + PATIENCE;
     loop {

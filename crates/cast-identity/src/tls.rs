@@ -242,7 +242,7 @@ mod tests {
         }
         server
             .negotiated_key_exchange_group()
-            .map(|group| group.name())
+            .map(SupportedKxGroup::name)
     }
 
     /// A client of another program, which wants the first of `groups` most.

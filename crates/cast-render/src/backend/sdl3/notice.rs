@@ -5,21 +5,24 @@ use sdl3::render::WindowCanvas;
 use super::text::{self, Spot};
 use crate::RenderError;
 
-/// How to get rid of the window. In one that covers the display nothing
-/// else says so.
-const WAY_OUT: &str = "Ctrl+Alt+Shift+Q closes this window.";
-
 /// A text in the middle of the window, over what it showed last.
 #[derive(Debug)]
-pub(super) struct Notice(String);
+pub(super) struct Notice {
+    text: String,
+    /// How to get rid of the window.
+    way_out: &'static str,
+}
 
 impl Notice {
-    pub(super) fn saying(text: &str) -> Self {
-        Self(text.to_owned())
+    pub(super) fn saying(text: &str, way_out: &'static str) -> Self {
+        Self {
+            text: text.to_owned(),
+            way_out,
+        }
     }
 
     pub(super) fn draw(&self, canvas: &mut WindowCanvas) -> Result<(), RenderError> {
-        text::draw(canvas, &[&self.0, WAY_OUT], Spot::Middle)
+        text::draw(canvas, &[&self.text, self.way_out], Spot::Middle)
     }
 }
 

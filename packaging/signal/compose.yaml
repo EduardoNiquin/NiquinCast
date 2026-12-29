@@ -1,0 +1,26 @@
+# The signaling service as a container that starts again by itself, with
+# `podman compose` or `docker compose`. See README.md, beside this file.
+services:
+  cast-signal:
+    image: localhost/cast-signal
+    build:
+      context: ../..
+      dockerfile: packaging/signal/Containerfile
+    # The network of the machine itself. Through a network of containers the
+    # connections may all seem to come from one address, and what one address
+    # may have is what keeps strangers from taking everything.
+    network_mode: host
+    command: ["--listen", "0.0.0.0:8443"]
+    volumes:
+      - data:/data
+    restart: unless-stopped
+    # It needs the network and its own directory, and gets nothing else.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+
+volumes:
+  data:
+    name: cast-signal

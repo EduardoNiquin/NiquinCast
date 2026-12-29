@@ -1,0 +1,12 @@
+# What a container is built from: the workspace, and nothing that was built
+# or belongs to somebody's machine.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!.cargo
+!apps
+!crates
+!packaging
+!xtask
+**/target

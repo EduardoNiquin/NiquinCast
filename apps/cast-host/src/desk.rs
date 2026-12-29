@@ -1,16 +1,19 @@
 //! This host as the interface reaches it, while it runs.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_identity::{Fingerprint, Guests, Rights};
+use cast_local::HostOrder;
 use cast_local::desk::{Attended, Desk};
+use cast_rendezvous::Presence;
 use cast_session::{Place, StopSignal};
 
 use crate::controls::Controls;
+use crate::sign::Sign;
 use crate::trouble;
 
 /// The desk of this host, if it has one, attended to until this is dropped.
@@ -27,16 +30,21 @@ struct Host {
     place: Arc<Place>,
     controls: Arc<Controls>,
     stop: StopSignal,
+    /// What has it found through a server, if its user named one.
+    presence: OnceLock<Presence>,
+    /// Whether its icon is on the desktop, once that is known.
+    has_icon: Mutex<Option<bool>>,
     /// Whether it has got as far as to listen, and ends in an orderly way
     /// when `stop` is raised.
     listens: AtomicBool,
 }
 
 impl Reachable {
-    /// Takes the desk of the hosts of this machine and attends to it. A host
-    /// without one, because another has it or its files cannot be used,
-    /// streams all the same.
+    /// Takes the desk of the hosts of this machine for this one, which runs by
+    /// `order`, and attends to it. A host without one, because another has it
+    /// or its files cannot be used, streams all the same.
     pub(crate) fn begin(
+        order: HostOrder,
         guests: &Arc<Guests>,
         place: &Arc<Place>,
         controls: &Arc<Controls>,
@@ -46,10 +54,12 @@ impl Reachable {
             place: Arc::clone(place),
             controls: Arc::clone(controls),
             stop: stop.clone(),
+            presence: OnceLock::new(),
+            has_icon: Mutex::default(),
             listens: AtomicBool::new(false),
         });
         let over = StopSignal::new();
-        let desk = taken().map(Arc::new);
+        let desk = taken(order).map(Arc::new);
         let attending = desk.as_ref().and_then(|desk| {
             let desk = Arc::clone(desk);
             let guests = Arc::clone(guests);
@@ -67,6 +77,23 @@ impl Reachable {
             over,
             attending,
         }
+    }
+
+    /// Keeps `presence`, which has the host found through a server, and says
+    /// from now on how it stands.
+    pub(crate) fn is_found_by(&self, presence: Presence) {
+        // There is one server.
+        let _ = self.host.presence.set(presence);
+    }
+
+    /// Shows the user of this machine that the host lets its `guests` in, for
+    /// as long as what is returned lives.
+    pub(crate) fn sign(&self, guests: &Arc<Guests>) -> Sign {
+        let host: Arc<dyn Attended> = Arc::<Host>::clone(&self.host);
+        let told = Arc::clone(&self.host);
+        Sign::of(&host, guests, move |has_icon| {
+            *told.has_icon.lock().unwrap_or_else(PoisonError::into_inner) = Some(has_icon);
+        })
     }
 
     /// Says that the host listens on `address` from now on.
@@ -90,9 +117,9 @@ impl Drop for Reachable {
 }
 
 /// The desk, unless there is none for this host.
-fn taken() -> Option<Desk> {
+fn taken(order: HostOrder) -> Option<Desk> {
     let directory = paths::desk_dir().ok()?;
-    match Desk::taken_in(&directory) {
+    match Desk::taken_in(&directory, order) {
         Ok(Some(desk)) => Some(desk),
         Ok(None) => {
             tracing::warn!("another host runs, and it is the one that the interface shows");
@@ -115,6 +142,14 @@ impl Attended for Host {
         self.place.is_relayed()
     }
 
+    fn is_findable(&self) -> Option<bool> {
+        self.presence.get().map(Presence::is_connected)
+    }
+
+    fn has_icon(&self) -> Option<bool> {
+        *self.has_icon.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn allow_control(&self) -> Result<(), Trouble> {
         self.controls.open().map_err(|error| {
             let why = app::chain(error.as_ref());
@@ -127,7 +162,7 @@ impl Attended for Host {
     }
 
     fn stop(&self) {
-        tracing::info!("asked to stop by the interface");
+        tracing::info!("asked to stop by the user of this machine");
         if !self.listens.load(Ordering::Acquire) {
             // It may wait for its user to answer the desktop, which nothing
             // interrupts, and has nobody to say goodbye to.

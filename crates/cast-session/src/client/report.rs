@@ -1,10 +1,10 @@
 //! What a client says, once a second, about the stream it shows.
 
-use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use cast_core::metrics::{self, Unit};
+use cast_words::Stream;
 
 use super::journey::Stages;
 use crate::measure::{self, REPORT_INTERVAL, Span};
@@ -244,6 +244,36 @@ impl Report {
         self.fps + self.bitrate + self.skipped + self.lost <= 0.0 && self.sound.is_none()
     }
 
+    /// The report in the few words a title bar has room for, which are those
+    /// of `words`.
+    pub(crate) fn caption(&self, words: &Stream) -> String {
+        let ms = |time: Duration| format!("{:.0}", time.as_secs_f64() * 1_000.0);
+        let mut parts = vec![
+            format!("{:.0} fps", self.fps),
+            format!("{:.1} Mbit/s", self.bitrate / 1e6),
+        ];
+        if let (Some((latency, _)), Some(stages)) = (self.latency, self.stages) {
+            let names = &words.stages;
+            let known = [
+                (names.host, Some(stages.host)),
+                (names.path, Some(stages.path)),
+                (names.queue, Some(stages.queue)),
+                (names.decode, Some(stages.decode)),
+                (names.show, Some(stages.present)),
+                (names.screen, stages.screen),
+            ];
+            let known = known.into_iter();
+            let each: Vec<_> = known
+                .filter_map(|(name, time)| Some(format!("{name} {}", ms(time?))))
+                .collect();
+            parts.push(format!("{} ms ({})", ms(latency), each.join(" + ")));
+        }
+        if let Some(sound) = self.sound {
+            parts.push(format!("{} {} ms", words.sound, ms(sound.latency)));
+        }
+        parts.join(" \u{b7} ")
+    }
+
     /// Records the report as the metrics of a client, and says it in one
     /// line of the log.
     pub(crate) fn publish(&self) {
@@ -296,40 +326,14 @@ impl Report {
     }
 }
 
-/// The report in the few words a title bar has room for.
-impl fmt::Display for Report {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mbit = self.bitrate / 1e6;
-        write!(f, "{:.0} fps \u{b7} {mbit:.1} Mbit/s", self.fps)?;
-        let ms = |time: Duration| time.as_secs_f64() * 1_000.0;
-        if let (Some((latency, _)), Some(stages)) = (self.latency, self.stages) {
-            write!(
-                f,
-                " \u{b7} {:.0} ms (host {:.0} + path {:.0} + queue {:.0} + decode {:.0} + show {:.0}",
-                ms(latency),
-                ms(stages.host),
-                ms(stages.path),
-                ms(stages.queue),
-                ms(stages.decode),
-                ms(stages.present),
-            )?;
-            if let Some(screen) = stages.screen {
-                write!(f, " + screen {:.0}", ms(screen))?;
-            }
-            f.write_str(")")?;
-        }
-        if let Some(sound) = self.sound {
-            write!(f, " \u{b7} sound {:.0} ms", ms(sound.latency))?;
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use cast_words::Language;
+
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+    const ENGLISH: Stream = Language::English.words().stream;
 
     fn stages(host: u32, path: u32, queue: u32, decode: u32, present: u32) -> Stages {
         Stages {
@@ -470,7 +474,7 @@ mod tests {
         };
 
         assert_eq!(
-            report.to_string(),
+            report.caption(&ENGLISH),
             "60 fps \u{b7} 2.3 Mbit/s \u{b7} 312 ms (host 9 + path 138 + queue 152 + decode 6 + show 7)"
         );
     }
@@ -515,7 +519,7 @@ mod tests {
         };
 
         assert_eq!(
-            report.to_string(),
+            report.caption(&ENGLISH),
             "60 fps \u{b7} 2.3 Mbit/s \u{b7} 324 ms (host 9 + path 138 + queue 152 + decode 6 + show 7 + screen 12)"
         );
     }
@@ -550,7 +554,7 @@ mod tests {
 
         assert!(!report.is_still());
         assert_eq!(
-            report.to_string(),
+            report.caption(&ENGLISH),
             "0 fps \u{b7} 0.0 Mbit/s \u{b7} sound 40 ms"
         );
     }
@@ -568,6 +572,6 @@ mod tests {
             sound: None,
         };
 
-        assert_eq!(report.to_string(), "30 fps \u{b7} 0.5 Mbit/s");
+        assert_eq!(report.caption(&ENGLISH), "30 fps \u{b7} 0.5 Mbit/s");
     }
 }

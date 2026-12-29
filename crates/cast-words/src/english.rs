@@ -1,0 +1,111 @@
+//! What is said in English.
+
+use cast_core::trouble::Trouble;
+use cast_identity::Rights;
+
+use crate::{Host, Stages, Stream, Words};
+
+pub(crate) const WORDS: Words = Words {
+    trouble,
+    stream: Stream {
+        waiting: "Connected. The other computer has not shown its screen yet: somebody may \
+                  have to allow it there.",
+        way_out: "Ctrl+Alt+Shift+Q closes this window.",
+        stages: Stages {
+            host: "host",
+            path: "path",
+            queue: "queue",
+            decode: "decode",
+            show: "show",
+            screen: "screen",
+        },
+        sound: "sound",
+        relayed: "through the server",
+    },
+    host: Host {
+        nobody: "This computer can be reached. Nobody is connected.",
+        connected: |name, may| match may {
+            Rights::Watch => format!("{name} is watching this computer."),
+            Rights::Control => format!("{name} is watching and controlling this computer."),
+        },
+        open: "Open NiquinCast",
+        stop: "Stop allowing access",
+    },
+};
+
+fn trouble(trouble: Trouble) -> &'static str {
+    match trouble {
+        Trouble::Unreachable => {
+            "It does not answer. See that it is on, that it allows access, and that the address is \
+             its own."
+        }
+        Trouble::AnotherComputer => {
+            "Another computer answers at its address. If it is the same one, set up anew, add it \
+             again with a new code. If it is not, its address has changed, or somebody is between \
+             the two."
+        }
+        Trouble::BadAddress => "No computer is found at that address.",
+        Trouble::ServerUnreachable => {
+            "It does not answer at its address, and the server that finds it elsewhere does not \
+             answer either. See that this computer is on the Internet and the server is running."
+        }
+        Trouble::AnotherServer => {
+            "It does not answer at its address, and who answers as your server is another one. \
+             Copy the line that your server shows into Settings again."
+        }
+        Trouble::NotFound => {
+            "It is not found. It has to be on, allow access and have the same server in its \
+             settings. If it does, it no longer knows this computer: add it again with a new code."
+        }
+        Trouble::NoPath => {
+            "It is there, but the networks between the two let no connection through. Try from \
+             another network, or with a VPN that both are in."
+        }
+        Trouble::Unpaired => {
+            "The two computers do not know each other any more. Add it again with a new code."
+        }
+        Trouble::Busy => "It is busy with somebody else. Try again once they are done.",
+        Trouble::HostHasNoScreen => {
+            "It could not show its screen. Its desktop may be waiting for somebody to allow it."
+        }
+        Trouble::Replaced => "You connected to it from another window, and it goes on there.",
+        Trouble::NotInviting => {
+            "It shows no code. Ask for a new one there: each is good for one computer and a few \
+             minutes."
+        }
+        Trouble::WrongCode => {
+            "That is not its code. Look at it again. If you typed it right, somebody may be \
+             between the two computers."
+        }
+        Trouble::Unproven => {
+            "Whoever answered is not the computer that shows the code. Somebody may be between \
+             the two."
+        }
+        Trouble::OtherIsOlder => "The other computer has an older version. Update it there.",
+        Trouble::ThisIsOlder => "This computer has an older version. Update it here.",
+        Trouble::NoCommonCodec => "The two computers share no video format.",
+        Trouble::Lost => "The connection was lost.",
+        Trouble::NoWindow => "The window to show it could not be opened.",
+        Trouble::NoScreen => {
+            "The screen of this computer cannot be shared. If your desktop asked you, you have to \
+             say yes."
+        }
+        Trouble::NoControl => {
+            "Your desktop does not let this computer be controlled. If it asked you, you have to \
+             say yes. You can also let them watch only."
+        }
+        Trouble::PortTaken => {
+            "The port that this computer listens on cannot be used: another program has it, or \
+             the system keeps it for itself."
+        }
+        Trouble::CannotListen => {
+            "The address that this computer listens on is not one of its own. Change it in Settings."
+        }
+        Trouble::Files => "The files of NiquinCast cannot be read or written.",
+        Trouble::NotInstalled => {
+            "A part of NiquinCast is missing. All of its programs have to be in the same folder."
+        }
+        Trouble::Crashed => "The program closed all of a sudden. Try again.",
+        Trouble::Other => "Something went wrong. The log has the details.",
+    }
+}

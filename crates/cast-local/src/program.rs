@@ -31,16 +31,33 @@ impl Program {
         Self::spawned(beside_this_one(name)?, arguments)
     }
 
+    /// Starts the program called `name` that lies beside this one, whose
+    /// window comes to the front if the desktop gave a `token` for that.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the system says when it cannot be started.
+    pub fn start_in_front(name: &str, token: Option<String>) -> io::Result<Self> {
+        /// Where a new window looks for it. Other systems have none.
+        const TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+
+        let mut command = Command::new(beside_this_one(name)?);
+        command.envs(token.map(|token| (TOKEN, token)));
+        Self::run(&mut command)
+    }
+
     fn spawned(program: impl AsRef<OsStr>, arguments: &[String]) -> io::Result<Self> {
-        let mut command = Command::new(program);
+        Self::run(Command::new(program).args(arguments))
+    }
+
+    fn run(command: &mut Command) -> io::Result<Self> {
         // What it has to say is in its log. One that writes where nobody
         // reads any more would fail.
         command
-            .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let child = backend::without_a_terminal(&mut command).spawn()?;
+        let child = backend::without_a_terminal(command).spawn()?;
         Ok(Self { child })
     }
 
@@ -110,7 +127,7 @@ fn answer(
 }
 
 /// Where the program called `name` is that was installed with this one.
-fn beside_this_one(name: &str) -> io::Result<PathBuf> {
+pub(crate) fn beside_this_one(name: &str) -> io::Result<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     Ok(std::env::current_exe()?.with_file_name(file))
 }

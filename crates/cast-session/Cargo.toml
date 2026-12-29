@@ -24,6 +24,7 @@ cast-proto.workspace = true
 cast-render.workspace = true
 cast-rendezvous.workspace = true
 cast-transport.workspace = true
+cast-words.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

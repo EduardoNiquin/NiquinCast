@@ -3,8 +3,8 @@
 - Status: accepted; refined by 0055 (a factory opens the sound too), 0064
   (more reasons for a refusal, one of them in the middle of a stream, four
   strangers at the door at the most, and an end to the time a client takes to
-  leave) and 0069 (a client that another program started leaves the
-  explaining to it)
+  leave), 0069 (a client that another program started leaves the
+  explaining to it) and 0073 (it says so in the language of the user)
 - Date: 2026-12-28
 - Refines: 0002 (the threads of a host), 0004 (what waits for clients is a
   contract), 0005 (where the fingerprint lives), 0007 (what a stop may leave

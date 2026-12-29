@@ -11,10 +11,6 @@ use crate::{Fingerprint, ForgetError, StoreError};
 /// File of the list, in the directory it is kept in.
 const FILE: &str = "clients.json";
 
-/// The least digits of a fingerprint that name a client. Fewer could be
-/// meant for a name.
-const LEAST_DIGITS: usize = 8;
-
 /// What a client may do with a host that knows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -88,7 +84,8 @@ impl KnownClients {
         let digits = whom.to_ascii_lowercase();
         let is_named = |client: &KnownClient| client.name.as_deref() == Some(whom);
         let begins_so = |client: &KnownClient| {
-            digits.len() >= LEAST_DIGITS && client.fingerprint.to_string().starts_with(&digits)
+            digits.len() >= Fingerprint::LEAST_DIGITS
+                && client.fingerprint.to_string().starts_with(&digits)
         };
         self.0.change(|known| {
             let mut found =

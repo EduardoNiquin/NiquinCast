@@ -30,11 +30,11 @@ OPTIONS="--listen 0.0.0.0:8443"
 ```
 
 and open TCP 8443 in the firewalls in the place of 443, and UDP 8443 with
-`--relay`: the two always have the same number. A web server that offers HTTP/3 has
-UDP 443 as well. The web server stays as it is. If one of your machines is in a network that does not let it out to that
-port, the way around it is a second public address for the server: the web
-server listens on the first one alone, and this on the second, with
-`--listen 192.0.2.10:443`.
+`--relay`: the two always have the same number. A web server that offers HTTP/3
+has UDP 443 as well. The web server stays as it is. If one of your machines is in
+a network that does not let it out to that port, the way around it is a second
+public address for the server: the web server listens on the first one alone, and
+this on the second, with `--listen 192.0.2.10:443`.
 
 Do not have the web server pass these connections on, as nginx can with
 `ssl_preread`. To `cast-signal` they would all come from one address, that of
@@ -42,7 +42,49 @@ the web server, and what one address may have is all that keeps strangers from
 taking the rest: whoever opens 16 connections and proves a made-up identity on
 each would shut out your machines and everybody else.
 
-## Installing it
+## In a container
+
+With podman or Docker, in the root of the repository. It listens on TCP 8443,
+which needs no right, and with `--relay` on UDP 8443 too:
+
+```bash
+podman build -t localhost/cast-signal -f packaging/signal/Containerfile .
+podman run -d --name cast-signal --network host --restart unless-stopped \
+  --read-only --cap-drop all --security-opt no-new-privileges \
+  --memory 256m --pids-limit 64 -v cast-signal:/data localhost/cast-signal
+podman logs cast-signal
+```
+
+or `podman compose -f packaging/signal/compose.yaml up -d`, or the same with
+`docker`. The log has the line that both machines need, as below.
+
+- **Options** go at the end of `podman run`, or into `command` of
+  `compose.yaml`, and replace what is there:
+  `--listen 0.0.0.0:8443 --host 1b22… --relay 10`.
+- **`--network host` stays.** Through a network of containers all connections
+  may seem to come from one address, with what is said above of a web server.
+- **The volume `cast-signal` is the identity of the server.** To move the
+  server with its line to another machine, stop it and take both along:
+
+  ```bash
+  podman volume export cast-signal -o identity.tar
+  podman save localhost/cast-signal -o cast-signal.tar
+  ```
+
+  and there, before `podman run`:
+
+  ```bash
+  podman load -i cast-signal.tar
+  podman volume create cast-signal
+  podman volume import cast-signal identity.tar
+  ```
+
+  `identity.tar` is a secret: whoever has it can pass for the server. Only the
+  name or the address in the line changes.
+- **After a restart of the machine**, podman without root starts it again only
+  with `systemctl --user enable podman-restart` and `loginctl enable-linger`.
+
+## Installing it without one
 
 Build it on the server, or on a machine whose C library is not newer. It needs
 the Rust toolchain and a C compiler, and none of the libraries of the other
@@ -78,8 +120,11 @@ cast-host --signal signal.example:443/3f9c…
 cast-client --signal signal.example:443/3f9c… 192.0.2.7:47800
 ```
 
-The address after it is the one that the host was paired at. It is only its
-name here, and nobody connects to it; `cast-client --paired` lists them.
+The address after it is the one that the host was paired at;
+`cast-client --paired` lists them. The client tries it first and the server a
+second later, so the same command works on the network of the host and away from
+it. In the window of `niquincast` the server has a field in *Settings*, on both
+machines.
 
 ## Options
 
@@ -131,8 +176,8 @@ One stream of 20 Mbit/s took about one hundredth of a core of a desktop computer
 and no memory worth naming. What decides how good it is is how far the server is from
 the two: choose one between them.
 
-The title of the client's window ends in *through the server* while a stream goes
-there. The log of the server says every ten minutes how many streams there are, and
+The title of the client's window ends in *through the server*, in its language,
+while a stream goes there. The log of the server says every ten minutes how many streams there are, and
 how much it was in that time and in this month.
 
 Host, client and server have to be of the same version. If one of them says that the
@@ -148,8 +193,8 @@ The log has no address and no fingerprint of anybody. Every ten minutes in
 which something happened it has four counts: hosts that are there, clients that
 asked, those that a host answered, and connections it let go of. Many of the
 last are normal on the internet. What was passed on is one more line, without a
-name. The count of the month is in `.local/share/niquincast/relay-traffic`, and
-goes on after a restart. If the server says that it does not understand that file,
+name. The count of the month is in `.local/share/niquincast/relay-traffic`, in
+`/data` in a container, and goes on after a restart. If the server says that it does not understand that file,
 remove it, and it counts from nothing.
 
 To update it, put the new program in the place of the old one and restart it.

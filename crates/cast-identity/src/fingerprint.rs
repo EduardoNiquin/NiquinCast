@@ -20,12 +20,22 @@ const LEN: usize = 32;
 pub struct Fingerprint([u8; LEN]);
 
 impl Fingerprint {
+    /// How many of its first digits stand for all of them, at least.
+    pub(crate) const LEAST_DIGITS: usize = 8;
+
     /// The fingerprint of a DER-encoded `certificate`: its SHA-256 digest.
     #[must_use]
     pub fn of_certificate(certificate: &[u8]) -> Self {
         let mut bytes = [0; LEN];
         bytes.copy_from_slice(digest(&SHA256, certificate).as_ref());
         Self(bytes)
+    }
+
+    /// How it begins: what somebody is called who has no name, and enough to
+    /// find them by.
+    #[must_use]
+    pub fn first_digits(&self) -> String {
+        self.to_string()[..Self::LEAST_DIGITS].to_owned()
     }
 
     /// The digest itself.

@@ -55,7 +55,7 @@ pub(super) fn connect(
         }
     });
     let connection = connected
-        .map_err(|why| TransportError::Connect(refusal_of(&refused, host).unwrap_or(why)))?;
+        .map_err(|why| refusal_of(&refused, host).unwrap_or(TransportError::Connect(why)))?;
 
     if !direct::is_wanted_by_both(&connection) {
         // Every host that takes clients from a relay looks for direct paths.

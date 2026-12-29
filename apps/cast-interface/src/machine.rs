@@ -3,7 +3,7 @@
 
 mod this;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
@@ -45,6 +45,13 @@ pub(crate) trait Machine {
     fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble>;
     /// The address by which others on its network reach it, if it has one.
     fn network_address(&self) -> Option<IpAddr>;
+    /// An address like `listen` with another port, on which nobody listens
+    /// and the system lets a program do so.
+    fn another_port(&self, listen: SocketAddr) -> Option<SocketAddr>;
+    /// Finds out, in the background, whether the firewall of the system keeps
+    /// others from its host. What an administrator can do about it then is
+    /// what is returned.
+    fn remedy_for_the_firewall(&self) -> Receiver<Option<String>>;
 
     /// Has both programs try what they need, in the background.
     fn check(&self) -> Receiver<Checked>;

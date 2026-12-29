@@ -157,7 +157,7 @@ by the month, and what leaves it is often counted.
 
 - In the log of both programs when a connection goes through the server.
 - In the title of the window and in the report over the picture, which end in
-  *through the server* for as long as it does.
+  *through the server*, in the language of the user, for as long as it does.
 - At the desk of a host (ADR 0069), as `is_relayed`, for the interface to show.
 
 ### Where it lives
