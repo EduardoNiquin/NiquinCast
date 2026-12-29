@@ -26,6 +26,8 @@ mod library;
 mod nv12;
 #[cfg(target_os = "windows")]
 mod pictures;
+#[cfg(target_os = "windows")]
+mod prompt;
 mod rate;
 mod references;
 mod session;

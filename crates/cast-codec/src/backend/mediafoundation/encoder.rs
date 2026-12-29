@@ -10,6 +10,7 @@ use super::device::{Device, DeviceError};
 use super::fineness::can_be_finer;
 use super::h264::Finished;
 use super::nv12;
+use super::prompt::FineTimer;
 use super::rate::Rate;
 use super::session::{Session, SessionError};
 use super::transform::{Mft, MftError, Setup};
@@ -35,6 +36,8 @@ pub(crate) struct MediaFoundationEncoder {
 /// A stream that runs, and what it was started for.
 struct Open {
     session: Session<Mft>,
+    /// Ends with the stream, if Windows granted it.
+    _timer: Option<FineTimer>,
     size: Size,
     frame_rate: NonZeroU32,
     rate: Rate,
@@ -76,6 +79,7 @@ impl MediaFoundationEncoder {
                     .map_err(|cause| Failure::Open { size, cause })?;
                 vacant.insert(Open {
                     session,
+                    _timer: FineTimer::start(),
                     size,
                     frame_rate,
                     rate,

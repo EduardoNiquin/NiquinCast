@@ -625,22 +625,22 @@ fn what_a_card_encodes_comes_back_as_good_as_the_same_picture() {
 /// Frame `index` of a stream of `picture` as a capturer that puts the
 /// screen on the card makes it: the second of two NV12 textures.
 #[allow(unsafe_code, reason = "Direct3D is reached only through unsafe calls")]
-fn on_card(index: u32, picture: Picture) -> Frame {
+fn on_card(size: Size, index: u32, picture: Picture) -> Frame {
     use cast_frame::{FrameBuffer, GpuPicture};
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_BIND_RENDER_TARGET, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 
-    let made = frame(SIZE, index, picture);
+    let made = frame(size, index, picture);
     let FrameBuffer::Cpu(pixels) = made.buffer() else {
         unreachable!("made of packed pixels");
     };
-    let mut planes = vec![0; Frame::yuv420_len(SIZE).unwrap()];
-    super::nv12::convert(pixels, SIZE, &mut planes);
+    let mut planes = vec![0; Frame::yuv420_len(size).unwrap()];
+    super::nv12::convert(pixels, size, &mut planes);
     let description = D3D11_TEXTURE2D_DESC {
-        Width: SIZE.width,
-        Height: SIZE.height,
+        Width: size.width,
+        Height: size.height,
         MipLevels: 1,
         ArraySize: 2,
         Format: DXGI_FORMAT_NV12,
@@ -656,7 +656,7 @@ fn on_card(index: u32, picture: Picture) -> Frame {
     let black = vec![0; planes.len()];
     let slice_of = |bytes: &[u8]| D3D11_SUBRESOURCE_DATA {
         pSysMem: bytes.as_ptr().cast(),
-        SysMemPitch: SIZE.width,
+        SysMemPitch: size.width,
         SysMemSlicePitch: 0,
     };
     let contents = [slice_of(&black), slice_of(&planes)];
@@ -673,7 +673,7 @@ fn on_card(index: u32, picture: Picture) -> Frame {
     }
     .unwrap();
     let picture = GpuPicture::new(texture.unwrap(), 1, Box::new(()));
-    Frame::from_gpu(SIZE, picture, pts_of(index)).unwrap()
+    Frame::from_gpu(size, picture, pts_of(index)).unwrap()
 }
 
 #[test]
@@ -687,7 +687,7 @@ fn a_picture_on_the_card_is_encoded_where_it_is_in_the_stream_that_runs() {
             let frame = if index < 30 {
                 frame(SIZE, index, moving)
             } else {
-                on_card(index, moving)
+                on_card(SIZE, index, moving)
             };
             encoder
                 .encode(&frame)
@@ -705,4 +705,31 @@ fn a_picture_on_the_card_is_encoded_where_it_is_in_the_stream_that_runs() {
             shown.pts()
         );
     }
+}
+
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_picture_on_the_card_becomes_a_frame_within_ten_milliseconds() {
+    let size = Size::new(1920, 1080);
+    let pictures = [0, 1, 2, 3].map(|index| on_card(size, index, moving));
+    let mut encoder = on_the_card(20_000_000, false);
+    let started = Instant::now();
+
+    // As a screen gives them, one every sixtieth of a second: a card that
+    // is given them back to back does not get to rest, and is faster.
+    let mut took: Vec<Duration> = (0..300)
+        .map(|index| {
+            thread::sleep((started + pts_of(index)).saturating_duration_since(Instant::now()));
+            let given = Instant::now();
+            encoder.encode(&pictures[index as usize % 4]).unwrap();
+            given.elapsed()
+        })
+        .collect();
+
+    took.sort();
+    let (median, slow) = (took[150], took[285]);
+    assert!(
+        median < Duration::from_millis(10),
+        "half of the frames took {median:?} at most, 95 of 100 {slow:?}"
+    );
 }
