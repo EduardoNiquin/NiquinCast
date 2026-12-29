@@ -898,7 +898,9 @@ Then:
         started again, and what the client says where no path opens
   - [ ] A stream whose path dies looks for another through the server instead
         of ending: the server in the place of the first connection of
-        [ADR 0065](adr/0065-a-direct-path-that-may-fail.md)
+        [ADR 0065](adr/0065-a-direct-path-that-may-fail.md). One whose server
+        passes streams on has that since
+        [ADR 0072](adr/0072-a-relay-of-the-users-own.md); this is for the others
   - [ ] Pairing through the server. A client that has a code does not know whom
         to ask for: a short name for a host while it pairs, which says nothing
         of the code and cannot be guessed in the time there is
