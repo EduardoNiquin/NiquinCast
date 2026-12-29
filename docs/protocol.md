@@ -1116,7 +1116,7 @@ and the clients these answer. A pass is
 
 | Field | Type | Meaning |
 |---|---|---|
-| rate | `u32` | Thousands of bits a second that whoever has it may send |
+| rate | `u32` | Thousands of bits a second that whoever has it may send, 28 bytes for the headers of each datagram among them |
 | key | 32 bytes | What it signs with |
 | sealed | 133 bytes | What the server knows of it, which nobody else can read |
 
@@ -1134,6 +1134,7 @@ is lost.
 |---|---|---|
 | mark | 8 bytes | `\0nqrelay` |
 | kind | `u8` | From a machine `0x01` enter, `0x02` leave; from the server `0x03` show, `0x04` wait, `0x05` ready, `0x06` closed |
+| count | `u64` | From a machine: larger than in any that it sent before with this pass |
 | sealed | 133 bytes | From a machine: of its pass |
 | cookie | 16 bytes | From a machine, and in *show* |
 | signature | 32 bytes | HMAC-SHA256 with the key of the pass, over all that comes before |
@@ -1147,11 +1148,14 @@ is lost.
    100 ms, and from another port if it has heard nothing for two seconds. It gives
    the server up after ten.
 5. One that needs the relay no more says *leave*, and the server says *closed* to
-   the other. It says so too to whoever comes with an old pass, and to all when the
+   the other. It says so too to both when either was silent for 15 seconds and
+   their place is given back, when they are introduced again, and to all when the
    traffic of the month is used up.
 
-The server says nothing to whoever is not signed for. It gives a place back when
-either machine was silent for 15 seconds.
+The server says nothing to whoever is not signed for, to one whose count is not
+larger than the last it heard with that pass, and to one with an old pass: of two that
+were introduced again since, or that have no place. For a minute after its start it
+takes passes of two that it does not know, which it may have given before.
 
 **By TCP** come those that UDP brings no answer from in 1.5 seconds. They connect as
 ever, and say *enter* as a message. After *ready* there are no messages on that

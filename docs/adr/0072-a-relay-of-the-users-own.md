@@ -68,7 +68,13 @@ by the month, and what leaves it is often counted.
   then on.
 - An old pass is taken for the first minute after the server's start, by whoever
   was there before it. Later there is nothing to come back to: without a new
-  introduction, and so without the host, nobody gets in.
+  introduction, and so without the host, nobody gets in. Two that were introduced
+  since the start are put out by no old pass, also if the clock was set back
+  and the old one has the larger number.
+- **The host meets each client once at a time**, by the fingerprint that the server
+  names and before it has said anything. It has to prove that one then. So
+  a client that comes and says nothing holds one of the four places, and none once it
+  has left.
 
 ### By UDP, and by TCP where nothing else gets out
 
@@ -82,7 +88,10 @@ by the month, and what leaves it is often counted.
   those behind it for a round trip, and a stream goes on coming meanwhile. QUIC
   between the two sees a round trip that grows and nothing else, and frames that
   are old by the time they arrive are worth nothing. So little is let wait:
-  - each end has the system hold no more than the rate carries in 200 ms;
+  - each end, the server too, has the system hold no more than the rate carries in
+    200 ms, and on Linux no more than 16 KB of what has not left yet. The first alone
+    does not do: what a rate of 20 Mbit/s carries in 200 ms is a second of a link of
+    5. The second does not depend on the link;
   - what waits for that at the server for 100 ms is left out, the oldest first,
     which QUIC hears as a loss and the host as a frame to make up for;
   - a side that sends does not hand on more than that takes, so the host finds its
@@ -98,6 +107,9 @@ by the month, and what leaves it is often counted.
   more, and hands on no more than that. The encoder follows, as on any link.
 - The server holds each machine to the same rate, with room for half a second, and
   loses what is beyond. Only a program that is not ours finds out.
+- **The headers of IP and UDP count**, 28 bytes for each datagram, on both sides.
+  Otherwise one byte at a time would get 29 times the rate through. So a stream has
+  2 % less than the number.
 - **The window allows for the 25 ms that an acknowledgement may wait.** With a rate
   that cannot grow and a server two milliseconds away the window held less than
   one frame, and the host skipped a picture in five for a queue that was not
@@ -116,8 +128,16 @@ by the month, and what leaves it is often counted.
   and what is sent again are not in it.
 - The count is kept in a file, by the month of the calendar at Greenwich, written
   once a minute and when the server ends. A server that is killed forgets a
-  minute. A file that says something else keeps the server from starting: to begin
-  from nothing without a word could cost money.
+  minute. What could not be written is written the next time.
+- **If the file cannot be used when the server starts, it passes nothing on**, says
+  so, and has hosts found as without a relay. That is so if it cannot be read or
+  written, and if it says something else: to begin from nothing without a word
+  could cost money.
+- **A count begins anew with a later month alone.** A machine without a clock of its
+  own starts in 1970, and that would have been another month. With the clock
+  behind the count goes on for the month it was in, and the log says so. A
+  file from a month that is still to come, by a clock that was ahead, is for the
+  user to remove.
 - When the month is used up the streams that go by the relay end, and those on a
   direct path go on.
 - Every ten minutes in which something was passed on the log says how many streams
@@ -131,16 +151,28 @@ by the month, and what leaves it is often counted.
   first knock is a cookie that is worked out from the address and the minute, and
   nothing is kept for it. Until it comes back from there nothing else is sent to
   that address, and nobody is moved to it. The answer has 41 or 57 bytes for a
-  knock of 190. So a pass that somebody records and sends from a false address
-  brings a third of what it costs.
+  knock of 198.
+- **Each knock has a count, and one that is not newer than the last is not
+  answered.** So what somebody records and sends again does nothing. Without that
+  whoever sees the packets of a machine, and can send it some, had its side
+  of the stream sent to an address of theirs: they have it sign the cookie that
+  they were given there.
+- **An old pass is not answered either**, but in the first minute. Whoever loses their
+  place is told so once, when it happens.
+- **A knock is taken from what its machine may send**, and what the pass and the count
+  say is looked at before the signature. So whoever has a pass cannot keep
+  the relay busy with answers.
 - **Whoever is passed on has a place, and places are few.** They are given back when
   either leaves, or has said nothing for 15 seconds, or has not come in that
   time.
 - The relay has a thread of its own, so that a flood of handshakes, which keep the
   other threads busy, does not hold a stream up. A core that is wholly taken does.
-- An address that is on the way between a machine and the server can keep the two
-  apart, as anywhere. It cannot send for them: a datagram that QUIC did not make is
-  thrown away by the other machine.
+- Whoever is on the way between a machine and the server can keep the two apart, as
+  anywhere. They cannot send for them: a datagram that QUIC did not make is
+  thrown away by the other machine. What is left of the above is for one who can also
+  hold a knock back, or have it arrive from their address first. They get one side of
+  the stream there, encrypted, as they see it on its way already, until that machine
+  has heard nothing for half a second and knocks again.
 
 ### What happens in the middle
 
@@ -206,6 +238,52 @@ By UDP the relay is no worse than the link. By TCP it is a stream that can be
 watched, and with loss it is a poor one: TCP itself makes less of such a link than
 the link carries, and stands still for each packet it lost. These are one run
 each.
+
+**What the limits do for a connection by TCP** was measured when it turned out that
+the server had set none for its own end. First without QUIC: datagrams at 20 Mbit/s,
+which nobody slows down, for a client behind 5 Mbit/s with 40 ms there and back. How
+old they are when they arrive, in the median and for 99 of 100, one run each:
+
+| Queue of the link, loss | No limit | 200 ms of the rate | And 16 KB that have not left |
+|---|---|---|---|
+| 128 KB, none | 1.17, 1.55 s | 1.27, 1.65 s | 0.36, 0.62 s |
+| 128 KB, 1 % | 0.45, 0.80 s | 2.55, 3.62 s | 0.24, 0.44 s |
+| 1 MB, none | 1.94, 5.30 s | 1.16, 1.56 s | 0.57, 1.15 s |
+
+What is left with all of it is what waits at the server for up to 100 ms, and what
+is on its way: TCP fills the queue of the link, whatever its sender is told, and 128 KB
+are 0.2 s of it. A link of 50 Mbit/s shows no difference, with 24 ms in each.
+Where the system knows no such limit, as on Windows, it is the middle column.
+
+Then with QUIC, the stream of the table above, three runs of 18 seconds each. It
+hears by the round trip that a queue grows and has slowed down long before, so
+the limits are for when it has not yet:
+
+| Loss | Limits of the server | Frames a second | Latency, median | Worst second |
+|---|---|---|---|---|
+| none | None | 58, 59, 60 | 70, 69, 66 ms | 76, 79, 74 ms |
+| none | Both | 59, 59, 60 | 68, 67, 62 ms | 74, 77, 72 ms |
+| 1 % | None | 27, 29, 27 | 109, 110, 115 ms | 250, 283, 262 ms |
+| 1 % | Both | 27, 30, 28 | 99, 105, 115 ms | 239, 143, 299 ms |
+
+**A flood at the UDP port**, on the loopback interface, beside a stream of 20 Mbit/s,
+in the release build. How much of the stream was lost, and its delay one way in the
+median:
+
+| What comes | A second | Lost before | Lost now |
+|---|---|---|---|
+| Nothing | | none, 0.2 ms | none, 0.2 ms |
+| Anything, or what looks like a knock | 200,000 | none, 0.2 ms | none, 0.2 ms |
+| Knocks with an old pass | 200,000 | 30 %, 23 ms | none, 0.2 ms |
+| One knock with a good pass, again and again | 200,000 | 25 %, 22 ms | none, 0.2 ms |
+| New knocks with good passes | 200,000 | 25 %, 22 ms | none, 0.2 ms |
+| New knocks with good passes | 840,000 | not measured | 12 %, 5 ms |
+| Any of the others | 840,000 to 870,000 | not measured | none, 0.3 ms |
+
+Another measurement of the first version had 31 % for signed knocks at 200,000 a
+second, and nothing for anything else at 850,000. What costs is to check a signature,
+to make another and to send it. A flood that fills the link to the server is not in
+this, and nothing here helps against it.
 
 **When a direct path dies** the picture stands still for 247 to 298 ms, 286 in the
 median of 12 cuts, as in ADR 0065. **When the server is started again**, and is away

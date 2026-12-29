@@ -194,8 +194,10 @@ which something happened it has four counts: hosts that are there, clients that
 asked, those that a host answered, and connections it let go of. Many of the
 last are normal on the internet. What was passed on is one more line, without a
 name. The count of the month is in `.local/share/niquincast/relay-traffic`, in
-`/data` in a container, and goes on after a restart. If the server says that it does not understand that file,
-remove it, and it counts from nothing.
+`/data` in a container, and goes on after a restart. If the log says that the
+traffic cannot be counted, hosts are found all the same, and no stream is passed on:
+put right what it names, or remove that file to count from nothing, and restart the
+server.
 
 To update it, put the new program in the place of the old one and restart it.
 Hosts connect again by themselves. Streams on a direct path do not notice, and those
