@@ -913,6 +913,9 @@ Then:
   - [ ] A server behind a web server that has port 443: the PROXY protocol, which
         says where each connection came from, believed from the address of that
         web server alone. Until then all would share the limits of one address
+  - [ ] New identities on P-256 in the place of P-384, those that are there staying as
+        they are: what a server spends on a handshake would go from 1.05 to
+        0.14 ms, where both have one
   - [ ] A host and a client that try the known address and the server at once,
         so that nobody has to say which
 - [ ] NAT traversal, as asked for by the user on 2026-12-21 after the way

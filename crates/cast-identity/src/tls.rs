@@ -7,6 +7,7 @@
 use std::sync::{Arc, OnceLock};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::ring::kx_group;
 use rustls::crypto::{
     CryptoProvider, WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature,
 };
@@ -102,7 +103,12 @@ fn provider() -> Arc<CryptoProvider> {
         reason = "deprecated only for lacking post-quantum key exchange; chosen because it \
                   builds on Linux and Windows with nothing but a C compiler (see ADR 0005)"
     )]
-    let provider = rustls::crypto::ring::default_provider();
+    let mut provider = rustls::crypto::ring::default_provider();
+    // The provider would take P-384 first, which is a third of what a stranger
+    // costs whoever lets them prove an identity. It is left out and not put
+    // last: the end that connects chooses among those that are there. An older
+    // program that begins with it is asked for the other, and goes on.
+    provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1];
     Arc::new(provider)
 }
 
@@ -207,5 +213,68 @@ impl ClientCertVerifier for AnyClient {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::crypto::SupportedKxGroup;
+    use rustls::{ClientConnection, NamedGroup, ServerConnection};
+
+    use super::*;
+
+    /// The group in which `client` and a server exchange keys, if they get that
+    /// far.
+    fn group_with(client: rustls::ClientConfig, server: &Identity) -> Option<NamedGroup> {
+        let server = super::server(server, &[]).unwrap();
+        let name = ServerName::try_from("host.example").unwrap();
+        let mut client = ClientConnection::new(Arc::new(client), name).unwrap();
+        let mut server = ServerConnection::new(Arc::new(server)).unwrap();
+        while client.is_handshaking() || server.is_handshaking() {
+            let mut said = Vec::new();
+            client.write_tls(&mut said).unwrap();
+            server.read_tls(&mut &said[..]).unwrap();
+            server.process_new_packets().ok()?;
+            let mut answered = Vec::new();
+            server.write_tls(&mut answered).unwrap();
+            client.read_tls(&mut &answered[..]).unwrap();
+            client.process_new_packets().ok()?;
+        }
+        server
+            .negotiated_key_exchange_group()
+            .map(|group| group.name())
+    }
+
+    /// A client of another program, which wants the first of `groups` most.
+    fn client_that_wants(groups: &[&'static dyn SupportedKxGroup]) -> rustls::ClientConfig {
+        let mut provider = CryptoProvider::clone(&provider());
+        provider.kx_groups = groups.to_vec();
+        let verifier = PinnedHost {
+            expected: None,
+            refused: RefusedIdentity::default(),
+            algorithms: provider.signature_verification_algorithms,
+        };
+        let (certificates, private_key) = proof_of(&Identity::generate().unwrap());
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_client_auth_cert(certificates, private_key)
+            .unwrap()
+    }
+
+    #[test]
+    fn keys_are_exchanged_in_a_group_that_costs_little_whatever_a_client_wants() {
+        let [host, visitor] = [(); 2].map(|()| Identity::generate().unwrap());
+        let (ours, _) = client(Some(host.fingerprint()), &visitor, &[]).unwrap();
+        assert_eq!(group_with(ours, &host), Some(NamedGroup::X25519));
+
+        // As a program from before this does.
+        let older = client_that_wants(&[kx_group::SECP384R1, kx_group::X25519]);
+        assert_eq!(group_with(older, &host), Some(NamedGroup::X25519));
+        // As only a stranger does.
+        let costly = client_that_wants(&[kx_group::SECP384R1]);
+        assert_eq!(group_with(costly, &host), None);
     }
 }

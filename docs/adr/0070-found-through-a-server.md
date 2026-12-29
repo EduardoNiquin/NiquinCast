@@ -140,6 +140,11 @@ ask for a host and wait. With 500 hosts connected it held 18 MB, and a flood
 of 40,000 more, of which 1,800 were let in, took no host's place. Nearly all of
 the time goes into the key exchange and the signatures, on the curve P-384.
 
+The key exchange is on X25519 since, and P-384 is no longer there to be chosen: what
+the server spends on such a handshake went from 1.59 ms to 1.05, measured apart from
+everything else over 3,000 of them, three times each. The rest is the signatures.
+The numbers here are those from before.
+
 So what a flood costs has a limit, and it is not low. The table of paces lets in
 some 1,400 connections a second at the most, after the first ones, whoever comes
 from wherever: that is more than two such cores. About 1,800 addresses that
