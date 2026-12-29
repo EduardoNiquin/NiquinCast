@@ -1,18 +1,23 @@
 //! Audio implementations.
 
-#[cfg(all(feature = "pipewire", target_os = "linux"))]
+#[cfg(any(
+    all(feature = "pipewire", target_os = "linux"),
+    all(feature = "wasapi", any(target_os = "windows", test))
+))]
 mod capture;
 pub mod null;
 #[cfg(feature = "opus")]
 pub mod opus;
-// Reached through `system_sound` alone: an app that named it would build on
-// one system only.
+// This one and `wasapi` are reached through `system_sound` alone: an app
+// that named one of them would build on one system only.
 #[cfg(all(feature = "pipewire", target_os = "linux"))]
 mod pipewire;
 pub mod raw;
 #[cfg(feature = "sdl3")]
 pub mod sdl3;
 pub mod synthetic;
+#[cfg(all(feature = "wasapi", any(target_os = "windows", test)))]
+mod wasapi;
 
 use std::time::Instant;
 
@@ -35,7 +40,14 @@ pub fn system_sound(epoch: Instant) -> Result<Box<dyn SoundCapturer>, AudioError
     {
         Ok(Box::new(pipewire::PipewireCapturer::open(epoch)?))
     }
-    #[cfg(not(all(feature = "pipewire", target_os = "linux")))]
+    #[cfg(all(feature = "wasapi", target_os = "windows"))]
+    {
+        Ok(Box::new(wasapi::WasapiCapturer::open(epoch)?))
+    }
+    #[cfg(not(any(
+        all(feature = "pipewire", target_os = "linux"),
+        all(feature = "wasapi", target_os = "windows")
+    )))]
     {
         let _ = epoch;
         Err(AudioError::Unavailable)
