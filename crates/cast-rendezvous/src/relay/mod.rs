@@ -163,7 +163,9 @@ async fn stay(reaching: &Reaching, server: SocketAddr, pass: &Pass, mut ends: En
     match ended {
         Ended::Done => {}
         Ended::Closed => {
-            tracing::warn!("the server passes nothing on for this stream any more");
+            // As when the other machine has left, which is how most of them
+            // end. Whoever has not says more.
+            tracing::info!("the server passes nothing on between the two any more");
             if let Some(ready) = ends.ready.take() {
                 let _ = ready.send(Err(RelayError::Closed));
             }

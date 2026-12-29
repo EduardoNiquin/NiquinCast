@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use quinn::congestion::{Controller, ControllerFactory};
 use quinn_proto::RttEstimator;
 
+use super::config::MAX_ACK_DELAY;
 use super::loss::{Runs, Told};
 use super::queueing::RoundTripFloor;
 
@@ -191,7 +192,14 @@ impl Estimate {
 
     /// The bytes that may be in flight, for packets of `mtu` bytes.
     fn window(&self, mtu: u64) -> u64 {
-        window(self.rate, self.floor, mtu)
+        // The rate cannot grow past a ceiling to make the window of a short
+        // path hold what waits to be acknowledged. That is all the time there.
+        let round_trip = if self.ceiling.is_some() {
+            self.floor.max(MAX_ACK_DELAY)
+        } else {
+            self.floor
+        };
+        window(self.rate, round_trip, mtu)
     }
 
     /// Takes note of `bytes` acknowledged at `now`, of a packet sent at
@@ -640,6 +648,31 @@ mod tests {
 
         // 1 Mbit/s for 270 ms, twice.
         assert_eq!(path.estimate.window(MTU), 67_500);
+    }
+
+    #[test]
+    fn the_rate_grows_to_a_ceiling_and_no_further_and_is_what_the_path_carries() {
+        let mut path = Path::new(50 * MS);
+        path.estimate.ceiling = Some(3 * INITIAL_RATE);
+        for _ in 0..100 {
+            path.round(1_000_000, 50 * MS, true);
+        }
+
+        assert_eq!(path.rate(), 3 * INITIAL_RATE);
+        assert!(!path.estimate.starting);
+    }
+
+    #[test]
+    fn a_ceiling_leaves_room_on_a_short_path_for_what_waits_to_be_acknowledged() {
+        let mut path = Path::new(MS);
+        path.estimate.rate = 2_500_000;
+        assert_eq!(path.estimate.window(MTU), 5_000);
+
+        path.estimate.ceiling = Some(2_500_000);
+
+        assert_eq!(path.estimate.window(MTU), 125_000);
+        path.estimate.floor = FAR;
+        assert_eq!(path.estimate.window(MTU), 1_350_000);
     }
 
     #[test]
