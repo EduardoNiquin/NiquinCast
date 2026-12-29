@@ -87,7 +87,9 @@ in a comment, if its author remembered it.
 
 - A hang costs at most the limit of its gate, and says where it was. Nobody
   has to wrap the command any more.
-- The test gate starts some 50 ms later, for the limit on memory to be tried.
+- The gates take no longer: on sixteen threads, 84 s before and after when
+  nothing changed, and 96 s and 92 s after a change to the crate at the
+  bottom. `bare` is 0.1 s to 0.3 s of that.
 - `cargo xtask ci` prints one line more, and the lines say more.
 - Ruled out: `cargo-machete`, which reads the sources as text and has to be
   told of its false alarms, and `cargo-udeps`, which needs a nightly
