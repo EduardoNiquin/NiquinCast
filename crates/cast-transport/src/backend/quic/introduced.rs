@@ -73,7 +73,10 @@ pub fn connect_introduced(
     let mut talk = Talk::over(send, receive);
     let (endpoint, connection) = direct::connect(runtime, &mut talk, direct, || None, over_it)
         .map_err(|why| {
-            TransportError::Connect(format!("no way between the two machines opened: {why}"))
+            TransportError::Connect(format!(
+                "no way between the two machines opened: {why}. An address that both can use, \
+                 as one of a VPN, needs none"
+            ))
         })?;
     Ok(link::establish(
         &endpoint,

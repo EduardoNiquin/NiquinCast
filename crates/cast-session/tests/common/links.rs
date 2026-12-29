@@ -31,7 +31,7 @@ const NOBODY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALH
 
 /// A STUN server that tells whoever asks that the internet sees them at what
 /// `says` makes of their address.
-fn stun_server(says: impl Fn(SocketAddr) -> SocketAddr + Send + 'static) -> String {
+pub(crate) fn stun_server(says: impl Fn(SocketAddr) -> SocketAddr + Send + 'static) -> String {
     const MAGIC: u32 = 0x2112_A442;
     let socket = UdpSocket::bind(LOCALHOST).unwrap();
     let server = socket.local_addr().unwrap();

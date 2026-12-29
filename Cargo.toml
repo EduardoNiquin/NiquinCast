@@ -23,6 +23,7 @@ cast-impair = { path = "crates/cast-impair" }
 cast-input = { path = "crates/cast-input" }
 cast-proto = { path = "crates/cast-proto" }
 cast-render = { path = "crates/cast-render" }
+cast-rendezvous = { path = "crates/cast-rendezvous" }
 cast-session = { path = "crates/cast-session" }
 cast-transport = { path = "crates/cast-transport" }
 

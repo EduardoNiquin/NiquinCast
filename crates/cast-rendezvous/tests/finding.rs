@@ -1,0 +1,266 @@
+//! A host and a client that find each other through a server, all of them
+//! real, on the loopback interface.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "Clippy exempts `#[test]` functions but not their helpers"
+)]
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cast_identity::{Fingerprint, Identity};
+use cast_rendezvous::{FindError, Introduction, Presence, ReachError, Server, ServerAddress, find};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::net::{TcpSocket, TcpStream};
+use tokio::runtime::Runtime;
+
+/// Longer than anything a test waits for: one that waits it out has failed.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+const LOCALHOST: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+/// Another address of this machine.
+const ELSEWHERE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+
+fn identity() -> Identity {
+    Identity::generate().unwrap()
+}
+
+/// A server on `port`, or on any if that is 0, and where to find it.
+fn server_on(port: u16, identity: &Identity, hosts: Vec<Fingerprint>) -> (Server, ServerAddress) {
+    let server = Server::start((LOCALHOST, port).into(), identity, hosts).unwrap();
+    let address = address_of(server.local_address(), identity.fingerprint());
+    (server, address)
+}
+
+fn address_of(address: SocketAddr, fingerprint: Fingerprint) -> ServerAddress {
+    format!("{address}/{fingerprint}").parse().unwrap()
+}
+
+/// A host that is found through a server by whoever it knows, and the ends
+/// of the pipes to them.
+struct Host {
+    identity: Identity,
+    presence: Presence,
+    pipes: mpsc::Receiver<DuplexStream>,
+}
+
+impl Host {
+    fn known_to(server: &ServerAddress, clients: &[&Identity]) -> Self {
+        let identity = identity();
+        let clients: Vec<_> = clients.iter().map(|client| client.fingerprint()).collect();
+        let (met, pipes) = mpsc::channel();
+        let is_known = move |client| clients.contains(&client);
+        let presence = Presence::begin(server.clone(), &identity, is_known, move |pipe| {
+            let _ = met.send(pipe);
+        });
+        Self {
+            identity,
+            presence: presence.unwrap(),
+            pipes,
+        }
+    }
+
+    /// Has `client` ask for this host until it is there.
+    fn found_by(&self, client: &Identity, server: &ServerAddress) -> Introduction {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match find(server, self.identity.fingerprint(), client) {
+                Ok(found) => return found,
+                Err(error) => assert!(Instant::now() < deadline, "not found: {error}"),
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn pipe(&self) -> DuplexStream {
+        self.pipes.recv_timeout(PATIENCE).expect("nobody came")
+    }
+}
+
+/// Whether what is written into either end comes out of the other.
+fn are_joined(client: &mut Introduction, host: &mut DuplexStream) -> bool {
+    let long = vec![7; 5_000];
+    Runtime::new().unwrap().block_on(async {
+        let talking = async {
+            client.write_all(&long).await?;
+            let mut came = vec![0; long.len()];
+            host.read_exact(&mut came).await?;
+            host.write_all(b"and back").await?;
+            let mut back = [0; 8];
+            client.read_exact(&mut back).await?;
+            Ok::<_, std::io::Error>(came == long && back == *b"and back")
+        };
+        let talked = tokio::time::timeout(PATIENCE, talking).await;
+        matches!(talked, Ok(Ok(true)))
+    })
+}
+
+#[test]
+fn a_client_that_the_host_knows_is_given_a_pipe_to_it() {
+    let (_server, address) = server_on(0, &identity(), Vec::new());
+    let client = identity();
+    let host = Host::known_to(&address, &[&client]);
+
+    let mut found = host.found_by(&client, &address);
+    let mut met = host.pipe();
+
+    assert!(are_joined(&mut found, &mut met));
+    // Either end hears that the other is gone.
+    drop(found);
+    let ended = Runtime::new().unwrap().block_on(async {
+        let mut rest = Vec::new();
+        tokio::time::timeout(PATIENCE, met.read_to_end(&mut rest)).await
+    });
+    assert!(matches!(ended, Ok(Ok(0))), "{ended:?}");
+}
+
+#[test]
+fn a_stranger_cannot_tell_a_host_that_does_not_know_them_from_none() {
+    let (_server, address) = server_on(0, &identity(), Vec::new());
+    let [known, stranger] = [(); 2].map(|()| identity());
+    let host = Host::known_to(&address, &[&known]);
+    drop(host.found_by(&known, &address));
+
+    let asked = |who: Fingerprint| {
+        let started = Instant::now();
+        let error = find(&address, who, &stranger).unwrap_err();
+        assert!(matches!(error, FindError::NotThere), "{error}");
+        started.elapsed()
+    };
+    let there = asked(host.identity.fingerprint());
+    let not_there = asked(identity().fingerprint());
+
+    let apart = there.abs_diff(not_there);
+    assert!(
+        apart < Duration::from_millis(200),
+        "{there:?}, {not_there:?}"
+    );
+    // It was the host of the first one that kept silent.
+    let _ = host.pipe();
+    assert!(host.pipes.try_recv().is_err());
+}
+
+#[test]
+fn a_server_that_proves_another_identity_is_told_nothing() {
+    let real = identity();
+    let (server, _) = server_on(0, &identity(), Vec::new());
+    let address = address_of(server.local_address(), real.fingerprint());
+
+    let refused = find(&address, identity().fingerprint(), &identity()).unwrap_err();
+
+    assert!(
+        matches!(&refused, FindError::Server(ReachError::AnotherServer { expected, .. })
+            if *expected == real.fingerprint()),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_host_is_found_again_after_the_server_was_started_anew() {
+    let own = identity();
+    let (server, address) = server_on(0, &own, Vec::new());
+    let port = server.local_address().port();
+    let client = identity();
+    let host = Host::known_to(&address, &[&client]);
+    drop(host.found_by(&client, &address));
+    let _ = host.pipe();
+
+    drop(server);
+    let gone = find(&address, host.identity.fingerprint(), &client).unwrap_err();
+    assert!(matches!(gone, FindError::Server(_)), "{gone}");
+    let (_server, _) = server_on(port, &own, Vec::new());
+
+    let mut found = host.found_by(&client, &address);
+    assert!(are_joined(&mut found, &mut host.pipe()));
+}
+
+#[test]
+fn a_host_that_has_stopped_is_not_found() {
+    let (_server, address) = server_on(0, &identity(), Vec::new());
+    let client = identity();
+    let host = Host::known_to(&address, &[&client]);
+    drop(host.found_by(&client, &address));
+
+    drop(host.presence);
+
+    let asked = find(&address, host.identity.fingerprint(), &client);
+    assert!(matches!(asked, Err(FindError::NotThere)), "{asked:?}");
+}
+
+#[test]
+fn a_server_that_is_told_its_hosts_lets_no_other_be_found() {
+    let own = identity();
+    let client = identity();
+    let (server, address) = server_on(0, &own, vec![identity().fingerprint()]);
+    let other = Host::known_to(&address, &[&client]);
+    // Long enough for a host to be there.
+    thread::sleep(Duration::from_millis(500));
+
+    let asked = find(&address, other.identity.fingerprint(), &client);
+
+    assert!(matches!(asked, Err(FindError::NotThere)), "{asked:?}");
+    drop(server);
+}
+
+/// Connects to the server at `to` from `from`, without a word.
+async fn silent(from: Ipv4Addr, to: SocketAddr) -> TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind((from, 0).into()).unwrap();
+    socket.connect(to).await.unwrap()
+}
+
+/// Whether the server lets go of `stream` within `patience`.
+async fn is_let_go_of(stream: &mut TcpStream, patience: Duration) -> bool {
+    let mut nothing = [0; 64];
+    let read = tokio::time::timeout(patience, stream.read(&mut nothing)).await;
+    matches!(read, Ok(Ok(0) | Err(_)))
+}
+
+#[test]
+fn a_flood_from_one_address_is_let_go_of_and_keeps_nobody_else_out() {
+    let (server, address) = server_on(0, &identity(), Vec::new());
+    let client = identity();
+    let host = Host::known_to(&address, &[&client]);
+    drop(host.found_by(&client, &address));
+    let _ = host.pipe();
+    let runtime = Runtime::new().unwrap();
+
+    let at = server.local_address();
+    let (held, let_go) = runtime.block_on(async {
+        let mut flood = Vec::new();
+        for _ in 0..300 {
+            flood.push(silent(ELSEWHERE, at).await);
+        }
+        let mut held = Vec::new();
+        let mut let_go = 0;
+        for mut stream in flood {
+            if is_let_go_of(&mut stream, Duration::from_millis(20)).await {
+                let_go += 1;
+            } else {
+                held.push(stream);
+            }
+        }
+        (held, let_go)
+    });
+
+    assert!((1..=16).contains(&held.len()), "{} are held", held.len());
+    assert_eq!(held.len() + let_go, 300);
+    let mut found = host.found_by(&client, &address);
+    assert!(are_joined(&mut found, &mut host.pipe()));
+
+    // Those that say nothing are not waited for without end either.
+    let all_gone = runtime.block_on(async {
+        let mut held = held;
+        for stream in &mut held {
+            if !is_let_go_of(stream, PATIENCE).await {
+                return false;
+            }
+        }
+        true
+    });
+    assert!(all_gone);
+}

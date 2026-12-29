@@ -418,6 +418,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cast-rendezvous"
+version = "0.1.0"
+dependencies = [
+ "cast-core",
+ "cast-identity",
+ "rustls",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "cast-session"
 version = "0.1.0"
 dependencies = [
@@ -431,9 +444,12 @@ dependencies = [
  "cast-input",
  "cast-proto",
  "cast-render",
+ "cast-rendezvous",
  "cast-transport",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 
