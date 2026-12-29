@@ -9,7 +9,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use cast_frame::{Place, Size};
+use cast_frame::Place;
+
+use super::shown::Shown;
 
 /// How long ago a client may have asked for the place its pointer is seen
 /// at. A desktop says where the pointer is within a refresh; this leaves
@@ -27,8 +29,8 @@ const NEAR: f64 = 2.0;
 /// Where a client has asked for the pointer lately. A clone is the same.
 #[derive(Debug, Clone)]
 pub(super) struct Asked {
-    /// How large what the client sees of the desktop is.
-    screen: Size,
+    /// What the client sees of the desktop.
+    screen: Shown,
     state: Arc<Mutex<State>>,
 }
 
@@ -43,7 +45,7 @@ struct State {
 
 impl Asked {
     /// Nothing asked for yet, on a desktop of which the client sees `screen`.
-    pub(super) fn on(screen: Size) -> Self {
+    pub(super) fn on(screen: Shown) -> Self {
         Self {
             screen,
             state: Arc::default(),
@@ -86,9 +88,10 @@ impl Asked {
     /// Once it was, it is so for every place until the client moves it
     /// again, one the client was at before among them.
     pub(super) fn is_not_for(&self, place: Place) -> bool {
+        let screen = self.screen.now().size;
         let mut state = self.state();
         let near = |asked: Place| {
-            let ((x, y), (at_x, at_y)) = (place.within(self.screen), asked.within(self.screen));
+            let ((x, y), (at_x, at_y)) = (place.within(screen), asked.within(screen));
             (x - at_x).abs() <= NEAR && (y - at_y).abs() <= NEAR
         };
         if !state.places.iter().any(|(_, asked)| near(*asked)) {
@@ -105,7 +108,17 @@ impl Asked {
 }
 
 #[cfg(test)]
+impl Asked {
+    /// Nothing asked for yet, by a client that sees a display of `size`.
+    pub(super) fn on_display_of(size: cast_frame::Size) -> Self {
+        Self::on(Shown::from(cast_capture::Region { x: 0, y: 0, size }))
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use cast_frame::Size;
+
     use super::*;
 
     const SCREEN: Size = Size::new(2_560, 1_440);
@@ -116,7 +129,7 @@ mod tests {
 
     #[test]
     fn a_pointer_on_its_way_through_what_was_asked_for_is_the_clients() {
-        let asked = Asked::on(SCREEN);
+        let asked = Asked::on_display_of(SCREEN);
         let start = Instant::now();
         for step in 0..20 {
             asked.add(at(100.0 * f64::from(step), 50.4), start);
@@ -130,7 +143,7 @@ mod tests {
 
     #[test]
     fn a_pointer_anywhere_else_was_moved_by_something_else_until_the_client_does() {
-        let asked = Asked::on(SCREEN);
+        let asked = Asked::on_display_of(SCREEN);
         let now = Instant::now();
         assert!(asked.is_not_for(at(5.0, 5.0)), "nobody asked for it");
         asked.add(at(100.0, 100.0), now);
@@ -146,7 +159,7 @@ mod tests {
 
     #[test]
     fn a_pointer_stays_where_the_client_left_it_and_not_where_it_was_long_ago() {
-        let asked = Asked::on(SCREEN);
+        let asked = Asked::on_display_of(SCREEN);
         let start = Instant::now();
         asked.add(at(100.0, 100.0), start);
         asked.add(at(200.0, 100.0), start + 2 * LATELY);
@@ -157,7 +170,7 @@ mod tests {
 
     #[test]
     fn no_more_is_remembered_than_may_be() {
-        let asked = Asked::on(SCREEN);
+        let asked = Asked::on_display_of(SCREEN);
         let now = Instant::now();
 
         for _ in 0..3 * MOST {
@@ -169,7 +182,7 @@ mod tests {
 
     #[test]
     fn a_client_that_moves_the_pointer_no_more_has_asked_for_nothing() {
-        let asked = Asked::on(SCREEN);
+        let asked = Asked::on_display_of(SCREEN);
         asked.add(at(100.0, 100.0), Instant::now());
 
         asked.forget();

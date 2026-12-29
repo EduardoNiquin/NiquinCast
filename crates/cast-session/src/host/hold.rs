@@ -73,7 +73,7 @@ mod tests {
     const HERE: Place = Place { x: 1, y: 2 };
 
     fn nothing_asked() -> Asked {
-        Asked::on(Size::new(100, 100))
+        Asked::on_display_of(Size::new(100, 100))
     }
 
     #[test]
