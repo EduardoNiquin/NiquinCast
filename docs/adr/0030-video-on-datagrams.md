@@ -1,8 +1,9 @@
 # 0030. Video on datagrams
 
-- Status: accepted; refined by 0037 (a message is cut for datagrams of
-  QUIC's least size, which every path carries), 0042 (when a message is
-  given up, and what is sent again) and 0055 (datagrams of prompt messages)
+- Status: accepted; refined by 0037 (a message is cut for datagrams of QUIC's
+  least size, which every path carries), 0042 (when a message is given up, and
+  what is sent again), 0055 (datagrams of prompt messages) and 0076 (what
+  waits for the receiver is bounded by its bytes)
 - Date: 2026-12-21
 - Refines: 0004 (unreliable messages in datagrams), 0006 (what is
   congested, and what a close waits for), 0008 (what a peer can make a

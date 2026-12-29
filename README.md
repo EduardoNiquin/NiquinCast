@@ -386,6 +386,12 @@ tells the user itself, by the exit code
 ([ADR 0069](docs/adr/0069-an-interface.md)). A client that crashed can be
 started again at once: it takes its place back from its own old connection.
 
+A client whose connection is lost connects again by itself, for up to five
+minutes, by the same ways as at first. Its window stays, with the last picture,
+and says so. Close it to end the stream. After a refusal, or once the host has
+stopped, the client does not try again
+([ADR 0076](docs/adr/0076-streams-that-go-on.md)).
+
 If that address leads the long way round, as one of a VPN may, start both
 programs with `--direct`. They then look for a path between the public
 addresses of the two machines, through the routers of both and without

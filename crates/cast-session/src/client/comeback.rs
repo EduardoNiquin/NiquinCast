@@ -160,3 +160,51 @@ fn begin(way: &Arc<Way>) -> Result<Receiver<Result<Connection, NoConnection>>, S
 fn is_left(renderer: &mut dyn Renderer, stop: &StopSignal) -> Result<bool, SessionError> {
     Ok(renderer.attend()? == SurfaceState::Closed || stop.is_requested())
 }
+
+#[cfg(test)]
+mod tests {
+    use cast_frame::Frame;
+    use cast_render::RenderError;
+
+    use super::*;
+
+    /// A window that stays open.
+    struct Open;
+
+    impl Renderer for Open {
+        fn present(&mut self, _frame: &Frame) -> Result<(), RenderError> {
+            unreachable!("there is no stream")
+        }
+
+        fn attend(&mut self) -> Result<SurfaceState, RenderError> {
+            Ok(SurfaceState::Open)
+        }
+    }
+
+    #[test]
+    fn a_client_whose_patience_is_over_says_what_happened_last() {
+        let mut comeback = Comeback::by(|| panic!("there is no use in another attempt"));
+        comeback.patience = Some(Patience::used_up(Instant::now()));
+        let nobody = NoConnection::AtItsAddress(TransportError::Closed);
+        let last = SessionError::NotReachedAgain(nobody);
+
+        let back = comeback.connect(last, None, &mut Open, &StopSignal::new(), |_| Ok(()));
+
+        assert!(matches!(
+            back,
+            Ok(Back::Gone(SessionError::NotReachedAgain(_)))
+        ));
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait() {
+        let mut comeback = Comeback::by(|| panic!("nobody wants another attempt"));
+        let stop = StopSignal::new();
+        stop.request();
+        let lost = TransportError::Closed.into();
+
+        let back = comeback.connect(lost, Some(Instant::now()), &mut Open, &stop, |_| Ok(()));
+
+        assert!(matches!(back, Ok(Back::NotWanted)));
+    }
+}

@@ -386,7 +386,13 @@ were sent before its host knew. Once its decoder has room for a fifth more
 than it asked for, it asks for that; for twice as many, it asks for every
 frame again. It says nothing within a second of the last thing it said.
 
-A keyframe that cannot be decoded is an error, and ends the connection.
+A keyframe that cannot be decoded is an error, and ends the connection. A
+client that decodes another codec too may connect again, and leave the first
+out of its greeting.
+
+A client may refuse pictures of more than 8,192 by 4,352 pixels, or as many in
+another shape. A host may send a picture smaller than its screen, of the same
+shape, where its encoder takes none as large.
 
 ## Sound
 
@@ -720,7 +726,10 @@ way.
 - **Orderly close:** the stream is over. Everything sent before the close was
   given the chance to arrive.
 - **Anything else** (silence, a vanished peer): the connection was lost, and
-  the side that notices reports an error.
+  the side that notices reports an error. A client may connect again. It is a
+  client like any other then: it proves its identity, greets, and is refused if
+  its host no longer knows it. What it says and is sent begins anew, with the
+  first numbers ([ADR 0076](adr/0076-streams-that-go-on.md)).
 
 ## QUIC mapping
 
@@ -897,7 +906,8 @@ unreliable message closes it on any fragment, and on any prompt message.
   datagrams only while eight unreliable messages wait to leave, and that
   wait has the same limit.
 - A receiver that does not take its messages loses unreliable ones: it
-  holds eight complete messages, and what else arrives beyond its buffer
+  holds eight complete messages, or fewer that take as many bytes as the
+  largest it accepts, and what else arrives beyond its buffer
   of datagrams is dropped, the oldest first.
 
 A side closes the connection when its peer does anything else: an unknown

@@ -309,8 +309,12 @@ Then:
         in its window instead of its log alone
   - [ ] Both looked at in a window on a real screen, on Linux and Windows,
         also in full screen
-  - [ ] Words in the window for a client that loses its connection, which
-        still closes without any
+  - [x] Words in the window for a client that loses its connection, which
+        connects again by itself, for up to five minutes
+        ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] A connection cut for a while and taken up again, looked at on two
+        machines: by pulling the cable, by stopping and starting the host, and
+        by taking a laptop from one network to another
   - [ ] Words for the user when the QUIC mappings differ, where TLS says "no
         application protocol"
   - [ ] A client that leaves while the desktop asks for the screen keeps the
@@ -842,9 +846,9 @@ Then:
   - [x] A stream that the card gives up on goes on on the processor, as on
         Windows, where the processor decodes its codec
         ([ADR 0066](adr/0066-what-a-machine-can-do.md))
-  - [ ] A stream of HEVC that the card gives up on where the processor
-        decodes H.264 alone, as on Fedora: the client would have to tell its
-        host anew what it decodes
+  - [x] A stream of HEVC that the card gives up on where the processor
+        decodes H.264 alone, as on Fedora: the client connects again without
+        HEVC ([ADR 0076](adr/0076-streams-that-go-on.md))
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
@@ -859,9 +863,13 @@ Then:
   - [ ] `check` run on the laptop, as a host and as a client, and on a real
         desktop of Linux, by the procedure of
         [ADR 0066](adr/0066-what-a-machine-can-do.md)
-  - [ ] A host whose encoder does not take the size of its screen in the codec
-        agreed on, as NVENC takes no H.264 wider than 4,096: the stream ends
-        at its first frame. The codec is agreed on before the screen is open
+  - [x] A host whose encoder does not take the size of its screen in the codec
+        agreed on, as NVENC takes no H.264 wider than 4,096: the picture is
+        made smaller ([ADR 0076](adr/0076-streams-that-go-on.md))
+    - [ ] The same for the encoder of Media Foundation, which nobody asked how
+          large a picture it takes
+    - [ ] The pointer of the host as large over such a picture as it is there:
+          it is drawn as many times too large as the picture was made smaller
 - [ ] All four combinations tested. Linux to Windows and Windows to Linux
       are, by hand with control, on 2026-12-29
 
@@ -1095,9 +1103,10 @@ it is in the way, or between steps.
       47800, though `netstat` shows nobody on them; perhaps the mirrored
       network of WSL keeps them. Say in the error what else may hold it, or choose a port that is
       free more often
-- [ ] A stream of odd width or height on the client: SDL's Rust wrapper
+- [x] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
-      ([audit 0002](audits/0002-after-the-first-stream.md))
+      ([audit 0002](audits/0002-after-the-first-stream.md),
+      [ADR 0076](adr/0076-streams-that-go-on.md))
 - [x] The client on Windows ended in an access violation whenever its
       window closed, since video is decoded on the graphics card: SDL
       unloads the library of Direct3D 11 with its window, and the client
@@ -1105,17 +1114,25 @@ it is in the way, or between steps.
       loaded once it hands the device out. Seen on the laptop on
       2026-12-23, in every run with a window; nothing of the stream was
       lost to it (#37)
-- [ ] The renderer after a reset of the graphics device on Windows: its
-      textures are gone and the next frame ends the session
-- [ ] A host that goes on after an `encode` that failed: the encoder opens
-      anew on the next frame, and the session ends before it can
-- [ ] A limit on the size of a picture a decoder accepts, and a capture
+- [x] The renderer after a reset of the graphics device on Windows: its
+      textures were gone and the next frame ended the session
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] A reset on a real card of Windows: `dxcap -forcetdr`, or the driver
+        turned off and on in the Device Manager, while a stream is shown
+  - [ ] What SDL does not make anew after one: the letters of the report and of
+        the notices. The window would need another renderer of SDL's
+  - [ ] A keyframe asked for after one, so that the window does not stay black
+        over a screen that stands still
+- [x] A host that goes on after an `encode` that failed
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+- [x] A limit on the size of a picture a decoder accepts, and a capture
       that survives one buffer that does not add up
-- [ ] Limits of a client that follow its stream instead of the protocol:
-      it accepts messages of up to 64 MiB, and its host can have it hold
-      about 640 MiB, eight such messages waiting and two being put
-      together ([ADR 0020](adr/0020-a-frame-where-it-arrived.md),
-      [ADR 0030](adr/0030-video-on-datagrams.md))
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+- [x] What a hostile host can have its client hold: 832 MiB of messages at the
+      most, and 352 now
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] The 192 MiB that a second way adds, and the 128 of the messages being
+        put together, out of one budget for all the ways
 - [ ] A picture decoded on the processor handed to the renderer in
       FFmpeg's memory, as one on the card is, instead of copied out of it:
       0.06 ms at 1080p ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md))

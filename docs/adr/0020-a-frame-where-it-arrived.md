@@ -1,7 +1,8 @@
 # 0020. A frame where it arrived
 
-- Status: accepted; refined by 0030 (a message joined from its datagrams,
-  and a stream that holds a reliable message)
+- Status: accepted; refined by 0030 (a message joined from its datagrams, and
+  a stream that holds a reliable message) and 0076 (what waits for the
+  receiver is bounded by its bytes)
 - Date: 2026-12-21
 - Refines: 0008 (what a side accepts, and what it holds), 0017 (step 8,
   fewer copies per frame)

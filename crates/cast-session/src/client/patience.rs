@@ -39,6 +39,15 @@ impl Patience {
         }
     }
 
+    /// None at all.
+    #[cfg(test)]
+    pub(super) fn used_up(now: Instant) -> Self {
+        Self {
+            before: MOST_WITHOUT,
+            ..Self::from(now)
+        }
+    }
+
     /// Takes note that the connection was lost again at `now`. `greeted` says
     /// since when there was a stream, if there was one since.
     pub(super) fn lost_again(&mut self, greeted: Option<Instant>, now: Instant) {
