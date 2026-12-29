@@ -80,6 +80,28 @@ fn says(from: &mut Connection, to: &mut Connection) {
     assert!(matches!(received, Ok(Received::Message(message, _)) if message == sent));
 }
 
+/// Proves `client` to the host of `pair` in a pipe, naming `protocols`, and
+/// says nothing more in it.
+async fn proves(
+    pair: &Pair,
+    client: &Identity,
+    protocols: &[&[u8]],
+) -> tokio_rustls::client::TlsStream<DuplexStream> {
+    let (one, other) = duplex(ROOM);
+    pair.introducer.introduce(other);
+    let host = Some(pair.host.fingerprint());
+    let (config, _) = proofs::client(host, client, protocols).unwrap();
+    let name = ServerName::try_from(SERVER_NAME).unwrap();
+    let connecting = TlsConnector::from(Arc::new(config)).connect(name, one);
+    connecting.await.unwrap()
+}
+
+/// Whether the host lets go of `pipe` within `patience`.
+async fn is_let_go_of(pipe: &mut (impl AsyncRead + Unpin), patience: Duration) -> bool {
+    let mut said = Vec::new();
+    timeout(patience, pipe.read_to_end(&mut said)).await.is_ok()
+}
+
 /// Carries what each of two ends says to the other, one read at a time, as
 /// `carry` makes it of the number of the read and of what was read. Ends when
 /// either is gone.
@@ -222,6 +244,9 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
                 let _ = note.send(());
             }
         });
+        // Another host each time: this one may be busy yet with the client
+        // whose words were changed before.
+        let pair = Pair::of_a_host_that(|| true);
         pair.introducer.introduce(other);
         let outcome = pair.connect(one, honest());
         if noted.try_recv().is_ok() {
@@ -256,4 +281,45 @@ fn few_are_met_at_once_and_one_beyond_them_is_let_go_of() {
         assert!(std::time::Instant::now() < deadline, "no place was freed");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_client_that_is_being_met_takes_no_place_of_another() {
+    let mut pair = Pair::of_a_host_that(|| true);
+    let another = Identity::generate().unwrap();
+    let runtime = Endpoint::runtime().unwrap();
+
+    // As many as there are places, all of one client that says no more.
+    let (_held, let_go) = runtime.block_on(async {
+        let mut held = Vec::new();
+        for _ in 0..INTRODUCED_CLIENTS {
+            held.push(proves(&pair, &another, &[INTRODUCED_ALPN]).await);
+        }
+        // Less for all of them than the host waits for a word.
+        let patience = WORD_TIMEOUT / 5;
+        let mut let_go = 0;
+        for pipe in &mut held {
+            let_go += usize::from(is_let_go_of(pipe, patience).await);
+        }
+        (held, let_go)
+    });
+    assert_eq!(let_go, INTRODUCED_CLIENTS - 1);
+
+    // Whoever has been met can be met again.
+    for _ in 0..2 {
+        let _client = pair.introduced(honest()).unwrap();
+        let accepted = pair.accepted(PATIENCE).expect("no client arrived");
+        assert_eq!(accepted.client, pair.client.fingerprint());
+    }
+}
+
+#[test]
+fn whoever_does_not_name_the_protocol_is_let_go_of() {
+    let pair = Pair::of_a_host_that(|| true);
+    let runtime = Endpoint::runtime().unwrap();
+
+    runtime.block_on(async {
+        let mut silent = proves(&pair, &pair.client, &[]).await;
+        assert!(is_let_go_of(&mut silent, WORD_TIMEOUT / 2).await);
+    });
 }

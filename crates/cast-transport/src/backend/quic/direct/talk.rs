@@ -122,4 +122,45 @@ mod tests {
         }
         assert_eq!(Word::read([2; WORD_LEN]), None);
     }
+
+    #[test]
+    fn whatever_is_said_is_a_word_or_none() {
+        // A client that the host knows may say anything.
+        for kind in 0..=u8::MAX {
+            for at in 1..WORD_LEN {
+                for byte in 0..=u8::MAX {
+                    let mut bytes = [0xFF; WORD_LEN];
+                    (bytes[0], bytes[at]) = (kind, byte);
+                    let word = Word::read(bytes);
+                    assert_eq!(word.is_some(), kind <= AT);
+                    if let Some(word) = word {
+                        assert_eq!(Word::read(word.write()), Some(word));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_is_heard_however_it_is_cut_and_one_that_ends_early_is_none() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(async {
+            for len in 0..=2 * WORD_LEN {
+                for piece in 1..=WORD_LEN {
+                    let (mut from, to) = tokio::io::duplex(64);
+                    for sent in vec![AT; len].chunks(piece) {
+                        from.write_all(sent).await.unwrap();
+                    }
+                    drop(from);
+                    let mut talk = Talk::over(tokio::io::sink(), to);
+
+                    let mut heard = 0;
+                    while heard <= len && talk.hear().await.is_some() {
+                        heard += 1;
+                    }
+                    assert_eq!(heard, len / WORD_LEN, "{len} bytes by {piece}");
+                }
+            }
+        });
+    }
 }

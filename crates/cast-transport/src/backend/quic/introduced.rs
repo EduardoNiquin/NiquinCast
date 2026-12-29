@@ -7,7 +7,7 @@
 //! them, and cannot make up an address that either would send packets to.
 //! They can stop passing them on, and that is all (ADR 0070).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use cast_identity::{Fingerprint, Identity, tls as proofs};
@@ -96,6 +96,47 @@ pub struct Introducer {
     inside: Arc<rustls::ServerConfig>,
     /// Places for clients that are being met.
     places: Arc<Semaphore>,
+    met: BeingMet,
+}
+
+/// The clients that are being met and have proved who they are. Each is met
+/// once at a time, so that one of them cannot take the places of the others.
+#[derive(Debug, Clone, Default)]
+struct BeingMet(Arc<Mutex<Vec<Fingerprint>>>);
+
+impl BeingMet {
+    /// Enters `client` until what is returned is dropped, unless it is being
+    /// met already.
+    fn enter(&self, client: Fingerprint) -> Option<Meeting> {
+        let mut met = self.lock();
+        if met.contains(&client) {
+            return None;
+        }
+        met.push(client);
+        Some(Meeting {
+            among: self.clone(),
+            client,
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Fingerprint>> {
+        // Every change leaves it consistent, so it is usable even if a
+        // thread panicked while holding it.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The one meeting with a client.
+#[derive(Debug)]
+struct Meeting {
+    among: BeingMet,
+    client: Fingerprint,
+}
+
+impl Drop for Meeting {
+    fn drop(&mut self) {
+        self.among.lock().retain(|client| *client != self.client);
+    }
 }
 
 impl Introducer {
@@ -110,6 +151,7 @@ impl Introducer {
             offer: Arc::new(offer),
             inside: Arc::new(inside),
             places: Arc::new(Semaphore::new(INTRODUCED_CLIENTS)),
+            met: BeingMet::default(),
         })
     }
 
@@ -118,8 +160,8 @@ impl Introducer {
     /// that it is one the host knows. It then waits with the listener like
     /// any other.
     ///
-    /// Returns at once. Few are met at the same time; one beyond them is let
-    /// go of.
+    /// Returns at once. Few are met at the same time, and each client once;
+    /// one beyond them is let go of.
     pub fn introduce(&self, pipe: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) {
         let Ok(place) = Arc::clone(&self.places).try_acquire_owned() else {
             tracing::debug!("too many clients are being met already");
@@ -128,9 +170,10 @@ impl Introducer {
         let room = Arc::clone(&self.room);
         let offer = Arc::clone(&self.offer);
         let inside = Arc::clone(&self.inside);
+        let among = self.met.clone();
         // It blocks, and it takes some seconds.
         thread::spawn(move || {
-            let met = meet(pipe, &offer, inside);
+            let met = meet(pipe, &offer, inside, &among);
             drop(place);
             let Some(client) = met else { return };
             let from = client.connection.remote_address().ip();
@@ -144,11 +187,13 @@ impl Introducer {
 }
 
 /// The client at the other end of `pipe`, over a direct path, if it proves
-/// `inside` that the `offer` is for it.
+/// `inside` that the `offer` is for it and is not `among` those that are being
+/// met already.
 fn meet(
     pipe: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
     offer: &Offer,
     inside: Arc<rustls::ServerConfig>,
+    among: &BeingMet,
 ) -> Option<Client> {
     let runtime = Endpoint::runtime().ok()?;
     let accepting = async { timeout(WORD_TIMEOUT, TlsAcceptor::from(inside).accept(pipe)).await };
@@ -157,10 +202,20 @@ fn meet(
         direct::give_back(runtime);
         return None;
     };
-    let shown = met.get_ref().1.peer_certificates().unwrap_or_default();
-    let known = proofs::proved_by(shown).filter(|client| offer.is_for_client(*client));
+    let end = met.get_ref().1;
+    // Over a stream of bytes, rustls lets in whoever names no protocol at all.
+    let speaks_this = end.alpn_protocol() == Some(INTRODUCED_ALPN);
+    let shown = end.peer_certificates().unwrap_or_default();
+    let known =
+        proofs::proved_by(shown).filter(|client| speaks_this && offer.is_for_client(*client));
     let Some(client) = known else {
         tracing::debug!("whoever was introduced is not known");
+        direct::give_back(runtime);
+        return None;
+    };
+
+    let Some(_meeting) = among.enter(client) else {
+        tracing::debug!(fingerprint = %client, "a client that is being met was introduced again");
         direct::give_back(runtime);
         return None;
     };
