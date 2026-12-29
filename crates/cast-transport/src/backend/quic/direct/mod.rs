@@ -14,7 +14,6 @@ mod path;
 mod stun;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -28,7 +27,7 @@ pub(super) use self::offer::Offer;
 use self::path::{Heard, Path};
 use super::SERVER_NAME;
 use super::line::CLOSE_MOVED;
-use super::link::Endpoint;
+use super::link::{Aside, Endpoint};
 use super::tls::{self, DIRECT_ALPN};
 
 /// Servers that say which address a request came from. Any of the many
@@ -101,9 +100,11 @@ pub(super) struct Found {
     /// Which search over the first connection found it, from 1: both sides
     /// count alike, by the streams they talk on.
     pub(super) number: u32,
-    /// What the connection runs on.
-    pub(super) endpoint: Arc<Endpoint>,
     pub(super) connection: quinn::Connection,
+    /// What the connection runs on. Declared after it so that it outlives it
+    /// on drop, which may be anywhere: a search ends when nobody waits for it
+    /// any more.
+    pub(super) endpoint: Aside,
 }
 
 /// Whether both ends of `connection` look for a direct path: each says so
@@ -159,8 +160,8 @@ pub(super) fn to_the_host(
     })?;
     Some(Found {
         number,
-        endpoint,
         connection,
+        endpoint: Aside::keeping(endpoint),
     })
 }
 
@@ -330,8 +331,8 @@ pub(super) fn help_the_client(
         }
         return Some(Found {
             number,
-            endpoint,
             connection,
+            endpoint: Aside::keeping(endpoint),
         });
     }
     // It says so when it could not connect either.

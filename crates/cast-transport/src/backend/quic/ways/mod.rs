@@ -35,10 +35,10 @@ mod tests;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use tokio::runtime::Handle;
 use tokio::sync::{Notify, mpsc, watch as signal};
 use tokio::time::{MissedTickBehavior, interval};
 
@@ -52,7 +52,7 @@ use super::datagrams::Datagrams;
 use super::direct::Found;
 use super::inbox::{End, Event, Inbox};
 use super::line::{CLOSE_MOVED, Line, Violation};
-use super::link::{self, Endpoint};
+use super::link::{self, Aside, Endpoint};
 use super::outgoing::Outgoing;
 use super::receiver::QuicReceiver;
 use crate::{Connection, HangUp, ReceiveLimits, TransportError};
@@ -114,6 +114,16 @@ enum Farewell {
     Heard,
 }
 
+impl Farewell {
+    /// Says that there is nothing more to send, which the peer may have
+    /// acknowledged already by another way.
+    fn say(&mut self) {
+        if *self == Self::NotYet {
+            *self = Self::Said;
+        }
+    }
+}
+
 /// One of the ways of a connection.
 struct Way {
     number: u32,
@@ -127,11 +137,6 @@ struct Way {
     /// Declared after the connection so that it outlives it on drop.
     endpoint: Option<Aside>,
 }
-
-/// An endpoint that is let go of on a thread of its own, because that waits
-/// for its last packets.
-#[derive(Debug)]
-struct Aside(Option<Arc<Endpoint>>);
 
 /// Keeps the ways open while a half of the connection is alive.
 #[derive(Debug)]
@@ -154,28 +159,8 @@ pub(super) fn establish(
     stall_timeout: Duration,
 ) -> (Connection, Box<dyn HangUp>) {
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
-    let ways = Arc::new(Ways {
-        limits,
-        stall_timeout,
-        events,
-        taken: tokio::sync::Mutex::new(0),
-        state: Mutex::new(State {
-            first: None,
-            direct: None,
-            watch: Watch::default(),
-            over: 0,
-            interrupted: false,
-            unconfirmed: Unconfirmed::default(),
-            taken: 0,
-            farewell: Farewell::NotYet,
-            ended: None,
-            end_told: false,
-        }),
-        changed: signal::Sender::new(()),
-        say_now: Notify::new(),
-    });
-    let way = ways.open(FIRST, first.clone(), endpoint, None);
-    ways.state().first = Some(Arc::new(way));
+    let runtime = endpoint.runtime.handle();
+    let ways = Ways::beginning_with(first.clone(), runtime, events, limits, stall_timeout);
     let begins_on_a_path = found.is_some_and(|found| ways.adopt(found));
     endpoint.runtime.spawn(beat(Arc::clone(&ways)));
     endpoint
@@ -207,18 +192,56 @@ impl HangUp for WaysHangUp {
 
 // What the ways themselves do.
 impl Ways {
+    /// Those of a connection that has only the `first`, which `runtime`
+    /// drives. What comes is left with `events`.
+    fn beginning_with(
+        first: quinn::Connection,
+        runtime: &Handle,
+        events: mpsc::Sender<Event>,
+        limits: ReceiveLimits,
+        stall_timeout: Duration,
+    ) -> Arc<Self> {
+        let ways = Arc::new(Self {
+            limits,
+            stall_timeout,
+            events,
+            taken: tokio::sync::Mutex::new(0),
+            state: Mutex::new(State {
+                first: None,
+                direct: None,
+                watch: Watch::default(),
+                over: 0,
+                interrupted: false,
+                unconfirmed: Unconfirmed::default(),
+                taken: 0,
+                farewell: Farewell::NotYet,
+                ended: None,
+                end_told: false,
+            }),
+            changed: signal::Sender::new(()),
+            say_now: Notify::new(),
+        });
+        let mut state = ways.state();
+        state.first = Some(Arc::new(ways.open(FIRST, first, runtime, None)));
+        drop(state);
+        ways
+    }
+
     /// Starts to read and to write the way `number`, which is `connection`,
-    /// on the runtime of `endpoint`, which it keeps if it is given `kept`.
+    /// on `runtime`. It keeps the endpoint that it is given.
+    ///
+    /// Whoever opens a way holds the state until the way is in its place there.
+    /// The connection may have ended already, and whoever reads it looks for
+    /// the way there to say so: one that is put there later would never end.
     fn open(
         self: &Arc<Self>,
         number: u32,
         connection: quinn::Connection,
-        endpoint: &Arc<Endpoint>,
-        kept: Option<Aside>,
+        runtime: &Handle,
+        endpoint: Option<Aside>,
     ) -> Way {
         let line = Line::of(connection, self.stall_timeout);
         let inbox = Inbox::OneOf(Arc::clone(self), number);
-        let runtime = &endpoint.runtime;
         let (datagrams, outgoing) = link::speak(&line, inbox, self.limits, runtime);
         runtime.spawn(carrier::carry(Arc::clone(self), number, line.clone()));
         Way {
@@ -227,7 +250,7 @@ impl Ways {
             datagrams: tokio::sync::Mutex::new(datagrams),
             outgoing,
             read_out: AtomicBool::new(false),
-            endpoint: kept,
+            endpoint,
         }
     }
 
@@ -237,14 +260,14 @@ impl Ways {
     fn adopt(self: &Arc<Self>, found: Found) -> bool {
         let Found {
             number,
-            endpoint,
             connection,
+            endpoint,
         } = found;
         let remote = connection.remote_address();
         let round_trip = connection.rtt();
-        let kept = Aside(Some(Arc::clone(&endpoint)));
-        let way = self.open(number, connection, &endpoint, Some(kept));
+        let runtime = endpoint.runtime.clone();
         let mut state = self.state();
+        let way = self.open(number, connection, &runtime, Some(endpoint));
         if state.ended.is_some() || number <= state.over {
             drop(state);
             way.leave();
@@ -450,10 +473,8 @@ impl State {
         if number == path.number {
             self.watch.path_brought(beat.number);
         } else if number == FIRST {
-            let packets = path.line.connection.stats().udp_rx.datagrams;
-            let dead = self
-                .watch
-                .first_brought(beat.number, packets, Instant::now());
+            let heard = path.line.heard();
+            let dead = self.watch.first_brought(beat.number, heard, Instant::now());
             if dead {
                 return Some((path.number, "nothing comes by it any more"));
             }
@@ -546,13 +567,6 @@ impl Drop for Way {
     }
 }
 
-impl Drop for Aside {
-    fn drop(&mut self) {
-        let endpoint = self.0.take();
-        thread::spawn(move || drop(endpoint));
-    }
-}
-
 impl Owner {
     /// Closes every way, and waits until their last packets have left, but
     /// for those of the first, whose endpoint does.
@@ -565,10 +579,7 @@ impl Owner {
         for way in [&direct, &first].into_iter().flatten() {
             way.line.let_go();
         }
-        let endpoint = direct
-            .as_ref()
-            .and_then(|direct| direct.endpoint.as_ref()?.0.as_ref());
-        if let Some(endpoint) = endpoint {
+        if let Some(endpoint) = direct.as_ref().and_then(|way| way.endpoint.as_ref()) {
             endpoint.drain();
         }
     }

@@ -2,10 +2,11 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use quinn::{EndpointConfig, ServerConfig, TokioRuntime};
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::mpsc;
 
 use super::config::{DRAIN_TIMEOUT, RECEIVE_QUEUE_CAPACITY};
@@ -110,6 +111,39 @@ impl Drop for Endpoint {
     }
 }
 
+/// An endpoint that is let go of on a thread of its own, because that waits
+/// for its last packets, which nothing that runs on a runtime may do.
+#[derive(Debug)]
+pub(super) struct Aside {
+    /// What drives the endpoint, for as long as this keeps it.
+    pub(super) runtime: Handle,
+    /// There until this is dropped.
+    endpoint: Option<Arc<Endpoint>>,
+}
+
+impl Aside {
+    pub(super) fn keeping(endpoint: Arc<Endpoint>) -> Self {
+        Self {
+            runtime: endpoint.runtime.handle().clone(),
+            endpoint: Some(endpoint),
+        }
+    }
+
+    /// As [`Endpoint::drain`].
+    pub(super) fn drain(&self) {
+        if let Some(endpoint) = &self.endpoint {
+            endpoint.drain();
+        }
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        let endpoint = self.endpoint.take();
+        thread::spawn(move || drop(endpoint));
+    }
+}
+
 /// One established connection, shared by its two halves.
 #[derive(Debug)]
 pub(super) struct Link {
@@ -135,7 +169,12 @@ pub(super) fn establish(
 ) -> Connection {
     let line = Line::of(connection, stall_timeout);
     let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
-    let (datagrams, outgoing) = speak(&line, Inbox::Alone(events), limits, &endpoint.runtime);
+    let (datagrams, outgoing) = speak(
+        &line,
+        Inbox::Alone(events),
+        limits,
+        endpoint.runtime.handle(),
+    );
 
     let shared = Arc::new(Link {
         line,
@@ -153,7 +192,7 @@ pub(super) fn speak(
     line: &Line,
     inbox: Inbox,
     limits: ReceiveLimits,
-    runtime: &Runtime,
+    runtime: &Handle,
 ) -> (Datagrams, Outgoing) {
     let kept = Arc::new(Mutex::new(Kept::default()));
     let outgoing = Outgoing::start(line.connection.clone(), Arc::clone(&kept), runtime);

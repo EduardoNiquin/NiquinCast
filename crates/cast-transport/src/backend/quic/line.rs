@@ -111,6 +111,15 @@ impl Line {
         );
     }
 
+    /// How much the peer has said so far: a count that grows with every packet
+    /// of its that says anything, and with nothing that others send. QUIC
+    /// counts datagrams of UDP before it knows whose they are, and frames
+    /// once it has decrypted them, and no packet twice.
+    pub(super) fn heard(&self) -> u64 {
+        let frames = self.connection.stats().frame_rx;
+        frames.datagram + frames.stream + frames.acks + frames.ping
+    }
+
     /// ACK frames received so far: a count that grows while the peer
     /// acknowledges what it is sent.
     pub(super) fn acknowledgements(&self) -> u64 {

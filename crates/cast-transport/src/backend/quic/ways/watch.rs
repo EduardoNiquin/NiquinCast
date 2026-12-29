@@ -14,7 +14,8 @@
 //! given up then as any other: the first connection, which was all but idle,
 //! goes on at once, and another path is found as soon.
 //!
-//! A path that loses much still brings something, and any packet counts.
+//! A path that loses much still brings something, and any packet of the peer
+//! counts. Those that others send in its name do not.
 
 use std::time::{Duration, Instant};
 
@@ -36,8 +37,8 @@ pub(super) struct Watch {
     /// The newest beat that is known to have been sent before the last that
     /// was heard over the path.
     by_path: Option<u32>,
-    /// The packets the path had brought when last looked at.
-    packets: u64,
+    /// How much the peer had said over the path when last looked at.
+    heard: u64,
     /// The beats the first connection brought since the path last brought
     /// anything, and when the last that counts did.
     missed: u32,
@@ -51,17 +52,17 @@ impl Watch {
     }
 
     /// Takes note that the first connection brought the beat numbered `beat`
-    /// at `now`, when the path had brought `packets` in all. Returns whether
-    /// the path is dead.
-    pub(super) fn first_brought(&mut self, beat: u32, packets: u64, now: Instant) -> bool {
-        if packets == self.packets {
+    /// at `now`, when the peer had said as much over the path as `heard` counts.
+    /// Returns whether the path is dead.
+    pub(super) fn first_brought(&mut self, beat: u32, heard: u64, now: Instant) -> bool {
+        if heard == self.heard {
             let apart = |counted: Instant| now.saturating_duration_since(counted) >= TOGETHER;
             if self.counted.is_none_or(apart) {
                 self.missed += 1;
                 self.counted = Some(now);
             }
         } else {
-            self.packets = packets;
+            self.heard = heard;
             self.missed = 0;
             self.counted = Some(now);
             // The path is the shorter way: what it brought since the beat

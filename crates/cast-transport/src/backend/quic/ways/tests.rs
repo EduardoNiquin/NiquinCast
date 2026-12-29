@@ -1,3 +1,5 @@
+mod meddler;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -8,11 +10,15 @@ use std::time::{Duration, Instant};
 use cast_identity::Identity;
 use cast_impair::{Conditions, Relay, Way};
 
+use tokio::sync::mpsc;
+
+use self::meddler::Meddler;
 use super::beat::Beat;
+use super::{Farewell, Ways};
 use crate::backend::quic::direct::tests::{NOBODY, honest, stun_server_that_says};
 use crate::backend::quic::direct::{self, Direct, Found};
 use crate::backend::quic::line::{CLOSE_ABORTED, CLOSE_MOVED};
-use crate::backend::quic::link::Endpoint;
+use crate::backend::quic::link::{Aside, Endpoint};
 use crate::backend::quic::{QuicListener, SERVER_NAME, connect_directly, tls};
 use crate::testing::{PATIENCE, bounded};
 use crate::{
@@ -80,6 +86,8 @@ struct Machines {
     client: Connection,
     first: Relay,
     path: Relay,
+    /// Stands between the direct path and the host.
+    meddler: Meddler,
     /// What ends the connection at the host.
     hang_up: Box<dyn HangUp>,
     /// Whether the host knows the client.
@@ -105,11 +113,14 @@ impl Machines {
 
     fn connected_by(first: Conditions, path: Conditions) -> Self {
         let port = port_of_its_own();
-        let path = Relay::start(LOCALHOST, port, path).unwrap();
+        let between = UdpSocket::bind(LOCALHOST).unwrap();
+        let beside_the_host = between.local_addr().unwrap();
+        let path = Relay::start(LOCALHOST, beside_the_host, path).unwrap();
+        let meddler = Meddler::at(between, [port, path.address_of_the_client().unwrap()]);
         let (SocketAddr::V4(to_host), SocketAddr::V4(to_client)) =
-            (path.address(), path.address_of_the_client().unwrap())
+            (path.address(), beside_the_host)
         else {
-            unreachable!("the relay is on IPv4");
+            unreachable!("both are on IPv4");
         };
         // The link leads to the end that the host keeps, and to no other.
         let kept = port.port();
@@ -156,6 +167,7 @@ impl Machines {
             client,
             first,
             path,
+            meddler,
             hang_up: host.hang_up,
             known,
             asked,
@@ -243,6 +255,7 @@ fn count_while(machines: Machines, happens: impl FnOnce(&Machines)) -> Machines 
         client,
         first,
         path,
+        meddler,
         hang_up,
         known,
         asked,
@@ -268,6 +281,7 @@ fn count_while(machines: Machines, happens: impl FnOnce(&Machines)) -> Machines 
         client: idle.1,
         first,
         path,
+        meddler,
         hang_up,
         known,
         asked,
@@ -407,6 +421,16 @@ fn a_path_that_loses_much_is_not_given_up() {
 }
 
 #[test]
+fn a_path_that_brings_nothing_of_the_peers_is_given_up_although_others_send_by_it() {
+    let mut machines = Machines::connected();
+
+    machines.meddler.take_over();
+
+    // Sooner than by the silence after which QUIC gives it up.
+    assert!(interrupted_after(&mut machines.host).is_some());
+}
+
+#[test]
 fn unreliable_and_prompt_messages_go_on_by_the_first_way() {
     let mut machines = Machines::connected();
     let mut prompt = machines.host.sender.prompt();
@@ -428,6 +452,7 @@ fn a_sender_of_frames_is_never_told_of_an_error_while_the_connection_moves() {
         client,
         first: _first,
         path,
+        meddler: _meddler,
         ..
     } = Machines::connected();
     let Connection {
@@ -465,6 +490,7 @@ fn a_close_delivers_everything_although_the_path_dies_under_it() {
         mut client,
         first: _first,
         path,
+        meddler: _meddler,
         ..
     } = Machines::connected();
     cut(&path);
@@ -514,6 +540,7 @@ fn an_end_that_is_dropped_is_noticed_at_once_by_the_other() {
         mut client,
         first: _first,
         path: _path,
+        meddler: _meddler,
         ..
     } = Machines::connected();
     let started = Instant::now();
@@ -656,8 +683,15 @@ struct RawClient {
 impl RawClient {
     /// The client, and what its host makes of it.
     fn connected() -> (Self, Connection) {
+        let (client, mut listener) = Self::waiting();
+        let host = listener.accept(PATIENCE).expect("no client arrived");
+        (client, host.connection)
+    }
+
+    /// The client, and the host that has yet to accept it.
+    fn waiting() -> (Self, QuicListener) {
         let identity = Identity::generate().unwrap();
-        let mut listener =
+        let listener =
             QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
                 .unwrap();
         let address = listener.local_address();
@@ -674,13 +708,12 @@ impl RawClient {
             connecting.unwrap().await.unwrap()
         });
         let path = direct::to_the_host(&first, &honest(), config(false)).expect("no path opened");
-        let host = listener.accept(PATIENCE).expect("no client arrived");
         let client = Self {
             first,
             path,
             endpoint,
         };
-        (client, host.connection)
+        (client, listener)
     }
 }
 
@@ -717,4 +750,94 @@ fn a_peer_that_is_gone_by_the_path_is_gone_although_the_first_way_works() {
     let lost = host.receiver.recv(PATIENCE);
     assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
     assert!(!host.sender.was_interrupted());
+}
+
+#[test]
+fn a_client_that_closes_its_path_and_leaves_before_it_is_accepted_is_gone() {
+    // What went wrong depended on which of two threads was first.
+    for _ in 0..10 {
+        let (client, mut listener) = RawClient::waiting();
+        client.path.connection.close(CLOSE_MOVED, b"");
+        thread::sleep(Duration::from_millis(30));
+        let host = listener.accept(PATIENCE).expect("no client arrived");
+        thread::sleep(Duration::from_millis(20));
+
+        client.first.close(quinn::VarInt::from_u32(0), b"");
+
+        let Connection {
+            mut sender,
+            mut receiver,
+        } = host.connection;
+        let lost = receiver.recv(PATIENCE);
+        assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
+        let sent = bounded(move || sender.send(Delivery::Unreliable, vec![1]));
+        assert!(matches!(sent, Err(TransportError::Lost(_))), "{sent:?}");
+    }
+}
+
+#[test]
+fn a_path_that_ended_before_it_was_taken_is_given_up() {
+    let (client, _listener) = RawClient::waiting();
+    let ended = client.path.connection.clone();
+    ended.close(CLOSE_MOVED, b"");
+    let (events, _received) = mpsc::channel(1);
+    let ways = Ways::beginning_with(
+        client.first.clone(),
+        client.endpoint.runtime.handle(),
+        events,
+        LIMITS,
+        PATIENCE,
+    );
+
+    // Others that want the state have whoever takes the path wait for it at
+    // times, and whoever reads it be first.
+    let over = AtomicBool::new(false);
+    thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    let held = ways.state();
+                    thread::sleep(Duration::from_micros(50));
+                    drop(held);
+                    thread::sleep(Duration::from_micros(100));
+                }
+            });
+        }
+        let kept = (1..=200).find(|&number| {
+            let taken = ways.adopt(Found {
+                number,
+                connection: ended.clone(),
+                endpoint: Aside::keeping(Arc::clone(&client.endpoint)),
+            });
+            !taken || !eventually(|| ways.state().direct.is_none())
+        });
+        over.store(true, Ordering::Relaxed);
+
+        assert_eq!(kept, None, "a path is kept for ever");
+    });
+}
+
+#[test]
+fn a_path_that_nobody_waits_for_any_more_is_let_go_of_wherever_that_is() {
+    let (client, _listener) = RawClient::waiting();
+    let RawClient { path, endpoint, .. } = client;
+    let connection = path.connection.clone();
+
+    // As when a search is given up in the moment in which it finds a path.
+    endpoint.runtime.block_on(async { drop(path) });
+
+    let closed = eventually(|| connection.close_reason().is_some());
+    assert!(closed, "the path stays open");
+}
+
+#[test]
+fn a_farewell_that_the_peer_has_heard_is_not_said_again() {
+    let mut farewell = Farewell::NotYet;
+    farewell.say();
+    assert_eq!(farewell, Farewell::Said);
+
+    farewell = Farewell::Heard;
+    farewell.say();
+
+    assert_eq!(farewell, Farewell::Heard);
 }

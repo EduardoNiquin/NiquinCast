@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
 
 use tokio::sync::Notify;
 
@@ -141,20 +140,8 @@ impl WaitingRoom {
     }
 
     fn forget_the_gone(&self) {
-        let gone: VecDeque<_> = {
-            let mut state = self.state();
-            let waiting = std::mem::take(&mut state.waiting);
-            let (present, gone) = waiting
-                .into_iter()
-                .partition(|(_, client)| client.is_present());
-            state.waiting = present;
-            gone
-        };
-        // One that had found a direct path leaves its endpoint to be shut
-        // down, which blocks, and this may run where nothing should.
-        if gone.iter().any(|(_, client)| client.moves.is_some()) {
-            thread::spawn(move || drop(gone));
-        }
+        let mut state = self.state();
+        state.waiting.retain(|(_, client)| client.is_present());
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

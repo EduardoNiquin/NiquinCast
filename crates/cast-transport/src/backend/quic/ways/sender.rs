@@ -156,7 +156,7 @@ impl Ways {
             let way = self.current()?;
             let drained = async { way.datagrams.lock().await.drained().await };
             while_acknowledging(&way.line, drained).await?;
-            self.state().farewell = Farewell::Said;
+            self.state().farewell.say();
             self.tell();
             let done =
                 self.until(|state| (over(state) || !state.goes_by(way.number)).then_some(()));
