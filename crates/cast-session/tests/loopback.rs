@@ -286,6 +286,10 @@ impl MessageSender for ScriptedLink {
         None
     }
 
+    fn was_interrupted(&mut self) -> bool {
+        false
+    }
+
     fn prompt(&self) -> Box<dyn PromptSender> {
         unimplemented!("there is no sound here")
     }
@@ -315,6 +319,10 @@ impl MessageSender for OnlyGreets {
 
     fn capacity(&self) -> Option<u64> {
         None
+    }
+
+    fn was_interrupted(&mut self) -> bool {
+        false
     }
 
     fn prompt(&self) -> Box<dyn PromptSender> {
@@ -1352,6 +1360,75 @@ fn a_host_sends_a_keyframe_to_a_client_that_asks_for_one_and_no_other() {
     assert_eq!(after, [false, false, false]);
     // The host learns that its client is gone, one way or the other.
     let _ = host.finished();
+}
+
+/// The sending half of a connection that has to go on by another path when
+/// the test says so.
+struct Interrupted {
+    inner: Box<dyn MessageSender>,
+    now: Arc<AtomicBool>,
+}
+
+impl MessageSender for Interrupted {
+    fn send(&mut self, delivery: Delivery, message: Vec<u8>) -> Result<(), TransportError> {
+        self.inner.send(delivery, message)
+    }
+
+    fn is_congested(&mut self) -> bool {
+        self.inner.is_congested()
+    }
+
+    fn capacity(&self) -> Option<u64> {
+        self.inner.capacity()
+    }
+
+    fn was_interrupted(&mut self) -> bool {
+        self.now.swap(false, Ordering::Relaxed)
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        self.inner.prompt()
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        self.inner.close()
+    }
+}
+
+#[test]
+fn a_host_whose_connection_was_interrupted_sends_a_keyframe_without_being_asked() {
+    let (mut host, mut client) = loopback::pair(ROOMY);
+    let interrupted = Arc::new(AtomicBool::new(false));
+    host.sender = Box::new(Interrupted {
+        inner: host.sender,
+        now: Arc::clone(&interrupted),
+    });
+    // The screen stands still, so that nothing else would make a frame.
+    let capturer = ThenStill {
+        frames: synthetic_capturer(Some(1)),
+        still: Still::screen(),
+    };
+    let encoders = vec![Labels::of(Codec::Raw)];
+    let host = start_host(HostPipeline::new(Box::new(capturer), encoders, host));
+    client.sender.send(Delivery::Reliable, greeting()).unwrap();
+    assert!(matches!(
+        next_message(&mut client),
+        Some(Message::Hello { .. })
+    ));
+    let mut keyframes = || -> Vec<bool> {
+        let packets = video_until_quiet(&mut client);
+        packets.iter().map(|packet| packet.frame.keyframe).collect()
+    };
+    let before = keyframes();
+
+    interrupted.store(true, Ordering::Relaxed);
+    let after = keyframes();
+    client.sender.close().unwrap();
+
+    assert_eq!(before, [true, false]);
+    // The picture as a keyframe, and once more for a decoder that is late.
+    assert_eq!(after, [true, false]);
+    host.finished().unwrap();
 }
 
 /// An encoder that puts a name on its frames, as [`Labels`] does, and

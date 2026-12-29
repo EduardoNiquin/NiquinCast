@@ -173,6 +173,10 @@ impl MessageSender for Late {
         self.inner.capacity()
     }
 
+    fn was_interrupted(&mut self) -> bool {
+        self.inner.was_interrupted()
+    }
+
     fn prompt(&self) -> Box<dyn PromptSender> {
         self.inner.prompt()
     }

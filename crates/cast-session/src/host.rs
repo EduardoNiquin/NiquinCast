@@ -198,6 +198,9 @@ impl HostPipeline {
     /// held back and left out as one is for a connection that falls behind,
     /// and the encoder is told the frames a second it is then given.
     ///
+    /// A connection that had to go on by another path, and may have lost
+    /// what was sent last, is given a keyframe next.
+    ///
     /// Sound leaves as soon as it was captured, whatever becomes of the
     /// frames. When it cannot be captured or encoded any more, the stream
     /// goes on without it.
@@ -448,6 +451,12 @@ impl Serving<'_> {
             }
             if let Some(ending) = self.serve_client(&mut requests, &mut pace)? {
                 return Ok(ending);
+            }
+            // What the client last got is what no later frame may build on.
+            // It would say so itself, a way there and back later.
+            if self.sender.was_interrupted() {
+                tracing::debug!("the connection was interrupted: the stream begins anew");
+                requests.keyframes.ask();
             }
             window.client_most(pace.settle(taken));
             if let Some(rate) = &mut rate {
