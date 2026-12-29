@@ -89,12 +89,15 @@ the client says when it starts:
 cargo run --release -p cast-host -- --allow-control <client fingerprint>
 ```
 
-That client controls the host, on a Linux desktop: its user points, clicks,
-scrolls and types in the window as if they sat at the host. Keys are told by
-their place on the keyboard, so the layout that counts is the host's. The
-first time, the desktop asks its user for the pointer and the keyboard too,
-and remembers the answer. One that was asked for the pointer alone, by an
-earlier version, asks again.
+That client controls the host: its user points, clicks, scrolls and types in
+the window as if they sat at the host. Keys are told by their place on the
+keyboard, so the layout that counts is the host's. The first time, a Linux
+desktop asks its user for the pointer and the keyboard too, and remembers the
+answer. One that was asked for the pointer alone, by an earlier version, asks
+again. Windows, from Windows 10, version 1703, asks nobody. It takes nothing
+from the client for the windows of programs with more rights than the host,
+unless the host is started as an administrator, and never for the questions
+for an administrator and the lock screen; the host says so once in its log.
 
 The client hears what the host plays, whichever output that goes to. The host
 goes on playing it too. Mute its output to hear it at the client alone: what
@@ -109,8 +112,8 @@ host does: the picture comes without it on a desktop that can leave it out,
 as KDE can, and is drawn with it on any other. A client that only watches
 sees the pointer of the host in the picture, beside its own.
 
-The gamepads of that client's machine are plugged into the host too, four at
-the most, while it controls it: games there see each as one of the Xbox 360,
+The gamepads of that client's machine are plugged into a Linux host too, four
+at the most, while it controls it: games there see each as one of the Xbox 360,
 and have it rumble in the hands of the user. They rest while the window has
 not got the focus. For that the user of the host needs the right to make up
 devices, `/dev/uinput`. Steam gives it where it is installed. Without it the

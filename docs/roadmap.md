@@ -742,9 +742,21 @@ Then:
         ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
         [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
   - [ ] The display chosen by the user, and not the primary one alone
-  - [ ] The region that control goes by follows a display that changes its
-        size or place while it is streamed: it is read once, when the
-        stream starts. With `SendInput`
+  - [x] Control of a Windows host, through `SendInput`: the pointer, its
+        buttons, the wheel and the keyboard, on displays of any scale. The
+        region that control goes by follows a display that changes its size
+        or place while it is streamed
+        ([ADR 0061](adr/0061-a-windows-host-under-control.md))
+  - [ ] Tried on the laptop, by the procedure of
+        [ADR 0061](adr/0061-a-windows-host-under-control.md): with one
+        display, with a scaled one, with two of different scales, and with
+        what Windows refuses
+  - [ ] Whether another primary display, chosen while it is streamed, ends the
+        duplication of the one before, as a change of its mode does. If not,
+        the stream and the region stay with the old one
+  - [ ] A client that clicks into the console the host runs in stops the host,
+        until a key is pressed there
+  - [ ] Gamepads on a Windows host, which take a driver
   - [ ] The display kept from going to sleep while it is streamed, and
         woken when a client connects
   - [ ] The lock screen and the questions for an administrator, which only
