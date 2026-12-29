@@ -1,5 +1,7 @@
 //! Audio implementations.
 
+#[cfg(all(feature = "pipewire", target_os = "linux"))]
+mod capture;
 pub mod null;
 #[cfg(feature = "opus")]
 pub mod opus;
