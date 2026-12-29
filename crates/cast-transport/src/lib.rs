@@ -81,6 +81,9 @@ pub trait MessageSender: Send {
     /// messages that leave at once or not at all.
     fn prompt(&self) -> Box<dyn PromptSender>;
 
+    /// What ends this connection from outside, on any thread.
+    fn hang_up(&self) -> Box<dyn HangUp>;
+
     /// Ends the connection in an orderly way.
     ///
     /// Blocks until the messages already sent have been delivered, however

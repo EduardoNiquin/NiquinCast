@@ -25,7 +25,8 @@ use cast_session::{
 };
 use cast_transport::backend::loopback;
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
+    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received,
+    TransportError,
 };
 
 pub(crate) const SIZE: Size = Size::new(16, 9);
@@ -276,6 +277,13 @@ pub(crate) fn eventually(mut condition: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// What a scripted connection is hung up on with, which takes no notice.
+struct Nothing;
+
+impl HangUp for Nothing {
+    fn hang_up(&self) {}
+}
+
 /// The sending half of a client whose host hears its greeting and nothing
 /// after it: the connection fails to take the rest.
 #[derive(Default)]
@@ -305,6 +313,10 @@ impl MessageSender for OnlyGreets {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         unimplemented!("there is no sound here")
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        Box::new(Nothing)
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -605,6 +617,10 @@ impl MessageSender for WatchedSender {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         self.inner.prompt()
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        self.inner.hang_up()
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

@@ -30,7 +30,7 @@ use cast_session::{
 };
 use cast_transport::backend::loopback;
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, Route,
+    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received, Route,
     TransportError,
 };
 
@@ -294,6 +294,10 @@ impl MessageSender for ScriptedLink {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         unimplemented!("there is no sound here")
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        unimplemented!("a host does not hang up itself")
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -1357,6 +1361,10 @@ impl MessageSender for Interrupted {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         self.inner.prompt()
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        self.inner.hang_up()
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

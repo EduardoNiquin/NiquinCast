@@ -8,8 +8,8 @@ use super::super::line::Loss;
 use super::super::patience::{NOT_TAKING, while_acknowledging};
 use super::super::prompt;
 use super::super::sender::length_of;
-use super::{Farewell, Owner, State, Way, Ways};
-use crate::{Delivery, MessageSender, PromptSender, TransportError};
+use super::{Farewell, Owner, State, Way, Ways, WaysHangUp};
+use crate::{Delivery, HangUp, MessageSender, PromptSender, TransportError};
 
 pub(super) struct WaysSender {
     owner: Arc<Owner>,
@@ -63,6 +63,10 @@ impl MessageSender for WaysSender {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         Box::new(WaysPromptSender(Arc::clone(&self.owner)))
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        Box::new(WaysHangUp(Arc::clone(&self.owner.ways)))
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

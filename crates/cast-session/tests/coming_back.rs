@@ -8,7 +8,7 @@
 mod common;
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, NoConnection, SessionError, StopSignal};
 use cast_transport::backend::loopback;
-use cast_transport::{Connection, Delivery, TransportError};
+use cast_transport::{Connection, Delivery, HangUp, MessageSender, PromptSender, TransportError};
 use cast_words::Language;
 
 use crate::common::window::{Event, Watched};
@@ -337,6 +337,78 @@ fn a_user_who_closes_the_window_does_not_wait_for_an_attempt_to_end() {
     client.finished().unwrap();
     assert!(closed.elapsed() < PATIENCE / 2);
     assert!(watched.is_gone());
+}
+
+/// A sender that waits for its peer to take what it closes with, until it is
+/// hung up on.
+struct NeverHeard {
+    inner: Box<dyn MessageSender>,
+    hung_up: Arc<AtomicBool>,
+}
+
+struct Hangs(Arc<AtomicBool>);
+
+impl HangUp for Hangs {
+    fn hang_up(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl MessageSender for NeverHeard {
+    fn send(&mut self, delivery: Delivery, message: Vec<u8>) -> Result<(), TransportError> {
+        self.inner.send(delivery, message)
+    }
+
+    fn is_congested(&mut self) -> bool {
+        self.inner.is_congested()
+    }
+
+    fn capacity(&self) -> Option<u64> {
+        self.inner.capacity()
+    }
+
+    fn was_interrupted(&mut self) -> bool {
+        self.inner.was_interrupted()
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        self.inner.prompt()
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        Box::new(Hangs(Arc::clone(&self.hung_up)))
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        eventually(|| self.hung_up.load(Ordering::SeqCst));
+        Err(TransportError::Lost("timed out".to_owned()))
+    }
+}
+
+#[test]
+fn a_user_who_closes_the_window_does_not_wait_for_a_host_that_does_not_answer() {
+    let watched = Watched::default();
+    let hung_up = Arc::<AtomicBool>::default();
+    let (mut host, mut connection) = loopback::pair(ROOMY);
+    connection.sender = Box::new(NeverHeard {
+        inner: connection.sender,
+        hung_up: Arc::clone(&hung_up),
+    });
+    let window = watched.window();
+    let client = in_background(move || {
+        ClientPipeline::new(connection, vec![Box::new(RawDecoder)], Box::new(window))
+            .run(&StopSignal::new())
+    });
+    stream_to(&mut host);
+    assert!(has_shown(&watched, 1));
+
+    let closed = Instant::now();
+    watched.closed.store(true, Ordering::Relaxed);
+
+    // They closed it, which is no failure.
+    client.finished().unwrap();
+    assert!(hung_up.load(Ordering::SeqCst));
+    assert!(closed.elapsed() < PATIENCE / 2);
 }
 
 #[test]

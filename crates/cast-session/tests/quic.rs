@@ -20,7 +20,9 @@ use cast_proto::{Message, PROTOCOL_VERSION};
 use cast_render::Renderer;
 use cast_session::{ClientPipeline, ClientSummary, HostPipeline, SessionError, StopSignal};
 use cast_transport::backend::quic::{self, QuicListener};
-use cast_transport::{Connection, Delivery, Listener, MessageSender, PromptSender, TransportError};
+use cast_transport::{
+    Connection, Delivery, HangUp, Listener, MessageSender, PromptSender, TransportError,
+};
 
 use crate::common::{
     Background, PATIENCE, RecordingRenderer, assert_intact, eventually, frame_indices,
@@ -180,6 +182,10 @@ impl MessageSender for Late {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         self.inner.prompt()
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        self.inner.hang_up()
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

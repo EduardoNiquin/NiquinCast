@@ -219,6 +219,24 @@ fn unreliable_messages_are_delivered_in_the_order_they_were_sent() {
 }
 
 #[test]
+fn either_side_can_be_hung_up_on_by_what_its_sender_gives() {
+    for of_the_host in [true, false] {
+        let (mut host, mut client) = connected();
+        let one = if of_the_host { &host } else { &client };
+
+        one.sender.hang_up().hang_up();
+
+        for end in [&mut host, &mut client] {
+            let received = recv(end);
+            assert!(
+                matches!(received, Err(TransportError::Lost(_))),
+                "{received:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_wait_for_a_message_ends_when_its_time_is_up() {
     const TIMEOUT: Duration = Duration::from_millis(50);
     let (mut host, mut client) = connected();

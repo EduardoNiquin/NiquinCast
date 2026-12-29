@@ -70,6 +70,11 @@ const ATTEND_INTERVAL: Duration = Duration::from_millis(10);
 /// felt.
 const STEER_INTERVAL: Duration = Duration::from_millis(2);
 
+/// How long a client whose user has left takes to tell its host so. One that
+/// answers does it within a round trip, and the window is gone by then. One
+/// that does not is hung up on.
+const PARTING: Duration = Duration::from_secs(1);
+
 /// Presents the stream of one host.
 pub struct ClientPipeline {
     connection: Connection,
@@ -228,8 +233,16 @@ impl ClientPipeline {
         let ended = loop {
             let greeted = Greeted::default();
             let (left, ended) = client.watch(next, seat, &greeted, stop)?;
-            // The user has left, or the host has closed.
-            let Some(back) = left else { break ended };
+            let Some(back) = left else {
+                // The user has left. How the connection took it is no failure
+                // of theirs.
+                if let Err(error) = ended {
+                    let error = cast_core::app::chain(&error);
+                    tracing::debug!(error, "the host did not hear that this client left");
+                }
+                break Ok(());
+            };
+            // Or the host has closed.
             let Err(error) = ended else { break Ok(()) };
             seat = back;
             let renderer = seat.renderer.as_mut();
@@ -289,7 +302,8 @@ struct Client {
 impl Client {
     /// Shows the stream that comes by `connection` to the user at `seat`,
     /// until it ends. Returns how it did, and the seat if it was the stream
-    /// that ended and not the user who left. When the host greeted this client
+    /// that ended and not the user who left. Who left does not wait for a host
+    /// that does not answer. When the host greeted this client
     /// is noted in `greeted`.
     ///
     /// # Errors
@@ -317,6 +331,7 @@ impl Client {
             hearing.begin_anew();
         }
         let route = connection.route.clone();
+        let hang_up = connection.sender.hang_up();
         let reception = Reception {
             connection,
             decoders,
@@ -357,6 +372,14 @@ impl Client {
                 let is_over = shown.is_err() || leave.is_requested();
                 (shown, (!is_over).then_some(seat))
             };
+            if seat.is_none() {
+                let gone_by = Instant::now() + PARTING;
+                while !receiving.is_finished() && Instant::now() < gone_by {
+                    thread::sleep(STEER_INTERVAL);
+                }
+                // Does nothing if they have parted.
+                hang_up.hang_up();
+            }
             let received = match receiving.join() {
                 Ok(received) => received,
                 Err(panic) => std::panic::resume_unwind(panic),

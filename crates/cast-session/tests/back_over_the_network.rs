@@ -10,6 +10,7 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::trouble::Trouble;
@@ -101,6 +102,22 @@ fn a_client_whose_links_were_cut_for_a_while_goes_on_by_the_direct_path() {
     assert_eq!(setting.factory.most_alive(), 1);
     setting.serving.stopped();
     setting.run.finished().unwrap();
+}
+
+#[test]
+fn a_user_who_closes_the_window_while_nothing_comes_does_not_wait_for_the_host() {
+    let setting = Setting::streaming();
+
+    // Nobody knows yet that the connection is lost.
+    setting.links.cut();
+    let closed = Instant::now();
+    setting.window.closed.store(true, Ordering::Relaxed);
+
+    // They closed it, which is no failure.
+    setting.run.finished().unwrap();
+    let took = closed.elapsed();
+    assert!(took < Duration::from_secs(4), "it took {took:?}");
+    setting.serving.stopped();
 }
 
 #[test]

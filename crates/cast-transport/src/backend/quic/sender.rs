@@ -13,7 +13,7 @@ use super::outgoing::Outgoing;
 use super::patience::while_acknowledging;
 use super::prompt::QuicPromptSender;
 use super::reliable;
-use crate::{Delivery, MessageSender, PromptSender, TransportError};
+use crate::{Delivery, HangUp, MessageSender, PromptSender, TransportError};
 
 pub(super) struct QuicSender {
     link: Arc<Link>,
@@ -108,6 +108,10 @@ impl MessageSender for QuicSender {
             Arc::clone(&self.link),
             self.outgoing.clone(),
         ))
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        Box::new(self.link.line.connection.clone())
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
