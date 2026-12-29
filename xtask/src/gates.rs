@@ -1,0 +1,115 @@
+//! The quality gates.
+//!
+//! The time each may take leaves room for a first build on a slow machine,
+//! where the libraries that Windows has no place for are built from source.
+//! It is there to end a gate that hangs, not to judge one that is slow.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::pipeline::{Action, Need, Step};
+use crate::{architecture, cargo, process};
+
+/// Every gate, cheapest first.
+pub(crate) fn all() -> Vec<Step> {
+    vec![fmt(), arch(), lint(), test(), doc(), deny()]
+}
+
+pub(crate) fn fmt() -> Step {
+    Step {
+        name: "fmt",
+        time_limit: minutes(2),
+        need: None,
+        action: cargo_with(&["fmt", "--all", "--check"]),
+    }
+}
+
+pub(crate) fn arch() -> Step {
+    Step {
+        name: "arch",
+        time_limit: minutes(2),
+        need: None,
+        action: Action::Check(architecture::check),
+    }
+}
+
+pub(crate) fn lint() -> Step {
+    Step {
+        name: "lint",
+        time_limit: minutes(20),
+        need: None,
+        action: cargo_with(&[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--all-features",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ]),
+    }
+}
+
+pub(crate) fn test() -> Step {
+    Step {
+        name: "test",
+        time_limit: minutes(20),
+        need: None,
+        action: cargo_with(&[
+            "test",
+            "--workspace",
+            "--all-features",
+            "--locked",
+            // Every failing test of the workspace is reported, not only
+            // those of the first crate that has one.
+            "--no-fail-fast",
+        ]),
+    }
+}
+
+pub(crate) fn doc() -> Step {
+    Step {
+        name: "doc",
+        time_limit: minutes(10),
+        need: None,
+        action: Action::Run(Box::new(|root| {
+            let mut command = cargo::command(root);
+            command
+                .args(["doc", "--workspace", "--all-features", "--no-deps"])
+                // Most of the code is private; its documentation is checked too.
+                .args(["--document-private-items", "--locked"])
+                .env("RUSTDOCFLAGS", "-D warnings");
+            Ok(command)
+        })),
+    }
+}
+
+pub(crate) fn deny() -> Step {
+    Step {
+        name: "deny",
+        // It fetches the advisories.
+        time_limit: minutes(5),
+        need: Some(Need {
+            is_met: |root| {
+                process::answer(cargo::command(root).args(["deny", "--version"]))
+                    .is_ok_and(|output| output.status.success())
+            },
+            missing: "cargo-deny is not installed",
+        }),
+        action: cargo_with(&["deny", "check"]),
+    }
+}
+
+/// Runs Cargo with `args`.
+fn cargo_with(args: &'static [&'static str]) -> Action {
+    Action::Run(Box::new(move |root: &Path| {
+        let mut command = cargo::command(root);
+        command.args(args);
+        Ok(command)
+    }))
+}
+
+const fn minutes(minutes: u64) -> Duration {
+    Duration::from_secs(60 * minutes)
+}

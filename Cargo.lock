@@ -2418,8 +2418,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "rustix",
  "serde",
  "serde_json",
+ "tempfile",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

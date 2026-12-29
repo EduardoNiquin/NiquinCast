@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::Deserialize;
 
+use crate::process;
+
 /// Crates every other crate may build on, in dependency order.
 const FOUNDATION_CRATES: [&str; 2] = ["cast-core", "cast-frame"];
 /// Crates allowed to wire layers together.
@@ -97,10 +99,14 @@ struct Dependency {
 
 /// Returns one line per broken rule in the workspace at `root`.
 pub(crate) fn check(root: &Path) -> anyhow::Result<Vec<String>> {
-    let output = crate::cargo::command(root)
-        .args(["metadata", "--no-deps", "--format-version", "1", "--locked"])
-        .output()
-        .context("could not run `cargo metadata`")?;
+    let output = process::answer(crate::cargo::command(root).args([
+        "metadata",
+        "--no-deps",
+        "--format-version",
+        "1",
+        "--locked",
+    ]))
+    .context("could not run `cargo metadata`")?;
     if !output.status.success() {
         bail!(
             "`cargo metadata` failed: {}",

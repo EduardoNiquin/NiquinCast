@@ -11,8 +11,12 @@
 )]
 
 mod architecture;
+mod backend;
 mod cargo;
+mod gates;
+mod libtest;
 mod pipeline;
+mod process;
 mod report;
 mod sources;
 
@@ -21,7 +25,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::pipeline::{MissingTool, Step};
+use crate::pipeline::{Step, Unmet};
 
 /// Runs the NiquinCast quality gates.
 #[derive(Debug, Parser)]
@@ -50,24 +54,24 @@ enum Command {
 }
 
 impl Command {
-    fn steps(self) -> &'static [Step] {
+    fn steps(self) -> Vec<Step> {
         match self {
-            Self::Ci => &pipeline::ALL,
-            Self::Fmt => &[pipeline::FMT],
-            Self::Arch => &[pipeline::ARCH],
-            Self::Lint => &[pipeline::LINT],
-            Self::Test => &[pipeline::TEST],
-            Self::Doc => &[pipeline::DOC],
-            Self::Deny => &[pipeline::DENY],
+            Self::Ci => gates::all(),
+            Self::Fmt => vec![gates::fmt()],
+            Self::Arch => vec![gates::arch()],
+            Self::Lint => vec![gates::lint()],
+            Self::Test => vec![gates::test()],
+            Self::Doc => vec![gates::doc()],
+            Self::Deny => vec![gates::deny()],
         }
     }
 
-    /// A full run tolerates an optional tool that is not installed; a gate
-    /// requested by name must actually run.
-    fn missing_tool(self) -> MissingTool {
+    /// A full run tolerates a gate that lacks what it needs, such as a tool
+    /// that is not installed; one requested by name must actually run.
+    fn unmet(self) -> Unmet {
         match self {
-            Self::Ci => MissingTool::Skip,
-            _ => MissingTool::Fail,
+            Self::Ci => Unmet::Skip,
+            _ => Unmet::Fail,
         }
     }
 }
@@ -76,7 +80,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let command = cli.command;
-    match pipeline::run(&workspace_root(), command.steps(), command.missing_tool()) {
+    match pipeline::run(&workspace_root(), &command.steps(), command.unmet()) {
         Ok(report) if report.passed() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
         Err(error) => {
