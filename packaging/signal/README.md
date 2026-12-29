@@ -6,7 +6,7 @@ that both can reach, such as a virtual one that is rented. It is trusted with
 nothing: it carries a few words that it cannot read, and the stream never
 passes through it ([ADR 0070](../../docs/adr/0070-found-through-a-server.md)).
 
-It needs about 15 MB of memory, no domain name, no certificate and no database.
+It needs about 20 MB of memory, no domain name, no certificate and no database.
 
 ## The port
 

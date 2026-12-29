@@ -119,6 +119,12 @@ be a poor place to keep anything worth taking.
 - With `--host` it lets only the hosts be found that its user names. Others
   then have no use for it.
 
+Measured on 2026-12-29 on the loopback interface: 354,000 connections in 20
+seconds from 200 addresses, each with a handshake that never went on, took 6.6
+seconds of one processor. The server held 22 MB of memory at the most, 12 more
+than when nobody came. Connections that prove an identity cost more; how many of
+them it takes was not measured.
+
 ### What happens in the middle
 
 - **The server restarts.** A host connects again after a second, and then

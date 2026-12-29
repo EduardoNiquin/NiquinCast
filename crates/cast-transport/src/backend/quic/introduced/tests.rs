@@ -195,16 +195,16 @@ fn a_client_hears_in_words_that_no_path_opened() {
 #[test]
 fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
     let mut pair = Pair::of_a_host_that(|| true);
-    let (passes, passed) = mpsc::channel();
+    let (note, carried) = mpsc::channel();
     let (one, other) = carried_by(move |_, bytes| {
-        let _ = passes.send(bytes.clone());
+        let _ = note.send(bytes.clone());
     });
     pair.introducer.introduce(other);
     let _client = pair.connect(one, honest()).unwrap();
     assert!(pair.accepted(PATIENCE).is_some());
 
     // Every end is at this address.
-    let everything: Vec<Vec<u8>> = passed.try_iter().collect();
+    let everything: Vec<Vec<u8>> = carried.try_iter().collect();
     let address = Ipv4Addr::LOCALHOST.octets();
     let seen = |bytes: &Vec<u8>| bytes.windows(4).any(|part| part == address);
     assert!(!everything.iter().any(seen));
@@ -214,17 +214,17 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
     // How many that are is not the same each time.
     let mut changes = 0;
     for changed in 0..everything.len() {
-        let (changes_it, was_changed) = mpsc::channel();
+        let (note, noted) = mpsc::channel();
         let (one, other) = carried_by(move |number, bytes| {
             if number == changed {
                 let last = bytes.len() - 1;
                 bytes[last] ^= 1;
-                let _ = changes_it.send(());
+                let _ = note.send(());
             }
         });
         pair.introducer.introduce(other);
         let outcome = pair.connect(one, honest());
-        if was_changed.try_recv().is_ok() {
+        if noted.try_recv().is_ok() {
             changes += 1;
             assert!(outcome.is_err(), "{changed} was changed, and it connected");
         }
