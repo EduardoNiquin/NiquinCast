@@ -908,6 +908,9 @@ Then:
         entered at the host alone
   - [ ] Two machines behind one router find each other so: their addresses
         inside, taken only from a peer that the same router is in front of
+  - [ ] A server behind a web server that has port 443: the PROXY protocol, which
+        says where each connection came from, believed from the address of that
+        web server alone. Until then all would share the limits of one address
   - [ ] A host and a client that try the known address and the server at once,
         so that nobody has to say which
 - [ ] NAT traversal, as asked for by the user on 2026-12-21 after the way

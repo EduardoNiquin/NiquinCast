@@ -516,9 +516,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   no path opens there is no stream: there is no relay. Two machines behind one
   router may not find each other so. A network that lets its users out through a
   web proxy alone keeps them from the server. Who knows the fingerprint of a
-  host, and has eight addresses, can keep its clients from being heard while
-  they go on. It was not tried over the internet yet. See
-  [ADR 0070](adr/0070-found-through-a-server.md).
+  host can keep its clients from being heard for as long as they go on, if they
+  have about 32 addresses: one customer has that many in IPv6, where a network of
+  64 bits counts as one. With eight it lasts some 15 seconds. Behind a web
+  server that passes connections on, all share what one address may have, so it
+  has a port or an address of its own. It was not tried over the internet yet.
+  See [ADR 0070](adr/0070-found-through-a-server.md).
 - **Flow:** the host asks its encoder for what the connection carries, in
   steps, which were made seldom while every change cost a keyframe; NVENC
   no longer needs one, and the steps and waits were not measured anew. On a

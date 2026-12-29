@@ -77,9 +77,14 @@ be a poor place to keep anything worth taking.
   QUIC would have been the weaker part.
 - **No HTTP and no WebSocket in it.** The two ends prove who they are with
   certificates of their own, which nothing that ends TLS on the way could pass
-  on, and HTTP would be a parser more that strangers can write to. A web server
-  that has port 443 already can pass the connection on unopened, by the name
-  `niquincast-signal/1` that a client says in ALPN.
+  on, and HTTP would be a parser more that strangers can write to.
+- **Beside a web site it has another port, or another address.** A web server
+  that has port 443 could pass the connections on unopened, by the name
+  `niquincast-signal/1` that a client says in ALPN. All would then come from
+  its own address and share what one address may have, and a stranger with 16
+  identities made up on the spot would shut everybody out. It takes the PROXY
+  protocol to tell them apart, which says where a connection came from and may
+  be believed from the web server alone. That is in the roadmap.
 - **The server has an identity as the others have**, and is known by its
   fingerprint: a small server may have no domain name, and no authority would
   vouch for it. It prints what the user copies to both machines once,
@@ -106,6 +111,9 @@ be a poor place to keep anything worth taking.
   nothing waits in a queue without an end. The paces of addresses are kept in
   a table of 4,096, which never grows: some addresses share a place there, and
   nobody outside can know which.
+- **Whoever does not name the protocol is let go of**, in the handshake or right
+  after it. Over TCP, rustls lets in a client that names none. The host does the
+  same in the pipe.
 - **It amplifies nothing.** An address that only claims to be somebody's gets
   no further than the handshake of TCP, and the server speaks no UDP.
 - **A stranger has neither it nor a host send a packet to anybody else.** The
@@ -122,8 +130,21 @@ be a poor place to keep anything worth taking.
 Measured on 2026-12-29 on the loopback interface: 354,000 connections in 20
 seconds from 200 addresses, each with a handshake that never went on, took 6.6
 seconds of one processor. The server held 22 MB of memory at the most, 12 more
-than when nobody came. Connections that prove an identity cost more; how many of
-them it takes was not measured.
+than when nobody came.
+
+A connection that proves an identity costs 1.7 ms of one core of a
+desktop computer, measured over 18,000 of them in 16 seconds from 1,000 addresses,
+and nothing that stays: 19 MB of memory at the most, and 21 with 512 at once that
+ask for a host and wait. With 500 hosts connected it held 18 MB, and a flood
+of 40,000 more, of which 1,800 were let in, took no host's place. Nearly all of
+the time goes into the key exchange and the signatures, on the curve P-384.
+
+So what a flood costs has a limit, and it is not low. The table of paces lets in
+some 1,400 connections a second at the most, after the first ones, whoever comes
+from wherever: that is more than two such cores. About 1,800 addresses that
+go on at their pace keep one busy, and fewer do with the smaller one of a
+rented machine. For as long as it lasts, hosts are then found late or not at all,
+which was not tried, and streams go on.
 
 ### What happens in the middle
 
@@ -163,9 +184,14 @@ them it takes was not measured.
 - how much the two say to each other and when, and not what.
 
 It can keep them apart, or answer none. It cannot watch, control or pair, nor
-pass for either. A host that it lies to spends a handshake on four pretended
-clients at a time, for five seconds each, and while it does others may not get
-in, which the server could have seen to anyway.
+pass for either. A host that it lies to looks up eight clients at a time, however
+many the server names, how often it names them and whatever it says is over: a
+place is taken until the lookup has ended. Of those that the host knows it
+spends a handshake on four at a time, for five seconds each, and while it does
+others may not get in, which the server could have seen to anyway.
+
+**A client that is paired** is met once at a time, from when it has proved who it
+is, and so leaves the other places to others.
 
 **Somebody on the way to the server** learns that a machine speaks TLS with it,
 and how much. The certificates of both are encrypted.
@@ -173,12 +199,20 @@ and how much. The certificates of both are encrypted.
 **A stranger**
 
 - learns that a server is there, and its fingerprint, and nothing of any host;
-- who knows the fingerprint of a host can have it look up a file up to 32 times
-  in three seconds, from eight addresses. While they go on they can keep the
-  clients of that host from being heard;
-- who has 32 addresses can take every connection of the server, and keep
-  new ones out for as long as they go on. Hosts that are connected stay.
-  Streams go on.
+- who knows the fingerprint of a host can have it look up a file, and can keep
+  its clients from being heard. The places of a host are 32, a question that is
+  not answered holds one for three seconds, and one address may ask once in
+  three seconds. So eight addresses take all places for some 15 seconds, with
+  what each may begin at once, and a quarter of them after that. To keep all of
+  them takes about 32 addresses;
+- who has 32 addresses can also take every connection of the server, and keep
+  new ones out for as long as they go on. Hosts that are connected stay, and
+  streams go on;
+- who has about 1,800 addresses can keep a fast core of the server busy with
+  proofs of identity, as measured above, and with fewer a slow one;
+- finds many addresses easily in IPv6, where one is a network of 64 bits and one
+  customer of a provider often has 256 of those or more. A server listens on
+  IPv4 alone unless it is told otherwise;
 - who has the address of a client, as from behind the same router, can use up
   what that address may have.
 
@@ -207,6 +241,8 @@ and how much. The certificates of both are encrypted.
 
 Left out:
 
+- **A limit for wider networks of IPv6**, as one for all of a customer's. How
+  wide that is differs between providers, and nobody has to listen on IPv6.
 - **Pairing through the server.** The exchange of ADR 0064 would keep its
   strength: the pipe leads to whoever proves an identity, the server in the
   middle would be one more that has a guess for each try, and three wrong ones

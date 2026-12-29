@@ -14,14 +14,24 @@ TCP 443, open to the internet: in the firewall of the machine, and in that of
 whoever rents it out. No UDP. Networks that let little out let out 443, so
 another port works for some clients and not for others.
 
-If a web server has that port already, there are two ways:
+**If the machine has a web site on that port already**, give this another one.
+Before the service is started, write into `/etc/cast-signal.conf`:
 
-- another port, with `--listen 0.0.0.0:8443`;
-- the web server passes on, *without opening them*, the connections that say
-  `niquincast-signal/1` in ALPN. nginx does that with `ssl_preread` in a
-  `stream` block, by `$ssl_preread_alpn_protocols`. To `cast-signal` they then
-  all come from the web server's address, and share the limits of one: 16
-  connections at once.
+```bash
+OPTIONS="--listen 0.0.0.0:8443"
+```
+
+and open TCP 8443 in the firewalls in the place of 443. The web server stays as
+it is. If one of your machines is in a network that does not let it out to that
+port, the way around it is a second public address for the server: the web
+server listens on the first one alone, and this on the second, with
+`--listen 192.0.2.10:443`.
+
+Do not have the web server pass these connections on, as nginx can with
+`ssl_preread`. To `cast-signal` they would all come from one address, that of
+the web server, and what one address may have is all that keeps strangers from
+taking the rest: whoever opens 16 connections and proves a made-up identity on
+each would shut out your machines and everybody else.
 
 ## Installing it
 

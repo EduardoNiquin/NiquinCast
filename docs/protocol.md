@@ -1031,7 +1031,8 @@ nobody trusts whoever carries it:
    `niquincast/6+introduced`, whose number is that of this mapping. The client
    opens it. Each proves its identity, as on any connection. The client goes on
    with the host it expects and no other, and the host with a client it knows
-   and no other.
+   and no other, that named the protocol. It goes on with each client once at a
+   time.
 2. Inside, they say the words of [a direct path](#a-direct-path), in the same
    order. Any path that is answered is taken, since there is none to compare
    it with.
@@ -1080,7 +1081,8 @@ Each side then sends messages: the length of what follows as a `u16`, at most
 - A host that connects again takes the place of its older connection, which the
   server ends.
 - The server ends the connection of whoever says anything else, and lets go of
-  connections beyond its limits before the handshake, without a word.
+  connections beyond its limits before the handshake, without a word. Whoever
+  names no protocol in ALPN is let go of after the handshake.
 
 What goes through the pipe of a visit is [an introduction](#an-introduction).
 
