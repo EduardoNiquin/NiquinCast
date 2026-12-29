@@ -214,7 +214,10 @@ Then:
       client moves it is held. The window then holds the mouse, and gives
       the pointer back where the program shows it again
       ([ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
-  - [ ] Tried by hand on KDE, in a window and in full screen: a game that
+  - [x] A first-person game on KDE played from the laptop by the user, on
+        2026-12-29, in full screen: the view turns without end, and its menu
+        has the pointer where it belongs
+  - [ ] Tried by hand on KDE too, in a window and in full screen: a game that
         turns its view, with a button held as it takes the pointer and as it
         gives it back, its menu, and one that runs before the client comes;
         a video player that hides the pointer; and leaving a game with
@@ -890,6 +893,18 @@ Then:
 Small things found along the way that no milestone needs yet. Take one when
 it is in the way, or between steps.
 
+- [x] The desktop of KDE at the laptop over the direct path, looked at by the
+      user on 2026-12-29 in full screen with `--no-vsync`: like sitting in
+      front of it, and no fault seen in the picture. From capture to the
+      screen 11.3 ms in the median second of ten minutes, 32.7 in the worst
+      one of twenty, nothing lost. Nearly all of it took less than 1 Mbit/s,
+      so it says little of a picture that moves all over
+- [ ] A picture in heavy motion for minutes, looked at and measured: a film or
+      a game that fills the bitrate
+- [ ] A host on Windows may not get its port: the laptop refuses those around
+      47800, though `netstat` shows nobody on them; perhaps the mirrored
+      network of WSL keeps them. Say in the error what else may hold it, or choose a port that is
+      free more often
 - [ ] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
       ([audit 0002](audits/0002-after-the-first-stream.md))
