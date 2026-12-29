@@ -1002,8 +1002,9 @@ waits. After its first byte it holds:
 **A direct path is given up** by either side, when
 
 - way 0 has brought five beats, no two of them within 20 ms, since the
-  direct path last brought a packet of any kind, and the newest beat is
-  five ahead of what the path had brought by then;
+  direct path last brought a packet of any kind that proved to be the
+  peer's, and the newest beat is five ahead of what the path had brought by
+  then;
 - the QUIC connection over it ends without being closed; or
 - its peer gave it up: closed it with code 4, or says so in a beat.
 

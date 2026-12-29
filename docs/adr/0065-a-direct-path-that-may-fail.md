@@ -78,7 +78,8 @@ one in front of the host a new one: every attempt was a first session.
 - A clock alone would not do. A peer that pauses is silent on both ways, and
   so is a network that both ways go through: nothing is moved, because there
   is nothing better to move to. A path that loses much still brings
-  something, and any packet counts.
+  something, and any packet of the peer counts. What others send does not:
+  packets are counted once QUIC has proved whose they are, and none twice.
 - It takes a quarter of a second, and longer by what the first connection
   takes longer one way.
 - Either side may find out. It closes the path with a code of its own, which
@@ -154,9 +155,14 @@ one in front of the host a new one: every attempt was a first session.
   since it is one connection to it.
 - What hangs up on a client closes all the ways of its connection at once,
   and ends the search. A path that is found at that moment is not taken.
-- Somebody who can stop the packets of the path can have the stream go by
-  the first connection. Before, they could end it. They gain nothing by it but
-  a longer way.
+- Somebody on the path can neither read nor change what is said, nor have the
+  stream go anywhere but by one of its two ways. They can still spoil it. If
+  they stop the packets of the path, the stream goes by the first connection,
+  where it ended before; the picture stands still for that half second, and
+  again each time they let another path open and stop it. If they let a few
+  packets a second through, the path counts as one that loses much, and is
+  kept. What they send themselves does not keep a path that brings nothing
+  else.
 - A client can have its host send checks to an address, as it could before,
   and now as long as it stays connected: 40 small packets a second at the
   most, to addresses that are not of a private network. The host begins no
