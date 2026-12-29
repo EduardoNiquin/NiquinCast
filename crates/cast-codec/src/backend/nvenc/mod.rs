@@ -14,6 +14,7 @@
 mod api;
 #[cfg(target_os = "linux")]
 mod cuda;
+mod fitting;
 mod library;
 #[cfg(not(target_os = "linux"))]
 mod no_device;
@@ -25,11 +26,12 @@ use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, Size};
+use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
 
 pub(crate) use self::card::Device;
 #[cfg(target_os = "linux")]
 use self::cuda as card;
+use self::fitting::{Order, Shrinker, fitting};
 #[cfg(not(target_os = "linux"))]
 use self::no_device as card;
 use self::session::{FLOOR, Input, Pixels, Session, SessionError, Shape};
@@ -87,6 +89,13 @@ pub(crate) struct NvencEncoder {
     device: Device,
     /// The encoder on the card, open for frames of one shape.
     session: Option<Session>,
+    /// The largest picture the card encodes in this codec, once it was given
+    /// a larger one.
+    most: Option<Size>,
+    /// What makes such pictures fit.
+    shrinker: Option<Shrinker>,
+    /// Pixels of a picture on the card, on their way to that.
+    read: Vec<u8>,
     keyframe_wanted: bool,
     /// Whether the last frame was coarser than the floor.
     refinable: bool,
@@ -117,6 +126,9 @@ impl NvencEncoder {
             target,
             device,
             session: None,
+            most: None,
+            shrinker: None,
+            read: Vec::new(),
             keyframe_wanted: false,
             refinable: false,
             recent: VecDeque::new(),
@@ -144,14 +156,64 @@ impl NvencEncoder {
                     frame_rate,
                 } = self.target;
                 let opened =
-                    Session::open(&self.device, self.codec, shape, frame_rate, bitrate.get())
-                        .map_err(|cause| Failure::Open {
-                            size: shape.size,
-                            cause,
-                        })?;
+                    Session::open(&self.device, self.codec, shape, frame_rate, bitrate.get());
+                if let Err(SessionError::TooLarge { most }) = &opened {
+                    self.most = Some(*most);
+                }
+                let opened = opened.map_err(|cause| Failure::Open {
+                    size: shape.size,
+                    cause,
+                })?;
                 Ok(vacant.insert(opened))
             }
         }
+    }
+
+    /// The picture of `frame`, in memory and made to fit, if it is larger than
+    /// the card is known to encode.
+    fn shrunk(&mut self, frame: &Frame) -> Result<Option<Frame>, CodecError> {
+        let from = frame.size();
+        let Some(most) = self.most else {
+            return Ok(None);
+        };
+        if from.width <= most.width && from.height <= most.height {
+            return Ok(None);
+        }
+        let kept = self.shrinker.take().filter(|kept| kept.from() == from);
+        let shrinker = self.shrinker.insert(kept.unwrap_or_else(|| {
+            let to = fitting(from, most);
+            tracing::info!(
+                codec = ?self.codec,
+                ?from,
+                ?to,
+                "the picture is larger than the card encodes: it is made smaller"
+            );
+            Shrinker::new(from, to)
+        }));
+        let shrunk = match frame.buffer() {
+            FrameBuffer::Cpu(pixels) => {
+                shrinker.shrink(pixels.data(), pixels.stride(), Order::BlueFirst)
+            }
+            FrameBuffer::Gpu(picture)
+                if self.device.holds(picture) && card::resource_of(picture).is_some() =>
+            {
+                card::read(&self.device, picture, from, &mut self.read).map_err(Failure::Read)?;
+                let stride = self.read.len() / usize::try_from(from.height).unwrap_or(1);
+                shrinker.shrink(&self.read, stride, Order::RedFirst)
+            }
+            // Refused as it is.
+            FrameBuffer::Gpu(_) | FrameBuffer::Yuv420(_) => return Ok(None),
+        };
+        let shrunk = shrunk.ok_or(CodecError::UnsupportedFrame(
+            "the picture has fewer pixels than its size says",
+        ))?;
+        let to = shrinker.to();
+        Ok(Some(Frame::from_packed(
+            to,
+            PixelFormat::Bgrx8,
+            shrunk,
+            frame.pts(),
+        )?))
     }
 
     /// Closes the session, and forgets what it made.
@@ -160,18 +222,12 @@ impl NvencEncoder {
         self.recent.clear();
         self.forgotten.clear();
     }
-}
 
-impl Encoder for NvencEncoder {
-    fn codec(&self) -> Codec {
-        self.codec
-    }
-
-    fn request_keyframe(&mut self) {
-        self.keyframe_wanted = true;
-    }
-
-    fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
+    /// Encodes `frame`, made to fit if it is larger than the card is known to
+    /// take.
+    fn encode_as_known(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
+        let shrunk = self.shrunk(frame)?;
+        let frame = shrunk.as_ref().unwrap_or(frame);
         let (pixels, input) = match frame.buffer() {
             FrameBuffer::Cpu(pixels) => (Pixels::Memory(pixels), Input::Memory),
             FrameBuffer::Gpu(picture) if self.device.holds(picture) => {
@@ -240,7 +296,26 @@ impl Encoder for NvencEncoder {
             data: data.into(),
         })
     }
+}
 
+impl Encoder for NvencEncoder {
+    fn codec(&self) -> Codec {
+        self.codec
+    }
+
+    fn request_keyframe(&mut self) {
+        self.keyframe_wanted = true;
+    }
+
+    fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
+        let known = self.most;
+        let encoded = self.encode_as_known(frame);
+        if encoded.is_err() && self.most != known {
+            // The card has just said how large a picture may be.
+            return self.encode_as_known(frame);
+        }
+        encoded
+    }
     fn can_refine(&self) -> bool {
         self.refinable
     }
@@ -311,6 +386,8 @@ enum Failure {
         #[source]
         cause: SessionError,
     },
+    #[error("a picture that is to be made smaller could not be read off the card")]
+    Read(#[source] card::DeviceError),
     #[error("the hardware encoder failed")]
     Encode(#[source] SessionError),
     #[error("the hardware encoder made a stream that could not be marked")]

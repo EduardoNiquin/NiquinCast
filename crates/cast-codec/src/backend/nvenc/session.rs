@@ -203,8 +203,15 @@ impl Session {
             device: device.clone(),
         };
         session.check("opening a session", status)?;
+        if let Some(most) = session.most(encode_guid)
+            && (shape.size.width > most.width || shape.size.height > most.height)
+        {
+            return Err(SessionError::TooLarge { most });
+        }
         session.initialize(encode_guid, codec)?;
-        session.forgets = session.can(encode_guid, api::CAPS_REFERENCE_INVALIDATION);
+        session.forgets = session
+            .ability(encode_guid, api::CAPS_REFERENCE_INVALIDATION)
+            .is_some_and(|forgets| forgets != 0);
         session.make_buffers()?;
         Ok(session)
     }
@@ -275,11 +282,17 @@ impl Session {
         self.check("setting the session up", status)
     }
 
-    /// Whether the card says it can do `what` for the codec `encode_guid`.
-    fn can(&self, encode_guid: api::Guid, what: u32) -> bool {
-        let Some(get_caps) = self.interface.functions().get_encode_caps else {
-            return false;
-        };
+    /// The largest picture the card encodes in the codec `encode_guid`, if
+    /// it says so.
+    fn most(&self, encode_guid: api::Guid) -> Option<Size> {
+        let side = |what| u32::try_from(self.ability(encode_guid, what)?).ok();
+        let (width, height) = (side(api::CAPS_WIDTH_MAX)?, side(api::CAPS_HEIGHT_MAX)?);
+        (width > 0 && height > 0).then_some(Size::new(width, height))
+    }
+
+    /// What the card says of `what` for the codec `encode_guid`.
+    fn ability(&self, encode_guid: api::Guid, what: u32) -> Option<i32> {
+        let get_caps = self.interface.functions().get_encode_caps?;
         let mut param: api::CapsParam = api::zeroed();
         param.version = api::CAPS_PARAM_VER;
         param.caps_to_query = what;
@@ -294,7 +307,7 @@ impl Session {
                 &raw mut value,
             )
         };
-        status == api::SUCCESS && value != 0
+        (status == api::SUCCESS).then_some(value)
     }
 
     /// Makes the buffer the stream is written to, and the one pictures in
@@ -731,6 +744,12 @@ pub(in crate::backend) enum SessionError {
         status: Status,
         /// What NVENC said of it.
         said: String,
+    },
+    /// The card encodes no picture this large in this codec.
+    #[error("the card encodes no picture larger than {}x{} in this codec", most.width, most.height)]
+    TooLarge {
+        /// The largest it encodes.
+        most: Size,
     },
     /// NVENC made a buffer that a picture does not fit in.
     #[error("the buffer NVENC made for pictures is too small")]
