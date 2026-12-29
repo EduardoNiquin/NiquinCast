@@ -186,9 +186,13 @@ fn a_host_that_is_asked_for_a_code_shows_it_until_it_is_taken_back() {
     assert_eq!(shown.may, Rights::Watch);
     let lasts = shown.until.duration_since(SystemTime::now()).unwrap();
     assert!(lasts <= Guests::CODE_LIFETIME && lasts + PATIENCE > Guests::CODE_LIFETIME);
-    // Its time does not change while it is looked at.
-    thread::sleep(LOOKS);
-    assert_eq!(scene.says(|_| true).invitation, Some(shown));
+    // Its time is not worked out again. If it were, it would be the same now
+    // and then, but not each time.
+    let watched_until = Instant::now() + LOOKS;
+    while Instant::now() < watched_until {
+        assert_eq!(scene.says(|_| true).invitation.as_ref(), Some(&shown));
+        thread::sleep(Duration::from_millis(20));
+    }
 
     scene.asked(&Ask::Uninvite);
     scene.says(|status| status.invitation.is_none());
@@ -196,8 +200,8 @@ fn a_host_that_is_asked_for_a_code_shows_it_until_it_is_taken_back() {
     assert_eq!(scene.host.asked.load(Ordering::SeqCst), 0);
 }
 
-/// Time for a host to look at its desk again, and more than once.
-const LOOKS: Duration = Duration::from_millis(350);
+/// Time for a host to look at its desk again, and some ten times.
+const LOOKS: Duration = Duration::from_secs(1);
 
 #[test]
 fn a_code_to_control_the_machine_is_shown_only_if_its_desktop_agrees() {
