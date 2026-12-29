@@ -11,7 +11,7 @@ use crate::Fingerprint;
 use crate::backend::private_file;
 
 const CERTIFICATE_FILE: &str = "certificate.der";
-const PRIVATE_KEY_FILE: &str = "private-key.der";
+pub(crate) const PRIVATE_KEY_FILE: &str = "private-key.der";
 
 /// Name written into the certificate. Peers ignore it: only the fingerprint
 /// identifies a machine.
@@ -171,19 +171,6 @@ mod tests {
             std::fs::read(directory.path().join(CERTIFICATE_FILE)).unwrap(),
             certificate
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_private_key_is_readable_by_its_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let directory = tempfile::tempdir().unwrap();
-        Identity::load_or_generate(directory.path()).unwrap();
-
-        let metadata = std::fs::metadata(directory.path().join(PRIVATE_KEY_FILE)).unwrap();
-
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

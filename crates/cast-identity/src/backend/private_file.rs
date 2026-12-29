@@ -117,4 +117,19 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_private_key_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::identity::{Identity, PRIVATE_KEY_FILE};
+
+        let directory = tempfile::tempdir().unwrap();
+        Identity::load_or_generate(directory.path()).unwrap();
+
+        let metadata = std::fs::metadata(directory.path().join(PRIVATE_KEY_FILE)).unwrap();
+
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    }
 }
