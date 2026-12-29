@@ -1021,6 +1021,13 @@ Then:
   - [x] A computer that proves another identity told apart from one that does
         not answer
   - [x] Settings of a host that runs: a button starts it again to use them
+  - [x] Two computers that are paired in one direction need no code for the
+        other: each user does one half at their own
+        ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] That tried between the two machines, with a Linux host that runs and
+        whose desktop is asked for control then
+  - [ ] The address of a client filled in when it is to be seen from its host,
+        where the host can know it
   - [ ] Letters for names in scripts that Noto Sans does not have
   - [x] An icon of its own ([ADR 0071](adr/0071-installers.md))
   - [x] A tray icon that says whether others may come in and who is there, of

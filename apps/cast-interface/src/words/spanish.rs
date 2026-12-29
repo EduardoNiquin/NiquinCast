@@ -49,6 +49,13 @@ pub(super) const WORDS: Words = Words {
     wrong_address: "Eso no es una dirección. Suele ser como 192.0.2.10.",
     wrong_code: "El código tiene ocho cifras.",
     save: "Guardar",
+    may_here: "Qué puede hacer en este equipo",
+    may_nothing: "Nada",
+    may_here_note: "Los dos ya se conocen, así que no le hace falta un código. Para ver este desde \
+                    allí, elige «Verlo desde aquí» en su página «Este equipo».",
+    address_known_note: "La que muestra el otro equipo en su página «Este equipo».",
+    how_to_add_known: "Los dos ya se conocen, así que no te hace falta un código. En el otro equipo, \
+                       ve a «Equipos», elige «Cambiar» junto a este y di qué puede hacer allí.",
     forget_computer: |name| format!("¿Olvidar «{name}»?"),
     forget_computer_note: "Para volver a verlo necesitarás un código nuevo.",
 
@@ -100,6 +107,7 @@ pub(super) const WORDS: Words = Words {
     code_unused: "Ese código ya no vale. Si hace falta, pide otro.",
     who_may_come_in: "Quién puede entrar",
     nobody_may: "Todavía nadie.",
+    see_from_here: "Verlo desde aquí",
     forget_client: |name| format!("¿Olvidar «{name}»?"),
     forget_client_note: "No podrá volver a entrar sin un código nuevo. Si está conectado, se le \
                          desconectará.",

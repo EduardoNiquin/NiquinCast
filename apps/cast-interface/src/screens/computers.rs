@@ -1,5 +1,6 @@
 //! The page of the computers that this one can show.
 
+use cast_identity::Rights;
 use eframe::egui::{RichText, Ui};
 
 use super::Scene;
@@ -10,6 +11,7 @@ use super::parts::{
 use crate::look::strong;
 use crate::model::Model;
 use crate::model::computers::{Adding, Computers, Editing, Entry, Form, Wrong};
+use crate::model::this_computer::ThisComputer;
 use crate::settings::Settings;
 use crate::words::Words;
 
@@ -27,8 +29,12 @@ enum Done {
 }
 
 pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
-    let settings = model.preferences.settings();
-    let computers = &mut model.computers;
+    let settings = model.preferences.settings().clone();
+    let Model {
+        computers,
+        this_computer,
+        ..
+    } = model;
     if let Form::Adding(adding) = &mut computers.form {
         match add(ui, adding, scene.words) {
             Done::Accept => computers.add(scene.machine),
@@ -54,7 +60,9 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     }
     for entry in &entries {
         ui.push_id(&entry.address, |ui| {
-            card(ui, |ui| show_entry(ui, computers, entry, settings, scene));
+            card(ui, |ui| {
+                show_entry(ui, computers, this_computer, entry, &settings, scene);
+            });
         });
     }
     ui.add_space(4.0);
@@ -67,6 +75,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
 fn show_entry(
     ui: &mut Ui,
     computers: &mut Computers,
+    this_computer: &mut ThisComputer,
     entry: &Entry,
     settings: &Settings,
     scene: &Scene<'_>,
@@ -80,7 +89,7 @@ fn show_entry(
         && editing.address == entry.address
     {
         match edit(ui, editing, entry.title(), words) {
-            Done::Accept => computers.rename(scene.machine),
+            Done::Accept => computers.keep(scene.machine, this_computer),
             Done::Forget => computers.forget(scene.machine),
             Done::Cancel => computers.cancel(),
             Done::Nothing => {}
@@ -114,12 +123,13 @@ fn show_entry(
         }
         let change = ui.button(words.change);
         if known_as(change, &full(words.change)).clicked() {
-            computers.begin_editing(entry);
+            computers.begin_editing(entry, this_computer.rights_of(entry.fingerprint));
         }
     });
 }
 
-/// The computer that is to be called something else, or forgotten.
+/// The computer that is to be called something else, let in to this one, or
+/// forgotten.
 fn edit(ui: &mut Ui, editing: &mut Editing, called: &str, words: &Words) -> Done {
     ui.add_space(4.0);
     if editing.is_forgetting {
@@ -139,6 +149,14 @@ fn edit(ui: &mut Ui, editing: &mut Editing, called: &str, words: &Words) -> Done
     let name = field(ui, words.name_if_any, &mut editing.name, FIELD_WIDTH);
     begin_in(ui, &name);
     let was_entered = was_entered(ui, &name);
+    ui.add_space(4.0);
+    ui.label(words.may_here);
+    ui.radio_value(&mut editing.may, None, words.may_nothing);
+    for may in [Rights::Watch, Rights::Control] {
+        ui.radio_value(&mut editing.may, Some(may), (words.may)(may));
+    }
+    note(ui, words.may_here_note);
+    ui.add_space(4.0);
     let answer = ui.horizontal(|ui| {
         if main_button(ui, words.save).clicked() || was_entered {
             return Done::Accept;
@@ -158,7 +176,13 @@ fn edit(ui: &mut Ui, editing: &mut Editing, called: &str, words: &Words) -> Done
 fn add(ui: &mut Ui, adding: &mut Adding, words: &Words) -> Done {
     card(ui, |ui| {
         title(ui, words.add_a_computer);
-        ui.label(words.how_to_add);
+        let needs_code = adding.known.is_none();
+        let (how, where_from) = if needs_code {
+            (words.how_to_add, words.address_note)
+        } else {
+            (words.how_to_add_known, words.address_known_note)
+        };
+        ui.label(how);
         ui.add_space(8.0);
         let is_pairing = adding.is_pairing();
         let entered = ui.add_enabled_ui(!is_pairing, |ui| {
@@ -167,18 +191,19 @@ fn add(ui: &mut Ui, adding: &mut Adding, words: &Words) -> Done {
             if adding.wrong == Some(Wrong::Address) {
                 wrong(ui, words.wrong_address);
             } else {
-                note(ui, words.address_note);
+                note(ui, where_from);
             }
             ui.add_space(4.0);
-            let code = field(ui, words.code, &mut adding.code, CODE_WIDTH);
-            if adding.wrong == Some(Wrong::Code) {
-                wrong(ui, words.wrong_code);
+            let mut fields = vec![address];
+            if needs_code {
+                fields.push(field(ui, words.code, &mut adding.code, CODE_WIDTH));
+                if adding.wrong == Some(Wrong::Code) {
+                    wrong(ui, words.wrong_code);
+                }
+                ui.add_space(4.0);
             }
-            ui.add_space(4.0);
-            let name = field(ui, words.name_if_any, &mut adding.name, FIELD_WIDTH);
-            [address, code, name]
-                .iter()
-                .any(|field| was_entered(ui, field))
+            fields.push(field(ui, words.name_if_any, &mut adding.name, FIELD_WIDTH));
+            fields.iter().any(|field| was_entered(ui, field))
         });
         if let Some(Wrong::Trouble(trouble)) = adding.wrong {
             ui.add_space(4.0);

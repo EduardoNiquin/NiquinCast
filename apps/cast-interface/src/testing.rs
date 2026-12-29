@@ -369,6 +369,15 @@ impl Machine for Pretended {
         receiver
     }
 
+    fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble> {
+        self.files()?;
+        self.hosts.borrow_mut().push(KnownHost {
+            fingerprint,
+            ..a_host(address, None)
+        });
+        Ok(())
+    }
+
     fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble> {
         self.client_orders.borrow_mut().push(order.clone());
         self.started(&order.address)
@@ -392,6 +401,12 @@ impl Machine for Pretended {
     fn clients(&self) -> Result<Vec<KnownClient>, Trouble> {
         self.files()?;
         Ok(self.clients.borrow().clone())
+    }
+
+    fn let_in(&self, client: &KnownClient) -> Result<(), Trouble> {
+        self.forget_client(client.fingerprint)?;
+        self.clients.borrow_mut().push(client.clone());
+        Ok(())
     }
 
     fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble> {

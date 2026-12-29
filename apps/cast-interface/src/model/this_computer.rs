@@ -30,6 +30,9 @@ pub(crate) struct ThisComputer {
     is_stopping: bool,
     /// Whether it is to be started again once it has.
     is_restarting: bool,
+    /// What the host was asked when somebody was let control this computer
+    /// without a code, until it answers.
+    asked_for_leave: Option<AskId>,
     /// What went wrong last.
     pub(crate) trouble: Option<Trouble>,
     /// The code to be asked for, while the user fills in for whom.
@@ -130,6 +133,7 @@ impl ThisComputer {
             program: None,
             is_stopping: false,
             is_restarting: false,
+            asked_for_leave: None,
             trouble: None,
             inviting: None,
             shown: None,
@@ -213,6 +217,54 @@ impl ThisComputer {
     /// Returns the [`Trouble`] when it is not known which there are.
     pub(crate) fn clients(&self) -> Result<&[KnownClient], Trouble> {
         self.clients.as_deref().map_err(|&trouble| trouble)
+    }
+
+    /// What the computer that proves `fingerprint` may do at this one, if it
+    /// may come in.
+    pub(crate) fn rights_of(&self, fingerprint: Fingerprint) -> Option<Rights> {
+        self.known(fingerprint).map(|client| client.may)
+    }
+
+    /// Lets the computer that proves `fingerprint` do what `may` says at this
+    /// one from now on, or lets it in no more. The two know each other, so no
+    /// code is needed. It is called `name` here, unless it has a name.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Trouble`] when that is not kept.
+    pub(crate) fn let_in(
+        &mut self,
+        machine: &dyn Machine,
+        fingerprint: Fingerprint,
+        name: Option<String>,
+        may: Option<Rights>,
+    ) -> Result<(), Trouble> {
+        self.clients()?;
+        if self.rights_of(fingerprint) == may {
+            return Ok(());
+        }
+        let called = self.known(fingerprint).and_then(|known| known.name.clone());
+        let Some(may) = may else {
+            machine.forget_client(fingerprint)?;
+            self.clients = machine.clients();
+            return Ok(());
+        };
+        machine.let_in(&KnownClient {
+            fingerprint,
+            may,
+            name: called.or(name),
+        })?;
+        self.clients = machine.clients();
+        // One that starts later asks by itself.
+        if may == Rights::Control && matches!(self.status, Ok(Some(_))) {
+            self.asked_for_leave = Some(machine.ask_host(&Ask::AllowControl)?);
+        }
+        Ok(())
+    }
+
+    fn known(&self, client: Fingerprint) -> Option<&KnownClient> {
+        let known = self.clients.as_deref().unwrap_or_default();
+        known.iter().find(|known| known.fingerprint == client)
     }
 
     /// Lets others come in from now on.
@@ -334,6 +386,12 @@ impl ThisComputer {
     fn hear_the_answer(&mut self) {
         let answer = self.status.as_ref().ok().and_then(Option::as_ref);
         let answer = answer.and_then(|status| status.answer.as_ref());
+        if let Some(answer) = answer
+            && self.asked_for_leave.as_ref() == Some(&answer.to)
+        {
+            self.asked_for_leave = None;
+            self.trouble = answer.trouble;
+        }
         if let (Some(answer), Some(inviting)) = (answer, &mut self.inviting)
             && inviting.asked.as_ref() == Some(&answer.to)
         {
@@ -373,8 +431,7 @@ impl ThisComputer {
     }
 
     fn name_of(&self, client: Fingerprint) -> String {
-        let known = self.clients.as_deref().unwrap_or_default();
-        let known = known.iter().find(|known| known.fingerprint == client);
+        let known = self.known(client);
         called(known.and_then(|known| known.name.as_deref()), client)
     }
 }

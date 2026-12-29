@@ -4,7 +4,8 @@
 - Date: 2026-12-29
 - Refines: 0043 and 0065 (a direct path is looked for unless somebody turned
   that off, once the stream has begun), 0069 (the interface says how a stream
-  goes) and 0072 (what the desk of a host says of a relay)
+  goes), 0064 (who was paired in one direction needs no code for the other) and
+  0072 (what the desk of a host says of a relay)
 
 ## Context
 
@@ -73,6 +74,32 @@ machine under the stream, with where it is turned on.
 - A client goes on when the interface is closed. It writes on a thread of its
   own, drops what is not read, and stops writing when nobody can read any more.
 
+**A computer that is paired in one direction is paired in the other without a
+code**
+
+A pairing (0064) proves to both sides which identity the other has, over a code
+that a person carried. The host kept what the client may do, and the client the
+address of the host. For the other direction all that is missing is those two
+things, which are for a person to say at each machine and no secret. So nothing
+is sent for it, and there is no message:
+
+- At the computer that is to be seen, *Change* beside the other one has *what it
+  may do at this computer*: nothing, watch, or watch and control. It is the
+  same list as *Who may come in*, and what is chosen counts at once.
+- At the computer that is to see, *See it from here* beside a client asks for
+  its address and no code. A host does not know where its clients would be
+  reached: they came from behind a router, by a path or through a server.
+- **Both users have to want it**, since each does one half at their own machine.
+  Either half alone lets nobody in: a host that did not allow it refuses the
+  client, which says so and where to allow it.
+- Control needs the leave of the desktop on Linux, which a host asks for when a
+  code is made. It is asked for at the same moment here, by a word at the desk
+  (`AllowControl`). If the answer is no, the page says so, and the other one
+  watches until it is asked again.
+
+On the command line there is nothing new: `--allow-control` and `--fingerprint`
+take the fingerprints that both programs print.
+
 ## Alternatives
 
 - **On in the interface and off on the command line.** The two would be tried
@@ -81,5 +108,10 @@ machine under the stream, with where it is turned on.
   routers, and whoever does not know the answer is whom this is for.
 - **To wait for the path before the first picture**, as before. It saves the
   move, which costs a keyframe, and takes up to five seconds.
+- **To ask the other machine for the other direction**, over the connection of a
+  stream. It would save one of the two steps, for a question that pops up at a
+  machine where perhaps nobody is, sent by one that may only have been let watch.
+- **Both directions with every pairing.** Whoever lets a guest watch has not
+  asked to see the machine of the guest, nor has the guest offered it.
 - **To look for a path always.** In one house it finds one no better than what
   there is, and a server hears of every stream.

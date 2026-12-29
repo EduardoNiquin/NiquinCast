@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{CODE, Pretended, a_client};
+use crate::testing::{CODE, Pretended, a_client, fingerprint};
 
 /// A computer into which others may come.
 fn open() -> (Pretended, ThisComputer) {
@@ -306,4 +306,47 @@ fn a_host_that_is_told_to_stop_stays_so() {
 
     assert_eq!(*machine.host_orders.borrow(), []);
     assert_eq!(this.state(&machine), Ok(State::Off));
+}
+
+#[test]
+fn a_computer_that_is_known_is_let_in_without_a_code_as_far_as_the_user_says() {
+    let machine = Pretended::default();
+    let mut this = ThisComputer::of(&machine);
+    let desk = fingerprint(1);
+    let mut lets = |may| {
+        this.let_in(&machine, desk, Some("Desk".to_owned()), may)
+            .unwrap();
+        this.rights_of(desk)
+    };
+
+    for may in [Some(Rights::Watch), Some(Rights::Control)] {
+        assert_eq!(lets(may), may);
+        let clients = machine.clients.borrow().clone();
+        assert_eq!(clients, [a_client(1, Some("Desk"), may.unwrap())]);
+    }
+    assert_eq!(lets(None), None);
+    assert_eq!(*machine.clients.borrow(), []);
+    // There is nobody to ask while no host runs.
+    assert_eq!(*machine.asked.borrow(), []);
+}
+
+#[test]
+fn a_host_that_runs_asks_its_desktop_before_somebody_controls_it_without_a_code() {
+    let (machine, mut this) = open();
+    let let_in = |this: &mut ThisComputer, may| {
+        this.let_in(&machine, fingerprint(1), None, Some(may))
+            .unwrap();
+    };
+
+    let_in(&mut this, Rights::Watch);
+    assert_eq!(*machine.asked.borrow(), []);
+    let_in(&mut this, Rights::Control);
+    assert_eq!(*machine.asked.borrow(), [Ask::AllowControl]);
+    // Nothing has changed, and nobody is asked again.
+    let_in(&mut this, Rights::Control);
+    assert_eq!(machine.asked.borrow().len(), 1);
+
+    machine.host_answers(Some(Trouble::NoControl));
+    this.refresh(&machine, &Settings::default());
+    assert_eq!(this.trouble, Some(Trouble::NoControl));
 }

@@ -112,12 +112,22 @@ fn of_the_computers() -> Vec<Sight> {
         ("computers-changing", some_computers(), |window| {
             let computers = &mut window.harness.state_mut().computers;
             let entries = computers.entries().unwrap();
-            computers.begin_editing(&entries[0]);
+            computers.begin_editing(&entries[0], Some(Rights::Watch));
         }),
+        (
+            "computers-adding-without-a-code",
+            some_clients(),
+            |window| {
+                window.turn_to(Page::ThisComputer);
+                let see = window.words.see_from_here;
+                window.press(&(window.words.of_computer)(see, "Portátil"));
+                window.type_in(window.words.address, "192.0.2.23");
+            },
+        ),
         ("computers-forgetting", some_computers(), |window| {
             let computers = &mut window.harness.state_mut().computers;
             let entries = computers.entries().unwrap();
-            computers.begin_editing(&entries[0]);
+            computers.begin_editing(&entries[0], Some(Rights::Watch));
             if let Form::Editing(editing) = &mut computers.form {
                 editing.is_forgetting = true;
             }

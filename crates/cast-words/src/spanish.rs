@@ -66,7 +66,8 @@ fn trouble(trouble: Trouble) -> &'static str {
              red, o con una VPN en la que estén los dos."
         }
         Trouble::Unpaired => {
-            "Los dos equipos ya no se conocen. Añádelo otra vez con un código nuevo."
+            "El otro equipo no deja entrar a este. Permítelo allí, o añádelo otra vez con un \
+             código nuevo."
         }
         Trouble::Busy => "Está atendiendo a otro. Prueba cuando haya terminado.",
         Trouble::HostHasNoScreen => {

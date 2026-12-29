@@ -22,6 +22,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     let settings = model.preferences.settings();
     let this = &mut model.this_computer;
     let mut wants_another_port = false;
+    let mut wants_to_see = None;
     match this.state(scene.machine) {
         Ok(state) => card(ui, |ui| match state {
             State::Off if this.trouble == Some(Trouble::PortTaken) => {
@@ -37,12 +38,16 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
         Err(trouble) => wrong(ui, (words.trouble)(trouble)),
     }
     ui.add_space(12.0);
-    clients(ui, this, scene);
+    let is_seen = |client: &KnownClient| model.computers.has(client.fingerprint);
+    clients(ui, this, is_seen, &mut wants_to_see, scene);
     ui.add_space(12.0);
     screen::show(ui, &mut model.screen, &mut model.preferences, scene);
     unattended::show(ui, &mut model.login, &mut model.preferences, scene);
     if wants_another_port {
         model.start_on_another_port(scene.machine);
+    }
+    if let Some(client) = wants_to_see {
+        model.begin_seeing(&client);
     }
 }
 
@@ -263,8 +268,15 @@ fn show_trouble(ui: &mut Ui, this: &ThisComputer, words: &Words) {
     }
 }
 
-/// Those that are let in.
-fn clients(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
+/// Those that are let in. The one that the user wants to see from here is put
+/// into `wants_to_see`, which is offered of those that are not `is_seen`.
+fn clients(
+    ui: &mut Ui,
+    this: &mut ThisComputer,
+    is_seen: impl Fn(&KnownClient) -> bool,
+    wants_to_see: &mut Option<KnownClient>,
+    scene: &Scene<'_>,
+) {
     let words = scene.words;
     title(ui, words.who_may_come_in);
     let clients = match this.clients() {
@@ -277,12 +289,24 @@ fn clients(ui: &mut Ui, this: &mut ThisComputer, scene: &Scene<'_>) {
     }
     for client in &clients {
         ui.push_id(client.fingerprint.to_string(), |ui| {
-            card(ui, |ui| show_client(ui, this, client, scene));
+            card(ui, |ui| {
+                if show_client(ui, this, client, !is_seen(client), scene) {
+                    *wants_to_see = Some(client.clone());
+                }
+            });
         });
     }
 }
 
-fn show_client(ui: &mut Ui, this: &mut ThisComputer, client: &KnownClient, scene: &Scene<'_>) {
+/// One that is let in. Says whether the user wants to see it from here, if it
+/// is `offered`.
+fn show_client(
+    ui: &mut Ui,
+    this: &mut ThisComputer,
+    client: &KnownClient,
+    offered: bool,
+    scene: &Scene<'_>,
+) -> bool {
     let words = scene.words;
     let name = called(client.name.as_deref(), client.fingerprint);
     if this.forgetting == Some(client.fingerprint) {
@@ -296,8 +320,9 @@ fn show_client(ui: &mut Ui, this: &mut ThisComputer, client: &KnownClient, scene
                 this.forgetting = None;
             }
         });
-        return;
+        return false;
     }
+    let mut wants_to_see = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             title(ui, &name);
@@ -309,6 +334,9 @@ fn show_client(ui: &mut Ui, this: &mut ThisComputer, client: &KnownClient, scene
             if known_as(ui.button(words.forget), &full).clicked() {
                 this.forgetting = Some(client.fingerprint);
             }
+            let full = (words.of_computer)(words.see_from_here, &name);
+            wants_to_see = offered && known_as(ui.button(words.see_from_here), &full).clicked();
         });
     });
+    wants_to_see
 }

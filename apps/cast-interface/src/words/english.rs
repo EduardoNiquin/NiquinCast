@@ -49,6 +49,14 @@ pub(super) const WORDS: Words = Words {
     wrong_address: "That is not an address. It mostly looks like 192.0.2.10.",
     wrong_code: "A code has eight digits.",
     save: "Save",
+    may_here: "What it may do at this computer",
+    may_nothing: "Nothing",
+    may_here_note: "The two know each other, so it needs no code. To see this one from there, choose \
+                    “See it from here” on its page “This computer”.",
+    address_known_note: "The one that the other computer shows on its page “This computer”.",
+    how_to_add_known: "The two know each other, so you need no code. On the other computer, go to \
+                       “Computers”, choose “Change” beside this one and say what this one may do \
+                       there.",
     forget_computer: |name| format!("Forget “{name}”?"),
     forget_computer_note: "To see it again you will need a new code.",
 
@@ -99,6 +107,7 @@ pub(super) const WORDS: Words = Words {
     code_unused: "That code is no longer good. Ask for another if you need one.",
     who_may_come_in: "Who may come in",
     nobody_may: "Nobody yet.",
+    see_from_here: "See it from here",
     forget_client: |name| format!("Forget “{name}”?"),
     forget_client_note: "It will not get in again without a new code. If it is connected, it is \
                          cut off.",

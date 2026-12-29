@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Pretended, a_host};
+use crate::testing::{Pretended, a_client, a_host};
 
 const DESK: &str = "192.0.2.1:47800";
 
@@ -139,14 +139,14 @@ fn a_computer_that_could_not_be_added_can_be_tried_again_with_another_code() {
 #[test]
 fn a_computer_is_called_by_its_address_once_it_has_no_name() {
     let (machine, mut computers) = known();
-    computers.begin_editing(&only_entry(&computers));
+    computers.begin_editing(&only_entry(&computers), None);
     let Form::Editing(editing) = &mut computers.form else {
         panic!("nothing is being edited");
     };
     assert_eq!(editing.name, "Desk");
     editing.name = "  ".to_owned();
 
-    computers.rename(&machine);
+    computers.keep(&machine, &mut ThisComputer::of(&machine));
 
     assert_eq!(only_entry(&computers).title(), DESK);
     assert!(matches!(computers.form, Form::None));
@@ -155,7 +155,7 @@ fn a_computer_is_called_by_its_address_once_it_has_no_name() {
 #[test]
 fn a_computer_that_is_forgotten_is_gone_from_the_list() {
     let (machine, mut computers) = known();
-    computers.begin_editing(&only_entry(&computers));
+    computers.begin_editing(&only_entry(&computers), None);
 
     computers.forget(&machine);
 
@@ -170,4 +170,23 @@ fn a_list_that_cannot_be_read_is_not_taken_for_an_empty_one() {
     computers.refresh(&machine);
 
     assert_eq!(computers.entries(), Err(Trouble::Files));
+}
+
+#[test]
+fn a_computer_that_was_let_in_here_is_added_by_its_address_alone() {
+    let (machine, mut computers) = known();
+    let laptop = a_client(7, Some("Laptop"), Rights::Watch);
+    assert!(!computers.has(laptop.fingerprint));
+
+    computers.begin_adding_known(&laptop);
+    computers.add(&machine);
+    assert_eq!(adding(&mut computers).wrong, Some(Wrong::Address));
+    adding(&mut computers).address = "192.0.2.23".to_owned();
+    computers.add(&machine);
+
+    assert!(matches!(computers.form, Form::None));
+    assert!(computers.has(laptop.fingerprint));
+    let added = computers.entries().unwrap().remove(1);
+    assert_eq!(added.address, "192.0.2.23:47800");
+    assert_eq!(added.title(), "Laptop");
 }

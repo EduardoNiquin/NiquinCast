@@ -97,6 +97,12 @@ impl Machine for ThisMachine {
         })
     }
 
+    fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble> {
+        self.known_hosts()
+            .remember(address, fingerprint)
+            .map_err(files)
+    }
+
     fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble> {
         tracing::info!(name = CLIENT, "starting a program");
         let program = Program::start_to_watch(CLIENT, &order.arguments());
@@ -124,6 +130,10 @@ impl Machine for ThisMachine {
 
     fn clients(&self) -> Result<Vec<KnownClient>, Trouble> {
         self.known_clients().all().map_err(files)
+    }
+
+    fn let_in(&self, client: &KnownClient) -> Result<(), Trouble> {
+        self.known_clients().add(client.clone()).map_err(files)
     }
 
     fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble> {

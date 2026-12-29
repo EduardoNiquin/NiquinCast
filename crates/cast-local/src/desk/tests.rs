@@ -266,6 +266,19 @@ fn a_code_to_control_the_machine_is_shown_only_if_its_desktop_agrees() {
 }
 
 #[test]
+fn the_desktop_is_asked_for_somebody_who_needs_no_code_and_none_is_shown() {
+    let scene = Scene::begun();
+    for (is_refused, wanted) in [(true, Some(Trouble::NoControl)), (false, None)] {
+        scene.host.is_refused.store(is_refused, Ordering::SeqCst);
+
+        let (_, trouble) = scene.asked(&Ask::AllowControl);
+
+        assert_eq!(trouble, wanted);
+        assert_eq!(scene.guests.invited(Instant::now()), None);
+    }
+}
+
+#[test]
 fn a_host_stops_when_it_is_asked_to_also_while_its_desktop_waits_for_an_answer() {
     let mut scene = Scene::begun();
     scene.host.is_waiting.store(true, Ordering::SeqCst);

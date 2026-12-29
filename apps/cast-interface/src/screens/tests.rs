@@ -166,6 +166,43 @@ fn a_computer_is_connected_to_in_a_window_or_over_the_whole_display() {
     }
 }
 
+#[test]
+fn a_computer_that_is_known_is_let_in_here_where_it_is_changed() {
+    let mut window = Window::of(knows_a_desk());
+
+    window.press("Change: Desk");
+    window.press("Watch and control");
+    window.press("Save");
+
+    let clients = window.machine.clients.borrow().clone();
+    assert_eq!(clients, [a_client(1, Some("Desk"), Rights::Control)]);
+    window.press("Change: Desk");
+    window.press("Nothing");
+    window.press("Save");
+    assert_eq!(*window.machine.clients.borrow(), []);
+}
+
+#[test]
+fn a_computer_that_was_let_in_is_seen_from_here_once_the_user_says_where_it_is() {
+    let machine = runs_a_host();
+    let laptop = a_client(7, Some("Laptop"), Rights::Watch);
+    machine.clients.borrow_mut().push(laptop.clone());
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+
+    window.press("See it from here: Laptop");
+    assert!(window.says("you need no code"));
+    window.type_in("Address", "192.0.2.23");
+    window.press_key(Key::Enter);
+
+    let hosts = window.machine.hosts.borrow().clone();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].fingerprint, laptop.fingerprint);
+    assert!(window.says("192.0.2.23:47800"));
+    window.turn_to(Page::ThisComputer);
+    assert!(!window.says("See it from here"));
+}
+
 /// A stream that goes `by` that way, 150 ms there and back, to somebody who
 /// would look for a path, whether the other side would or not.
 fn going(by: By, is_path_declined: bool) -> Going {

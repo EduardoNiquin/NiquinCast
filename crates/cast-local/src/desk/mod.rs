@@ -117,6 +117,9 @@ pub enum Ask {
         /// What to call it, if anything.
         name: Option<String>,
     },
+    /// To ask its user for the leave that a client goes by which was let in to
+    /// control this machine without a code.
+    AllowControl,
     /// To take the code back.
     Uninvite,
     /// To end.

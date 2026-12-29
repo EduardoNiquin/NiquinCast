@@ -9,6 +9,7 @@ pub(crate) mod screen;
 pub(crate) mod this_computer;
 mod updates;
 
+use cast_identity::KnownClient;
 use cast_updates::Version;
 
 use self::computers::Computers;
@@ -74,6 +75,13 @@ impl Model {
         }
         self.this_computer
             .start(machine, self.preferences.settings());
+    }
+
+    /// Has the user say where `client` is, which may come in to this computer,
+    /// so that this one can show it too.
+    pub(crate) fn begin_seeing(&mut self, client: &KnownClient) {
+        self.computers.begin_adding_known(client);
+        self.page = Page::Computers;
     }
 
     /// Looks what has changed, which it may at any time and by the doing of

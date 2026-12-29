@@ -76,6 +76,13 @@ pub(crate) struct Words {
     pub(crate) wrong_address: &'static str,
     pub(crate) wrong_code: &'static str,
     pub(crate) save: &'static str,
+    /// What the other computer may do at this one.
+    pub(crate) may_here: &'static str,
+    pub(crate) may_nothing: &'static str,
+    pub(crate) may_here_note: &'static str,
+    /// Where one is that the two know each other of already.
+    pub(crate) how_to_add_known: &'static str,
+    pub(crate) address_known_note: &'static str,
     pub(crate) forget_computer: fn(&str) -> String,
     pub(crate) forget_computer_note: &'static str,
 
@@ -128,6 +135,7 @@ pub(crate) struct Words {
     pub(crate) code_unused: &'static str,
     pub(crate) who_may_come_in: &'static str,
     pub(crate) nobody_may: &'static str,
+    pub(crate) see_from_here: &'static str,
     pub(crate) forget_client: fn(&str) -> String,
     pub(crate) forget_client_note: &'static str,
     /// Which screen of this computer others see.

@@ -142,7 +142,10 @@ language of the system. It starts the two others, which have to be beside it.
   [ADR 0075](docs/adr/0075-access-when-nobody-is-there.md).
 - **Computers** has those that this one can show. "Add a computer" asks for
   the address and the code; from then on one press connects. While a computer is
-  shown, it says by which way and how late the picture is.
+  shown, it says by which way and how late the picture is. *Change* has what it is
+  called, and what it may do at this computer: two that were paired need no
+  second code for the other direction. Choose it there, and at the other
+  computer *See it from here*, on the page *This computer*.
 - **Settings** has the server that finds your computers from other networks, the
   address to listen on, the direct path, the sound, how frames wait for the
   display, the most megabits a second, and whether to ask for newer versions.

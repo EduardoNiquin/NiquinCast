@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use cast_core::trouble::Trouble;
-use cast_identity::{Code, KnownHost};
+use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::Watched;
 
+use super::this_computer::ThisComputer;
 use super::{address, name_in};
 use crate::machine::{Machine, Running};
 use crate::settings::Settings;
@@ -33,6 +34,9 @@ pub(crate) enum Form {
 pub(crate) struct Adding {
     /// Its address, as it is typed.
     pub(crate) address: String,
+    /// What it proves, if the two know each other because it was let in to
+    /// this one. No code is needed then.
+    pub(crate) known: Option<Fingerprint>,
     /// The code that it shows, as it is typed.
     pub(crate) code: String,
     /// What to call it, as it is typed.
@@ -60,9 +64,13 @@ pub(crate) enum Wrong {
     Trouble(Trouble),
 }
 
-/// A computer that is to be called something else, or forgotten.
+/// A computer that is to be called something else, let in to this one, or
+/// forgotten.
 pub(crate) struct Editing {
     pub(crate) address: String,
+    pub(crate) fingerprint: Fingerprint,
+    /// What it may do at this computer, if it may come in.
+    pub(crate) may: Option<Rights>,
     /// Its name, as it is typed.
     pub(crate) name: String,
     /// Whether the user is asked if they mean to forget it.
@@ -73,6 +81,7 @@ pub(crate) struct Editing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) address: String,
+    pub(crate) fingerprint: Fingerprint,
     pub(crate) name: Option<String>,
     /// Whether it is being shown, or is about to be.
     pub(crate) is_running: bool,
@@ -115,6 +124,7 @@ impl Computers {
         let known = self.known.as_ref().map_err(|&trouble| trouble)?;
         let entry = |host: &KnownHost| Entry {
             address: host.address.clone(),
+            fingerprint: host.fingerprint,
             name: host.name.clone(),
             is_running: self.streams.contains_key(&host.address),
             watched: self
@@ -153,10 +163,29 @@ impl Computers {
         self.form = Form::Adding(Adding::default());
     }
 
-    /// Lets the user call the computer of `entry` something else.
-    pub(crate) fn begin_editing(&mut self, entry: &Entry) {
+    /// Lets the user fill in where `client` is, which was let in to this
+    /// computer, so that this one can show it too.
+    pub(crate) fn begin_adding_known(&mut self, client: &KnownClient) {
+        self.form = Form::Adding(Adding {
+            known: Some(client.fingerprint),
+            name: client.name.clone().unwrap_or_default(),
+            ..Adding::default()
+        });
+    }
+
+    /// Whether the computer that proves `fingerprint` is one of these.
+    pub(crate) fn has(&self, fingerprint: Fingerprint) -> bool {
+        let known = self.known.as_deref().unwrap_or_default();
+        known.iter().any(|host| host.fingerprint == fingerprint)
+    }
+
+    /// Lets the user change what the computer of `entry` is called, and what
+    /// it may do at this one, which is `may` until now.
+    pub(crate) fn begin_editing(&mut self, entry: &Entry, may: Option<Rights>) {
         self.form = Form::Editing(Editing {
             address: entry.address.clone(),
+            fingerprint: entry.fingerprint,
+            may,
             name: entry.name.clone().unwrap_or_default(),
             is_forgetting: false,
         });
@@ -181,6 +210,11 @@ impl Computers {
             adding.wrong = Some(Wrong::Address);
             return;
         };
+        if let Some(fingerprint) = adding.known {
+            let kept = machine.know_host(&address, fingerprint);
+            let named = kept.and_then(|()| named(machine, &address, adding));
+            return self.settled(machine, address, named);
+        }
         let Ok(code) = adding.code.parse::<Code>() else {
             adding.wrong = Some(Wrong::Code);
             return;
@@ -192,11 +226,14 @@ impl Computers {
         });
     }
 
-    /// Keeps the name that was typed.
-    pub(crate) fn rename(&mut self, machine: &dyn Machine) {
-        if let Form::Editing(Editing { address, name, .. }) = &self.form {
-            let outcome = machine.rename_host(address, name_in(name));
-            let address = address.clone();
+    /// Keeps what was changed of a computer. `this` is told what it may do at
+    /// this one.
+    pub(crate) fn keep(&mut self, machine: &dyn Machine, this: &mut ThisComputer) {
+        if let Form::Editing(editing) = &self.form {
+            let name = name_in(&editing.name);
+            let let_in = this.let_in(machine, editing.fingerprint, name.clone(), editing.may);
+            let address = editing.address.clone();
+            let outcome = let_in.and_then(|()| machine.rename_host(&address, name));
             self.settled(machine, address, outcome);
         }
     }
@@ -250,11 +287,7 @@ impl Computers {
         match outcome {
             Ok(()) => {
                 let address = address.clone();
-                // One that has a name keeps it if the user typed no other.
-                let named = match name_in(&adding.name) {
-                    Some(name) => machine.rename_host(&address, Some(name)),
-                    None => Ok(()),
-                };
+                let named = named(machine, &address, adding);
                 self.settled(machine, address, named);
             }
             Err(trouble) => {
@@ -265,6 +298,15 @@ impl Computers {
                 adding.code.clear();
             }
         }
+    }
+}
+
+/// Gives the computer at `address`, which was just added, the name that was
+/// typed for it. One that has a name keeps it if there is no other.
+fn named(machine: &dyn Machine, address: &str, adding: &Adding) -> Result<(), Trouble> {
+    match name_in(&adding.name) {
+        Some(name) => machine.rename_host(address, Some(name)),
+        None => Ok(()),
     }
 }
 

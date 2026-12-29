@@ -65,7 +65,8 @@ fn trouble(trouble: Trouble) -> &'static str {
              another network, or with a VPN that both are in."
         }
         Trouble::Unpaired => {
-            "The two computers do not know each other any more. Add it again with a new code."
+            "The other computer does not let this one in. Allow it there, or add it again with a \
+             new code."
         }
         Trouble::Busy => "It is busy with somebody else. Try again once they are done.",
         Trouble::HostHasNoScreen => {

@@ -33,6 +33,9 @@ pub(crate) trait Machine {
     fn forget_host(&self, address: &str) -> Result<(), Trouble>;
     /// Pairs with the host at `address`, in the background.
     fn pair(&self, address: &str, code: &Code) -> Receiver<Result<(), Trouble>>;
+    /// Knows the one that proves `fingerprint` as the host at `address` from
+    /// now on, which it was paired with as a client.
+    fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble>;
     /// Starts a client, which says how its stream goes.
     fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble>;
 
@@ -44,6 +47,9 @@ pub(crate) trait Machine {
     fn ask_host(&self, ask: &Ask) -> Result<AskId, Trouble>;
     /// The clients that a host on this machine lets in.
     fn clients(&self) -> Result<Vec<KnownClient>, Trouble>;
+    /// Lets `client` in from now on, which it was paired with as a host, or
+    /// lets it do something else than before.
+    fn let_in(&self, client: &KnownClient) -> Result<(), Trouble>;
     /// Forgets one of them.
     fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble>;
     /// The address by which others on its network reach it, if it has one.

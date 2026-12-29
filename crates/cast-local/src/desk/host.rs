@@ -65,11 +65,19 @@ pub trait Attended: Send + Sync {
     fn stop(&self);
 }
 
-/// An invitation that waits for the leave to control this machine.
+/// Something that waits for the leave to control this machine.
 struct Pending {
     id: AskId,
-    name: Option<String>,
+    purpose: Purpose,
     leave: Receiver<Result<(), Trouble>>,
+}
+
+/// What the leave to control this machine is asked for.
+enum Purpose {
+    /// To invite somebody new, who is called so if anything.
+    Invitation(Option<String>),
+    /// For somebody who is known already.
+    Acquaintance,
 }
 
 impl Desk {
@@ -130,24 +138,41 @@ impl Desk {
                         may: Rights::Control,
                         name,
                     } => {
-                        let leave = leave_to_control(host);
-                        pending = Some(Pending { id, name, leave });
+                        pending = Some(Pending {
+                            id,
+                            purpose: Purpose::Invitation(name),
+                            leave: leave_to_control(host),
+                        });
+                    }
+                    Ask::AllowControl => {
+                        pending = Some(Pending {
+                            id,
+                            purpose: Purpose::Acquaintance,
+                            leave: leave_to_control(host),
+                        });
                     }
                 }
             }
-            if let Some(Pending { id, name, leave }) = pending.take() {
-                match leave.try_recv() {
-                    Ok(leave) => {
-                        let invited = leave.and_then(|()| invite(guests, Rights::Control, name));
-                        self.answer(id, invited);
-                    }
-                    Err(TryRecvError::Empty) => pending = Some(Pending { id, name, leave }),
-                    Err(TryRecvError::Disconnected) => self.answer(id, Err(Trouble::NoControl)),
-                }
-            }
+            pending = pending.and_then(|waits| self.look_after(waits, guests));
             self.show(guests, host.as_ref());
             thread::sleep(LOOK_INTERVAL);
         }
+    }
+
+    /// Goes on with what waits for the leave, or returns it if that has yet to
+    /// come.
+    fn look_after(&self, waits: Pending, guests: &Guests) -> Option<Pending> {
+        let leave = match waits.leave.try_recv() {
+            Ok(leave) => leave,
+            Err(TryRecvError::Empty) => return Some(waits),
+            Err(TryRecvError::Disconnected) => Err(Trouble::NoControl),
+        };
+        let outcome = leave.and_then(|()| match waits.purpose {
+            Purpose::Invitation(name) => invite(guests, Rights::Control, name),
+            Purpose::Acquaintance => Ok(()),
+        });
+        self.answer(waits.id, outcome);
+        None
     }
 
     /// Says who finds the host, whom it streams to and which code it shows.

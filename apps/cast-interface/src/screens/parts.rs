@@ -93,9 +93,10 @@ pub(super) fn long_field(ui: &mut Ui, label: &str, text: &mut String) -> Respons
 }
 
 /// Puts the keyboard into `first`, the first field of something that was
-/// opened just now.
+/// opened just now. Not in the moment in which it leaves that field: whether it
+/// [was entered](was_entered) could not be told any more.
 pub(super) fn begin_in(ui: &Ui, first: &Response) {
-    if ui.memory(|memory| memory.focused().is_none()) {
+    if ui.memory(|memory| memory.focused().is_none()) && !first.lost_focus() {
         first.request_focus();
     }
 }
