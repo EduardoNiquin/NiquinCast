@@ -584,7 +584,8 @@ impl Heard {
             | Message::Missing { .. }
             | Message::Ping { .. }
             | Message::DecodeRate { .. }
-            | Message::Input(_) => {
+            | Message::Input(_)
+            | Message::Pairing(_) => {
                 return Err(SessionError::UnexpectedMessage(kind));
             }
         };

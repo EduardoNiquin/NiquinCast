@@ -23,8 +23,14 @@ pub(crate) fn refuse(mut connection: Connection, why: Refusal, stop: &StopSignal
     let told = messaging::send(connection.sender.as_mut(), &Message::Refused(why));
     // A client that cannot be told is gone already.
     if told.is_ok() {
-        wait_until_it_hangs_up(connection, PATIENCE, stop);
+        let_hang_up(connection, stop);
     }
+}
+
+/// Lets go of the client at the other end of `connection`, which was told
+/// all there is, once it has hung up, or has had the time to.
+pub(crate) fn let_hang_up(connection: Connection, stop: &StopSignal) {
+    wait_until_it_hangs_up(connection, PATIENCE, stop);
 }
 
 /// Parts with a client whose session came to `error`: tells it why where
@@ -35,7 +41,7 @@ pub(crate) fn after(error: &SessionError, connection: Connection, stop: &StopSig
         // The greeting of this host has said it: it names the version and
         // the codecs. Only it has to arrive.
         SessionError::IncompatibleVersion { .. } | SessionError::NoCommonCodec { .. } => {
-            wait_until_it_hangs_up(connection, PATIENCE, stop);
+            let_hang_up(connection, stop);
         }
         SessionError::Capture(_) | SessionError::Codec(_) => {
             refuse(connection, Refusal::NoScreen, stop);

@@ -393,6 +393,7 @@ name = "cast-proto"
 version = "0.1.0"
 dependencies = [
  "cast-frame",
+ "cast-identity",
  "thiserror",
 ]
 
@@ -423,6 +424,7 @@ dependencies = [
  "cast-proto",
  "cast-render",
  "cast-transport",
+ "tempfile",
  "thiserror",
  "tracing",
 ]

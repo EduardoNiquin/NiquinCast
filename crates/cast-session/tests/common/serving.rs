@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_codec::backend::raw::RawEncoder;
 use cast_frame::Codec;
+use cast_identity::{Fingerprint, Guests, KnownClients, Rights};
 use cast_input::Injector;
 use cast_input::backend::synthetic::SyntheticInjector;
 use cast_session::{HostStages, OpenError, StageFactory, StopSignal, serve};
-use cast_transport::{Fingerprint, Listener};
+use cast_transport::Listener;
 
 use super::{Background, in_background, synthetic_capturer};
 
@@ -81,7 +82,7 @@ impl StageFactory for Factory {
         vec![Codec::Raw]
     }
 
-    fn open(&self, client: Fingerprint) -> Result<HostStages, OpenError> {
+    fn open(&self, client: Fingerprint, _may: Rights) -> Result<HostStages, OpenError> {
         self.opened_for.lock().unwrap().push(client);
         let capturer = (self.open)()?;
         let alive = self.alive.fetch_add(1, Ordering::SeqCst) + 1;
@@ -128,6 +129,35 @@ impl Drop for Counted {
     }
 }
 
+/// Who comes in to a host, and what it keeps of them in a directory of its
+/// own.
+pub(crate) struct Door {
+    pub(crate) guests: Arc<Guests>,
+    directory: tempfile::TempDir,
+}
+
+impl Door {
+    /// Of the host that proves `host`, open to `named` and to nobody else.
+    pub(crate) fn of(host: Fingerprint, named: Vec<Fingerprint>) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let known = KnownClients::in_directory(directory.path());
+        Self {
+            guests: Arc::new(Guests::new(host, known, named)),
+            directory,
+        }
+    }
+
+    /// The clients that were paired, as another program finds them.
+    pub(crate) fn known(&self) -> KnownClients {
+        KnownClients::in_directory(self.directory.path())
+    }
+
+    /// Damages the list of the clients that were paired.
+    pub(crate) fn damage(&self) {
+        std::fs::write(self.directory.path().join("clients.json"), "{").unwrap();
+    }
+}
+
 /// A host that serves on another thread. It is asked to stop when its test
 /// lets go of it.
 pub(crate) struct ServingHost {
@@ -136,12 +166,24 @@ pub(crate) struct ServingHost {
 }
 
 impl ServingHost {
-    pub(crate) fn on(mut listener: impl Listener + 'static, factory: &Arc<Factory>) -> Self {
+    /// Serves the clients numbered from 1 to 12, and nobody else.
+    pub(crate) fn on(listener: impl Listener + 'static, factory: &Arc<Factory>) -> Self {
+        let door = Door::of(client(0), (1..=12).map(client).collect());
+        Self::behind(&door, listener, factory)
+    }
+
+    /// Serves those that `door` is open to.
+    pub(crate) fn behind(
+        door: &Door,
+        mut listener: impl Listener + 'static,
+        factory: &Arc<Factory>,
+    ) -> Self {
+        let guests = Arc::clone(&door.guests);
         let stop = StopSignal::new();
         let run = in_background({
             let stop = stop.clone();
             let factory: Arc<dyn StageFactory> = Arc::<Factory>::clone(factory);
-            move || serve(&mut listener, &factory, &stop)
+            move || serve(&mut listener, &guests, &factory, &stop)
         });
         Self {
             stop,

@@ -249,11 +249,11 @@ fn greet_and_stream(
     match handshake::perform(connection, &offered, handshake::PROTOCOL_LIMITS, stop)? {
         Outcome::Greeted(shown) => {
             let epoch = stages.capturer.epoch();
-            // Nobody else is served here who could take its place.
+            // Nobody is served here who could take its place, or would.
             let never = StopSignal::new();
             let until = Until {
                 stop,
-                replaced: &never,
+                evicted: &never,
             };
             stream(stages, connection, &shown, epoch, until)
         }
@@ -269,18 +269,19 @@ fn greet_and_stream(
 pub(crate) struct Until<'a> {
     /// The host is to stop: its client is told in an orderly way.
     pub(crate) stop: &'a StopSignal,
-    /// Another connection takes the place of this one. The client may not
-    /// be there any more, so nothing waits for it, and the connection is
-    /// left open for whoever is to part with it.
-    pub(crate) replaced: &'a StopSignal,
+    /// The place is taken from the client: another connection has it, or the
+    /// client may no longer come in. It may not be there any more, so
+    /// nothing waits for it, and the connection is left open for whoever is
+    /// to part with it.
+    pub(crate) evicted: &'a StopSignal,
 }
 
 impl Until<'_> {
-    /// How the stream is to end now, if it is. A place that is wanted is
+    /// How the stream is to end now, if it is. A place that is taken away is
     /// given up at once, even by a host that stops.
     fn requested(&self) -> Option<Ending> {
-        if self.replaced.is_requested() {
-            Some(Ending::Replaced)
+        if self.evicted.is_requested() {
+            Some(Ending::Evicted)
         } else {
             self.stop.is_requested().then_some(Ending::Finished)
         }
@@ -337,7 +338,7 @@ pub(crate) fn stream(
         }
         match serving.stream(encoder.as_mut(), until, &mut tally)? {
             Ending::Finished => serving.close(),
-            ending @ (Ending::ClientLeft | Ending::Replaced) => Ok(ending),
+            ending @ (Ending::ClientLeft | Ending::Evicted) => Ok(ending),
         }
     };
     let ending = sound::while_sending(sound, clock, || {
@@ -693,8 +694,8 @@ pub(crate) enum Ending {
     Finished,
     /// The client closed the connection.
     ClientLeft,
-    /// Another connection took the place of this one, which is still open.
-    Replaced,
+    /// The place was taken from the client, whose connection is still open.
+    Evicted,
 }
 
 /// What a client asked for, and what the frames sent answered of it.

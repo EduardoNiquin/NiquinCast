@@ -30,3 +30,4 @@ tracing.workspace = true
 # A link of a chosen rate between a host and its client, for the tests of
 # rate control: test equipment, which no shipped library depends on.
 cast-impair.workspace = true
+tempfile.workspace = true

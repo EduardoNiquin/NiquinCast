@@ -77,11 +77,28 @@ pub(super) fn show_until_closed(
     if !is_for_the_user(error) {
         return Ok(());
     }
+    explain(renderer, &error.to_string(), stop)
+}
+
+/// Shows on `renderer` why there is no stream, or no longer, and returns once
+/// its user has closed it or `stop` is requested. Returns at once if nobody
+/// can see it.
+///
+/// It is for what the user can do something about, also before there is a
+/// connection to a host.
+///
+/// # Errors
+///
+/// Returns a [`RenderError`] when the renderer cannot show it.
+pub fn explain(
+    renderer: &mut dyn Renderer,
+    why: &str,
+    stop: &StopSignal,
+) -> Result<(), RenderError> {
     // There is nothing left to control, and the user needs their pointer
     // and their keys to close the window.
     renderer.controls_host(false);
-    let why = error.to_string();
-    if !renderer.notice(&sentence(&why))? {
+    if !renderer.notice(&sentence(why))? {
         return Ok(());
     }
     tracing::info!(

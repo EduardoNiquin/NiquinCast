@@ -3,6 +3,7 @@
 mod host_pointer;
 mod input;
 mod pad;
+mod pairing;
 mod sound;
 
 use std::num::NonZeroU16;
@@ -23,8 +24,8 @@ const TAG_CONTROL: u8 = 0x08;
 const TAG_REFUSED: u8 = 0x10;
 const TAG_SOUND: u8 = 0x11;
 // The other tags are those of what a user does, in `input`, of their
-// gamepads, in `pad`, and of what a host says of its pointer, in
-// `host_pointer`.
+// gamepads, in `pad`, of what a host says of its pointer, in
+// `host_pointer`, and of how two machines pair, in `pairing`.
 
 /// Opens every greeting, so a stray connection is rejected immediately.
 /// This, the tag before it and the version after it are read by every
@@ -40,6 +41,9 @@ const CODEC_HEVC: u8 = 0x02;
 const REFUSED_BUSY: u8 = 0x00;
 const REFUSED_NO_SCREEN: u8 = 0x01;
 const REFUSED_REPLACED: u8 = 0x02;
+const REFUSED_UNPAIRED: u8 = 0x03;
+const REFUSED_NOT_INVITING: u8 = 0x04;
+const REFUSED_WRONG_CODE: u8 = 0x05;
 
 /// Bytes before the payload: tag, sequence, the frame it is independent
 /// from, the two times, flags and codec.
@@ -112,6 +116,7 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
         Message::Rumble(slot, rumble) => pad::encode_rumble(*slot, *rumble),
         Message::Refused(refusal) => vec![TAG_REFUSED, refusal_id(*refusal)],
         Message::HostPointer(pointer) => host_pointer::encode(pointer),
+        Message::Pairing(pairing) => pairing::encode(pairing),
     }
 }
 
@@ -208,6 +213,14 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
             let refusal = refusal_from_id(reader.u8()?)?;
             reader.finished(Message::Refused(refusal))
         }
+        pairing::TAG_SHARE => {
+            let share = pairing::decode_share(&mut reader)?;
+            reader.finished(Message::Pairing(share))
+        }
+        pairing::TAG_PROOF => {
+            let proof = pairing::decode_proof(&mut reader)?;
+            reader.finished(Message::Pairing(proof))
+        }
         tag if host_pointer::TAGS.contains(&tag) => {
             let pointer = host_pointer::decode(tag, &mut reader)?;
             reader.finished(Message::HostPointer(pointer))
@@ -241,6 +254,9 @@ const fn refusal_id(refusal: Refusal) -> u8 {
         Refusal::Busy => REFUSED_BUSY,
         Refusal::NoScreen => REFUSED_NO_SCREEN,
         Refusal::Replaced => REFUSED_REPLACED,
+        Refusal::Unpaired => REFUSED_UNPAIRED,
+        Refusal::NotInviting => REFUSED_NOT_INVITING,
+        Refusal::WrongCode => REFUSED_WRONG_CODE,
     }
 }
 
@@ -249,6 +265,9 @@ const fn refusal_from_id(id: u8) -> Result<Refusal, ProtoError> {
         REFUSED_BUSY => Ok(Refusal::Busy),
         REFUSED_NO_SCREEN => Ok(Refusal::NoScreen),
         REFUSED_REPLACED => Ok(Refusal::Replaced),
+        REFUSED_UNPAIRED => Ok(Refusal::Unpaired),
+        REFUSED_NOT_INVITING => Ok(Refusal::NotInviting),
+        REFUSED_WRONG_CODE => Ok(Refusal::WrongCode),
         _ => Err(ProtoError::UnknownRefusal(id)),
     }
 }
@@ -447,13 +466,16 @@ mod tests {
             (Refusal::Busy, 0x00),
             (Refusal::NoScreen, 0x01),
             (Refusal::Replaced, 0x02),
+            (Refusal::Unpaired, 0x03),
+            (Refusal::NotInviting, 0x04),
+            (Refusal::WrongCode, 0x05),
         ] {
             let message = Message::Refused(refusal);
 
             assert_eq!(encode(&message), [0x10, reason]);
             assert_eq!(decode(vec![0x10, reason]), Ok(message));
         }
-        assert_eq!(decode(vec![0x10, 3]), Err(ProtoError::UnknownRefusal(3)));
+        assert_eq!(decode(vec![0x10, 6]), Err(ProtoError::UnknownRefusal(6)));
         assert_eq!(decode(vec![0x10]), Err(ProtoError::Truncated));
         assert_eq!(decode(vec![0x10, 0, 0]), Err(ProtoError::TrailingBytes));
     }
@@ -539,7 +561,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 16);
+        assert_eq!(PROTOCOL_VERSION, 17);
     }
 
     #[test]
@@ -560,7 +582,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x10, 0x00, // version
+            0x11, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];
