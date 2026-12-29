@@ -7,9 +7,12 @@ use std::time::{Duration, Instant};
 
 use cast_impair::{Conditions, Relay, Way};
 
-use crate::backend::quic::direct::Direct;
-use crate::backend::quic::direct::tests::{NOBODY, stun_server_that_says};
-use crate::backend::quic::{Identity, QuicListener, connect_directly};
+use super::beat::Beat;
+use crate::backend::quic::direct::tests::{NOBODY, honest, stun_server_that_says};
+use crate::backend::quic::direct::{self, Direct, Found};
+use crate::backend::quic::line::{CLOSE_ABORTED, CLOSE_MOVED};
+use crate::backend::quic::link::Endpoint;
+use crate::backend::quic::{Identity, QuicListener, SERVER_NAME, connect_directly, tls};
 use crate::testing::{PATIENCE, bounded};
 use crate::{
     Connection, Delivery, Listener, MessageReceiver, MessageSender, ReceiveLimits, Received,
@@ -475,4 +478,77 @@ fn an_end_that_is_dropped_is_noticed_at_once_by_the_other() {
     let lost = client.receiver.recv(PATIENCE);
     assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
     assert!(started.elapsed() < NOTICED, "{:?}", started.elapsed());
+}
+
+/// A client that speaks QUIC but none of this transport's rules, over two
+/// ways to its host.
+struct RawClient {
+    first: quinn::Connection,
+    path: Found,
+    endpoint: Arc<Endpoint>,
+}
+
+impl RawClient {
+    /// The client, and what its host makes of it.
+    fn connected() -> (Self, Connection) {
+        let identity = Identity::generate().unwrap();
+        let mut listener =
+            QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest()).unwrap();
+        let address = listener.local_address();
+        let own = Identity::generate().unwrap();
+        let config = |direct| {
+            let config = tls::client(identity.fingerprint(), &own, LIMITS, direct);
+            config.unwrap().0
+        };
+        let endpoint = Endpoint::open(LOCALHOST, None).unwrap();
+        let first = endpoint.runtime.block_on(async {
+            let connecting = endpoint
+                .quic
+                .connect_with(config(true), address, SERVER_NAME);
+            connecting.unwrap().await.unwrap()
+        });
+        let path = direct::to_the_host(&first, &honest(), config(false)).expect("no path opened");
+        let host = listener.accept(PATIENCE).expect("no client arrived");
+        let client = Self {
+            first,
+            path,
+            endpoint,
+        };
+        (client, host.connection)
+    }
+}
+
+#[test]
+fn a_path_that_the_peer_says_it_gave_up_is_left_although_it_works() {
+    let (client, _host) = RawClient::connected();
+    let beat = Beat {
+        number: 0,
+        taken: 0,
+        over: client.path.number,
+    };
+
+    client.first.send_datagram(beat.datagram().into()).unwrap();
+
+    let closed = client.path.connection.closed();
+    let closed = client
+        .endpoint
+        .runtime
+        .block_on(async { tokio::time::timeout(PATIENCE, closed).await });
+    assert!(
+        matches!(&closed, Ok(quinn::ConnectionError::ApplicationClosed(close))
+            if close.error_code == CLOSE_MOVED),
+        "{closed:?}"
+    );
+    assert_eq!(client.first.close_reason(), None);
+}
+
+#[test]
+fn a_peer_that_is_gone_by_the_path_is_gone_although_the_first_way_works() {
+    let (client, mut host) = RawClient::connected();
+
+    client.path.connection.close(CLOSE_ABORTED, b"dropped");
+
+    let lost = host.receiver.recv(PATIENCE);
+    assert!(matches!(lost, Err(TransportError::Lost(_))), "{lost:?}");
+    assert!(!host.sender.was_interrupted());
 }

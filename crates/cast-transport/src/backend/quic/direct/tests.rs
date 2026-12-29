@@ -59,7 +59,7 @@ pub(in super::super) fn stun_server_that_says(
     address.to_string()
 }
 
-fn honest() -> Direct {
+pub(in super::super) fn honest() -> Direct {
     Direct::within_this_machine(vec![stun_server(Vec::new())], 0)
 }
 
