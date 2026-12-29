@@ -5,7 +5,7 @@
 //! documented and the same in every language.
 
 use std::io::{self, ErrorKind};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use crate::login::{AtLogin, Obstacle};
@@ -20,25 +20,30 @@ const DESKTOP: &str = "graphical-session.target";
 const PATIENCE: Duration = Duration::from_secs(10);
 
 pub(crate) fn state() -> io::Result<AtLogin> {
-    read(systemctl)
+    read(|verb, unit| systemctl(verb, unit).map(|(_, word)| word))
 }
 
 pub(crate) fn set(is_to_start: bool) -> io::Result<()> {
     let verb = if is_to_start { "enable" } else { "disable" };
-    systemctl(verb, UNIT).map(drop)
+    let (status, _) = systemctl(verb, UNIT)?;
+    if !status.success() {
+        // How the unit stands then says more than this does.
+        tracing::warn!(verb, unit = UNIT, %status, "systemd did not do as it was told");
+    }
+    Ok(())
 }
 
-/// The first word that `systemctl` answers when it is asked for `verb` of
-/// `unit`. It has none, and says why to its user, when it reaches no systemd.
-fn systemctl(verb: &str, unit: &str) -> io::Result<String> {
+/// How `systemctl` ends when it is asked for `verb` of `unit`, which it does
+/// with an error too when the answer is a no, and the first word that it
+/// answers. There is none when it reaches no systemd.
+fn systemctl(verb: &str, unit: &str) -> io::Result<(ExitStatus, String)> {
     let mut command = Command::new("systemctl");
     command.args(["--user", "--no-ask-password", verb, unit]);
-    // It ends with an error too when the answer is a no.
     let (status, answer) = program::finished(&mut command, PATIENCE)?;
     let answer = String::from_utf8_lossy(&answer);
     let word = answer.split_whitespace().next().unwrap_or_default();
     tracing::debug!(verb, unit, word, %status, "systemd was asked");
-    Ok(word.to_owned())
+    Ok((status, word.to_owned()))
 }
 
 /// How the unit stands, by what `ask` answers for a verb and a unit.
