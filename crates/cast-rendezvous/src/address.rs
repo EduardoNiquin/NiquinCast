@@ -2,6 +2,7 @@
 //! other through it.
 
 use std::fmt;
+use std::net::Ipv6Addr;
 use std::str::FromStr;
 
 use cast_identity::Fingerprint;
@@ -32,14 +33,18 @@ impl FromStr for ServerAddress {
         let (at, fingerprint) = text.split_once(SEPARATOR).ok_or(InvalidServerAddress)?;
         let (name, port) = at.rsplit_once(':').ok_or(InvalidServerAddress)?;
         // An address of IPv6 has colons of its own, and brackets for that.
-        let name = match name.strip_prefix('[') {
-            Some(rest) => rest.strip_suffix(']').ok_or(InvalidServerAddress)?,
-            None if name.contains(':') => return Err(InvalidServerAddress),
-            None => name,
+        // Nothing else has either.
+        let bracketed = name
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'));
+        let is_name = match bracketed {
+            Some(address) => address.parse::<Ipv6Addr>().is_ok(),
+            None => !name.is_empty() && !name.contains([':', '[', ']']),
         };
-        if name.is_empty() {
+        if !is_name {
             return Err(InvalidServerAddress);
         }
+        let name = bracketed.unwrap_or(name);
         Ok(Self {
             name: name.to_owned(),
             port: port.parse().map_err(|_| InvalidServerAddress)?,
@@ -88,6 +93,9 @@ mod tests {
             &format!("find.example/{fingerprint}"),
             &format!(":443/{fingerprint}"),
             &format!("find.example:https/{fingerprint}"),
+            &format!("[find.example]:443/{fingerprint}"),
+            &format!("[[2001:db8::1]:443/{fingerprint}"),
+            &format!("find].example:443/{fingerprint}"),
             &format!("2001:db8::1:443/{fingerprint}"),
             &format!("[2001:db8::1:443/{fingerprint}"),
             "find.example:443/abcd",

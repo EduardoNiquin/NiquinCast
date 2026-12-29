@@ -56,19 +56,25 @@ pub enum ReachError {
 /// What it takes to connect to one server.
 pub(crate) struct Reaching {
     server: ServerAddress,
-    config: Arc<rustls::ClientConfig>,
-    refused: tls::RefusedIdentity,
+    identity: Identity,
 }
 
 impl Reaching {
     pub(crate) fn of(server: ServerAddress, identity: &Identity) -> Result<Self, ReachError> {
-        let (config, refused) = tls::client(Some(server.fingerprint), identity, &[ALPN])
-            .map_err(ReachError::Identity)?;
-        Ok(Self {
+        let reaching = Self {
             server,
-            config: Arc::new(config),
-            refused,
-        })
+            identity: identity.clone(),
+        };
+        // An identity that cannot be used is no reason to try again and again.
+        reaching.settings()?;
+        Ok(reaching)
+    }
+
+    /// Settings for one connection. Who was refused is kept with them, and
+    /// says nothing of the next one.
+    fn settings(&self) -> Result<(rustls::ClientConfig, tls::RefusedIdentity), ReachError> {
+        let server = Some(self.server.fingerprint);
+        tls::client(server, &self.identity, &[ALPN]).map_err(ReachError::Identity)
     }
 
     /// Connects to the server.
@@ -90,13 +96,14 @@ impl Reaching {
         // the certificate is for that name is not looked at.
         let name = ServerName::try_from(name.clone())
             .map_err(|_| ReachError::NoAddress("it is no name".to_owned()))?;
-        let connecting = TlsConnector::from(Arc::clone(&self.config)).connect(name, stream);
+        let (config, refused) = self.settings()?;
+        let connecting = TlsConnector::from(Arc::new(config)).connect(name, stream);
         let why = match timeout(STEP, connecting).await {
             Ok(Ok(stream)) => return Ok(Line::over(stream)),
             Ok(Err(error)) => error.to_string(),
             Err(_) => "it said nothing".to_owned(),
         };
-        Err(match self.refused.get() {
+        Err(match refused.get() {
             Some(proved) => ReachError::AnotherServer {
                 proved: *proved,
                 expected: *fingerprint,
@@ -130,4 +137,42 @@ pub(crate) fn runtime() -> io::Result<Runtime> {
         .thread_name("cast-find")
         .enable_all()
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    use super::*;
+
+    #[test]
+    fn whoever_was_refused_once_is_not_named_when_another_hangs_up() {
+        let [own, expected, other] = [(); 3].map(|()| Identity::generate().unwrap());
+        let proves_another = tls::server(&other, &[ALPN]).unwrap();
+        runtime().unwrap().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let server = format!("{at}/{}", expected.fingerprint()).parse();
+            let reaching = Reaching::of(server.unwrap(), &own).unwrap();
+
+            let answers = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let acceptor = TlsAcceptor::from(Arc::new(proves_another));
+                let _ = acceptor.accept(stream).await;
+            };
+            let (first, ()) = tokio::join!(reaching.connect(), answers);
+            let hangs_up = async { drop(listener.accept().await.unwrap()) };
+            let (second, ()) = tokio::join!(reaching.connect(), hangs_up);
+
+            let proved = other.fingerprint();
+            let first = first.err().unwrap();
+            assert!(
+                matches!(first, ReachError::AnotherServer { proved: by, .. } if by == proved),
+                "{first}"
+            );
+            let second = second.err().unwrap();
+            assert!(matches!(second, ReachError::TurnedAway(_)), "{second}");
+        });
+    }
 }

@@ -13,7 +13,7 @@ use crate::message::{LENGTH_LEN, MOST_LEN, Malformed, Message};
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Bytes that are read at once.
-const CHUNK: usize = 2 * MOST_LEN;
+pub(crate) const CHUNK: usize = 2 * MOST_LEN;
 
 /// One side of a connection over `stream`.
 #[derive(Debug)]
@@ -64,6 +64,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Line<S> {
         }
     }
 
+    /// How many bytes have arrived and were not taken.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.arrived.len()
+    }
+
     /// The next message, if it has arrived whole.
     fn take(&mut self) -> Result<Option<Message>, Malformed> {
         let Some((len, rest)) = self.arrived.split_first_chunk() else {
@@ -85,6 +91,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Line<S> {
     /// any more.
     pub(crate) async fn say(&mut self, message: &Message) -> Result<(), LineError> {
         self.say_within(PATIENCE, message).await
+    }
+
+    /// Sends `bytes` as they are.
+    #[cfg(test)]
+    pub(crate) async fn write(&mut self, bytes: &[u8]) -> Result<(), LineError> {
+        Ok(self.stream.write_all(bytes).await?)
     }
 
     async fn say_within(&mut self, patience: Duration, message: &Message) -> Result<(), LineError> {

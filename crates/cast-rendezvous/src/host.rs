@@ -10,7 +10,7 @@ use cast_identity::{Fingerprint, Identity};
 use tokio::io::{DuplexStream, duplex};
 use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tokio_rustls::client::TlsStream;
 
@@ -22,7 +22,8 @@ use crate::reach::{ReachError, Reaching, runtime};
 
 /// How many clients are attended to at once, those included of which it is
 /// being looked up whether the host knows them. The server decides how many
-/// it says there are, and it is not trusted.
+/// it says there are, and it is not trusted: what counts is what the host
+/// still does for them, whatever the server says is over.
 const MOST_VISITS: usize = 8;
 
 /// How long a host waits before it connects again: after a connection that
@@ -84,6 +85,7 @@ impl Presence {
         let host = Arc::new(Host {
             is_known: Box::new(is_known),
             meet: Box::new(meet),
+            places: Arc::new(Semaphore::new(MOST_VISITS)),
         });
         let runtime = runtime()?;
         runtime.spawn(stay_there(reaching, host));
@@ -106,6 +108,9 @@ impl Drop for Presence {
 struct Host {
     is_known: Box<dyn Fn(Fingerprint) -> bool + Send + Sync>,
     meet: Box<dyn Fn(DuplexStream) + Send + Sync>,
+    /// Places for clients that are attended to. They are those of the host
+    /// and not of a connection: a lookup goes on when that ends.
+    places: Arc<Semaphore>,
 }
 
 impl fmt::Debug for Host {
@@ -207,14 +212,18 @@ impl Visits {
         match message {
             Message::Asked(visit, client) => {
                 self.open.retain(|_, words| !words.is_closed());
-                if self.open.len() >= MOST_VISITS {
-                    tracing::debug!("the server says that too many clients ask at once");
+                if self.open.contains_key(&visit) {
+                    tracing::debug!("the server says again that a client asks");
                     return;
                 }
+                let Ok(place) = Arc::clone(&self.host.places).try_acquire_owned() else {
+                    tracing::debug!("the server says that too many clients ask at once");
+                    return;
+                };
                 let (words, heard) = mpsc::channel(QUEUE);
                 self.open.insert(visit, words);
                 let host = Arc::clone(&self.host);
-                tokio::spawn(attend(host, client, visit, heard, say.clone()));
+                tokio::spawn(attend(host, place, client, visit, heard, say.clone()));
             }
             Message::Words(visit, words) => {
                 let end = self.open.get(&visit);
@@ -232,21 +241,28 @@ impl Visits {
     }
 }
 
-/// Attends to `client`, if the host knows it.
+/// Attends to `client`, if the host knows it, and gives `place` back when
+/// nothing is done for it any more.
 async fn attend(
     host: Arc<Host>,
+    place: OwnedSemaphorePermit,
     client: Fingerprint,
     visit: u32,
     words: mpsc::Receiver<Vec<u8>>,
     say: mpsc::Sender<Message>,
 ) {
     let looking = Arc::clone(&host);
-    let known = tokio::task::spawn_blocking(move || (looking.is_known)(client)).await;
-    if !known.unwrap_or(false) {
+    // The place goes with the lookup, which ends when it does and not when
+    // somebody stops waiting for it.
+    let looked_up = tokio::task::spawn_blocking(move || {
+        let known = (looking.is_known)(client);
+        known.then_some(place)
+    });
+    let Ok(Some(_place)) = looked_up.await else {
         // The server is not told either: it finds out by the silence.
         tracing::debug!("a client that is not known asks for this host");
         return;
-    }
+    };
     if say.send(Message::Answer(visit)).await.is_err() {
         return;
     }
@@ -278,7 +294,136 @@ impl Waits {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, RwLock};
+
     use super::*;
+    use crate::nonsense::{EACH, Numbers, PATIENCE};
+
+    /// Long enough for lookups to begin that should not.
+    const A_MOMENT: Duration = Duration::from_millis(300);
+
+    /// Waits until `is_so`.
+    fn wait_until(is_so: impl Fn() -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !is_so() {
+            assert!(Instant::now() < deadline, "it does not come to that");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A host that looks up every client for as long as `gate` is held, and
+    /// how many lookups it has begun.
+    fn host_that_waits_for(gate: &Arc<RwLock<()>>) -> (Arc<Host>, Arc<AtomicUsize>) {
+        let begun = Arc::new(AtomicUsize::new(0));
+        let (gate, count) = (Arc::clone(gate), Arc::clone(&begun));
+        let host = Host {
+            is_known: Box::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                drop(gate.read());
+                false
+            }),
+            meet: Box::new(|_| {}),
+            places: Arc::new(Semaphore::new(MOST_VISITS)),
+        };
+        (Arc::new(host), begun)
+    }
+
+    fn visits_to(host: &Arc<Host>) -> Visits {
+        Visits {
+            host: Arc::clone(host),
+            open: HashMap::new(),
+        }
+    }
+
+    /// How many lookups run at once when a server has said what `says` makes
+    /// of each number, one connection for each of `connections`.
+    fn lookups_when_a_server(connections: usize, says: impl Fn(u32) -> Vec<Message>) -> usize {
+        let gate = Arc::new(RwLock::new(()));
+        let (host, begun) = host_that_waits_for(&gate);
+        let runtime = runtime().unwrap();
+        let held = gate.write().unwrap();
+        let (say, _to_say) = mpsc::channel(QUEUE);
+        runtime.block_on(async {
+            for _ in 0..connections {
+                let mut visits = visits_to(&host);
+                for number in 0..100 {
+                    for message in says(number) {
+                        visits.take(message, &say);
+                    }
+                }
+            }
+        });
+        let taken = MOST_VISITS - host.places.available_permits();
+        wait_until(|| begun.load(Ordering::SeqCst) >= taken);
+        std::thread::sleep(A_MOMENT);
+        let at_once = begun.load(Ordering::SeqCst);
+
+        // Once they have ended there is room for others.
+        drop(held);
+        wait_until(|| host.places.available_permits() == MOST_VISITS);
+        assert_eq!(begun.load(Ordering::SeqCst), at_once, "some had waited");
+        runtime.block_on(async { visits_to(&host).take(asked(0), &say) });
+        wait_until(|| begun.load(Ordering::SeqCst) == at_once + 1);
+        at_once
+    }
+
+    fn asked(visit: u32) -> Message {
+        Message::Asked(visit, Fingerprint::from([7; 32]))
+    }
+
+    #[test]
+    fn a_server_that_says_the_same_again_has_nothing_looked_up_again() {
+        assert_eq!(lookups_when_a_server(1, |_| vec![asked(7)]), 1);
+    }
+
+    #[test]
+    fn a_server_cannot_have_more_looked_up_than_there_are_places() {
+        let says_many = |number| vec![asked(number)];
+        assert_eq!(lookups_when_a_server(1, says_many), MOST_VISITS);
+        // What the server says is over goes on here.
+        let says_over = |_| vec![asked(7), Message::Over(7)];
+        assert_eq!(lookups_when_a_server(1, says_over), MOST_VISITS);
+        // As it does when the server has the host connect again.
+        let says_one = |number| if number == 0 { vec![asked(0)] } else { vec![] };
+        assert_eq!(lookups_when_a_server(100, says_one), MOST_VISITS);
+    }
+
+    #[test]
+    fn a_server_that_says_nonsense_is_given_no_more_than_the_places() {
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let pipes = Arc::clone(&held);
+        let host = Arc::new(Host {
+            is_known: Box::new(|client| client.as_bytes()[0] % 2 == 0),
+            meet: Box::new(move |pipe| {
+                // Some are met for longer than others.
+                let mut pipes = pipes.lock().unwrap();
+                pipes.push(pipe);
+                if pipes.len() > MOST_VISITS / 2 {
+                    pipes.clear();
+                }
+            }),
+            places: Arc::new(Semaphore::new(MOST_VISITS)),
+        });
+        let mut numbers = Numbers(5);
+        runtime().unwrap().block_on(async {
+            let (say, mut to_say) = mpsc::channel(QUEUE);
+            for _ in 0..10 {
+                let mut visits = visits_to(&host);
+                for _ in 0..EACH / 10 {
+                    visits.take(numbers.message(), &say);
+                    assert!(visits.open.len() <= MOST_VISITS);
+                    while to_say.try_recv().is_ok() {}
+                    tokio::task::yield_now().await;
+                }
+            }
+            // Nobody listens any more, as when the connection has ended.
+            drop(to_say);
+            held.lock().unwrap().clear();
+            let all = host.places.acquire_many(MOST_VISITS.try_into().unwrap());
+            assert!(timeout(PATIENCE, all).await.is_ok(), "a place is kept");
+        });
+    }
 
     #[test]
     fn a_server_that_stays_away_is_looked_for_less_and_less_often() {

@@ -22,6 +22,8 @@ mod client;
 mod host;
 mod line;
 mod message;
+#[cfg(test)]
+mod nonsense;
 mod reach;
 mod server;
 

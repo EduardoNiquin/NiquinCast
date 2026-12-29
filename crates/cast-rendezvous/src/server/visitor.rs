@@ -100,6 +100,8 @@ pub(super) async fn client(
     tokio::select! {
         answered = timeout_at(asked_at + ANSWER_TIME, answered) => {
             if answered.is_err() {
+                // The visit is over whether or not they take the word.
+                drop(asking);
                 let _ = line.say(&Message::NotThere).await;
                 return;
             }
@@ -133,4 +135,42 @@ pub(super) async fn client(
         }
     };
     let _ = timeout_at(asked_at + VISIT_TIME, talking).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use cast_identity::Identity;
+    use tokio::io::duplex;
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::reach::runtime;
+    use crate::server::tests::service_of;
+
+    #[test]
+    fn a_visit_that_is_not_answered_is_over_even_if_the_client_does_not_take_that() {
+        let [host, client_of_it] = [1, 2].map(|number| Fingerprint::from([number; 32]));
+        let origin = Origin::of(Ipv4Addr::new(192, 0, 2, 1).into());
+        let service = service_of(&Identity::generate().unwrap());
+        let (_entered, mut to_host) = service.register.enter(host);
+
+        runtime().unwrap().block_on(async {
+            // No message fits.
+            let (_takes_nothing, stream) = duplex(1);
+            let mut line = Line::over(stream);
+            let told = async {
+                let asked = to_host.recv().await;
+                assert_eq!(asked, Some(Message::Asked(0, client_of_it)));
+                timeout(ANSWER_TIME * 2, to_host.recv()).await
+            };
+            tokio::select! {
+                () = client(&mut line, client_of_it, origin, host, &service) => {
+                    panic!("the client took it");
+                }
+                told = told => assert_eq!(told, Ok(Some(Message::Over(0)))),
+            }
+        });
+    }
 }

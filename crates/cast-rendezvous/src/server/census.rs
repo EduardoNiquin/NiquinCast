@@ -30,6 +30,12 @@ impl Census {
         self.answered.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Whether a host has answered since it was last said.
+    #[cfg(test)]
+    pub(super) fn has_seen_answers(&self) -> bool {
+        self.answered.load(Ordering::Relaxed) > 0
+    }
+
     /// Somebody was let go of: they came too often, there was no place, or
     /// they did not say what a host or a client says.
     pub(super) fn turned_away(&self) {

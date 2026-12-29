@@ -7,15 +7,16 @@
 )]
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cast_identity::{Fingerprint, Identity};
+use cast_identity::{Fingerprint, Identity, tls};
 use cast_rendezvous::{FindError, Introduction, Presence, ReachError, Server, ServerAddress, find};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::runtime::Runtime;
+use tokio_rustls::TlsConnector;
 
 /// Longer than anything a test waits for: one that waits it out has failed.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -263,4 +264,31 @@ fn a_flood_from_one_address_is_let_go_of_and_keeps_nobody_else_out() {
         true
     });
     assert!(all_gone);
+}
+
+#[test]
+fn whoever_does_not_name_the_protocol_is_turned_away() {
+    let own = identity();
+    let (server, _) = server_on(0, &own, Vec::new());
+    // What a host says first, and the server answers to its next word.
+    let here_and_beat = [1, 0, 0x01, 1, 0, 0x02];
+
+    let answered = |protocols: &[&[u8]]| {
+        let (config, _) = tls::client(Some(own.fingerprint()), &identity(), protocols).unwrap();
+        Runtime::new().unwrap().block_on(async {
+            let stream = TcpStream::connect(server.local_address()).await.unwrap();
+            let name = "signal.example".try_into().unwrap();
+            let connecting = TlsConnector::from(Arc::new(config)).connect(name, stream);
+            let mut line = connecting.await.unwrap();
+            // It may be gone already.
+            let _ = line.write_all(&here_and_beat).await;
+            let mut answer = [0; 3];
+            let read = tokio::time::timeout(PATIENCE, line.read_exact(&mut answer)).await;
+            read.expect("the server neither answers nor hangs up")
+                .is_ok()
+        })
+    };
+
+    assert!(answered(&[b"niquincast-signal/1"]));
+    assert!(!answered(&[]));
 }

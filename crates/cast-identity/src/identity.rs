@@ -18,6 +18,7 @@ pub(crate) const PRIVATE_KEY_FILE: &str = "private-key.der";
 const SUBJECT_NAME: &str = "niquincast";
 
 /// A certificate and the private key that proves ownership of it.
+#[derive(Clone)]
 pub struct Identity {
     certificate: Vec<u8>,
     private_key: Vec<u8>,

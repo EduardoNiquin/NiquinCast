@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use cast_core::origin::Origin;
 use cast_identity::{Fingerprint, Identity, tls};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::time::{Instant, sleep, timeout};
@@ -135,6 +136,24 @@ impl Service {
     fn takes(&self, host: Fingerprint) -> bool {
         self.hosts.is_empty() || self.hosts.contains(&host)
     }
+
+    /// Attends to whoever proved `who` over `line` and is from `origin`,
+    /// until they are done.
+    async fn attend_to<S>(&self, mut line: Line<S>, who: Fingerprint, origin: Origin)
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        match timeout(FIRST_STEPS, line.next()).await {
+            Ok(Ok(Message::Here)) if self.takes(who) => {
+                visitor::host(&mut line, who, self).await;
+            }
+            Ok(Ok(Message::Ask(host))) => {
+                visitor::client(&mut line, who, origin, host, self).await;
+            }
+            _ => self.census.turned_away(),
+        }
+        line.end().await;
+    }
 }
 
 /// Takes the connections that come to `listener`, each on a task of its own.
@@ -172,19 +191,98 @@ async fn attend(stream: TcpStream, origin: Origin, _place: Place, service: Arc<S
         service.census.turned_away();
         return;
     };
-    let shown = stream.get_ref().1.peer_certificates().unwrap_or_default();
-    let Some(who) = tls::proved_by(shown) else {
+    let met = stream.get_ref().1;
+    let shown = met.peer_certificates().unwrap_or_default();
+    // Over TCP, rustls lets in whoever names no protocol at all.
+    let speaks_this = met.alpn_protocol() == Some(ALPN);
+    let Some(who) = tls::proved_by(shown).filter(|_| speaks_this) else {
+        service.census.turned_away();
         return;
     };
-    let mut line = Line::over(stream);
-    match timeout(FIRST_STEPS, line.next()).await {
-        Ok(Ok(Message::Here)) if service.takes(who) => {
-            visitor::host(&mut line, who, &service).await;
+    service.attend_to(Line::over(stream), who, origin).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use tokio::io::{DuplexStream, duplex};
+    use tokio::task::JoinSet;
+
+    use super::*;
+    use crate::nonsense::{Numbers, PATIENCE};
+    use crate::reach::runtime;
+
+    pub(super) fn service_of(identity: &Identity) -> Service {
+        Service {
+            tls: TlsAcceptor::from(Arc::new(tls::server(identity, &[ALPN]).unwrap())),
+            hosts: Vec::new(),
+            register: Register::default(),
+            census: Census::default(),
         }
-        Ok(Ok(Message::Ask(host))) => {
-            visitor::client(&mut line, who, origin, host, &service).await;
-        }
-        _ => service.census.turned_away(),
     }
-    line.end().await;
+
+    /// Says anything over `line`, some of it no message, and leaves whenever.
+    async fn talks_nonsense(mut line: Line<DuplexStream>, mut numbers: Numbers) {
+        let is_host = numbers.below(3) == 0;
+        let first = if is_host {
+            Message::Here
+        } else {
+            Message::Ask(numbers.machine())
+        };
+        let mut said = line.say(&first).await;
+        // A client that talks before it was answered is let go of.
+        if !is_host && numbers.below(8) > 0 {
+            let _ = timeout(Duration::from_millis(100), line.next()).await;
+        }
+        for _ in 0..numbers.below(100) {
+            if said.is_err() {
+                return;
+            }
+            said = match numbers.below(100) {
+                0 => {
+                    let mut bytes = numbers.message().written();
+                    numbers.mangle(&mut bytes);
+                    line.write(&bytes).await
+                }
+                1..5 => line.say(&numbers.message()).await,
+                5..60 if is_host => {
+                    let visit = u32::try_from(numbers.below(4)).unwrap();
+                    line.say(&Message::Answer(visit)).await
+                }
+                5..60 => line.say(&Message::Words(0, vec![1; 1_000])).await,
+                _ => {
+                    let _ = timeout(Duration::from_millis(2), line.next()).await;
+                    Ok(())
+                }
+            };
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_told_nonsense_keeps_nothing_of_whoever_told_it() {
+        let service = Arc::new(service_of(&Identity::generate().unwrap()));
+        let mut numbers = Numbers(4);
+        runtime().unwrap().block_on(async {
+            for _ in 0..40 {
+                let mut talks = JoinSet::new();
+                for _ in 0..24 {
+                    let service = Arc::clone(&service);
+                    let who = numbers.machine();
+                    let from = Ipv4Addr::new(192, 0, 2, numbers.machine().as_bytes()[0]);
+                    let (one, other) = duplex(64 * 1024);
+                    talks.spawn(talks_nonsense(Line::over(one), Numbers(numbers.next())));
+                    talks.spawn(async move {
+                        let origin = Origin::of(from.into());
+                        service.attend_to(Line::over(other), who, origin).await;
+                    });
+                }
+                let all = timeout(PATIENCE, talks.join_all()).await;
+                assert!(all.is_ok(), "one is attended to without end");
+            }
+        });
+        assert_eq!(service.register.hosts(), 0);
+        // It was not all over before it began.
+        assert!(service.census.has_seen_answers());
+    }
 }
