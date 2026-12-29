@@ -6,6 +6,11 @@
 mod dxgi;
 #[cfg(all(feature = "pipewire", target_os = "linux"))]
 mod pipewire;
+#[cfg(any(
+    all(feature = "dxgi", any(target_os = "windows", test)),
+    all(feature = "pipewire", target_os = "linux")
+))]
+mod pointer;
 pub mod synthetic;
 
 use std::num::NonZeroU32;

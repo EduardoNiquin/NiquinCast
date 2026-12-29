@@ -737,10 +737,21 @@ Then:
   - [ ] Whether an encoder that works on threads of its own is held up by
         the capture, which keeps the device while it waits for a picture.
         If it is, the wait has to be cut in short ones with pauses between
-  - [ ] What the pointer of Windows looks like and where it is, for the
-        client to draw, and to find out when a game holds it
-        ([ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md),
-        [ADR 0059](adr/0059-a-pointer-that-a-program-holds.md))
+  - [x] What the pointer of Windows looks like and where it is, for the
+        client to draw, and to find out when a game holds it. The three ways
+        Windows draws one become pixels, what inverts the picture black with
+        a white edge; one that Windows draws into the picture is not taken
+        for held
+        ([ADR 0062](adr/0062-the-pointer-of-windows.md))
+  - [ ] That pointer tried on the laptop, by the procedure of
+        [ADR 0062](adr/0062-the-pointer-of-windows.md): each way it is drawn,
+        a display that is scaled and one that is turned, and a game that
+        holds it, once there is `SendInput`
+  - [ ] How often a mouse that somebody moves at a Windows host wakes it. If
+        it is as often as the mouse reports, a client that only watches is
+        sent as many places, and one for each refresh would do
+  - [ ] A Windows host without a mouse: whether it shows a pointer once input
+        is injected. If not, its client sees none and has its mouse caught
   - [ ] The display chosen by the user, and not the primary one alone
   - [x] Control of a Windows host, through `SendInput`: the pointer, its
         buttons, the wheel and the keyboard, on displays of any scale. The

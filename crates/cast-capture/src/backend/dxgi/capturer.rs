@@ -52,18 +52,25 @@ impl Capturer for DxgiCapturer {
 
 #[cfg(test)]
 mod tests {
-    use cast_frame::{Frame, FrameBuffer};
+    use cast_frame::{Frame, FrameBuffer, PointerNews};
 
     use super::super::testing;
     use super::*;
 
     const PATIENCE: Duration = Duration::from_secs(5);
 
-    fn next(capturer: &mut DxgiCapturer) -> Frame {
-        match capturer.next_frame(PATIENCE).unwrap() {
-            Captured::Frame(frame) => frame,
-            other => panic!("expected a frame, got {other:?}"),
+    /// The next frame, and what was told of the pointer before it.
+    fn next(capturer: &mut DxgiCapturer) -> (Vec<PointerNews>, Frame) {
+        let mut news = Vec::new();
+        // More than anybody moves a mouse meanwhile.
+        for _ in 0..100_000 {
+            match capturer.next_frame(PATIENCE).unwrap() {
+                Captured::Pointer(told) => news.push(told),
+                Captured::Frame(frame) => return (news, frame),
+                other => panic!("expected a frame, got {other:?}"),
+            }
         }
+        panic!("the pointer changed without end");
     }
 
     /// Shows nothing and changes nothing on the desktop, but reads it:
@@ -77,8 +84,10 @@ mod tests {
         let mut capturer = DxgiCapturer::open(None).unwrap();
 
         // The first one comes also of a screen that stands still.
-        let frame = next(&mut capturer);
+        let (news, frame) = next(&mut capturer);
 
+        // Whether there is a pointer is said from the start.
+        assert!(matches!(news[..], [_, ..]), "nothing was said of it");
         assert!(matches!(frame.buffer(), FrameBuffer::Cpu(_)));
         assert!(frame.pts() <= capturer.epoch().elapsed());
         let region = capturer.region().unwrap();
@@ -92,7 +101,7 @@ mod tests {
     fn the_primary_display_is_captured_on_its_card_and_in_memory_once_asked() {
         let device = GpuDevice::new(testing::hardware_card());
         let mut capturer = DxgiCapturer::open(Some(&device)).unwrap();
-        let frame = next(&mut capturer);
+        let (_, frame) = next(&mut capturer);
         assert!(
             matches!(frame.buffer(), FrameBuffer::Gpu(_)),
             "got {:?}",
@@ -101,7 +110,7 @@ mod tests {
 
         capturer.keep_to_memory();
 
-        let frame = next(&mut capturer);
+        let (_, frame) = next(&mut capturer);
         assert!(matches!(frame.buffer(), FrameBuffer::Cpu(_)));
     }
 }
