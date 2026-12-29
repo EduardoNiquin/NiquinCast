@@ -346,7 +346,10 @@ mod tests {
             .env("PATH", env::var_os("PATH").unwrap_or_default())
             .env("HOME", directory)
             .env("XDG_RUNTIME_DIR", directory)
-            .env("DBUS_SESSION_BUS_ADDRESS", "");
+            .env("DBUS_SESSION_BUS_ADDRESS", "")
+            // Mesa writes its cache on threads that only run when nothing
+            // else does: on a busy machine the compositor ends when they do.
+            .env("MESA_SHADER_CACHE_DISABLE", "true");
         command
     }
 
