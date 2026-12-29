@@ -19,6 +19,17 @@ use crate::SearchError;
 /// for an address to be given up on, which takes five seconds or more.
 const HEAD_START: Duration = Duration::from_secs(1);
 
+/// Reasons why a client is not connected to its host.
+#[derive(Debug, thiserror::Error)]
+pub enum NoConnection {
+    /// It was tried at its address alone, and not reached there.
+    #[error("the host was not reached at its address")]
+    AtItsAddress(#[from] TransportError),
+    /// It was tried at its address and through a server.
+    #[error(transparent)]
+    NeitherWay(#[from] NeitherWay),
+}
+
 /// The host was neither at its address nor reached through the server.
 #[derive(Debug, thiserror::Error)]
 #[error("the host was not reached at its address ({at_its_address}), nor through the server")]

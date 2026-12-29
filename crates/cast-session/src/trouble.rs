@@ -5,7 +5,7 @@ use cast_proto::Refusal;
 use cast_rendezvous::{FindError, ReachError, RelayError};
 use cast_transport::TransportError;
 
-use crate::{NeitherWay, PairError, SearchError, SessionError};
+use crate::{NeitherWay, NoConnection, PairError, SearchError, SessionError};
 
 impl From<&SessionError> for Trouble {
     fn from(error: &SessionError) -> Self {
@@ -25,6 +25,7 @@ impl From<&SessionError> for Trouble {
             SessionError::NoCommonCodec { .. } => Self::NoCommonCodec,
             SessionError::Unproven => Self::Unproven,
             SessionError::Render(_) => Self::NoWindow,
+            SessionError::NotReachedAgain(why) => why.into(),
             SessionError::Transport(_)
             | SessionError::ClosedBeforeHandshake
             | SessionError::HandshakeTimedOut(_)
@@ -69,6 +70,16 @@ impl From<&SearchError> for Trouble {
             SearchError::NotReached(TransportError::Connect(_)) => Self::NoPath,
             SearchError::NotReached(TransportError::AnotherHost { .. }) => Self::AnotherComputer,
             SearchError::NotReached(_) => Self::Other,
+        }
+    }
+}
+
+impl From<&NoConnection> for Trouble {
+    fn from(error: &NoConnection) -> Self {
+        match error {
+            NoConnection::AtItsAddress(TransportError::AnotherHost { .. }) => Self::AnotherComputer,
+            NoConnection::AtItsAddress(_) => Self::Unreachable,
+            NoConnection::NeitherWay(neither) => neither.into(),
         }
     }
 }

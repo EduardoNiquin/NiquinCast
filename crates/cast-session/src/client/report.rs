@@ -102,6 +102,16 @@ impl Meter {
         }
     }
 
+    /// Goes on with another stream, which begins at `now`. Only the latency
+    /// of the frames shown so far still counts.
+    pub(crate) fn begin_anew(&self, now: Instant) {
+        let mut measured = self.measured();
+        measured.window = Window::starting_at(now);
+        measured.replaced_before = 0;
+        measured.round_trip = None;
+        measured.latency_of_late = None;
+    }
+
     /// Counts a frame of `bytes` bytes that arrived.
     pub(crate) fn arrived(&self, bytes: usize) {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
@@ -418,6 +428,28 @@ mod tests {
         assert_eq!(report.latency, Some((4 * MS, 4 * MS)));
         // The way to the host is what it was last known to be.
         assert_eq!(report.round_trip, Some(40 * MS));
+    }
+
+    #[test]
+    fn another_stream_is_measured_anew_but_for_the_latency_of_all() {
+        let start = Instant::now();
+        let meter = Meter::starting_at(start);
+        meter.arrived(9_999);
+        meter.round_trip(40 * MS);
+        meter.presented(Some(stages(10, 0, 0, 0, 0)));
+        meter.report_if_due(9, start + 1_000 * MS).unwrap();
+        meter.lost(7);
+
+        // A minute later, with a slot that has replaced nothing yet.
+        let again = start + 60_000 * MS;
+        meter.begin_anew(again);
+        assert_eq!(meter.report_if_due(0, again + 999 * MS), None);
+        let report = meter.report_if_due(1, again + 1_000 * MS).unwrap();
+
+        assert!((report.skipped - 1.0).abs() < f64::EPSILON);
+        assert!(report.lost.abs() < f64::EPSILON);
+        assert_eq!(report.round_trip, None);
+        assert_eq!(meter.latency(), Some(10 * MS));
     }
 
     #[test]

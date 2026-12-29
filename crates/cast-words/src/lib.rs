@@ -50,6 +50,8 @@ pub struct Host {
 pub struct Stream {
     /// The host takes long to show its screen.
     pub waiting: &'static str,
+    /// The connection was lost, and is being made again.
+    pub again: &'static str,
     /// Which keys close the window.
     pub way_out: &'static str,
     /// What the parts of the time are called that a picture takes.
@@ -103,6 +105,7 @@ mod tests {
             let stages = &stream.stages;
             let own = [
                 stream.waiting,
+                stream.again,
                 stream.way_out,
                 stream.sound,
                 stream.relayed,

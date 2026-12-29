@@ -1,0 +1,389 @@
+//! A client whose connection is lost, and that gets another one to its host.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "Clippy exempts `#[test]` functions but not their helpers"
+)]
+
+mod common;
+
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use cast_codec::backend::raw::RawDecoder;
+use cast_codec::{CodecError, Decoder};
+use cast_core::trouble::Trouble;
+use cast_frame::{Codec, EncodedFrame, Frame};
+use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
+use cast_render::Renderer;
+use cast_session::{ClientPipeline, ClientSummary, NoConnection, SessionError, StopSignal};
+use cast_transport::backend::loopback;
+use cast_transport::{Connection, Delivery, TransportError};
+use cast_words::Language;
+
+use crate::common::window::{Event, Watched};
+use crate::common::{
+    Background, Noting, PATIENCE, eventually, in_background, next_message, video_frame,
+    video_message,
+};
+
+const ROOMY: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+
+/// Time for a client to do what it must not.
+const SETTLE: Duration = Duration::from_millis(800);
+
+/// What the window says while the connection is made again.
+fn again() -> Event {
+    Event::Notice(Language::English.words().stream.again.to_owned())
+}
+
+type Attempt = Result<Connection, NoConnection>;
+
+/// The way back of a client: each attempt takes what its test has given, or
+/// waits for it.
+struct Way {
+    gives: mpsc::Sender<Attempt>,
+    attempts: Arc<AtomicUsize>,
+}
+
+impl Way {
+    fn attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
+    }
+
+    /// Has the next attempt fail because `error`.
+    fn fails(&self, error: TransportError) {
+        self.gives.send(Err(error.into())).unwrap();
+    }
+
+    /// Has the next attempt lead to a host, which is returned.
+    fn leads_to_a_host(&self) -> Connection {
+        let (host, connection) = loopback::pair(ROOMY);
+        self.gives.send(Ok(connection)).unwrap();
+        host
+    }
+}
+
+/// A client that has `decoders` and shows its stream on `renderer`, the host it
+/// is connected to at first, and its way back.
+fn client_with(
+    decoders: Vec<Box<dyn Decoder>>,
+    renderer: impl Renderer + Send + 'static,
+) -> (
+    Background<Result<ClientSummary, SessionError>>,
+    Connection,
+    Way,
+) {
+    let (host, connection) = loopback::pair(ROOMY);
+    let (gives, outcomes) = mpsc::channel();
+    let attempts = Arc::<AtomicUsize>::default();
+    let outcomes = Mutex::new(outcomes);
+    let way = {
+        let attempts = Arc::clone(&attempts);
+        move || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            let attempt = outcomes.lock().unwrap().recv_timeout(PATIENCE);
+            attempt.unwrap_or_else(|_| Err(nobody_there().into()))
+        }
+    };
+    let client = in_background(move || {
+        ClientPipeline::new(connection, decoders, Box::new(renderer))
+            .coming_back_by(way)
+            .run(&StopSignal::new())
+    });
+    (client, host, Way { gives, attempts })
+}
+
+fn client_on(
+    watched: &Watched,
+) -> (
+    Background<Result<ClientSummary, SessionError>>,
+    Connection,
+    Way,
+) {
+    client_with(vec![Box::new(RawDecoder)], watched.window())
+}
+
+fn nobody_there() -> TransportError {
+    TransportError::Connect("nobody there".to_owned())
+}
+
+fn say(host: &mut Connection, message: &Message) {
+    let sender = &mut host.sender;
+    sender.send(Delivery::Reliable, message.encode()).unwrap();
+}
+
+/// Greets the client at the other end of `host`, which sends `codecs`, and
+/// returns those that the client shows.
+fn greet_with(host: &mut Connection, codecs: &[Codec]) -> Vec<Codec> {
+    let hello = Message::Hello {
+        version: PROTOCOL_VERSION,
+        codecs: codecs.to_vec(),
+    };
+    say(host, &hello);
+    match next_message(host) {
+        Some(Message::Hello { codecs, .. }) => codecs,
+        other => panic!("the client said {other:?} for a greeting"),
+    }
+}
+
+/// Greets the client at the other end of `host` and shows it a picture.
+fn stream_to(host: &mut Connection) {
+    greet_with(host, &[Codec::Raw]);
+    let sender = &mut host.sender;
+    sender.send(Delivery::Unreliable, video_message(0)).unwrap();
+}
+
+/// Waits for `count` pictures to have been shown on `watched`.
+fn has_shown(watched: &Watched, count: usize) -> bool {
+    eventually(|| {
+        let events = watched.events();
+        events
+            .iter()
+            .filter(|event| **event == Event::Presented)
+            .count()
+            == count
+    })
+}
+
+#[test]
+fn a_client_whose_connection_is_lost_goes_on_over_another_one_in_the_same_window() {
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    greet_with(&mut host, &[Codec::Raw]);
+    say(&mut host, &Message::Control { allowed: true });
+    assert!(eventually(|| watched.events() == [Event::Controls(true)]));
+    let sender = &mut host.sender;
+    sender.send(Delivery::Unreliable, video_message(0)).unwrap();
+    assert!(has_shown(&watched, 1));
+
+    drop(host);
+    let mut host = way.leads_to_a_host();
+    greet_with(&mut host, &[Codec::Raw]);
+    say(&mut host, &Message::Control { allowed: true });
+    assert!(eventually(
+        || watched.events().last() == Some(&Event::Controls(true))
+    ));
+    // Numbered from the first again, as the stream of any host is.
+    let sender = &mut host.sender;
+    sender.send(Delivery::Unreliable, video_message(0)).unwrap();
+    assert!(has_shown(&watched, 2));
+    host.sender.close().unwrap();
+
+    let summary = client.finished().unwrap();
+    assert_eq!((summary.frames_presented, summary.frames_lost), (2, 0));
+    assert_eq!(way.attempts(), 1);
+    assert_eq!(
+        watched.events(),
+        [
+            Event::Controls(true),
+            Event::Presented,
+            // Its user has their pointer back meanwhile.
+            Event::Controls(false),
+            again(),
+            Event::Controls(true),
+            Event::Presented,
+            Event::Gone
+        ]
+    );
+}
+
+#[test]
+fn a_client_tries_again_until_its_host_is_back() {
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    stream_to(&mut host);
+    assert!(has_shown(&watched, 1));
+
+    drop(host);
+    way.fails(nobody_there());
+    // One that is gone again before it has greeted was no stream.
+    drop(way.leads_to_a_host());
+    let mut host = way.leads_to_a_host();
+    stream_to(&mut host);
+    assert!(has_shown(&watched, 2));
+    host.sender.close().unwrap();
+
+    client.finished().unwrap();
+    assert_eq!(way.attempts(), 3);
+}
+
+#[test]
+fn a_client_that_was_forgotten_meanwhile_is_told_so_and_does_not_come_back() {
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    stream_to(&mut host);
+
+    drop(host);
+    let mut host = way.leads_to_a_host();
+    greet_with(&mut host, &[Codec::Raw]);
+    say(&mut host, &Message::Refused(Refusal::Unpaired));
+
+    let why = (Language::English.words().trouble)(Trouble::Unpaired);
+    assert!(eventually(|| watched
+        .notices()
+        .last()
+        .is_some_and(|said| said == why)));
+    std::thread::sleep(SETTLE);
+    assert_eq!(way.attempts(), 1);
+    watched.closed.store(true, Ordering::Relaxed);
+    let ended = client.finished();
+    assert!(
+        matches!(ended, Err(SessionError::Refused(Refusal::Unpaired))),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn a_client_that_its_host_or_its_user_parts_with_does_not_come_back() {
+    for refusal in [Refusal::Busy, Refusal::Replaced, Refusal::Unpaired] {
+        let watched = Watched::default();
+        let (client, mut host, way) = client_on(&watched);
+        stream_to(&mut host);
+
+        say(&mut host, &Message::Refused(refusal));
+
+        assert!(eventually(|| !watched.notices().is_empty()));
+        watched.closed.store(true, Ordering::Relaxed);
+        client.finished().unwrap_err();
+        assert_eq!(way.attempts(), 0, "after {refusal:?}");
+    }
+
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    stream_to(&mut host);
+    host.sender.close().unwrap();
+    client.finished().unwrap();
+    assert_eq!(way.attempts(), 0, "after its host closed");
+
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    stream_to(&mut host);
+    assert!(has_shown(&watched, 1));
+    watched.closed.store(true, Ordering::Relaxed);
+    client.finished().unwrap();
+    assert_eq!(way.attempts(), 0, "after its user closed the window");
+}
+
+#[test]
+fn a_host_that_never_greeted_is_not_connected_to_again() {
+    let watched = Watched::default();
+    let (client, host, way) = client_on(&watched);
+
+    drop(host);
+
+    let why = (Language::English.words().trouble)(Trouble::Lost);
+    assert!(eventually(|| watched.notices() == [why]));
+    watched.closed.store(true, Ordering::Relaxed);
+    client.finished().unwrap_err();
+    assert_eq!(way.attempts(), 0);
+}
+
+#[test]
+fn a_user_who_closes_the_window_does_not_wait_for_an_attempt_to_end() {
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    stream_to(&mut host);
+
+    drop(host);
+    // It goes on until its test gives it something.
+    assert!(eventually(|| way.attempts() == 1));
+    let closed = Instant::now();
+    watched.closed.store(true, Ordering::Relaxed);
+
+    // They closed it, which is no failure.
+    client.finished().unwrap();
+    assert!(closed.elapsed() < PATIENCE / 2);
+    assert!(watched.is_gone());
+}
+
+#[test]
+fn a_client_that_meets_another_host_at_the_address_says_so_and_stops() {
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    stream_to(&mut host);
+
+    drop(host);
+    way.fails(TransportError::AnotherHost {
+        proved: [1; 32].into(),
+        expected: [2; 32].into(),
+    });
+
+    let why = (Language::English.words().trouble)(Trouble::AnotherComputer);
+    assert!(eventually(|| watched
+        .notices()
+        .last()
+        .is_some_and(|said| said == why)));
+    watched.closed.store(true, Ordering::Relaxed);
+    let ended = client.finished().unwrap_err();
+    assert_eq!(Trouble::from(&ended), Trouble::AnotherComputer);
+    assert_eq!(way.attempts(), 1);
+}
+
+/// A decoder of HEVC that takes nothing of it, as that of a card which has
+/// given up.
+struct GivenUp;
+
+impl Decoder for GivenUp {
+    fn codec(&self) -> Codec {
+        Codec::Hevc
+    }
+
+    fn decode(&mut self, _frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
+        Err(CodecError::MalformedBitstream("not for this card"))
+    }
+}
+
+/// Sends a keyframe of `codec` to the client at the other end of `host`.
+fn show_in(host: &mut Connection, codec: Codec) {
+    let (frame, _) = video_frame(codec, 0, true, Duration::ZERO, Instant::now());
+    let sender = &mut host.sender;
+    sender.send(Delivery::Unreliable, frame).unwrap();
+}
+
+#[test]
+fn a_client_whose_decoder_gives_up_on_a_codec_asks_its_host_for_another() {
+    let watched = Watched::default();
+    let decoded = Arc::default();
+    let other = Noting {
+        codec: Codec::H264,
+        decoded: Arc::clone(&decoded),
+    };
+    let decoders: Vec<Box<dyn Decoder>> =
+        vec![Box::new(GivenUp), Box::new(other), Box::new(RawDecoder)];
+    let (client, mut host, way) = client_with(decoders, watched.window());
+    let sends = [Codec::Hevc, Codec::H264, Codec::Raw];
+    assert_eq!(greet_with(&mut host, &sends), sends);
+
+    show_in(&mut host, Codec::Hevc);
+    // It leaves in order: receiving would fail otherwise.
+    while next_message(&mut host).is_some() {}
+    let mut host = way.leads_to_a_host();
+    assert_eq!(greet_with(&mut host, &sends), [Codec::H264, Codec::Raw]);
+    show_in(&mut host, Codec::H264);
+    assert!(has_shown(&watched, 1));
+    host.sender.close().unwrap();
+
+    client.finished().unwrap();
+    assert_eq!(decoded.lock().unwrap().len(), 1);
+    // Nothing was wrong with the connection, and it takes a moment.
+    assert_eq!(watched.notices(), Vec::<String>::new());
+}
+
+#[test]
+fn a_client_without_another_video_codec_ends_with_the_one_it_has() {
+    let decoders: Vec<Box<dyn Decoder>> = vec![Box::new(GivenUp), Box::new(RawDecoder)];
+    let watched = Watched::default();
+    let (client, mut host, way) = client_with(decoders, watched.window());
+    greet_with(&mut host, &[Codec::Hevc, Codec::Raw]);
+
+    show_in(&mut host, Codec::Hevc);
+
+    assert!(eventually(|| !watched.notices().is_empty()));
+    watched.closed.store(true, Ordering::Relaxed);
+    let ended = client.finished();
+    assert!(matches!(ended, Err(SessionError::Codec(_))), "{ended:?}");
+    assert_eq!(way.attempts(), 0);
+}

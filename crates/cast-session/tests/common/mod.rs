@@ -4,6 +4,7 @@
 
 pub(crate) mod links;
 pub(crate) mod serving;
+pub(crate) mod window;
 
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroUsize};

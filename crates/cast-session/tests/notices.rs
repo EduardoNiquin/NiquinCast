@@ -8,20 +8,19 @@
 mod common;
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use cast_codec::backend::raw::RawDecoder;
 use cast_core::trouble::Trouble;
-use cast_frame::{Codec, Frame};
+use cast_frame::Codec;
 use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
-use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_session::{ClientPipeline, SessionError, StopSignal};
 use cast_transport::backend::loopback;
 use cast_transport::{Connection, Delivery, Received};
 use cast_words::Language;
 
+use crate::common::window::{Event, Watched};
 use crate::common::{
     PATIENCE, eventually, in_background, next_message, start_client, start_stoppable_client,
     video_message,
@@ -34,82 +33,6 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 /// How long a picture may take before the user is told that it does.
 const UNREMARKABLE: Duration = Duration::from_secs(1);
-
-/// What happened to a window, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Event {
-    Presented,
-    Controls(bool),
-    Notice(String),
-    Gone,
-}
-
-/// A window that a test looks at and closes.
-#[derive(Clone, Default)]
-struct Watched {
-    events: Arc<Mutex<Vec<Event>>>,
-    closed: Arc<AtomicBool>,
-}
-
-impl Watched {
-    fn window(&self) -> Window {
-        Window(self.clone())
-    }
-
-    fn events(&self) -> Vec<Event> {
-        self.events.lock().unwrap().clone()
-    }
-
-    fn notices(&self) -> Vec<String> {
-        let events = self.events().into_iter();
-        events
-            .filter_map(|event| match event {
-                Event::Notice(notice) => Some(notice),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn is_gone(&self) -> bool {
-        self.events().contains(&Event::Gone)
-    }
-
-    fn happened(&self, event: Event) {
-        self.events.lock().unwrap().push(event);
-    }
-}
-
-struct Window(Watched);
-
-impl Renderer for Window {
-    fn present(&mut self, _frame: &Frame) -> Result<(), RenderError> {
-        self.0.happened(Event::Presented);
-        Ok(())
-    }
-
-    fn attend(&mut self) -> Result<SurfaceState, RenderError> {
-        Ok(if self.0.closed.load(Ordering::Relaxed) {
-            SurfaceState::Closed
-        } else {
-            SurfaceState::Open
-        })
-    }
-
-    fn notice(&mut self, notice: &str) -> Result<bool, RenderError> {
-        self.0.happened(Event::Notice(notice.to_owned()));
-        Ok(true)
-    }
-
-    fn controls_host(&mut self, controls: bool) {
-        self.0.happened(Event::Controls(controls));
-    }
-}
-
-impl Drop for Window {
-    fn drop(&mut self) {
-        self.0.happened(Event::Gone);
-    }
-}
 
 fn say(peer: &mut Connection, message: &Message) {
     let sender = &mut peer.sender;

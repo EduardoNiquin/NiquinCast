@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_core::trouble::Trouble;
+use cast_frame::Codec;
 use cast_render::{RenderError, Renderer, SurfaceState};
 use cast_words::Words;
 
@@ -19,23 +20,33 @@ use crate::{SessionError, StopSignal};
 /// sooner, and a notice that flashes would only startle.
 const UNREMARKABLE: Duration = Duration::from_secs(1);
 
-/// When the host greeted this client, once it has.
+/// When the host greeted this client, once it has, and for a stream of which
+/// codec.
 #[derive(Debug, Default)]
-pub(super) struct Greeted(OnceLock<Instant>);
+pub(super) struct Greeted(OnceLock<(Instant, Codec)>);
 
 impl Greeted {
-    /// Takes note that the host greeted this client at `now`.
-    pub(super) fn at(&self, now: Instant) {
+    /// Takes note that the host greeted this client at `now`, for a stream of
+    /// `codec`.
+    pub(super) fn at(&self, now: Instant, codec: Codec) {
         // It greets once.
-        let _ = self.0.set(now);
+        let _ = self.0.set((now, codec));
+    }
+
+    pub(super) fn since(&self) -> Option<Instant> {
+        self.0.get().map(|&(at, _)| at)
+    }
+
+    /// The codec of the stream.
+    pub(super) fn codec(&self) -> Option<Codec> {
+        self.0.get().map(|&(_, codec)| codec)
     }
 
     /// Whether the first picture has taken so long by `now` that the user
     /// is to be told.
     fn is_long_ago(&self, now: Instant) -> bool {
-        self.0
-            .get()
-            .is_some_and(|&greeted| now.saturating_duration_since(greeted) >= UNREMARKABLE)
+        self.since()
+            .is_some_and(|greeted| now.saturating_duration_since(greeted) >= UNREMARKABLE)
     }
 }
 
@@ -70,30 +81,13 @@ impl Waiting {
     }
 }
 
-/// Shows on `renderer` why there is no stream, or no longer, if `error` is
-/// something its user can do something about, and returns once they have
-/// closed it or `stop` is requested. Returns at once if nobody can see it.
-///
-/// The connection is to be gone by then: a host waits for a client it
-/// refused to hang up.
-pub(super) fn show_until_closed(
-    renderer: &mut dyn Renderer,
-    error: &SessionError,
-    words: &Words,
-    stop: &StopSignal,
-) -> Result<(), RenderError> {
-    if !is_for_the_user(error) {
-        return Ok(());
-    }
-    explain(renderer, error.into(), words, stop)
-}
-
 /// Shows on `renderer`, in `words` of its user, the `trouble` for which there
 /// is no stream, or no longer, and returns once they have closed it or `stop`
 /// is requested. Returns at once if nobody can see it.
 ///
 /// It is for what the user can do something about, also before there is a
-/// connection to a host.
+/// connection to a host. If there was one it is to be gone by then: a host
+/// waits for a client it refused to hang up.
 ///
 /// # Errors
 ///
@@ -121,7 +115,7 @@ pub fn explain(
 }
 
 /// Whether `error` says something its user can act upon.
-const fn is_for_the_user(error: &SessionError) -> bool {
+pub(super) const fn is_for_the_user(error: &SessionError) -> bool {
     matches!(
         error,
         SessionError::Refused(_)
