@@ -8,13 +8,16 @@
 //! client is known by its fingerprint alone, and what it may do is for the
 //! [`Guests`] to say.
 
+mod attendance;
+mod eviction;
 mod opening;
 mod pairing;
 mod place;
+mod visit;
 
 use std::error::Error;
 use std::sync::Arc;
-use std::thread::{self, ScopedJoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_core::app;
@@ -23,7 +26,9 @@ use cast_identity::{Fingerprint, Guests, Rights};
 use cast_proto::Refusal;
 use cast_transport::{Accepted, Connection, Listener};
 
+use self::attendance::Attendance;
 use self::place::{Claim, Held, Place};
+use self::visit::Visit;
 use crate::handshake::{self, Outcome};
 use crate::host::{self, Ending, HostStages, Until};
 use crate::stop::RequestOnDrop;
@@ -44,7 +49,7 @@ const MOST_STRANGERS: usize = 4;
 
 /// How often a host looks whether the client it streams to may still come
 /// in, and whether the time of a code has run out.
-const LOOK_INTERVAL: Duration = Duration::from_secs(1);
+const LOOK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Why the stages of a stream could not be opened.
 pub type OpenError = Box<dyn Error + Send + Sync>;
@@ -77,8 +82,8 @@ pub trait StageFactory: Send + Sync {
 /// A client that is not known is told so and nothing else, and nothing is
 /// opened for it. While `guests` invite somebody, one that has the code is
 /// paired, also while another client is streamed to. One that is forgotten
-/// while it is streamed to is streamed to no more within a second or so, and
-/// so is one that is paired again to do something else.
+/// while it is streamed to controls the host no more and is sent nothing new
+/// within a second, and so is one that is paired again to do something else.
 ///
 /// One client is streamed to at a time. Another one is told that the host is
 /// busy, and one that speaks another version, that shares no codec, or that
@@ -89,6 +94,10 @@ pub trait StageFactory: Send + Sync {
 /// A stream that fails ends for its client alone. What clients do that is
 /// none of the host's doing is logged at `debug`: anybody who reaches the
 /// host can do it as often as they like, and the log is not theirs to fill.
+///
+/// No client stays longer than it may by being slow: one that has to leave,
+/// that is not let in or that is served by a host that stops has some
+/// seconds, and then its connection is ended for it.
 ///
 /// A stop closes the stream in an orderly way. If the factory is opening
 /// stages just then, it is left behind on its thread, which ends with the
@@ -109,15 +118,15 @@ pub fn serve(
     thread::scope(|threads| {
         // However this thread ends, the clients must not keep the scope.
         let _over = RequestOnDrop(stop);
-        let mut attended: Vec<Attended<'_>> = Vec::new();
+        let mut attendance = Attendance::default();
         let mut looked = Instant::now();
         while !stop.is_requested() {
             if looked.elapsed() >= LOOK_INTERVAL {
                 looked = Instant::now();
                 reception.look_after_the_guests(looked);
             }
-            attended = still_attended(attended);
-            if attended.len() >= MOST_ATTENDED {
+            attendance.look_after(Instant::now());
+            if attendance.len() >= MOST_ATTENDED {
                 thread::sleep(StopSignal::CHECK_INTERVAL);
                 continue;
             }
@@ -125,44 +134,30 @@ pub fn serve(
                 continue;
             };
             let is_stranger = guests.admits(accepted.client).is_none();
-            let strangers = attended.iter().filter(|other| other.is_stranger);
-            if is_stranger && strangers.count() >= MOST_STRANGERS {
+            if is_stranger && attendance.strangers() >= MOST_STRANGERS {
                 tracing::debug!(fingerprint = %accepted.client, "too many strangers at the door");
                 continue;
             }
+            let Accepted {
+                connection,
+                client,
+                hang_up,
+            } = accepted;
+            let visit = Arc::new(Visit::begun(hang_up, Instant::now()));
             let attending = thread::Builder::new()
                 .name("cast-attend".to_owned())
-                .spawn_scoped(threads, || reception.attend(accepted));
+                .spawn_scoped(threads, {
+                    let visit = Arc::clone(&visit);
+                    let reception = &reception;
+                    move || reception.attend(client, connection, &visit)
+                });
             match attending {
-                Ok(thread) => attended.push(Attended {
-                    thread,
-                    is_stranger,
-                }),
+                Ok(thread) => attendance.add(thread, visit, is_stranger),
                 Err(error) => tracing::warn!(%error, "a client could not be attended to"),
             }
         }
+        attendance.see_off();
     });
-}
-
-/// A client that is attended to.
-struct Attended<'scope> {
-    thread: ScopedJoinHandle<'scope, ()>,
-    /// Whether the host did not know it when it came.
-    is_stranger: bool,
-}
-
-/// Those of `attended` whose thread still runs. A panic on one that ended
-/// goes on here: it is a fault of the host, not of a client.
-fn still_attended(attended: Vec<Attended<'_>>) -> Vec<Attended<'_>> {
-    let (gone, there): (Vec<_>, Vec<_>) = attended
-        .into_iter()
-        .partition(|client| client.thread.is_finished());
-    for client in gone {
-        if let Err(panic) = client.thread.join() {
-            std::panic::resume_unwind(panic);
-        }
-    }
-    there
 }
 
 /// What it takes to attend to a client.
@@ -175,16 +170,21 @@ struct Reception<'a> {
     stop: &'a StopSignal,
 }
 
+/// A client that is let in.
+struct Guest<'a> {
+    client: Fingerprint,
+    /// What it may do.
+    may: Rights,
+    /// The codecs it shows.
+    shown: Vec<Codec>,
+    /// The place it holds.
+    place: Held<'a>,
+}
+
 /// What becomes of a client that has come.
 enum Admission<'a> {
-    /// It is streamed to, in the place it holds.
-    Granted {
-        place: Held<'a>,
-        /// What it may do.
-        may: Rights,
-        /// The codecs it shows.
-        shown: Vec<Codec>,
-    },
+    /// It is streamed to.
+    Granted(Guest<'a>),
     /// It came to pair.
     Pairing,
     /// It is not streamed to, for the reason given.
@@ -195,16 +195,12 @@ enum Admission<'a> {
 
 impl Reception<'_> {
     /// Attends to a client until it or the host has left.
-    fn attend(&self, accepted: Accepted) {
-        let Accepted {
-            mut connection,
-            client,
-        } = accepted;
+    fn attend(&self, client: Fingerprint, mut connection: Connection, visit: &Visit) {
         let arrived = Instant::now();
-        match self.admit(client, &mut connection) {
-            Ok(Admission::Granted { place, may, shown }) => {
-                tracing::info!(fingerprint = %client, %may, "serving a client");
-                self.stream((client, may), connection, place, &shown, arrived);
+        match self.admit(client, &mut connection, visit) {
+            Ok(Admission::Granted(guest)) => {
+                tracing::info!(fingerprint = %client, may = %guest.may, "serving a client");
+                self.stream(guest, connection, arrived, visit);
             }
             Ok(Admission::Pairing) => pairing::pair(connection, client, self.guests, self.stop),
             Ok(Admission::Refused(why)) => {
@@ -236,6 +232,7 @@ impl Reception<'_> {
         &self,
         client: Fingerprint,
         connection: &mut Connection,
+        visit: &Visit,
     ) -> Result<Admission<'_>, SessionError> {
         handshake::greet(connection, &self.codecs)?;
         // Told before it has said a word, so that a stranger costs no more
@@ -258,8 +255,20 @@ impl Reception<'_> {
             Err(why) => return Ok(Admission::Refused(why)),
         };
         handshake::agree(&self.codecs, &shown)?;
-        Ok(match self.place.claim(client, may, self.stop) {
-            Claim::Granted(place) => Admission::Granted { place, may, shown },
+        // An older connection of the client may wait for the user of this
+        // machine, and this one waits for it.
+        visit.may_stay();
+        let claim = self.place.claim(client, may, visit.eviction(), self.stop);
+        if !matches!(claim, Claim::Granted(_)) {
+            visit.is_over(Instant::now());
+        }
+        Ok(match claim {
+            Claim::Granted(place) => Admission::Granted(Guest {
+                client,
+                may,
+                shown,
+                place,
+            }),
             Claim::TakenByAnother => Admission::Refused(Refusal::Busy),
             Claim::Evicted(why) => Admission::Refused(why),
             Claim::Stopped => Admission::Stopped,
@@ -287,24 +296,28 @@ impl Reception<'_> {
         }
     }
 
-    /// Streams to `guest`, a client and what it may do, which shows `shown`,
-    /// arrived at `arrived` and has `place`, until the stream ends, and parts
-    /// with it.
+    /// Streams to `guest`, at the other end of `connection`, which arrived at
+    /// `arrived`, until the stream ends, and parts with it.
     fn stream(
         &self,
-        guest: (Fingerprint, Rights),
+        guest: Guest<'_>,
         mut connection: Connection,
-        place: Held<'_>,
-        shown: &[Codec],
         arrived: Instant,
+        visit: &Visit,
     ) {
-        let (client, may) = guest;
+        let Guest {
+            client,
+            may,
+            shown,
+            place,
+        } = guest;
         let stages = match opening::open(self.factory, client, may, self.stop) {
             Some(Ok(stages)) => stages,
             Some(Err(error)) => {
                 let error = app::chain(error.as_ref());
                 tracing::warn!(error, "there is nothing to stream to the client");
                 drop(place);
+                visit.is_over(Instant::now());
                 farewell::refuse(connection, Refusal::NoScreen, self.stop);
                 return;
             }
@@ -323,19 +336,24 @@ impl Reception<'_> {
             stop: self.stop,
             evicted: place.evicted(),
         };
-        let ended = host::stream(stages, &mut connection, shown, arrived, until);
+        let ended = host::stream(stages, &mut connection, &shown, arrived, until);
         let evicted = place.why_evicted();
         // Free from here on: the stages are gone, and parting with a client
         // takes a while that the next one need not wait.
         drop(place);
+        visit.is_over(Instant::now());
+        if let Some(why) = evicted {
+            tracing::info!(fingerprint = %client, ?why, "the client had to leave");
+        }
         match ended {
             Ok((ending, tally)) => {
                 host::summary(ending, &tally, arrived);
                 if let Some(why) = evicted.filter(|_| ending == Ending::Evicted) {
-                    tracing::info!(fingerprint = %client, ?why, "the client had to leave");
                     farewell::refuse(connection, why, self.stop);
                 }
             }
+            // It did not leave by itself, and its connection was ended.
+            Err(SessionError::Transport(_)) if evicted.is_some() => {}
             Err(error) => {
                 let described = app::chain(&error);
                 if error.is_the_peers_doing() {

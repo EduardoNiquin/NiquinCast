@@ -206,7 +206,10 @@ impl HostPipeline {
     ///
     /// A requested stop, and a client that left, take effect before the next
     /// frame is sent, and soon after they happen even if the source has no
-    /// frame to give.
+    /// frame to give. The control ends with a requested stop at once. What
+    /// was handed to the connection by then is waited for, for as long as the
+    /// client goes on taking some of it: [`serve`](crate::serve) is what
+    /// puts an end to that.
     ///
     /// # Errors
     ///
@@ -346,8 +349,8 @@ pub(crate) fn stream(
             ending @ (Ending::ClientLeft | Ending::Evicted) => Ok(ending),
         }
     };
-    let ending = sound::while_sending(sound, clock, || {
-        hearing::while_listening_to(receiver.as_mut(), control, serve)
+    let ending = sound::while_sending(sound, clock, until, || {
+        hearing::while_listening_to(receiver.as_mut(), control, until, serve)
     })?;
     Ok((ending, tally))
 }
@@ -490,12 +493,14 @@ impl Serving<'_> {
             let Some(next) = held.take() else { continue };
 
             // Decided before encoding: later frames may depend on a
-            // compressed frame, so it can no longer be left out.
-            if !self.door_is_open(&pace, last_sent, Instant::now()) {
+            // compressed frame, so it can no longer be left out. Nor is one
+            // sent by a stream that is to end by now: serving the client may
+            // have taken as long as the client liked.
+            let is_to_end = until.requested().is_some();
+            if is_to_end || !self.door_is_open(&pace, last_sent, Instant::now()) {
                 held = Some(next);
                 continue;
             }
-
             let (frame, again) = match next {
                 Held::Captured(frame) => (frame, false),
                 Held::Again(frame) => (frame, true),

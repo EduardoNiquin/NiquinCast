@@ -1,10 +1,11 @@
 //! The one place there is for a stream, and who has it.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use cast_identity::{Fingerprint, Rights};
 use cast_proto::Refusal;
 
+use super::eviction::Eviction;
 use crate::StopSignal;
 
 /// The place of the client a host streams to.
@@ -43,26 +44,6 @@ struct Holder {
     eviction: Eviction,
 }
 
-/// Raised when the place is taken from its holder, with what the client is
-/// told. The first reason is the one that counts.
-#[derive(Debug, Clone, Default)]
-struct Eviction {
-    signal: StopSignal,
-    why: Arc<OnceLock<Refusal>>,
-}
-
-impl Eviction {
-    fn order(&self, why: Refusal) {
-        // Said before it is raised: whoever sees it raised asks why.
-        let _ = self.why.set(why);
-        self.signal.request();
-    }
-
-    fn reason(&self) -> Option<Refusal> {
-        self.why.get().copied()
-    }
-}
-
 /// What came of a claim to the place.
 #[derive(Debug)]
 pub(super) enum Claim<'a> {
@@ -86,10 +67,16 @@ impl Place {
     }
 
     /// Claims the place for a new connection of `client`, which may do what
-    /// `may` says. An older one that has it is told to end, and this waits
-    /// until its stream has, however long that takes, or until `stop` is
-    /// requested.
-    pub(super) fn claim(&self, client: Fingerprint, may: Rights, stop: &StopSignal) -> Claim<'_> {
+    /// `may` says, until `eviction` is ordered. An older one that has it is
+    /// told to end, and this waits until its stream has, however long that
+    /// takes, or until `stop` is requested.
+    pub(super) fn claim(
+        &self,
+        client: Fingerprint,
+        may: Rights,
+        eviction: &Eviction,
+        stop: &StopSignal,
+    ) -> Claim<'_> {
         let mut state = self.state();
         if let Some(holder) = &state.holder {
             if holder.client != client {
@@ -100,7 +87,6 @@ impl Place {
         }
         state.claims += 1;
         let claim = state.claims;
-        let eviction = Eviction::default();
         state.holder = Some(Holder {
             client,
             may,
@@ -127,7 +113,7 @@ impl Place {
         Claim::Granted(Held {
             place: self,
             claim,
-            eviction,
+            eviction: eviction.clone(),
         })
     }
 
@@ -170,7 +156,7 @@ pub(super) struct Held<'a> {
 impl Held<'_> {
     /// Raised when the place is taken away, and this is to be let go of.
     pub(super) fn evicted(&self) -> &StopSignal {
-        &self.eviction.signal
+        self.eviction.signal()
     }
 
     /// Why the place was taken away, if it was.
@@ -218,6 +204,16 @@ mod tests {
         stop
     }
 
+    /// Claims `place` for a connection that only the place has evicted.
+    fn claim<'a>(
+        place: &'a Place,
+        client: Fingerprint,
+        may: Rights,
+        stop: &StopSignal,
+    ) -> Claim<'a> {
+        place.claim(client, may, &Eviction::default(), stop)
+    }
+
     fn granted(claim: Claim<'_>) -> Held<'_> {
         match claim {
             Claim::Granted(held) => held,
@@ -237,28 +233,28 @@ mod tests {
     #[test]
     fn a_place_that_is_taken_is_not_given_to_another_client_until_it_is_free() {
         let (place, stop) = (Place::default(), stop_in_the_end());
-        let held = granted(place.claim(client(1), Rights::Watch, &stop));
+        let held = granted(claim(&place, client(1), Rights::Watch, &stop));
 
         assert!(place.is_taken_from(client(2)));
         assert!(!place.is_taken_from(client(1)));
-        let refused = place.claim(client(2), Rights::Watch, &stop);
+        let refused = claim(&place, client(2), Rights::Watch, &stop);
         assert!(matches!(refused, Claim::TakenByAnother), "got {refused:?}");
         assert!(!held.evicted().is_requested(), "it was pushed out");
 
         drop(held);
         assert!(!place.is_taken_from(client(2)));
-        granted(place.claim(client(2), Rights::Watch, &stop));
+        granted(claim(&place, client(2), Rights::Watch, &stop));
     }
 
     #[test]
     fn a_client_that_comes_again_gets_its_place_once_its_older_stream_let_go() {
         let (place, stop) = (Place::default(), stop_in_the_end());
-        let older = granted(place.claim(client(1), Rights::Watch, &stop));
+        let older = granted(claim(&place, client(1), Rights::Watch, &stop));
         let let_go = AtomicBool::new(false);
 
         thread::scope(|threads| {
             let newer = threads.spawn(|| {
-                let held = granted(place.claim(client(1), Rights::Watch, &stop));
+                let held = granted(claim(&place, client(1), Rights::Watch, &stop));
                 let after = let_go.load(Ordering::SeqCst);
                 (after, held)
             });
@@ -281,19 +277,19 @@ mod tests {
     #[test]
     fn of_the_connections_of_a_client_that_wait_for_its_place_the_newest_gets_it() {
         let (place, stop) = (Place::default(), stop_in_the_end());
-        let oldest = granted(place.claim(client(1), Rights::Watch, &stop));
+        let oldest = granted(claim(&place, client(1), Rights::Watch, &stop));
 
         thread::scope(|threads| {
             let older = threads.spawn(|| {
                 matches!(
-                    place.claim(client(1), Rights::Watch, &stop),
+                    claim(&place, client(1), Rights::Watch, &stop),
                     Claim::Evicted(Refusal::Replaced)
                 )
             });
             assert!(eventually(|| oldest.evicted().is_requested()));
             let newest = threads.spawn(|| {
                 matches!(
-                    place.claim(client(1), Rights::Watch, &stop),
+                    claim(&place, client(1), Rights::Watch, &stop),
                     Claim::Granted(_)
                 )
             });
@@ -310,10 +306,10 @@ mod tests {
     #[test]
     fn a_stop_ends_the_wait_for_an_older_stream() {
         let (place, stop) = (Place::default(), stop_in_the_end());
-        let _held = granted(place.claim(client(1), Rights::Watch, &stop));
+        let _held = granted(claim(&place, client(1), Rights::Watch, &stop));
         stop.request();
 
-        let stopped = place.claim(client(1), Rights::Watch, &stop);
+        let stopped = claim(&place, client(1), Rights::Watch, &stop);
 
         assert!(matches!(stopped, Claim::Stopped), "got {stopped:?}");
     }
@@ -323,7 +319,7 @@ mod tests {
         let (place, stop) = (Place::default(), stop_in_the_end());
         // Nobody has it, so there is nobody to ask about.
         place.reconsider(|_, _| panic!("asked about nobody"));
-        let held = granted(place.claim(client(1), Rights::Control, &stop));
+        let held = granted(claim(&place, client(1), Rights::Control, &stop));
 
         place.reconsider(|_, _| None);
         assert!(!held.evicted().is_requested());
@@ -336,16 +332,16 @@ mod tests {
         assert!(held.evicted().is_requested());
         assert_eq!(held.why_evicted(), Some(Refusal::Unpaired));
         drop(held);
-        granted(place.claim(client(2), Rights::Watch, &stop));
+        granted(claim(&place, client(2), Rights::Watch, &stop));
     }
 
     #[test]
     fn a_client_that_is_objected_to_while_it_waits_for_its_place_does_not_get_it() {
         let (place, stop) = (Place::default(), stop_in_the_end());
-        let older = granted(place.claim(client(1), Rights::Watch, &stop));
+        let older = granted(claim(&place, client(1), Rights::Watch, &stop));
 
         thread::scope(|threads| {
-            let newer = threads.spawn(|| match place.claim(client(1), Rights::Watch, &stop) {
+            let newer = threads.spawn(|| match claim(&place, client(1), Rights::Watch, &stop) {
                 Claim::Evicted(why) => Some(why),
                 _ => None,
             });
