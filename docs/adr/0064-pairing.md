@@ -1,6 +1,7 @@
 # 0064. Pairing
 
-- Status: accepted
+- Status: accepted; refined by 0069 (a code without starting the host again,
+  and names for hosts)
 - Date: 2026-12-28
 - Refines: 0005 (how a client gets to know the identity of its host), 0008
   (a host streams to nobody it does not know), 0012 (who may watch), 0043

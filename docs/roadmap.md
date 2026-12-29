@@ -872,8 +872,8 @@ Then:
   - [ ] Pair two machines by hand, over a network, one of them with Windows,
         and forget one while it watches
   - [ ] `spake2` 0.5.0 in the place of the version before it, once it is out
-  - [ ] A new code without starting the host again. `Guests::invite` can be
-        called while it serves; nothing calls it yet
+  - [x] A new code without starting the host again: the interface asks for it
+        ([ADR 0069](adr/0069-an-interface.md))
   - [ ] Whether a host listens on the network by default, now that it lets in
         nobody it does not know
   - [ ] A client finds a host it knows at another address, by the fingerprint
@@ -918,10 +918,28 @@ Then:
 
 ## M6 Product
 
-- [ ] Graphical interface
+- [x] Graphical interface, first version: one program, `niquincast`, that
+      shows the computers it knows and connects to them, says whether others
+      may come in to this one, shows them a code, and has the few settings,
+      in Spanish and English. A stream and a host are programs of their own
+      ([ADR 0069](adr/0069-an-interface.md)). What is left:
+  - [ ] The window opened and used on a real desktop, on Linux and on
+        Windows, with a screen reader too
+  - [ ] What the window of a stream says to its user, in their language. It
+        is in English
+  - [ ] A computer that proves another identity told apart from one that does
+        not answer. `TransportError::Connect` has both in words
+  - [ ] Settings of a host that count while it runs
+  - [ ] Letters for names in scripts that Noto Sans does not have
+  - [ ] An icon of its own, and a tray icon that says whether others may come
+        in and who is there
+  - [ ] AccessKit on `zbus` 6, and the three exceptions in `deny.toml` gone
 - [ ] Installers: RPM with systemd unit and udev rules; MSI. The rule that
       lets a host make gamepads is there already, in `packaging/linux/`
-      ([ADR 0054](adr/0054-gamepads.md))
+      ([ADR 0054](adr/0054-gamepads.md)). `niquincast`, `cast-host` and
+      `cast-client` have to be in one directory, and the entry of the desktop
+      has to be called `niquincast`, as the window is
+      ([ADR 0069](adr/0069-an-interface.md))
 - [ ] Updates
 - [ ] Unattended access
 

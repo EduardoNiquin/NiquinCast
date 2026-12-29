@@ -1,6 +1,6 @@
 # 0066. What a machine can do
 
-- Status: accepted
+- Status: accepted; refined by 0069 (what `check` found, for a program to read)
 - Date: 2026-12-28
 - Refines: 0009 (each layer says which of its backends work), 0014 (a
   keyframe that fails goes to another decoder), 0036 (fewer pictures kept in
