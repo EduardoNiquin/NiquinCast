@@ -248,8 +248,9 @@ That the versions differ, or that there is no codec in common, has no reason
 here: the Hello of the host says it, and a client reads no further.
 
 In all these cases it is the client that ends the connection, once it has
-read why. The host keeps it open until then, for at most 5 seconds, and
-listens to nothing the client says. It drops a client that breaks the rules
+read why. The host keeps it open until then, for at most 5 seconds, or 3 in
+all from when it takes the stream from a client, and listens to nothing the
+client says. A client that is not let in within 20 seconds is hung up on. It drops a client that breaks the rules
 of this document at once.
 
 ## Pairing

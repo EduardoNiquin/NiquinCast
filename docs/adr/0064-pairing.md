@@ -35,7 +35,10 @@ by was right, and to tell whoever listens nothing at all.
 - `--fingerprint` and `--allow-control` stay. They are pairing by hand, for
   one run: for scripts, for a host that is reached at another address than it
   was paired at, and for whoever would rather carry the 64 digits. A client
-  named with `--allow-control` comes in without being paired.
+  named with `--allow-control` comes in without being paired, and what the
+  command line says counts for as long as that host runs: also for a client
+  that is paired to watch alone, or that is forgotten meanwhile. `--forget`
+  is another program and cannot know of it, so it says so each time.
 
 ### The exchange
 
@@ -96,10 +99,14 @@ by was right, and to tell whoever listens nothing at all.
 
 - `paired/clients.json` and `paired/hosts.json`, in the directory of the
   application that holds the identity too. Only the user can read them on
-  Linux; on Windows they have the protection of the user's profile.
+  Linux, or look into the directories of the lists and of the identity; on
+  Windows they have the protection of the user's profile.
 - Written beside the old one, flushed to the disk and renamed over it: a crash
   leaves the old list or the new one. A lock beside it makes programs that
-  change it at once take turns, and each change starts from what is there.
+  change it at once take turns, and each change starts from what is there. One
+  that hangs with the lock is waited for ten seconds, and then the user hears
+  who may hold it. A list that got its new name has changed, and is said to
+  have, also when the disk could not be told to keep that name.
 - Read anew for every client, so that `--forget` in one program counts in
   another that runs.
 - **One that cannot be read lets nobody in.** It is not taken for an empty one,
@@ -115,13 +122,27 @@ by was right, and to tell whoever listens nothing at all.
   does not know it, and its window says how to pair. That the host runs this
   program, and which version, it learned from the greeting.
 - **While the host shows a code** it has to listen to what a stranger came
-  for, for the five seconds it does with anybody. At most four strangers are
-  attended to at once, of the nine clients there may be; one more is let go
-  of. Those the host knows always have a place.
-- **A client that is forgotten while it is streamed to** is streamed to no
-  more within about a second, and told so. One that is paired again to do
-  something else is told to connect again, and has the new rights then. A
-  user who takes back what they gave means now.
+  for: five seconds for each of its greeting, its share and its proof, and
+  five more for it to hang up. Whoever is not let in twenty seconds after it
+  came is hung up on, whatever it is doing.
+- **Strangers do not take the places of those the host knows.** At most four
+  of them are attended to at once, of the nine clients there may be; one more
+  is let go of. Who somebody is shows only once their handshake is done, so
+  before that there is room for 64, and for four of them from one address, or
+  from one network of 64 bits in IPv6. A handshake has five seconds, which a
+  client 300 ms away meets with a third of what the host sends it lost.
+- **A client that is forgotten while it is streamed to**, or paired again to
+  do something else, has the pointer and the keyboard for less than a second
+  more, and is sent no new picture or sound. A user who takes back what they
+  gave means now. It is told why, and to connect again if it still may; the
+  picture that was on its way when it was forgotten may reach it.
+- **Nobody stays by being slow.** The thread that streams waits for its client,
+  and a client that takes a byte now and then can make it wait for hours. So
+  nothing of this is left to that thread: the one that listens to the client
+  ends its control, and the one that waits for clients ends the connection of
+  whoever is still there three seconds after they had to leave, which frees
+  the place. It is the same for a host that stops. A limit on the time of
+  each message would not do: there would be another wait after it.
 - **A host helps nobody to a direct path whom it does not know.** It took a
   question to a STUN server and packets to an address of the stranger's
   choice. The stranger is told at once to stay where it is. A client proves
@@ -144,7 +165,11 @@ of the host's user has no need of any of this.
 - Whoever reaches the host learns that it is one, its version, its codecs and
   its fingerprint, and that they are not known to it. They see nothing of the
   desktop, and cost the host a handshake, a thread for some seconds and a few
-  messages.
+  messages, and some lines in its log file, which has an end: 64 MiB a day.
+- From the same address as a client, as from behind the same router, they can
+  take the four places there are for it before a handshake, and keep it out for
+  as long as they go on. So can whoever has sixteen addresses, or networks of
+  IPv6, for everybody.
 - They can keep the four places for strangers, which are of no use then.
 
 **During one**, for five minutes at the most.
@@ -155,7 +180,7 @@ of the host's user has no need of any of this.
   three chances in a hundred million. After the third the code is dead, and
   the host says so.
 - So they can spoil a pairing: three wrong guesses, or four connections held
-  for five seconds at a time, and the user has to start again. The log of the
+  for twenty seconds at a time, and the user has to start again. The log of the
   host says that somebody guessed.
 - Whoever stands between, or answers in the place of the host, has one guess
   for each time the user starts the client. If the user is told that the code

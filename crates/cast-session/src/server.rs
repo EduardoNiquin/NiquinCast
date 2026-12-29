@@ -43,8 +43,10 @@ use crate::{SessionError, StopSignal, farewell};
 const MOST_ATTENDED: usize = 9;
 
 /// How many of those may be clients that the host does not know. Whoever
-/// comes beyond them is let go of without a word, so that strangers do not
-/// keep out those it knows.
+/// comes beyond them is let go of without a word, so that strangers leave
+/// room here for those it knows. Before they get here nobody knows who they
+/// are, and it is the listener that keeps some of them from taking all of
+/// its places.
 const MOST_STRANGERS: usize = 4;
 
 /// How often a host looks whether the client it streams to may still come

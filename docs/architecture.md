@@ -132,8 +132,10 @@ not know is refused after the greeting of the host, before anything is opened
 for it. While the host shows a code it listens to strangers too, to at most
 four at once: one that has the code is paired on the thread it is attended to
 on, also while another client is streamed to. The thread that calls `serve`
-looks once a second whether the client that is streamed to may still do what
-it could when it came, and ends its stream if not. See
+looks twice a second whether the client that is streamed to may still do what
+it could when it came, and ends its stream if not. It also ends the
+connection of a client that should have left and has not, because a client
+that is slow on purpose holds the thread it is attended to on. See
 [ADR 0064](adr/0064-pairing.md).
 
 A host streams on the thread of its client. A second one listens to the
@@ -141,8 +143,8 @@ client all the time, so that what it says is taken as it arrives, however
 long the other waits for a frame or takes to encode one. It leaves what it
 heard in a queue of 64, which the thread that streams empties between two
 frames. What the user of the client does it does itself, at once, and it
-lets go of what they hold down when the client leaves, is lost or falls
-silent. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
+lets go of what they hold down when the client leaves, is lost, falls
+silent or has to leave. See [ADR 0045](adr/0045-a-host-that-listens-all-the-time.md) and
 [ADR 0048](adr/0048-buttons-the-wheel-and-the-keyboard.md).
 
 The thread that streams asks the source after each wait which part of the
@@ -383,9 +385,10 @@ These gaps are deliberate and are closed by the step that first needs them.
 
 - **Security:** whoever reaches a host learns that it is one, its version and
   its codecs, and no more. While it shows a code, they can spoil the pairing,
-  with three wrong guesses or four connections that say nothing for five
-  seconds at a time. A client that was paired can hold the only place for as
-  long as it likes. The host listens on the loopback address by default. The
+  with three wrong guesses or four connections held for twenty seconds at a
+  time. From the address of a client, or from sixteen others, they can keep
+  that client out before its handshake. A client that was paired can hold the
+  only place for as long as it likes. The host listens on the loopback address by default. The
   code is on the command line of the client, where other users of its machine
   may read it before it is used. The exchange is by a crate that nobody has
   audited independently, in a version before its release.
@@ -513,8 +516,10 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0028](adr/0028-socket-buffers-for-a-keyframe.md).
 - **Slow peers:** a peer is given up on when it stops taking or
   acknowledging data, not when it does so slowly. One that takes a little
-  every few seconds holds a `send` or a `close`, and a request to stop
-  behind it, for as long as it keeps that up. See
+  every few seconds holds a `send` or a `close` for as long as it keeps that
+  up. A host that serves ends that for a client that has to leave, and when it
+  stops itself; a client that the host may stream to keeps its place, and a
+  client that is told to stop waits behind such a host. See
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client that is streamed to can say after its greeting is that it needs a

@@ -840,7 +840,11 @@ Then:
         it proves there, instead of pairing again
 - [ ] A floor on the pace of a peer. One that takes or acknowledges a little
       now and then is never given up on
-      ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md))
+      ([ADR 0008](adr/0008-clients-the-host-does-not-trust.md)). A host hangs
+      up on one that has to leave, and on its client when it stops
+      ([ADR 0064](adr/0064-pairing.md)). What is left: a client that may stay
+      keeps the only place while it takes next to nothing, and a client whose
+      user closes it waits for a host that does the same
 - [ ] Signaling service (`cast-signal`): host and client reach it over
       HTTPS, and it hands each the addresses of the other
 - [ ] NAT traversal, as asked for by the user on 2026-12-21 after the way
@@ -929,7 +933,8 @@ it is in the way, or between steps.
       of the last push
 - [ ] A send window of a few frames, or a `send` documented as it is: it
       buffers 10 MB before it blocks
-- [ ] A deadline for a handshake, which holds a place to wait meanwhile
+- [x] A deadline for a handshake, which holds a place to wait meanwhile
+      ([ADR 0064](adr/0064-pairing.md))
 - [ ] What FFmpeg has to say, in the log. It is silenced, and a failure
       keeps only the reason for its code
       ([ADR 0013](adr/0013-hardware-encoding.md))

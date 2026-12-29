@@ -95,7 +95,8 @@ cargo run --release -p cast-client -- 127.0.0.1:47800
 `--forget` takes one of them out: at the host by the first digits of its
 fingerprint, or by the name you gave it with `--name` beside `--pair`; at the
 client by the address. A client that is forgotten while it watches is cut off
-within a second or so. If a client says that the code is wrong and you typed
+within a second or so. A host you started with `--allow-control` for that
+client goes on letting it in until you stop that host. If a client says that the code is wrong and you typed
 it right, somebody may be between the two machines.
 
 A client that was paired with `--pair` alone only watches. Pair it again to
@@ -235,7 +236,8 @@ metric a line, to a file a day that programs can read (JSON lines):
 
 `CAST_LOG` and `CAST_LOG_FILE` set what goes to the console and to the file,
 as in `CAST_LOG=debug`. The console leaves the metrics out unless it is
-asked for them: `CAST_LOG=info` shows them.
+asked for them: `CAST_LOG=info` shows them. A program writes at most 64 MiB a
+day to the file, and says in its last line that it is full.
 
 Each program asks the system for socket buffers that hold a keyframe that
 arrives at once, and says when it starts what it asked for and what it got.
