@@ -66,8 +66,10 @@ Crates are created when their first real code is written.
 | `cast-render` | Presentation of decoded frames and of the host's pointer, and what the user does in the window | exists: null, SDL3 window |
 | `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, pairs the two, and has them find each other | exists |
 | `cast-tray` | The icon on the desktop by which a user sees that others may come in and who is there, its menu, and the word when somebody comes | exists: `StatusNotifierItem` (Linux), the notification area (Windows) |
+| `cast-awake` | Keeps a machine from going to sleep, with its screen or without, for as long as somebody needs it | exists: the desktop's portal (Linux), power requests (Windows) |
+| `cast-updates` | Whether there is a newer version of the program, asked of GitHub once a day at the most | exists |
 | `cast-words` | What more than one program says to its user, in English and Spanish: a sentence for each trouble, what the window of a stream says, and who is connected | exists |
-| `cast-local` | The programs of one machine: how one starts another and learns how it ended, and the desk where a host that runs is seen and asked for something | exists |
+| `cast-local` | The programs of one machine: how one starts another and learns how it ended, the desk where a host that runs is seen and asked for something, and whether one starts when its user logs in | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |
 
@@ -75,7 +77,7 @@ Crates are created when their first real code is written.
 |---|---|---|
 | `cast-host` | Streams this machine's display | streams the screen, or a test pattern |
 | `cast-client` | Displays a host's stream | shows it in a window or in full screen |
-| `cast-interface` | The window of `niquincast`: the computers that are known, whether others may come in to this one, and the settings, in English and Spanish | exists |
+| `cast-interface` | The window of `niquincast`: the computers that are known, whether others may come in to this one, also when nobody is at it, the settings, and whether there is a newer version, in English and Spanish | exists |
 | `cast-link` | Stands between a client and its host as a link with a chosen rate, delay and loss, for trying a stream over a worse network | exists |
 | `cast-signal` | The server through which hosts and clients find each other, and which passes their stream on where they find no way of their own. Runs on Linux, with `packaging/signal/` | exists |
 
@@ -175,6 +177,21 @@ a runtime with a connection to the session bus on Linux, and on Windows a thread
 with a window that is never seen. Who comes is announced by a notification. Of
 the interface there is one window: a second one calls it to the front and ends.
 See [ADR 0073](adr/0073-an-interface-in-use.md).
+
+One more thread of the host looks as often whether somebody is connected, and
+has the system keep the machine and its screen from going to sleep until they
+leave. If its user wants that, the machine is kept while nobody is connected
+too. What is held is let go of when the host ends, however it does.
+
+A host can also be started by the system when its user logs in: by a unit of
+systemd that comes with the RPM, or by the user's own list on Windows. Both run
+`niquincast --allow-access`, which reads the settings and shows no window. On
+Linux `cast-host` takes its place in the same process, so that systemd watches
+the host. See [ADR 0075](adr/0075-access-when-nobody-is-there.md).
+
+The interface asks GitHub once a day, on a thread, which release is the
+latest, unless its user has turned that off. All that it takes from the answer
+is a version. See [ADR 0074](adr/0074-releases-and-newer-versions.md).
 
 A host that is found through a server has a runtime of its own for the
 connection to it, which is made again whenever it is lost. Each client that the
@@ -490,6 +507,16 @@ These gaps are deliberate and are closed by the step that first needs them.
   not come to the front. Of the firewall of Windows, the interface knows the
   rules of this program alone. Neither was seen by a person yet. See
   [ADR 0073](adr/0073-an-interface-in-use.md).
+- **Nobody at the machine:** a host can start when its user logs in, and not
+  before. On Windows nobody comes in while the screen is locked. A Linux desktop
+  that asks for the screen again waits until somebody answers there. A machine
+  that sleeps is not woken. On Windows a host that crashed is not started again.
+  None of it was seen on a machine that somebody uses yet. See
+  [ADR 0075](adr/0075-access-when-nobody-is-there.md).
+- **Updates:** a newer version is told of, and its user installs it. The
+  installers are not signed, and what the checksums beside them say is as
+  good as the account they are published by. See
+  [ADR 0074](adr/0074-releases-and-newer-versions.md).
 - **Control:** of a Linux desktop whose portal hands out a socket for libei,
   or of Windows 10, version 1703, or later, and with the pointer over the
   display that is shown. Nothing of it was tried on Windows yet. Windows takes

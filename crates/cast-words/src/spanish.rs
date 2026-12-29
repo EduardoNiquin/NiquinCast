@@ -28,6 +28,7 @@ pub(crate) const WORDS: Words = Words {
             Rights::Watch => format!("{name} está viendo este equipo."),
             Rights::Control => format!("{name} está viendo y controlando este equipo."),
         },
+        awake: "Otros pueden ver este equipo",
         open: "Abrir NiquinCast",
         stop: "Dejar de permitir el acceso",
     },

@@ -28,6 +28,7 @@ pub(crate) const WORDS: Words = Words {
             Rights::Watch => format!("{name} is watching this computer."),
             Rights::Control => format!("{name} is watching and controlling this computer."),
         },
+        awake: "Others can see this computer",
         open: "Open NiquinCast",
         stop: "Stop allowing access",
     },

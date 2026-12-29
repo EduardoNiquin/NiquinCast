@@ -1,6 +1,7 @@
 # 0061. A Windows host under control: SendInput
 
-- Status: accepted
+- Status: accepted; refined by 0075 (what it would take to reach the lock
+  screen and the questions for an administrator)
 - Date: 2026-12-28
 - Refines: 0046 (the injector of Windows), 0047 (which part of the desktop a
   place is on, while that changes), 0048 (who repeats a key, and what is let

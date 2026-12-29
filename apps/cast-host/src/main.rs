@@ -5,6 +5,7 @@
 //! this machine plays goes with it, where it can be captured. Only clients
 //! that were paired with this machine are streamed to.
 
+mod awake;
 mod check;
 mod controls;
 mod desk;
@@ -110,6 +111,12 @@ struct Cli {
     #[arg(long, conflicts_with = "test_pattern")]
     through_memory: bool,
 
+    /// Keep this machine from going to sleep by itself for as long as this
+    /// host runs, and not only while a client is connected. Its screen may
+    /// turn off and be locked, and its user can send it to sleep.
+    #[arg(long)]
+    keep_awake: bool,
+
     #[command(flatten)]
     guests: GuestOptions,
 
@@ -126,6 +133,7 @@ impl Cli {
             server: self.signal.as_ref().map(ToString::to_string),
             sound: !self.no_sound,
             megabits: self.encoding.bitrate,
+            keep_awake: self.keep_awake,
         }
     }
 }
@@ -399,6 +407,7 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     }
     desk.listens_on(listener.local_address());
     let _sign = desk.sign(&guests);
+    let _awake = desk.keep_awake(cli.keep_awake);
     tracing::info!(
         address = %listener.local_address(),
         fingerprint = %identity.fingerprint(),
@@ -455,6 +464,7 @@ mod tests {
             server: None,
             sound: true,
             megabits: NonZeroU32::new(35).unwrap(),
+            keep_awake: false,
         };
         let parse = |order: &HostOrder| {
             let program = ["cast-host".to_owned()].into_iter();
@@ -464,7 +474,7 @@ mod tests {
         let cli = parse(&plain);
         assert_eq!(cli.listen, plain.listen);
         assert_eq!(cli.encoding.bits().get(), 35_000_000);
-        assert!(!cli.direct && !cli.no_sound && cli.signal.is_none());
+        assert!(!cli.direct && !cli.no_sound && !cli.keep_awake && cli.signal.is_none());
 
         let server = format!("find.example:443/{}", "ab".repeat(32));
         assert_eq!(cli.order(), plain);
@@ -474,24 +484,13 @@ mod tests {
             direct: true,
             server: Some(server.clone()),
             sound: false,
+            keep_awake: true,
             ..plain
         };
         let cli = parse(&other);
         assert_eq!(cli.order(), other);
-        assert!(cli.listen.is_ipv6() && cli.direct && cli.no_sound);
+        assert!(cli.listen.is_ipv6() && cli.direct && cli.no_sound && cli.keep_awake);
         assert_eq!(cli.signal.unwrap().to_string(), server);
-    }
-
-    #[test]
-    fn the_unit_that_is_installed_starts_a_host_for_the_network() {
-        let unit = include_str!("../../../packaging/linux/niquincast-host.service");
-        let mut lines = unit.lines();
-        let command = lines.find_map(|line| line.strip_prefix("ExecStart=/usr/bin/"));
-
-        let cli = Cli::try_parse_from(command.unwrap().split(' ')).unwrap();
-
-        assert_eq!(cli.listen.port(), cast_local::PORT);
-        assert!(cli.listen.ip().is_unspecified());
     }
 
     #[test]

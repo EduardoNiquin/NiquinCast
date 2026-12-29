@@ -35,6 +35,9 @@ pub struct Host {
     pub nobody: &'static str,
     /// Who is connected, by their name, and what they may do.
     pub connected: fn(&str, Rights) -> String,
+    /// Why it is kept from going to sleep, for a system that says what does
+    /// that.
+    pub awake: &'static str,
     /// To open the window of `niquincast`.
     pub open: &'static str,
     /// To let nobody in any more.

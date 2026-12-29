@@ -19,6 +19,8 @@ $lists = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
     'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
 # Stands for the identity, the paired machines and the settings.
 $kept = "$env:LOCALAPPDATA\NiquinCast\data\kept-by-the-user"
+# The programs that Windows starts when this user logs in.
+$atLogin = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
 function Confirm-That([bool] $Holds, [string] $What) {
     if (-not $Holds) { throw "not so: $What" }
@@ -64,11 +66,20 @@ foreach ($program in 'cast-host', 'cast-client', 'niquincast') {
         "Windows calls $program '$($about.FileDescription)', version $($about.FileVersion)"
 }
 
+function Test-AtLogin {
+    $null -ne (Get-ItemProperty $atLogin -Name NiquinCast -ErrorAction SilentlyContinue)
+}
+# As the window writes it when its user wants that.
+if (-not (Test-Path $atLogin)) { New-Item -Force $atLogin | Out-Null }
+Set-ItemProperty $atLogin -Name NiquinCast -Value "`"$directory\niquincast.exe`" --allow-access"
+
 Invoke-Installer '/i' $Installer
 Confirm-Installed
 Confirm-That (Test-Path $kept) 'an update leaves what the programs keep'
+Confirm-That (Test-AtLogin) 'an update leaves it in the list of what starts at login'
 
 Invoke-Installer '/x' $Installer
 Confirm-That (-not (Test-Path $directory)) 'the programs are gone'
 Confirm-That (-not (Test-Path $entry)) 'the entry of the menu is gone'
+Confirm-That (-not (Test-AtLogin)) 'nothing of it starts at login any more'
 Confirm-That (Test-Path $kept) 'uninstalling leaves what the programs keep'

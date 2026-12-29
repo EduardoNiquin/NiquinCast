@@ -1030,17 +1030,46 @@ Then:
   - [ ] Each installed by hand on a machine somebody uses, by the steps of the
         README: the entry and its icon, a stream each way, an update while a
         host runs, and removing it
-  - [ ] The unit turned on for some days: whether the desktop asks for the
-        screen again after a restart
+  - [ ] The switch for access at login turned on for some days: whether the
+        desktop asks for the screen again after a restart
   - [ ] The MSI on a Windows that never had Visual Studio or its runtime, and
         for a user who is no administrator, whom the firewall blocks whatever
         they answer
   - [ ] Signing, once somebody decides which way
   - [ ] A page in the software centres of Linux, which takes a description in
         AppStream's form and pictures of the window
-- [ ] Updates: a tag that makes a release with both installers, and programs
-      that say when there is a newer one
-- [ ] Unattended access
+- [x] Updates: a tag that makes a release with both installers, and a window
+      that says when there is a newer one
+      ([ADR 0074](adr/0074-releases-and-newer-versions.md)). What is left:
+  - [ ] The first release, by the first tag: whether the workflow publishes all
+        three files, and a window of an earlier version tells of it a day later
+        with a link that leads there
+  - [ ] A record of how each installer came to be, signed by GitHub, for who
+        wants to check one by hand
+  - [ ] A repository for `dnf` with signed packages, by which Fedora updates
+        NiquinCast with everything else
+  - [ ] A program that installs a newer version by itself on Windows. It takes
+        a key that is not at GitHub, and a certificate
+  - [ ] The proxy that is set in Windows, for the question about versions
+- [x] Unattended access, as far as it goes without more rights: a host that
+      starts when its user logs in, and a machine that does not go to sleep
+      while it is streamed, or while others may come in
+      ([ADR 0075](adr/0075-access-when-nobody-is-there.md)). What is left:
+  - [ ] On KDE Plasma by hand: the switch, a restart, and whether the desktop
+        goes on without asking; the machine that would suspend and does not
+        while somebody is connected, and what the battery icon says of it
+  - [ ] On Windows by hand: the switch and the Task Manager, each seen in the
+        other; a restart, without a console; `powercfg /requests` while somebody
+        is connected
+  - [ ] Whether a locked desktop of KDE is seen and typed into, and one whose
+        display has turned off
+  - [ ] A host that starts again when it crashed on Windows
+  - [ ] Waking a machine by the network: a client that sends the packet, and a
+        host at home that passes one on. It takes a version of the protocol and
+        no more rights. Recommended first
+  - [ ] The lock screen of Windows and its questions for an administrator, by a
+        service, once the programs are signed. The user decides whether
+  - [ ] The screen to log in on Linux: not recommended
 
 ## Housekeeping
 

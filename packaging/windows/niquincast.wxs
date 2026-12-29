@@ -33,7 +33,7 @@
         <Directory Id="INSTALLFOLDER" Name="NiquinCast">
           <!-- One component, because nobody installs a part of it. -->
           <Component Id="NiquinCast" Guid="b1e0a6c2-84d7-4c57-a3f9-6d5e2f7081ab">
-            <File Source="$(Programs)\niquincast.exe" />
+            <File Id="niquincast.exe" Source="$(Programs)\niquincast.exe" />
             <File Source="$(Programs)\cast-host.exe" />
             <File Source="$(Programs)\cast-client.exe" />
             <!-- Microsoft's, which Windows does not bring. -->
@@ -60,6 +60,21 @@
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!-- Whoever removes the program does not leave it in the list of those that
+         start when they log in, where its window may have put it (ADR 0075).
+         An update leaves it there. That it fails keeps nobody from removing
+         the program: Windows passes over what it does not find. -->
+    <CustomAction Id="NotAtLogin"
+                  FileRef="niquincast.exe"
+                  ExeCommand="--not-at-login"
+                  Execute="immediate"
+                  Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="NotAtLogin"
+              Before="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
 
     <Feature Id="Everything">
       <ComponentRef Id="NiquinCast" />

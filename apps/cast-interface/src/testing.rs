@@ -21,9 +21,11 @@ use cast_core::ability::{Ability, Way};
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::desk::{Answer, Ask, AskId, Invitation, Served, Status};
+use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder};
+use cast_updates::{Known, Version};
 
-use crate::machine::{Checked, Machine, Running};
+use crate::machine::{Checked, Machine, Newest, Running};
 use crate::settings::Settings;
 
 /// The code that its host shows.
@@ -59,6 +61,13 @@ pub(crate) struct Pretended {
     checking: RefCell<Option<Sender<Checked>>>,
     /// What helps against its firewall, if that keeps others out.
     pub(crate) remedy: RefCell<Option<String>>,
+    /// Whether its system starts a host at login.
+    pub(crate) at_login: Cell<AtLogin>,
+    keeps_login: Cell<bool>,
+    versions: Cell<Option<Known>>,
+    /// Who waits to hear of the newest version, one for each time it was asked
+    /// for.
+    asked_for_versions: RefCell<Vec<Sender<Newest>>>,
 }
 
 impl Default for Pretended {
@@ -78,6 +87,13 @@ impl Default for Pretended {
             pairing: RefCell::default(),
             checking: RefCell::default(),
             remedy: RefCell::default(),
+            at_login: Cell::new(AtLogin {
+                is_on: false,
+                obstacle: None,
+            }),
+            keeps_login: Cell::default(),
+            versions: Cell::default(),
+            asked_for_versions: RefCell::default(),
         }
     }
 }
@@ -93,6 +109,11 @@ pub(crate) fn a_host(address: &str, name: Option<&str>) -> KnownHost {
         fingerprint: fingerprint(1),
         name: name.map(str::to_owned),
     }
+}
+
+/// A version that is newer than the one that runs, whichever that is.
+pub(crate) fn a_newer_version() -> Version {
+    serde_json::from_str(r#""99.2.0""#).unwrap()
 }
 
 /// The client numbered `number`.
@@ -207,6 +228,26 @@ impl Pretended {
         };
         let checking = self.checking.borrow_mut().take().unwrap();
         checking.send(checked).unwrap();
+    }
+
+    /// Has `time` pass on it.
+    pub(crate) fn passes(&self, time: Duration) {
+        self.now.set(self.now.get() + time);
+    }
+
+    /// Has its system change nothing of what starts at login.
+    pub(crate) fn keeps_login_as_it_is(&self) {
+        self.keeps_login.set(true);
+    }
+
+    pub(crate) fn times_asked_for_versions(&self) -> usize {
+        self.asked_for_versions.borrow().len()
+    }
+
+    /// Has whoever was asked last for the newest version answer.
+    pub(crate) fn is_told_of_versions(&self, newest: Newest) {
+        let asked = self.asked_for_versions.borrow();
+        asked.last().unwrap().send(newest).unwrap();
     }
 
     /// Has it neither read nor write a file from now on.
@@ -329,6 +370,39 @@ impl Machine for Pretended {
     fn remedy_for_the_firewall(&self) -> Receiver<Option<String>> {
         let (sender, receiver) = mpsc::channel();
         sender.send(self.remedy.borrow().clone()).unwrap();
+        receiver
+    }
+
+    fn at_login(&self) -> Receiver<Result<AtLogin, Trouble>> {
+        let (sender, receiver) = mpsc::channel();
+        let state = self.files().map(|()| self.at_login.get());
+        sender.send(state).unwrap();
+        receiver
+    }
+
+    fn set_at_login(&self, is_to_start: bool) -> Receiver<Result<AtLogin, Trouble>> {
+        if !self.keeps_login.get() {
+            self.at_login.update(|state| AtLogin {
+                is_on: is_to_start,
+                ..state
+            });
+        }
+        self.at_login()
+    }
+
+    fn known_versions(&self) -> Option<Known> {
+        self.versions.get()
+    }
+
+    fn keep_known_versions(&self, known: &Known) -> Result<(), Trouble> {
+        self.files()?;
+        self.versions.set(Some(*known));
+        Ok(())
+    }
+
+    fn newest_version(&self) -> Receiver<Newest> {
+        let (sender, receiver) = mpsc::channel();
+        self.asked_for_versions.borrow_mut().push(sender);
         receiver
     }
 

@@ -26,6 +26,10 @@ pub struct HostOrder {
     pub sound: bool,
     /// The most megabits per second a stream may take.
     pub megabits: NonZeroU32,
+    /// Whether this machine is kept from going to sleep also while nobody is
+    /// connected. A host of an earlier version does not say.
+    #[serde(default)]
+    pub keep_awake: bool,
 }
 
 impl HostOrder {
@@ -39,6 +43,7 @@ impl HostOrder {
         arguments.extend(self.direct.then(|| "--direct".to_owned()));
         arguments.extend(self.server.as_deref().map(found_through));
         arguments.extend((!self.sound).then(|| "--no-sound".to_owned()));
+        arguments.extend(self.keep_awake.then(|| "--keep-awake".to_owned()));
         arguments
     }
 }

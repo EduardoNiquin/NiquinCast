@@ -1,23 +1,28 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
 use cast_local::desk::{Ask, Status};
+use cast_local::login::{AtLogin, Obstacle};
 use cast_words::Language;
-use eframe::egui::{Key, Theme, Vec2};
+use eframe::egui::{Key, OutputCommand, Theme, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::*;
 use crate::look;
 use crate::testing::canvas::Textures;
-use crate::testing::{Pretended, SERVER, a_client, a_host};
+use crate::testing::{Pretended, SERVER, a_client, a_host, a_newer_version};
 use crate::words;
 
 mod pictures;
 
 /// The window as it opens.
 const SIZE: Vec2 = Vec2::new(840.0, 620.0);
+
+/// High enough for all of a page that would have to be scrolled.
+const HIGH: f32 = 1_760.0;
 
 /// The window, with somebody in front of it who reads and presses.
 struct Window {
@@ -31,6 +36,12 @@ impl Window {
     /// One that shows `machine`, in English and light.
     fn of(machine: Pretended) -> Self {
         Self::drawn(machine, Language::English, Theme::Light, SIZE, 1.0)
+    }
+
+    /// The same, with nothing in it that would have to be scrolled to.
+    fn high(machine: Pretended) -> Self {
+        let size = Vec2::new(SIZE.x, HIGH);
+        Self::drawn(machine, Language::English, Theme::Light, size, 1.0)
     }
 
     fn drawn(machine: Pretended, language: Language, theme: Theme, size: Vec2, scale: f32) -> Self {
@@ -298,10 +309,7 @@ fn a_server_is_checked_while_it_is_typed_and_finds_computers_from_then_on() {
 
 #[test]
 fn what_a_computer_can_do_is_said_plainly_and_in_the_words_of_the_programs_when_asked() {
-    // Nothing is pressed that would have to be scrolled to.
-    let high = Vec2::new(SIZE.x, 2.0 * SIZE.y);
-    let machine = Pretended::default();
-    let mut window = Window::drawn(machine, Language::English, Theme::Light, high, 1.0);
+    let mut window = Window::high(Pretended::default());
     window.turn_to(Page::Settings);
     window.press("Check");
     window.machine.finishes_the_check();
@@ -335,6 +343,98 @@ fn settings_that_change_while_others_may_come_in_count_with_a_button() {
     let orders = window.machine.host_orders.borrow();
     assert_eq!(orders.len(), 1);
     assert!(!orders[0].sound);
+}
+
+/// A machine that knew of a newer version the last time it was started.
+fn knows_a_newer_version() -> Pretended {
+    let machine = Pretended::default();
+    let mut known = cast_updates::Known::nothing(machine.now());
+    known.learn(Some(a_newer_version()));
+    machine.keep_known_versions(&known).unwrap();
+    machine
+}
+
+#[test]
+fn a_newer_version_is_told_on_every_page_with_a_link_to_it() {
+    let mut window = Window::of(knows_a_newer_version());
+    for page in Page::ALL {
+        window.harness.state_mut().page = page;
+        window.settle();
+        assert!(window.says("There is a new version: NiquinCast 99.2.0"));
+    }
+
+    window.harness.get_by_label("See it on GitHub").click();
+    window.harness.step();
+
+    let commands = &window.harness.output().platform_output.commands;
+    let opened: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, [a_newer_version().page()]);
+}
+
+#[test]
+fn who_does_not_want_to_hear_of_new_versions_says_so_once() {
+    let mut window = Window::high(knows_a_newer_version());
+    window.turn_to(Page::Settings);
+    assert!(window.says("GitHub is asked"));
+
+    window.press("Say when there is a new version");
+    window.machine.passes(Duration::from_hours(48));
+    window.settle();
+
+    assert!(!window.says("There is a new version"));
+    assert_eq!(window.machine.times_asked_for_versions(), 0);
+    assert!(!window.machine.settings().unwrap().look_for_updates);
+}
+
+#[test]
+fn a_host_starts_at_login_and_stays_awake_only_if_the_user_wants_that() {
+    let mut window = Window::high(Pretended::default());
+    window.turn_to(Page::ThisComputer);
+    window.settle();
+    window.settle();
+    assert!(!window.machine.at_login.get().is_on);
+    assert!(!window.machine.settings().unwrap().keep_awake);
+
+    window.press("Allow access when I log in");
+    window.press("Keep it from going to sleep while others may come in");
+    assert!(window.machine.at_login.get().is_on);
+    // Nobody comes in for that now.
+    assert!(window.machine.host_orders.borrow().is_empty());
+
+    window.press("Allow access");
+    assert!(window.machine.host_orders.borrow()[0].keep_awake);
+}
+
+#[test]
+fn what_keeps_a_host_from_starting_at_login_is_said() {
+    let obstacles = [
+        Obstacle::NoSystemd,
+        Obstacle::NotInstalled,
+        Obstacle::SilentDesktop,
+        Obstacle::Forbidden,
+        Obstacle::TurnedOff,
+    ];
+    for obstacle in obstacles {
+        let machine = Pretended::default();
+        machine.at_login.set(AtLogin {
+            is_on: false,
+            obstacle: Some(obstacle),
+        });
+        let mut window = Window::high(machine);
+        window.turn_to(Page::ThisComputer);
+        window.settle();
+        window.settle();
+
+        assert!(window.says((window.words.not_at_login)(obstacle)));
+        window.press("Allow access when I log in");
+        assert!(!window.machine.at_login.get().is_on);
+    }
 }
 
 #[test]

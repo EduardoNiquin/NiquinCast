@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,18 @@ impl Program {
         let mut command = Command::new(beside_this_one(name)?);
         command.envs(token.map(|token| (TOKEN, token)));
         Self::run(&mut command)
+    }
+
+    /// Has the program called `name` that lies beside this one do what is left
+    /// of the work of this one, which has nothing more to do. Where a system
+    /// can do that, the other takes the place of this one, so that who started
+    /// this one waits for that one; then this does not return.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the system says when it cannot be started.
+    pub fn hand_over(name: &str, arguments: &[String]) -> io::Result<()> {
+        backend::hand_over(Command::new(beside_this_one(name)?).args(arguments))
     }
 
     fn spawned(program: impl AsRef<OsStr>, arguments: &[String]) -> io::Result<Self> {
@@ -91,13 +103,24 @@ fn answer(
     arguments: &[&str],
     patience: Duration,
 ) -> io::Result<Vec<u8>> {
-    let mut command = Command::new(program);
+    let (status, answer) = finished(Command::new(program).args(arguments), patience)?;
+    if !status.success() {
+        return Err(io::Error::other(format!("it ended with {status}")));
+    }
+    Ok(answer)
+}
+
+/// How `command` ends, and what it writes to its output. If it has not ended
+/// after `patience` it is ended, which is an error.
+pub(crate) fn finished(
+    command: &mut Command,
+    patience: Duration,
+) -> io::Result<(ExitStatus, Vec<u8>)> {
     command
-        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = backend::without_a_terminal(&mut command).spawn()?;
+    let mut child = backend::without_a_terminal(command).spawn()?;
     // Read while it runs: a pipe holds little, and it would wait for room.
     let output = child.stdout.take();
     let reading = thread::spawn(move || {
@@ -118,12 +141,10 @@ fn answer(
         }
         thread::sleep(LOOK_INTERVAL);
     };
-    if !status.success() {
-        return Err(io::Error::other(format!("it ended with {status}")));
-    }
-    reading
+    let answer = reading
         .join()
-        .map_err(|_| io::Error::other("its output could not be read"))?
+        .map_err(|_| io::Error::other("its output could not be read"))??;
+    Ok((status, answer))
 }
 
 /// Where the program called `name` is that was installed with this one.

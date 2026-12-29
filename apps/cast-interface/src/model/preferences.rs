@@ -39,6 +39,8 @@ pub(crate) struct Draft {
     pub(crate) server: String,
     pub(crate) sound: bool,
     pub(crate) vsync: bool,
+    pub(crate) keep_awake: bool,
+    pub(crate) look_for_updates: bool,
 }
 
 /// What is known of what this computer can do.
@@ -62,6 +64,8 @@ impl Draft {
                 .map_or_else(String::new, ToString::to_string),
             sound: settings.sound,
             vsync: settings.vsync,
+            keep_awake: settings.keep_awake,
+            look_for_updates: settings.look_for_updates,
         }
     }
 
@@ -75,6 +79,8 @@ impl Draft {
             server: server(&self.server).unwrap_or_else(|_| before.server.clone()),
             sound: self.sound,
             vsync: self.vsync,
+            keep_awake: self.keep_awake,
+            look_for_updates: self.look_for_updates,
         }
     }
 

@@ -7,6 +7,8 @@ mod spanish;
 
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
+use cast_local::login::Obstacle;
+use cast_updates::Version;
 use cast_words::Language;
 
 /// What is said of something that a computer can do or not.
@@ -31,6 +33,10 @@ pub(crate) struct Words {
     pub(crate) computers: &'static str,
     pub(crate) this_computer: &'static str,
     pub(crate) settings: &'static str,
+
+    // Beside them, once there is a newer version than this one.
+    pub(crate) newer_version: fn(Version) -> String,
+    pub(crate) see_newer_version: &'static str,
 
     // What more than one of them says.
     pub(crate) cancel: &'static str,
@@ -112,6 +118,15 @@ pub(crate) struct Words {
     pub(crate) nobody_may: &'static str,
     pub(crate) forget_client: fn(&str) -> String,
     pub(crate) forget_client_note: &'static str,
+    pub(crate) nobody_here: &'static str,
+    pub(crate) at_login: &'static str,
+    pub(crate) at_login_note: &'static str,
+    /// What keeps others from being let in at login.
+    pub(crate) not_at_login: fn(Obstacle) -> &'static str,
+    /// The system was told to, and did not.
+    pub(crate) at_login_refused: &'static str,
+    pub(crate) keep_awake: &'static str,
+    pub(crate) keep_awake_note: &'static str,
 
     // The settings.
     pub(crate) picture_and_sound: &'static str,
@@ -130,6 +145,10 @@ pub(crate) struct Words {
     pub(crate) megabits: &'static str,
     pub(crate) megabits_note: &'static str,
     pub(crate) wrong_megabits: &'static str,
+    pub(crate) version: &'static str,
+    pub(crate) own_version: fn(Version) -> String,
+    pub(crate) look_for_updates: &'static str,
+    pub(crate) look_for_updates_note: &'static str,
     pub(crate) from_the_next_time: &'static str,
     pub(crate) what_it_can_do: &'static str,
     pub(crate) what_it_can_do_note: &'static str,

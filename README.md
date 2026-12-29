@@ -17,9 +17,13 @@ client, in time with the picture.
 
 ## Installing
 
-There is no release yet. The installers are made by hand, on the system they
-are for, with `cargo xtask package`, or by a run of CI that is started by hand,
-which keeps them as `niquincast-installer-Linux` and `-Windows`. Both have
+The [releases](https://github.com/EduardoNiquin/NiquinCast/releases) have an
+installer for Fedora and one for Windows, and `SHA256SUMS`, by which
+`sha256sum --check --ignore-missing SHA256SUMS` says whether a file arrived as
+it was published. There is none yet. Until then, and for what is not released,
+`cargo xtask package` makes the one of the system it runs on, and a run of CI
+that is started by hand keeps both, as `niquincast-installer-Linux` and
+`-Windows`. Both have
 `niquincast`, the window described [below](#the-window), and the two programs
 it starts.
 
@@ -31,9 +35,7 @@ sudo dnf remove niquincast
 ```
 
 Whoever sits at the computer may then make up input devices, for the gamepads
-of those who control it, and so may any program they run. To have this
-computer reachable whenever you are logged in, without opening the window:
-`systemctl --user enable --now niquincast-host`.
+of those who control it, and so may any program they run.
 
 **Windows 10 and 11.** Open the `.msi`. It installs for you alone and needs no
 administrator. It is not signed, so Windows says that it "protected your PC":
@@ -50,6 +52,12 @@ Neither touches what the programs keep: the identity of the computer, whom it
 is paired with and the settings. To be rid of that too, delete
 `~/.local/share/niquincast` and `~/.local/state/niquincast`, or
 `%LOCALAPPDATA%\NiquinCast`.
+
+The window says when there is a newer version, with a link to it, and installs
+nothing. For that it asks GitHub once a day at the most, and for the first time
+a day after you first opened it. GitHub sees the address of your connection and
+that NiquinCast is used there. *Settings*, *Say when there is a new version*
+turns it off ([ADR 0074](docs/adr/0074-releases-and-newer-versions.md)).
 
 ## Requirements
 
@@ -121,11 +129,21 @@ language of the system. It starts the two others, which have to be beside it.
   the clock says so, and who is connected; it opens the window and stops the
   host. Windows hides new icons behind the arrow there. A notification says when
   somebody comes in. On Linux the desktop asks which screen to share.
+- **While nobody is here**, on the same page, are two switches, both off at
+  first. *Allow access when I log in* has a host start by itself then, with the
+  settings that were made in the window. Allow access from the window once before,
+  so that a Linux desktop has asked for the screen while you were there. Nobody
+  can come in before you have logged in, nor on Windows while the screen is
+  locked. *Keep it from going to sleep while others may come in* is for a machine
+  that waits for you. While somebody is connected it stays awake anyway. What it
+  would take to reach a locked Windows, or to wake a machine, is in
+  [ADR 0075](docs/adr/0075-access-when-nobody-is-there.md).
 - **Computers** has those that this one can show. "Add a computer" asks for
   the address and the code; from then on one press connects.
 - **Settings** has the server that finds your computers from other networks, the
   address to listen on, the direct path, the sound, how frames wait for the
-  display and the most megabits a second. What changes for a host that runs
+  display, the most megabits a second, and whether to ask for newer versions.
+  What changes for a host that runs
   counts once it is started again, for which there is a button. "Try it" says
   what this computer can do.
 

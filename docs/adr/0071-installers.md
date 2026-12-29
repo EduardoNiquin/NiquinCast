@@ -1,7 +1,9 @@
 # 0071. Installers
 
 - Status: accepted; refined by 0073 (the interface says when the firewall of
-  Windows blocks a host, and has the command that helps)
+  Windows blocks a host, and has the command that helps), 0074 (a tag makes a
+  release of both) and 0075 (the unit has another name and the settings of the
+  window, and the MSI takes away what starts at login)
 - Date: 2026-12-29
 - Refines: 0054 (who puts the rule for `uinput` in its place) and 0069 (the
   three programs in one directory, and the entry of the menu)
