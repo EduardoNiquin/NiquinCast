@@ -30,8 +30,8 @@ use tokio_rustls::TlsAcceptor;
 use self::census::Census;
 use self::limits::{Place, Places, Rates};
 use self::register::Register;
+pub use self::relays::Relaying;
 use self::relays::Relays;
-pub use self::relays::{LedgerError, Relaying};
 use crate::line::Line;
 use crate::message::{ALPN, Message};
 use crate::relay::frames::OverTcp;
@@ -79,9 +79,6 @@ pub enum ServerError {
          would use up its traffic"
     )]
     ForAnybody,
-    /// The traffic of the relay cannot be counted.
-    #[error("the traffic of the relay cannot be counted")]
-    Traffic(#[from] LedgerError),
     /// What it runs on could not be set up.
     #[error("what the server runs on could not be set up")]
     Setup(#[source] io::Error),
@@ -105,7 +102,8 @@ impl Server {
     ///
     /// If it is `relaying`, it passes on the streams of those hosts and the
     /// clients they answer, at the UDP port of the same number, and by TCP for
-    /// whoever does not get there. Otherwise it only introduces them.
+    /// whoever does not get there. Otherwise it only introduces them, as it
+    /// does when the traffic of that cannot be counted.
     ///
     /// # Errors
     ///
@@ -132,7 +130,8 @@ impl Server {
         let relays = port
             .zip(relaying)
             .map(|(port, relaying)| Relays::open(port, identity, hosts.clone(), relaying))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let service = Arc::new(Service {
             tls: TlsAcceptor::from(Arc::new(config)),
             hosts,
@@ -164,6 +163,12 @@ impl Server {
     #[must_use]
     pub fn local_address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Whether it passes streams on.
+    #[must_use]
+    pub fn is_relaying(&self) -> bool {
+        self.relaying.is_some()
     }
 }
 

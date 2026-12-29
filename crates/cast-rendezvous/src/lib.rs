@@ -39,4 +39,4 @@ pub use self::host::{Presence, PresenceError};
 pub use self::met::Met;
 pub use self::reach::ReachError;
 pub use self::relay::{RelayError, Relayed};
-pub use self::server::{LedgerError, Relaying, Server, ServerError};
+pub use self::server::{Relaying, Server, ServerError};

@@ -476,6 +476,29 @@ fn a_host_that_answers_and_does_not_come_is_not_waited_for_without_end() {
 }
 
 #[test]
+fn a_server_that_cannot_count_its_traffic_has_hosts_found_all_the_same() {
+    let setting = Setting::new();
+    // There is a directory where the file is to be, or another file.
+    for is_in_the_way in [true, false] {
+        if is_in_the_way {
+            std::fs::create_dir(setting.ledger()).unwrap();
+        } else {
+            std::fs::remove_dir(setting.ledger()).unwrap();
+            std::fs::write(setting.ledger(), "a lot").unwrap();
+        }
+
+        let server = setting.serve(0, setting.relaying());
+
+        assert!(!server.is_relaying());
+        let _host = setting.attend(server.local_address());
+        let found = setting.find(server.local_address());
+        assert!(matches!(found, Ok(Met::Pipe(()))), "{found:?}");
+    }
+    // What it did not understand is still there for its user.
+    assert_eq!(std::fs::read_to_string(setting.ledger()).unwrap(), "a lot");
+}
+
+#[test]
 fn a_server_passes_nothing_on_for_whoever_comes() {
     let setting = Setting::new();
     let address = (LOCALHOST, 0).into();

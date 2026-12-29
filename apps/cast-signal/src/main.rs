@@ -92,7 +92,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 
     let named = cli.host.len();
     let relaying = cli.relay.relaying(paths::data_dir()?.join(LEDGER));
-    let relays = relaying.is_some();
     let server = Server::start(cli.listen, &identity, cli.host, relaying)?;
     let address = server.local_address();
     if named == 0 {
@@ -100,7 +99,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     } else {
         tracing::info!(%address, named, "the hosts that are named can be found through this server");
     }
-    if relays {
+    if server.is_relaying() {
         tracing::info!(
             megabits = cli.relay.relay,
             streams = cli.relay.relay_streams,

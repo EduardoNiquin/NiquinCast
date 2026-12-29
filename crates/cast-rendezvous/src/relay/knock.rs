@@ -29,8 +29,12 @@ const WAIT: u8 = 0x04;
 const READY: u8 = 0x05;
 const CLOSED: u8 = 0x06;
 
+/// Bytes of the count of a knock.
+const COUNT_LEN: usize = 8;
+
 /// Bytes of a [`Knock`].
-const KNOCK_LEN: usize = MARK.len() + 1 + SEALED_LEN + COOKIE_LEN + SIGNATURE_LEN;
+pub(crate) const KNOCK_LEN: usize =
+    MARK.len() + 1 + COUNT_LEN + SEALED_LEN + COOKIE_LEN + SIGNATURE_LEN;
 
 /// What a machine wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +49,9 @@ pub(crate) enum Wish {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Knock<'a> {
     pub(crate) wish: Wish,
+    /// Larger than that of any the machine said before with this pass. So what
+    /// somebody records and says again counts for nothing.
+    pub(crate) count: u64,
     pub(crate) sealed: &'a [u8; SEALED_LEN],
     /// What the relay last gave this address, or nothing but zeros.
     pub(crate) cookie: Cookie,
@@ -75,6 +82,7 @@ impl<'a> Knock<'a> {
     /// A datagram that says this, signed with `key`.
     pub(crate) fn write(
         wish: Wish,
+        count: u64,
         sealed: &[u8; SEALED_LEN],
         cookie: &Cookie,
         key: &[u8; KEY_LEN],
@@ -83,7 +91,8 @@ impl<'a> Knock<'a> {
             Wish::Enter => ENTER,
             Wish::Leave => LEAVE,
         };
-        signed([&MARK[..], &[kind], sealed, cookie].concat(), key)
+        let count = count.to_le_bytes();
+        signed([&MARK[..], &[kind], &count, sealed, cookie].concat(), key)
     }
 
     /// What `datagram` says, by whoever [signed](Self::is_signed_with) it.
@@ -98,9 +107,11 @@ impl<'a> Knock<'a> {
             LEAVE => Wish::Leave,
             _ => return None,
         };
+        let (count, rest) = rest.split_first_chunk()?;
         let (sealed, cookie) = rest.split_first_chunk()?;
         Some(Self {
             wish,
+            count: u64::from_le_bytes(*count),
             sealed,
             cookie: cookie.try_into().ok()?,
             signed,
@@ -170,11 +181,12 @@ mod tests {
     #[test]
     fn a_knock_reads_back_as_it_was_written_and_says_who_signed_it() {
         for wish in [Wish::Enter, Wish::Leave] {
-            let written = Knock::write(wish, &SEALED, &COOKIE, &KEY);
+            let written = Knock::write(wish, 5, &SEALED, &COOKIE, &KEY);
 
             assert!(is_one(&written));
             let knock = Knock::read(&written).unwrap();
-            assert_eq!((knock.wish, knock.cookie), (wish, COOKIE));
+            assert_eq!((knock.wish, knock.count), (wish, 5));
+            assert_eq!(knock.cookie, COOKIE);
             assert_eq!(knock.sealed, &SEALED);
             assert!(knock.is_signed_with(&KEY));
             assert!(!knock.is_signed_with(&[8; KEY_LEN]));
@@ -183,7 +195,7 @@ mod tests {
 
     #[test]
     fn what_was_changed_or_cut_is_not_signed() {
-        let written = Knock::write(Wish::Enter, &SEALED, &COOKIE, &KEY);
+        let written = Knock::write(Wish::Enter, 5, &SEALED, &COOKIE, &KEY);
         for at in 0..written.len() {
             let mut changed = written.clone();
             changed[at] ^= 1;
@@ -217,13 +229,14 @@ mod tests {
 
     #[test]
     fn it_is_laid_out_as_the_protocol_document_says() {
-        let written = Knock::write(Wish::Enter, &SEALED, &COOKIE, &KEY);
-        assert_eq!(written.len(), 190);
+        let written = Knock::write(Wish::Enter, 0x0102, &SEALED, &COOKIE, &KEY);
+        assert_eq!(written.len(), 198);
         assert_eq!(written[..9], *b"\0nqrelay\x01");
-        assert_eq!(written[9..142], SEALED);
-        assert_eq!(written[142..158], COOKIE);
-        let signature = hmac::sign(&hmac_key(&KEY), &written[..158]);
-        assert_eq!(written[158..], *signature.as_ref());
+        assert_eq!(written[9..17], [2, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(written[17..150], SEALED);
+        assert_eq!(written[150..166], COOKIE);
+        let signature = hmac::sign(&hmac_key(&KEY), &written[..166]);
+        assert_eq!(written[166..], *signature.as_ref());
         assert_eq!(Reply::Ready.write(&KEY)[..9], *b"\0nqrelay\x05");
         assert_eq!(Reply::Ready.write(&KEY).len(), 41);
     }

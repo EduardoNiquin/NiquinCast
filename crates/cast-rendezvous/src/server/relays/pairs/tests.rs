@@ -186,11 +186,12 @@ fn a_machine_that_sends_more_than_the_rate_loses_what_is_beyond_and_the_other_do
     let [host, client] = joined(&mut pairs, couple(1), [1, 2], now);
     let mut passed = |entry, now| {
         (0..1_000)
-            .filter(|_| goes_to(&mut pairs, entry, 1_000, now).is_some())
+            .filter(|_| goes_to(&mut pairs, entry, 1_000 - DATAGRAM_HEADERS, now).is_some())
             .count()
     };
 
-    // Half a second at once, one that is lent, and then as time goes by.
+    // Half a second at once, headers and all, one that is lent, and then as
+    // time goes by.
     assert_eq!(passed(host, now), 51);
     assert_eq!(passed(host, now + 100 * MS), 10);
     assert_eq!(passed(client, now + 100 * MS), 51);
@@ -214,4 +215,87 @@ fn a_connection_that_breaks_may_be_made_again_in_the_place_it_had() {
     pairs.broke(broken);
     pairs.leave(broken);
     assert!(pairs.way_from(entry, 100, now).is_some());
+}
+
+#[test]
+fn small_datagrams_do_not_get_more_through_than_large_ones() {
+    let (mut pairs, now) = pairs(1);
+    let [host, _] = joined(&mut pairs, couple(1), [1, 2], now);
+
+    let passed = (0..100_000)
+        .filter(|_| goes_to(&mut pairs, host, 1, now).is_some())
+        .count();
+
+    // Half a second of the rate, for 29 bytes each on the wire.
+    let half_a_second = usize::try_from(RATE / 2).unwrap();
+    assert_eq!(passed, half_a_second.div_ceil(29));
+}
+
+#[test]
+fn an_address_that_another_machine_has_by_now_stays_with_that_one() {
+    let (mut pairs, now) = pairs(3);
+    let [host, _] = joined(&mut pairs, couple(1), [1, 2], now);
+    let number = pairs.by_couple[&couple(1)].number;
+    let of_the_client = holder(couple(1), number, Side::Client);
+
+    // The router gave the port of the client to another one.
+    let [_, another] = joined(&mut pairs, couple(2), [3, 2], now);
+    assert_eq!(pairs.at(address(2)), Some(another));
+    let moved = pairs.enter(&of_the_client, at(9), now).unwrap().entry;
+    assert_eq!(pairs.at(address(2)), Some(another));
+    assert_eq!(pairs.at(address(9)), Some(moved));
+
+    let [_, third] = joined(&mut pairs, couple(3), [4, 9], now);
+    pairs.leave(host);
+    assert_eq!(pairs.at(address(9)), Some(third));
+}
+
+#[test]
+fn a_machine_that_is_back_at_its_address_is_known_there_again() {
+    let (mut pairs, now) = pairs(2);
+    let [_, client] = joined(&mut pairs, couple(1), [1, 2], now);
+    let number = pairs.by_couple[&couple(1)].number;
+    joined(&mut pairs, couple(2), [3, 2], now);
+
+    let of_the_client = holder(couple(1), number, Side::Client);
+    let entered = pairs.enter(&of_the_client, at(2), now).unwrap();
+
+    assert!(entered.again);
+    assert_eq!(pairs.at(address(2)), Some(client));
+}
+
+#[test]
+fn an_old_pass_does_not_beat_an_introduction_though_the_clock_was_set_back() {
+    let start = Instant::now();
+    let mut pairs = Pairs::new(1, RATE, start);
+    let number = pairs.introduce(couple(1), start).unwrap();
+
+    // Given out before the server was started, by a clock that was ahead.
+    let old = holder(couple(1), number + 60_000, Side::Host);
+
+    assert!(!pairs.may_knock(&old, 1, start));
+    assert!(pairs.enter(&old, at(1), start).is_none());
+    assert_eq!(pairs.by_couple[&couple(1)].number, number);
+}
+
+#[test]
+fn a_machine_that_knocks_without_end_is_held_to_the_rate_too() {
+    let (mut pairs, now) = pairs(1);
+    let number = pairs.introduce(couple(1), now).unwrap();
+    let client = holder(couple(1), number, Side::Client);
+
+    let answered = (1..=10_000)
+        .filter(|count| {
+            let may = pairs.may_knock(&client, *count, now);
+            if may {
+                pairs.knocked(&client, *count, 972, now);
+            }
+            may
+        })
+        .count();
+
+    // Half a second at once, and one that is lent.
+    assert_eq!(answered, 51);
+    assert!(pairs.may_knock(&holder(couple(1), number, Side::Host), 1, now));
+    assert!(pairs.may_knock(&client, 10_001, now + 100 * MS));
 }

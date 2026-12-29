@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use cast_core::allowance::Allowance;
+use cast_core::allowance::{Allowance, DATAGRAM_HEADERS};
 use tokio::sync::mpsc;
 
 use super::seal::Holder;
@@ -39,6 +39,8 @@ pub(super) struct Pairs {
     by_couple: HashMap<Couple, Pair>,
     /// Whoever is at an address.
     by_address: HashMap<SocketAddr, Entry>,
+    /// Where those were that lost their place and were not told yet.
+    gone: Vec<End>,
     /// Numbers the entries.
     next_entry: u64,
 }
@@ -47,6 +49,9 @@ pub(super) struct Pairs {
 #[derive(Debug)]
 struct Pair {
     number: u64,
+    /// Whether they were introduced since the start of the server, and did not
+    /// come back to it with passes from before.
+    is_introduced: bool,
     sides: [AtTheRelay; 2],
 }
 
@@ -57,6 +62,8 @@ struct AtTheRelay {
     end: Option<(u64, End)>,
     /// When it last said something, or was given its pass.
     heard_at: Instant,
+    /// The count of the last thing it said to the relay.
+    last_knock: u64,
     allowance: Allowance,
 }
 
@@ -88,6 +95,13 @@ pub(super) struct Entry {
     number: u64,
 }
 
+impl Entry {
+    /// Whether it is that of the machine whose pass `holder` is.
+    pub(super) fn is_of(&self, holder: &Holder) -> bool {
+        self.couple == holder.couple && self.side == holder.side
+    }
+}
+
 /// What came of a machine that shows its pass.
 #[derive(Debug)]
 pub(super) struct Entered {
@@ -106,6 +120,7 @@ impl Pairs {
             started: now,
             by_couple: HashMap::new(),
             by_address: HashMap::new(),
+            gone: Vec::new(),
             next_entry: 0,
         }
     }
@@ -125,36 +140,80 @@ impl Pairs {
             .unwrap_or_default();
         let number = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
         let number = before.map_or(number, |before| number.max(before + 1));
-        self.place(couple, number, now).then_some(number)
+        let pair = self.place(couple, number, now)?;
+        pair.is_introduced = true;
+        Some(number)
     }
 
     /// Gives a place to `couple` by `number`, if there is one or they have it.
-    fn place(&mut self, couple: Couple, number: u64, now: Instant) -> bool {
-        self.remove(couple);
+    fn place(&mut self, couple: Couple, number: u64, now: Instant) -> Option<&mut Pair> {
+        self.let_go(couple);
         self.forget_the_silent(now);
         if self.by_couple.len() >= self.most {
-            return false;
+            return None;
         }
         let sides = [(); 2].map(|()| AtTheRelay {
             end: None,
             heard_at: now,
+            last_knock: 0,
             allowance: Allowance::new(self.rate, ROOM, now),
         });
-        self.by_couple.insert(couple, Pair { number, sides });
-        true
+        let pair = Pair {
+            number,
+            is_introduced: false,
+            sides,
+        };
+        Some(self.by_couple.entry(couple).insert_entry(pair).into_mut())
+    }
+
+    /// Whether the pass of `holder` is good for anything at `now`.
+    fn is_good(&self, holder: &Holder, now: Instant) -> bool {
+        let comes_back = now.saturating_duration_since(self.started) < COMING_BACK;
+        match self.by_couple.get(&holder.couple) {
+            Some(pair) if pair.number == holder.number => true,
+            // A clock that was set back has not made it the older one.
+            Some(pair) if pair.is_introduced => false,
+            Some(pair) => comes_back && pair.number < holder.number,
+            None => comes_back,
+        }
+    }
+
+    /// Whether the `holder` of a pass may knock at `now` with this `count`: the
+    /// pass is good, no knock with it was as new, and there is something left of
+    /// what the machine may send.
+    pub(super) fn may_knock(&self, holder: &Holder, count: u64, now: Instant) -> bool {
+        let pair = self.by_couple.get(&holder.couple);
+        let pair = pair.filter(|pair| pair.number == holder.number);
+        let may = pair.is_none_or(|pair| {
+            let own = &pair.sides[holder.side.index()];
+            count > own.last_knock && own.allowance.wait(now).is_zero()
+        });
+        may && self.is_good(holder, now)
+    }
+
+    /// Takes note that the `holder` of a pass knocked at `now` with this `count`,
+    /// by a datagram of `len` bytes.
+    pub(super) fn knocked(&mut self, holder: &Holder, count: u64, len: usize, now: Instant) {
+        if let Some(pair) = self.by_couple.get_mut(&holder.couple)
+            && pair.number == holder.number
+        {
+            let own = &mut pair.sides[holder.side.index()];
+            own.last_knock = count;
+            // There is something left of it.
+            let _ = own.allowance.take(len + DATAGRAM_HEADERS, now);
+        }
     }
 
     /// Takes in the `holder` of a pass, who is at `end`. Returns nothing if the
     /// pass is good no longer.
     pub(super) fn enter(&mut self, holder: &Holder, end: End, now: Instant) -> Option<Entered> {
         let Holder { couple, side, .. } = *holder;
+        if !self.is_good(holder, now) {
+            return None;
+        }
         let known = self.by_couple.get(&couple).map(|pair| pair.number);
-        let comes_back = now.saturating_duration_since(self.started) < COMING_BACK;
-        match known {
-            Some(number) if number == holder.number => {}
-            Some(number) if number > holder.number => return None,
-            _ if !comes_back || !self.place(couple, holder.number, now) => return None,
-            _ => {}
+        if known != Some(holder.number) {
+            self.place(couple, holder.number, now)?;
         }
         let number = self.next_entry;
         let pair = self.by_couple.get_mut(&couple)?;
@@ -170,6 +229,8 @@ impl Pairs {
                 side,
                 number: *number,
             };
+            // Somebody else may have been there since.
+            self.by_address.insert(*address, entry);
             return Some(Entered {
                 entry,
                 other,
@@ -186,8 +247,8 @@ impl Pairs {
         if let End::Udp(address, _) = end {
             self.by_address.insert(address, entry);
         }
-        if let Some((_, End::Udp(before, _))) = own.end.replace((number, end)) {
-            self.by_address.remove(&before);
+        if let Some(before) = own.end.replace((number, end)) {
+            self.leaves_its_address(&before);
         }
         Some(Entered {
             entry,
@@ -201,6 +262,17 @@ impl Pairs {
         self.by_address.get(&address).copied()
     }
 
+    /// Forgets the address of `end`, unless somebody else is there by now.
+    fn leaves_its_address(&mut self, end: &(u64, End)) {
+        if let (number, End::Udp(address, _)) = end
+            && self
+                .at(*address)
+                .is_some_and(|entry| entry.number == *number)
+        {
+            self.by_address.remove(address);
+        }
+    }
+
     /// Where a datagram of `len` bytes goes that `entry` sent, if it may, and
     /// anybody is there.
     pub(super) fn way_from(&mut self, entry: Entry, len: usize, now: Instant) -> Option<&End> {
@@ -210,7 +282,7 @@ impl Pairs {
             return None;
         }
         own.heard_at = now;
-        own.allowance.take(len, now).ok()?;
+        own.allowance.take(len + DATAGRAM_HEADERS, now).ok()?;
         let other = pair.sides[entry.side.other().index()].end.as_ref();
         other.map(|(_, end)| end)
     }
@@ -252,8 +324,14 @@ impl Pairs {
             .map(|(couple, _)| *couple)
             .collect();
         for couple in silent {
-            self.remove(couple);
+            self.let_go(couple);
         }
+    }
+
+    /// Where those were who lost their place to others, or by the silence of
+    /// one of them, since this was last asked: they are to be told.
+    pub(super) fn gone(&mut self) -> Vec<End> {
+        std::mem::take(&mut self.gone)
     }
 
     /// Sends everybody away. Returns where they were.
@@ -263,12 +341,18 @@ impl Pairs {
         sides.filter_map(|side| Some(side.end?.1)).collect()
     }
 
+    /// Takes the place of `couple`, if they have one, who are to be told.
+    fn let_go(&mut self, couple: Couple) {
+        if let Some(pair) = self.remove(couple) {
+            let ends = pair.sides.into_iter().filter_map(|side| side.end);
+            self.gone.extend(ends.map(|(_, end)| end));
+        }
+    }
+
     fn remove(&mut self, couple: Couple) -> Option<Pair> {
         let pair = self.by_couple.remove(&couple)?;
-        for side in &pair.sides {
-            if let Some((_, End::Udp(address, _))) = &side.end {
-                self.by_address.remove(address);
-            }
+        for end in pair.sides.iter().filter_map(|side| side.end.as_ref()) {
+            self.leaves_its_address(end);
         }
         Some(pair)
     }

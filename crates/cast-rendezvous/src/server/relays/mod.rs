@@ -31,12 +31,11 @@ use socket2::SockRef;
 
 use self::pairs::{End, Entered, Entry, Pairs, ToEnd};
 use self::seal::{Holder, Seal};
-pub use self::traffic::LedgerError;
 use self::traffic::Traffic;
 use super::ServerError;
 use crate::relay::Pass;
 use crate::relay::frames::MOST_DATAGRAM;
-use crate::relay::knock::{self, Knock, Reply, Wish};
+use crate::relay::knock::{self, KNOCK_LEN, Knock, Reply, Wish};
 
 /// How long the thread of the port waits for a datagram before it looks
 /// whether the server is over.
@@ -135,13 +134,14 @@ pub(super) struct Doing {
 
 impl Relays {
     /// Passes on by `port` the streams of `hosts`, for the server that proves
-    /// `identity`.
+    /// `identity`. There is none if what it passes on cannot be counted: that is
+    /// no reason to keep hosts from being found, and the log says so.
     pub(super) fn open(
         port: UdpSocket,
         identity: &Identity,
         hosts: Vec<Fingerprint>,
         relaying: Relaying,
-    ) -> Result<Self, ServerError> {
+    ) -> Result<Option<Self>, ServerError> {
         if hosts.is_empty() {
             return Err(ServerError::ForAnybody);
         }
@@ -151,13 +151,23 @@ impl Relays {
             month,
             ledger,
         } = relaying;
-        let traffic = Traffic::continued(ledger, month, SystemTime::now())?;
+        let traffic = match Traffic::continued(ledger, month, SystemTime::now()) {
+            Ok(traffic) => traffic,
+            Err(error) => {
+                let error = cast_core::app::chain(&error);
+                tracing::error!(
+                    error,
+                    "what this server passes on cannot be counted, so it passes on no stream"
+                );
+                return Ok(None);
+            }
+        };
         port.set_read_timeout(Some(LOOK_INTERVAL))
             .and_then(|()| port.set_write_timeout(Some(SEND_PATIENCE)))
             .map_err(ServerError::Setup)?;
         let _ = SockRef::from(&port).set_recv_buffer_size(RECEIVE_BUFFER);
         let rate = u64::from(kilobits) * 1_000 / 8;
-        Ok(Self {
+        Ok(Some(Self {
             seal: Seal::of(identity).ok_or(ServerError::NoKeys)?,
             kilobits,
             hosts,
@@ -168,7 +178,7 @@ impl Relays {
                 traffic,
                 passed: 0,
             }),
-        })
+        }))
     }
 
     /// Passes for `host` and for `client`, which the host has answered, if
@@ -183,8 +193,10 @@ impl Relays {
             if state.traffic.is_used_up() {
                 return None;
             }
-            state.pairs.introduce(couple, Instant::now())?
+            state.pairs.introduce(couple, Instant::now())
         };
+        self.tell_the_gone();
+        let number = number?;
         let pass = |side| self.seal.pass(couple, number, side, self.kilobits);
         Some([pass(Side::Host)?, pass(Side::Client)?])
     }
@@ -222,15 +234,22 @@ impl Relays {
         }
     }
 
-    /// Answers whoever knocks from `from`, if they have a pass. Whoever has none
-    /// hears nothing.
+    /// Answers whoever knocks from `from`, if they have a pass that is good and
+    /// say nothing that was said before. Nobody else hears anything. What costs
+    /// the least is looked at first.
     fn answer(&self, knock: &Knock<'_>, from: SocketAddr) {
         let Some(holder) = self.holder_of(knock.sealed) else {
             return;
         };
-        if !knock.is_signed_with(&holder.key) {
+        let now = Instant::now();
+        if !self.state().pairs.may_knock(&holder, knock.count, now)
+            || !knock.is_signed_with(&holder.key)
+        {
             return;
         }
+        self.state()
+            .pairs
+            .knocked(&holder, knock.count, KNOCK_LEN, now);
         let end = End::Udp(from, holder.key);
         // The address may be somebody else's. What goes there until it has
         // shown that it is not is one packet for each that came, and smaller.
@@ -246,7 +265,8 @@ impl Relays {
             }
             Wish::Leave => {
                 let entry = self.state().pairs.at(from);
-                if let Some(entry) = entry {
+                // Somebody else may be there by now.
+                if let Some(entry) = entry.filter(|entry| entry.is_of(&holder)) {
                     self.leave(entry);
                 }
             }
@@ -267,13 +287,14 @@ impl Relays {
             if state.traffic.is_used_up() {
                 return None;
             }
-            state.pairs.enter(holder, end.clone(), Instant::now())?
+            state.pairs.enter(holder, end.clone(), Instant::now())
         };
+        self.tell_the_gone();
         let Entered {
             entry,
             other,
             again,
-        } = entered;
+        } = entered?;
         if let Some(other) = other {
             self.tell(end, Reply::Ready);
             if !again {
@@ -340,6 +361,14 @@ impl Relays {
         }
     }
 
+    /// Tells those who lost their place that they have none any more.
+    fn tell_the_gone(&self) {
+        let gone = self.state().pairs.gone();
+        for end in &gone {
+            self.tell(end, Reply::Closed);
+        }
+    }
+
     /// Tells the machine at `end` how things stand.
     fn tell(&self, end: &End, reply: Reply) {
         match end {
@@ -360,18 +389,27 @@ impl Relays {
     /// Gives back the places of those who are gone, and looks whether another
     /// month has begun.
     pub(super) fn look_after(&self) {
-        let mut state = self.state();
-        state.pairs.forget_the_silent(Instant::now());
-        state.traffic.look_at_the_calendar(SystemTime::now());
+        {
+            let mut state = self.state();
+            state.pairs.forget_the_silent(Instant::now());
+            state.traffic.look_at_the_calendar(SystemTime::now());
+        }
+        self.tell_the_gone();
     }
 
-    /// Writes down the traffic of the month, if there was any since.
+    /// Writes down the traffic of the month, if there was any since. If that
+    /// fails it is tried again the next time.
     pub(super) fn write_down(&self) {
         // Not with the state: the disk takes its time.
-        let news = self.state().traffic.news();
-        if let Some(Err(error)) = news.map(traffic::Page::write) {
-            let error = cast_core::app::chain(&error);
-            tracing::warn!(error, "the traffic of this month could not be written down");
+        let Some(page) = self.state().traffic.news() else {
+            return;
+        };
+        match page.write() {
+            Ok(()) => self.state().traffic.is_written(&page),
+            Err(error) => {
+                let error = cast_core::app::chain(&error);
+                tracing::warn!(error, "the traffic of this month could not be written down");
+            }
         }
     }
 

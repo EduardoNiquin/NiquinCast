@@ -39,6 +39,8 @@ const RECEIVE_BUFFER: usize = 1024 * 1024;
 /// One side of the relay as it stands.
 struct Knocker<'a> {
     pass: &'a Pass,
+    /// How often it has knocked.
+    knocks: u64,
     cookie: Cookie,
     /// Whether both machines are there, as far as is known.
     is_ready: bool,
@@ -52,6 +54,7 @@ pub(super) async fn carry(server: SocketAddr, pass: &Pass, ends: &mut Ends) -> E
     let mut heard_at = None;
     let mut knocker = Knocker {
         pass,
+        knocks: 0,
         cookie: [0; COOKIE_LEN],
         is_ready: false,
     };
@@ -135,8 +138,10 @@ async fn over(
 }
 
 impl Knocker<'_> {
-    fn says(&self, wish: Wish) -> Vec<u8> {
-        Knock::write(wish, &self.pass.sealed, &self.cookie, &self.pass.key)
+    fn says(&mut self, wish: Wish) -> Vec<u8> {
+        self.knocks += 1;
+        let Pass { key, sealed, .. } = self.pass;
+        Knock::write(wish, self.knocks, sealed, &self.cookie, key)
     }
 }
 

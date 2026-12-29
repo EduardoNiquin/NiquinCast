@@ -189,7 +189,8 @@ mod tests {
         };
         let port = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let identity = Identity::generate().unwrap();
-        let relays = Relays::open(port, &identity, vec![host], relaying).unwrap();
+        let relays = Relays::open(port, &identity, vec![host], relaying);
+        let relays = relays.unwrap().unwrap();
         let passes = relays.introduce(host, client).unwrap();
         let of_the_client = &passes[Side::Client.index()].sealed;
         // What somebody who proved `who` hears first, if anything.
