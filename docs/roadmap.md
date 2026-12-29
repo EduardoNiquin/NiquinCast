@@ -896,6 +896,11 @@ Then:
   - [ ] Tried by hand over the internet, with the server on a machine there:
         found from the network that learns, the server started again, the host
         started again, and what the client says where no path opens
+  - [x] It runs in a container, with podman or Docker. Tried on 2026-12-29 with
+        the server in one at the host: a client at the laptop, on the network
+        that learns, found the host by it alone in two tries of two, and had a
+        path of 5 to 7 ms three seconds after it began to look
+  - [ ] CI builds the container
   - [ ] A stream whose path dies looks for another through the server instead
         of ending: the server in the place of the first connection of
         [ADR 0065](adr/0065-a-direct-path-that-may-fail.md)
