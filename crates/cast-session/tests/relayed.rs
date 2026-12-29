@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -43,6 +43,8 @@ struct Setting {
     server: Identity,
     at: SocketAddr,
     serving: Option<Server>,
+    /// Where the client finds the server.
+    of_the_client_at: SocketAddr,
     host: Fingerprint,
     client: Identity,
     door: Door,
@@ -90,6 +92,7 @@ impl Setting {
             server,
             at,
             serving: Some(serving),
+            of_the_client_at: at,
             host: host.fingerprint(),
             client: door.paired_at(paired_at),
             host_serves,
@@ -122,7 +125,7 @@ impl Setting {
 
     /// Finds the host as `client`.
     fn found_by(&self, client: &Identity) -> Result<Connection, SearchError> {
-        let server = address_of(self.at, &self.server);
+        let server = address_of(self.of_the_client_at, &self.server);
         let limits = ClientPipeline::RECEIVE_LIMITS;
         find(&server, self.host, client, |met| {
             connect_introduced(met, self.host, client, limits, &self.of_the_client)
@@ -164,6 +167,29 @@ fn address_of(address: SocketAddr, server: &Identity) -> ServerAddress {
     format!("{address}/{}", server.fingerprint())
         .parse()
         .unwrap()
+}
+
+/// A way to the server at `to` by TCP alone: at the same port nothing answers
+/// by UDP.
+fn by_tcp_alone(to: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind(LOCALHOST).unwrap();
+    let address = listener.local_addr().unwrap();
+    // It ends with the tests: nothing waits for it.
+    thread::spawn(move || {
+        for from in listener.incoming() {
+            let (from, to) = (from.unwrap(), TcpStream::connect(to).unwrap());
+            for (mut from, mut to) in [
+                (from.try_clone().unwrap(), to.try_clone().unwrap()),
+                (to, from),
+            ] {
+                thread::spawn(move || {
+                    let _ = std::io::copy(&mut from, &mut to);
+                    let _ = to.shutdown(Shutdown::Both);
+                });
+            }
+        }
+    });
+    address
 }
 
 /// A client that shows the stream.
@@ -253,6 +279,19 @@ fn a_stream_outlives_a_restart_of_the_server_that_passes_it_on() {
     setting.restart_the_server();
 
     assert!(watching.goes_on_within(PATIENCE), "the stream stopped");
+    assert!(watching.route.is_relayed());
+    setting.host_serves.stopped();
+    watching.client.finished().unwrap();
+}
+
+#[test]
+fn where_nothing_but_tcp_gets_out_the_stream_goes_by_that() {
+    let mut setting = Setting::new();
+    setting.of_the_client_at = by_tcp_alone(setting.at);
+
+    let watching = setting.watched();
+
+    assert!(watching.goes_on_within(PATIENCE), "nothing is shown");
     assert!(watching.route.is_relayed());
     setting.host_serves.stopped();
     watching.client.finished().unwrap();
