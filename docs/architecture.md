@@ -89,7 +89,9 @@ is named (`target_os`, `cfg(unix)`, `std::os::windows`...) only under a
 depend on `anyhow`. It reads the manifests too: only an app turns on a
 feature of a layer crate, because those features are its backends, whether
 it is turned on in a dependency, through a feature of the crate's own or by
-default; and every crate takes the lints of the workspace.
+default; and every crate takes the lints of the workspace. And it refuses an
+ignored test that is in no group of `cargo xtask hardware`, since nobody
+would run it ([ADR 0067](adr/0067-gates-that-hold.md)).
 
 ## Execution model
 
