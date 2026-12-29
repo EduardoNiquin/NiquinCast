@@ -10,3 +10,4 @@ pub mod console;
 pub mod logging;
 pub mod metrics;
 pub mod paths;
+pub mod trouble;

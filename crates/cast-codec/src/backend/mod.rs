@@ -215,7 +215,10 @@ impl Tried {
                 works.push(codec);
             }
             let outcome = outcome.map(|()| how.to_owned());
-            ability.ways.push(Way { backend, outcome });
+            ability.ways.push(Way {
+                backend: backend.into(),
+                outcome,
+            });
         }
         (self, works)
     }
@@ -291,7 +294,10 @@ mod tests {
 
         assert_eq!(first, []);
         assert_eq!(hardware.codecs(), [Codec::H264]);
-        let way = |backend, outcome| Way { backend, outcome };
+        let way = |backend: &'static str, outcome| Way {
+            backend: backend.into(),
+            outcome,
+        };
         let no_card = || way("one", Err("no card".to_owned()));
         assert_eq!(
             hardware.abilities(),

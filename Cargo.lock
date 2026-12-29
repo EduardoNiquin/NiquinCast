@@ -281,11 +281,14 @@ dependencies = [
  "cast-core",
  "cast-frame",
  "cast-identity",
+ "cast-local",
+ "cast-proto",
  "cast-render",
  "cast-session",
  "cast-transport",
  "clap",
  "tempfile",
+ "thiserror",
  "tracing",
 ]
 
@@ -308,6 +311,7 @@ version = "0.1.0"
 dependencies = [
  "ctrlc",
  "directories",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -336,6 +340,7 @@ dependencies = [
  "cast-frame",
  "cast-identity",
  "cast-input",
+ "cast-local",
  "cast-session",
  "cast-transport",
  "clap",
@@ -391,6 +396,19 @@ dependencies = [
  "cast-core",
  "cast-impair",
  "clap",
+ "tracing",
+]
+
+[[package]]
+name = "cast-local"
+version = "0.1.0"
+dependencies = [
+ "cast-core",
+ "cast-identity",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "tracing",
 ]
 

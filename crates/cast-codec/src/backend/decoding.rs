@@ -50,7 +50,7 @@ pub fn decoders(device: Option<&GpuDevice>) -> Vec<Box<dyn Decoder>> {
 pub fn decoding_abilities(device: Option<&GpuDevice>) -> Vec<Ability> {
     let backends = Backends::on(device);
     let tried = |Candidate { backend, decoder }| Way {
-        backend,
+        backend: backend.into(),
         outcome: decoder.and_then(|mut decoder| {
             trial::of(decoder.as_mut())
                 .map(str::to_owned)

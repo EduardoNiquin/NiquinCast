@@ -4,10 +4,7 @@ use std::error::Error;
 use std::process::ExitCode;
 
 use crate::logging::{self, LogConfig, LogError};
-
-/// Exit code of a process told twice to stop: the one shells give to a
-/// program ended by an interrupt.
-const INTERRUPTED: i32 = 130;
+use crate::trouble::{INTERRUPTED, Trouble};
 
 /// Starts logging, runs `body` and turns its outcome into an exit code.
 ///
@@ -15,6 +12,31 @@ const INTERRUPTED: i32 = 130;
 /// process exits with a failure code, so it reaches the log file as well as
 /// the console.
 pub fn run<E>(app_name: &str, body: impl FnOnce() -> Result<(), E>) -> ExitCode
+where
+    E: Into<Box<dyn Error + Send + Sync>>,
+{
+    run_telling(app_name, body, |_| ExitCode::FAILURE)
+}
+
+/// Like [`run`], for a program that others start: an error that stops it
+/// also gives the exit code, which says which [`Trouble`] `named` takes it
+/// for.
+pub fn run_naming_trouble<E>(
+    app_name: &str,
+    body: impl FnOnce() -> Result<(), E>,
+    named: impl FnOnce(&E) -> Trouble,
+) -> ExitCode
+where
+    E: Into<Box<dyn Error + Send + Sync>>,
+{
+    run_telling(app_name, body, |error| named(error).exit_code())
+}
+
+fn run_telling<E>(
+    app_name: &str,
+    body: impl FnOnce() -> Result<(), E>,
+    code_of: impl FnOnce(&E) -> ExitCode,
+) -> ExitCode
 where
     E: Into<Box<dyn Error + Send + Sync>>,
 {
@@ -35,9 +57,10 @@ where
     match body() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            let code = code_of(&error);
             let error = error.into();
             tracing::error!(error = chain(error.as_ref()), "stopped by an error");
-            ExitCode::FAILURE
+            code
         }
     }
 }
@@ -61,10 +84,16 @@ pub fn on_interrupt(stop: impl FnOnce() + Send + 'static) -> Result<(), Interrup
         },
         || {
             tracing::warn!("asked to stop again: stopping at once");
-            std::process::exit(INTERRUPTED)
+            stop_at_once()
         },
     );
     ctrlc::set_handler(react).map_err(InterruptError)
+}
+
+/// Ends the process here and now, as one that was asked to stop and has
+/// nothing to end in an orderly way.
+pub fn stop_at_once() -> ! {
+    std::process::exit(INTERRUPTED)
 }
 
 /// The process could not be set up to react to a request to stop.
