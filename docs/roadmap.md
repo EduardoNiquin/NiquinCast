@@ -859,13 +859,14 @@ Then:
       frame just before each refresh: Wayland's `wp_presentation`, which
       SDL does not use, asked on SDL's own connection. On both systems it is
       learned how long before a refresh that is, and frames no longer wait
-      behind one another after one was late. A test pattern of 1080p took 16
-      to 30 ms from capture to screen in KWin without a display, and 45 to 57
+      behind one another after one was late. A test pattern of 1080p took 19
+      to 31 ms from capture to screen in KWin without a display, and 45 to 57
       before ([ADR 0077](adr/0077-on-time-everywhere.md))
   - [ ] Measured on the laptop with Windows and on a real desktop of Wayland,
         by the procedure of [ADR 0077](adr/0077-on-time-everywhere.md): in a
         window, in full screen, and with `--no-vsync`, with the client of
-        before and this one
+        before and this one. Without a display, `--no-vsync` was quicker, at 15
+        to 17 ms, and nobody knows yet why
   - [ ] The host captures at the moment that suits the display of its client:
         half a refresh is lost on average, 8 ms at 60 Hz, because the two know
         nothing of each other. The client would have to say when its display

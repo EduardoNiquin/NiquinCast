@@ -15,7 +15,7 @@ const LEAST: Duration = Duration::from_micros(500);
 /// The most that is not tried to be less than, after frames were late: a
 /// system that had one wait behind another shows some more a refresh late,
 /// which costs more than a few milliseconds would have.
-const CAREFUL_AT_MOST: Duration = Duration::from_millis(6);
+const CAREFUL_AT_MOST: Duration = Duration::from_millis(8);
 
 /// How many frames what was learned is kept to before it is learned anew, at
 /// first and at most, twice as many every time: a second and two minutes of a
@@ -88,10 +88,11 @@ impl Margin {
     }
 
     /// One that learns anew, after frames were late whatever they were given.
-    /// It keeps to more than what they had, and for longer.
+    /// It keeps to a little more than what they had, and for longer: with as
+    /// much as that, the same would come again.
     pub(super) fn after_trouble(&self) -> Self {
         let had = self.given.unwrap_or(self.least);
-        let least = had.clamp(self.least, CAREFUL_AT_MOST);
+        let least = (had + A_LITTLE).clamp(self.least, CAREFUL_AT_MOST);
         Self::kept_for(self.twice_as_long(), least)
     }
 
@@ -155,7 +156,7 @@ impl Margin {
         Self {
             learned_before: Some(self.learned),
             extra: self.extra.learned_anew(),
-            ..Self::kept_for(frames, (self.least / 2).max(LEAST))
+            ..Self::kept_for(frames, self.least.saturating_sub(A_LITTLE).max(LEAST))
         }
     }
 
@@ -325,7 +326,7 @@ mod tests {
 
         // Now that everything would do.
         frames(&mut margin, 60, Duration::ZERO, 0);
-        assert_eq!(margin.given(REFRESH), had);
+        assert_eq!(margin.given(REFRESH), had + A_LITTLE);
         frames(&mut margin, 7_200, Duration::ZERO, 0);
         assert!(margin.given(REFRESH) < had);
 

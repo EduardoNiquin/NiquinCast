@@ -100,9 +100,10 @@ What those 26 are, by the code:
   millisecond later. With a new frame always at hand KWin then showed as few
   as 55 of 120, where it now shows 111 to 115.
 - **What went wrong is not tried again for a while**: after three late in a
-  row everything is learned anew, from what was given then on, 6 ms at most.
-  Half as much is tried each time after, so that it is down to the least within
-  minutes.
+  row everything is learned anew, and not below 2 ms more than was given then,
+  8 ms at most. Each time after, 2 ms less is tried, so that it is down to the
+  least within minutes. With no more than what had just failed, KWin had the same
+  trouble again up to ten times.
 - All of this follows what the system says it showed. Where a desktop shows
   every frame a refresh later, that is what is usual there, and not late.
 
@@ -143,24 +144,31 @@ Not chosen:
 
 - From capture to screen, a test pattern of 1080p at 60 frames a second from
   a host to a client on the same machine, in `kwin_wayland --virtual`;
-  medians of 24 seconds each, in milliseconds:
+  medians of 20 seconds each, after the first five, in milliseconds:
 
   | | Whole | show | screen and desktop | Frames a second |
   |---|---|---|---|---|
   | As it was, 3 runs | 45.1, 50.5, 56.5 | 18.5, 24.4, 18.6 | 20.6, 21.0, 21.4 | 60 |
-  | Now, 7 runs | 15.6 to 29.8, 23.8 in the middle | 2.4 to 14.5 | 7.1 to 9.1 | 60, and 57 in one |
-  | `--no-vsync`, 2 runs | 23.7, 24.7 | 0.8, 0.3 | 14.6, 18.6 | 60 |
+  | Now, 6 runs | 19.3, 20.5, 20.6, 22.1, 30.3, 31.3 | 4.2 to 16.1 | 9.1 to 10.1 | 60 |
+  | Now with `--no-vsync`, 3 runs | 14.9, 15.8, 16.8 | 0.2 | 9.6, 10.3, 11.5 | 60 |
 
   The runs of now differ by when a frame of the stream is ready within a
   refresh of the display, which stays as it is while both go at 60 a second:
-  it waits for its handover in `show`, for up to a refresh. In the one with 57
-  the host took twice as long as well. The machine was busier in the first and
-  the last row than in the second. The rows differ by more than that explains:
-  the first two of the first row ran at an ordinary load.
+  it waits for its handover in `show`, for up to a refresh. The machine was
+  busier in the first row than in the others.
+
+  `--no-vsync` was quicker in all three of its runs, which that does not
+  explain: a frame that is ready in time for a refresh should reach it either
+  way. Three runs are few, and a display that is made up may begin its refreshes
+  by when frames come. A real desktop has to tell. On Wayland nothing tears
+  either way.
+- **The first ten seconds are worse.** KWin takes frames later and later there,
+  and the margin follows it: 11 to 29 frames were left out in all, and some
+  waited a refresh more.
 - A frame is now handed over later than before, so more of the wait is in
   `show`, where a newer frame can still take its place.
-- Learning costs a few frames that are a refresh late or left out: a second's
-  worth at the start, then ever fewer.
+- Learning anew costs a few frames that are a refresh late or left out, ever
+  more seldom.
 - The virtual KWin has no display and composes everything. What a real one
   does, on Wayland or Windows, is still to be measured, by the procedure
   below. On Windows the gain expected in a window is the queue and the part
