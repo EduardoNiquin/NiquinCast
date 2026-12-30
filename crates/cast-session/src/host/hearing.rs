@@ -111,7 +111,8 @@ impl Heard {
     /// where the control ends, or it is about what is shown.
     fn of(input: Input, control: &mut Control) -> Option<Self> {
         if input == Input::NextDisplay {
-            return Some(Self::NextDisplay);
+            // Which display is shown is part of the control, and ends with it.
+            return (!control.is_over()).then_some(Self::NextDisplay);
         }
         let error = control.act(input).err()?;
         let error = cast_core::app::chain(&error);
@@ -342,7 +343,7 @@ mod tests {
     use std::sync::Arc;
 
     use cast_frame::{Button, Switch};
-    use cast_input::Action;
+    use cast_input::{Action, Injector, InputError};
     use cast_transport::{Received, TransportError};
 
     use super::super::pads::Pads;
@@ -470,6 +471,33 @@ mod tests {
         .unwrap();
 
         assert_eq!(done, [Action::Press(button), Action::Release(button)]);
+    }
+
+    #[test]
+    fn a_client_goes_to_no_other_display_once_the_desktop_has_ended_its_control() {
+        /// A desktop that takes no input any more.
+        struct Over;
+        impl Injector for Over {
+            fn inject(&mut self, _action: Action) -> Result<bool, InputError> {
+                Err(InputError::Ended)
+            }
+        }
+        let next_display = || message(&Message::Input(Input::NextDisplay));
+        let mut client = ScriptedPeer::saying([
+            next_display(),
+            message(&Message::Input(Input::Down(Switch::Button(Button::Left)))),
+            next_display(),
+            message(&Message::KeyframeRequest),
+        ]);
+        let control = Control::over(&PlayedDesktop::default(), Box::new(Over), Pads::none());
+
+        listening_to(&mut client, control, |said| {
+            assert_eq!(next(said)?, Heard::NextDisplay);
+            assert_eq!(next(said)?, Heard::ControlEnded);
+            assert_eq!(next(said)?, Heard::KeyframeRequest);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

@@ -122,6 +122,11 @@ impl Control {
         done
     }
 
+    /// Whether the desktop has ended it.
+    pub(super) fn is_over(&self) -> bool {
+        self.injector.is_none()
+    }
+
     /// Whether the client holds anything down.
     pub(super) fn holds_something(&self) -> bool {
         !self.held.is_empty() || self.pads.as_ref().is_some_and(Pads::are_held)
