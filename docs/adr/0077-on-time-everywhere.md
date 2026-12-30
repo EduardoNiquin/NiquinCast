@@ -75,12 +75,22 @@ What those 26 are, by the code:
   millisecond a frame until frames are late. It is kept to for a second, then
   tried again, each time after twice as long, up to two minutes. A single late
   frame is taken for chance.
-- **Late frames widen it by 2 ms at most.** A system may leave out a refresh
-  whatever a frame is given. Before this bound, one late frame in 50, by
-  chance, had a simulated desktop that needs 3 ms given a whole refresh: 16.5
-  ms from the handover to the screen, and now 7.0, where 4 would do. One in
-  200 took 10.0, and now 6.7. For the same reason a margin more than 2 ms wider
-  than the one before is tried again after a second.
+- **Late frames widen it by as much as helps.** A system may leave out a
+  refresh whatever a frame is given, or need more now and then. The two are told
+  apart by trying: up to 2 ms more at once, and after three more late frames 4,
+  8 and a whole refresh. If frames are late even then it goes back to 2 ms, and
+  tries again ever more seldom. In a simulated desktop that needs 3 ms, from the
+  handover to the screen where 4 ms would do for all but the late ones:
+
+  | Late by chance | Widened without end | By 2 ms at most | As it is |
+  |---|---|---|---|
+  | one in 200 | 10.0 ms | 6.7 | 6.9 |
+  | one in 50 | 16.6 | 7.0 | 7.0 |
+
+  *A plain bound of 2 ms* is simpler. But where one frame in four began to need
+  8 ms instead of 1, 258 were late in the next 20 seconds, where it is 37 now.
+- **A margin more than 2 ms wider than the one before** is tried again after a
+  second: two frames late by chance, one soon after the other, look the same.
 - **The time to draw** is the one of the last 16 that costs least: allowing
   for a rare slow frame holds up all the others.
 - **Late frames in a row** wait behind one another. One refresh is then left

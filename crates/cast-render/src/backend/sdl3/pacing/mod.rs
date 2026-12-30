@@ -7,6 +7,7 @@
 //! frames before it (ADR 0077).
 
 mod drawing;
+mod extra;
 mod margin;
 mod refreshes;
 

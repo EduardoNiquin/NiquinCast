@@ -320,3 +320,35 @@ fn frames_that_are_late_by_chance_do_not_make_the_others_older() {
         }
     }
 }
+
+#[test]
+fn a_desktop_that_now_and_then_needs_more_is_given_it() {
+    const FROM: u64 = 600;
+    let ways: [fn(u64) -> (Duration, u32); 2] = [
+        |frame| {
+            let needs_more = frame > FROM && frame.is_multiple_of(4);
+            (if needs_more { 8 * MS } else { MS }, 0)
+        },
+        |frame| {
+            let needs_more = frame > FROM && frame.is_multiple_of(30);
+            (if needs_more { 8 * MS } else { MS }, 0)
+        },
+    ];
+    for takes in ways {
+        for queues in [false, true] {
+            let desktop = Desktop {
+                takes,
+                queues,
+                draws: |_| MS,
+                stream: Duration::from_micros(16_700),
+            };
+
+            let passed = desktop.show(60);
+
+            // Never three in a row, by which it would be learned anew.
+            let is_late = |frame: &&Passed| frame.frame > FROM && frame.to_the_screen > REFRESH;
+            let late = passed.iter().filter(is_late).count();
+            assert!(late < 60, "{late} were late, queues: {queues}");
+        }
+    }
+}
