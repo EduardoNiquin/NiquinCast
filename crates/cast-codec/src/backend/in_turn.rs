@@ -36,6 +36,11 @@ impl Decoder for InTurn {
         self.decoding.codec()
     }
 
+    /// Those that wait have nothing to let go of.
+    fn begin_anew(&mut self) {
+        self.decoding.begin_anew();
+    }
+
     /// A keyframe is copied while another decoder could still need it, which
     /// costs little: there are few.
     fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
@@ -84,6 +89,10 @@ mod tests {
     impl Decoder for Double {
         fn codec(&self) -> Codec {
             Codec::H264
+        }
+
+        fn begin_anew(&mut self) {
+            self.given.lock().unwrap().clear();
         }
 
         fn decode(&mut self, frame: EncodedFrame) -> Result<Option<Frame>, CodecError> {
@@ -158,6 +167,16 @@ mod tests {
 
         let given = given.lock().unwrap();
         assert!(given.iter().all(|(name, _)| *name == "card"), "{given:?}");
+    }
+
+    #[test]
+    fn the_one_that_decodes_hears_of_another_stream() {
+        let (mut decoder, given) = two(|_| false, |_| false);
+        decoder.decode(frame(true)).unwrap();
+
+        decoder.begin_anew();
+
+        assert_eq!(*given.lock().unwrap(), []);
     }
 
     #[test]

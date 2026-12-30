@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use quinn::{EndpointConfig, ServerConfig, TokioRuntime};
 use tokio::runtime::{Handle, Runtime};
-use tokio::sync::mpsc;
 
-use super::config::{DRAIN_TIMEOUT, RECEIVE_QUEUE_CAPACITY};
+use super::config::DRAIN_TIMEOUT;
 use super::datagrams::Datagrams;
 use super::inbox::Inbox;
 use super::line::{CLOSE_ABORTED, Line};
 use super::outgoing::Outgoing;
+use super::queue::Queue;
 use super::receiver::{self, QuicReceiver, Repairs};
 use super::relayed;
 use super::repair::Kept;
@@ -210,10 +210,10 @@ pub(super) fn establish(
     let round_trips = measure(connection.clone(), route.clone());
     endpoint.runtime.spawn(round_trips);
     let line = Line::of(connection, stall_timeout);
-    let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
+    let (queue, events) = Queue::within(limits);
     let (datagrams, outgoing) = speak(
         &line,
-        Inbox::Alone(events),
+        Inbox::Alone(queue),
         limits,
         endpoint.runtime.handle(),
     );
@@ -224,7 +224,7 @@ pub(super) fn establish(
     });
     Connection {
         sender: Box::new(QuicSender::new(Arc::clone(&shared), datagrams, outgoing)),
-        receiver: Box::new(QuicReceiver::new(shared, Arc::clone(endpoint), queue)),
+        receiver: Box::new(QuicReceiver::new(shared, Arc::clone(endpoint), events)),
         route,
     }
 }

@@ -48,6 +48,20 @@ impl Choice {
         self.shown = next;
         self.shown != before
     }
+
+    /// The id of the display that is shown, once one was.
+    pub(super) fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
+    }
+
+    /// Turns to the one of `displays` with this `id`, as if somebody had chosen
+    /// it, and says whether another is shown then.
+    pub(super) fn turn_to(&mut self, id: &str, displays: &[Display]) -> bool {
+        let before = self.shown.take();
+        self.chosen = Some(id.to_owned());
+        self.show(displays);
+        self.shown != before
+    }
 }
 
 /// Where the display called `id` is among `displays`.
@@ -139,6 +153,23 @@ mod tests {
         assert!(choice.go_on(&three()) && choice.go_on(&three()));
 
         assert_eq!(choice.show(&three()), Some(2));
+    }
+
+    #[test]
+    fn a_display_that_was_shown_before_is_turned_to_by_its_id() {
+        let mut choice = Choice::of(None);
+        assert_eq!(choice.shown(), None);
+        choice.show(&three());
+        assert_eq!(choice.shown(), Some("middle"));
+
+        assert!(choice.turn_to("right", &three()));
+        assert_eq!(choice.show(&three()), Some(2));
+        assert!(!choice.turn_to("right", &three()));
+
+        // Not there for a moment, as when its card starts anew.
+        assert!(choice.turn_to("left", &three()[1..]));
+        assert_eq!(choice.shown(), Some("middle"));
+        assert_eq!(choice.show(&three()), Some(0));
     }
 
     #[test]

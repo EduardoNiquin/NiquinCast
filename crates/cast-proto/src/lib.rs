@@ -10,6 +10,7 @@
 mod host_pointer;
 mod pairing;
 mod refusal;
+mod window;
 mod wire;
 
 use std::num::NonZeroU16;
@@ -20,6 +21,7 @@ use cast_frame::{Codec, EncodedFrame, EncodedSound, Input, PadSlot, Rumble, Swit
 pub use self::host_pointer::HostPointer;
 pub use self::pairing::Pairing;
 pub use self::refusal::Refusal;
+pub use self::window::Window;
 
 /// Version of the protocol this build speaks.
 ///
@@ -42,6 +44,10 @@ pub enum Message {
         /// Empty when `version` is not this build's: what follows the
         /// version belongs to that version, and is not read.
         codecs: Vec<Codec>,
+        /// Which of the windows of its machine a client is. Hosts have none.
+        /// One that does not say is a window that has just been opened, and
+        /// that will not come back.
+        window: Option<Window>,
     },
     /// One encoded video frame.
     Video(VideoPacket),

@@ -71,9 +71,10 @@ const A_MOMENT: usize = 48;
 
 /// Evens out what the network did to the sound of a stream.
 ///
-/// One buffer serves one stream, whose packets it takes in any order, late,
-/// twice or never. It is a [`SoundSource`] for a player, also when shared
-/// with the thread that receives the packets, as `Arc<Mutex<_>>`.
+/// One buffer serves one stream at a time, whose packets it takes in any
+/// order, late, twice or never. It is a [`SoundSource`] for a player, also
+/// when shared with the thread that receives the packets, as
+/// `Arc<Mutex<_>>`.
 ///
 /// While nothing comes after sound that had fallen quiet it gives silence:
 /// that is how a host pauses, not a packet that was lost.
@@ -142,6 +143,20 @@ impl JitterBuffer {
             asked: 0,
             report: Report::default(),
         }
+    }
+
+    /// Forgets the stream it served, for another one, whose packets are
+    /// numbered and stamped anew. What it did for the one before stays in the
+    /// report, and the player goes on.
+    pub fn begin_anew(&mut self) {
+        self.pause();
+        self.arrivals = Arrivals::new();
+        self.packets = Packets::default();
+        self.next = 0;
+        self.pts = Duration::ZERO;
+        self.guessed = 0;
+        self.asked = 0;
+        self.report.taken = None;
     }
 
     /// Takes a packet that arrived at `arrived`.

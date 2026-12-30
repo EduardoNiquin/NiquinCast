@@ -10,6 +10,7 @@ pub(crate) const WORDS: Words = Words {
     stream: Stream {
         waiting: "Conectado. El otro equipo todavía no muestra su pantalla: puede que allí \
                   haya que permitirlo.",
+        again: "Se perdió la conexión. Conectando otra vez, lo que puede tardar un poco.",
         way_out: "Ctrl+Alt+Mayús+Q cierra esta ventana.",
         stages: Stages {
             host: "equipo",
@@ -123,7 +124,7 @@ fn trouble(trouble: Trouble) -> &'static str {
              el camino directo, que es la única otra forma. Actívalo allí, en Ajustes."
         }
         Trouble::RightsChanged => {
-            "Allí han cambiado lo que puede hacer este equipo. Vuelve a conectarte para seguir."
+            "Allí ha cambiado lo que puede hacer este equipo. Para eso tiene que conectarse otra vez."
         }
         Trouble::CannotListen => {
             "La dirección en la que escucha este equipo no es suya. Cámbiala en Ajustes."

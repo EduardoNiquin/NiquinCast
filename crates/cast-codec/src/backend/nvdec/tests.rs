@@ -109,6 +109,21 @@ fn a_picture_that_is_too_small_for_the_card_is_refused_for_that() {
 
 #[test]
 #[ignore = "needs an NVIDIA card"]
+fn a_decoder_that_begins_anew_waits_for_the_keyframe_of_the_other_stream() {
+    for codec in CODECS {
+        let mut decoder = into_memory(codec);
+        let stream = testdata::stream(codec).unwrap();
+        decoder.decode(stream[0].clone()).unwrap();
+
+        decoder.begin_anew();
+
+        decoder.decode(stream[1].clone()).unwrap_err();
+        assert_each_is_as_it_went_in(&pictures(&mut decoder), codec);
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
 fn a_frame_of_another_codec_is_refused() {
     let frame = testdata::stream(Codec::Hevc).unwrap().remove(0);
 

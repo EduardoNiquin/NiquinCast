@@ -3,12 +3,12 @@
 
 use std::ptr;
 
-use cast_frame::{GpuLayout, GpuPicture};
+use cast_frame::{GpuLayout, GpuPicture, Size};
 
 use super::api;
 use super::session::CardResource;
 
-pub(crate) use super::super::cuda::Device;
+pub(crate) use super::super::cuda::{Device, DeviceError};
 
 /// The type of device NVENC is opened on.
 pub(super) const DEVICE_TYPE: u32 = api::DEVICE_TYPE_CUDA;
@@ -30,6 +30,19 @@ pub(super) fn resource_of(picture: &GpuPicture) -> Option<CardResource> {
         pitch: u32::try_from(picture.pitch()).ok()?,
         format,
     })
+}
+
+/// Copies the pixels of `picture`, one of `size` in memory of `device`, into
+/// `to`, one row after the other: red first, four bytes each.
+pub(super) fn read(
+    device: &Device,
+    picture: &GpuPicture,
+    size: Size,
+    to: &mut Vec<u8>,
+) -> Result<(), DeviceError> {
+    let [row, rows] = [size.width * 4, size.height].map(|n| usize::try_from(n).unwrap_or(0));
+    to.resize(row * rows, 0);
+    device.read(picture.address(), picture.pitch(), rows, to)
 }
 
 /// A picture on the card of `device` that holds `rgbx`: `height` rows of

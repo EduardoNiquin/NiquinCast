@@ -57,6 +57,17 @@ pub trait Capturer: Send {
     /// A source that has one display to show, or whose desktop asks its user
     /// which, goes on as it is.
     fn show_next_display(&mut self) {}
+
+    /// The [id](cast_core::displays::Display::id) of the display it shows, for
+    /// [`show_display`](Self::show_display) of another source. None where the
+    /// source cannot be told which one to show.
+    fn display(&self) -> Option<String> {
+        None
+    }
+
+    /// Shows the display with this `id` from now on, or the main one for as
+    /// long as that is not there.
+    fn show_display(&mut self, _id: &str) {}
 }
 
 /// A part of a desktop, in the units in which the desktop arranges its
@@ -126,6 +137,10 @@ pub enum CaptureError {
     /// The user did not allow the screen to be captured.
     #[error("the screen was not shared: its user said no")]
     Refused,
+    /// The graphics card is gone, as when its driver starts anew, and with it
+    /// all that was made on it. Another capturer may work.
+    #[error("the graphics card that the screen was captured on is gone")]
+    CardLost(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The capture backend reported a failure.
     #[error("the capture backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),

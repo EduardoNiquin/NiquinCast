@@ -275,6 +275,13 @@ says when that was. See
 [ADR 0032](adr/0032-the-display-in-the-measured-latency.md) and
 [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 
+When the connection is lost, the threads that receive and answer end with it.
+The first one keeps the window and says so there. It has the program connect
+again, each time on a thread of its own that may be left behind, attends to the
+window meanwhile, and starts the other two anew once there is a connection. The
+decoders, emptied, the player and the counts of the stream go on. See
+[ADR 0076](adr/0076-streams-that-go-on.md).
+
 The report drawn over the picture is drawn with each frame. The window is
 painted again without one when the system lost what it showed, and when the
 report has changed and no frame came for 100 ms; such a picture is not
@@ -556,25 +563,30 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Host:** streams to one client at a time, because two sessions of NVENC in
   one process crash its driver now and then. Another client is told that the
   host is busy and has to try again by itself, also for the five seconds it
-  takes to notice that the one before vanished. Two windows of one machine
-  take the stream from each other. Peers whose QUIC mappings differ are told
-  so by TLS, not in words for their users, and the window of a client that
-  loses its connection closes without a word. See
-  [ADR 0051](adr/0051-a-host-that-says-why-not.md).
+  takes to notice that the one before vanished. Of several windows of one
+  machine the last one opened has the stream, and the others stop. Peers whose QUIC mappings differ are told
+  so by TLS, not in words for their users. See
+  [ADR 0051](adr/0051-a-host-that-says-why-not.md) and
+  [ADR 0076](adr/0076-streams-that-go-on.md).
+- **Lost connections:** it takes a client five seconds of silence to know that
+  its connection is lost, and what it is sent from then on is a new stream, with
+  a keyframe. It gives up after five minutes, in which streams that lasted less
+  than one count too. See
+  [ADR 0076](adr/0076-streams-that-go-on.md).
 - **Direct paths:** the picture stands still while a path that died is
   noticed. A path that carries nothing for longer than a quarter of a
   second is taken for dead even if it would have come back. The first
-  connection is not made again when it is lost: from then on the stream
-  ends with its path. Two ways that share what broke, as the network at
-  home, fail together, and the stream with them. A path that loses nearly
+  connection is not made again while the path goes on: when that dies too, or
+  both share what broke, as the network at home, the client has to connect
+  again. A path that loses nearly
   everything but not all of it is kept. Where a network that has to learn of
   a session before it takes it the short way is in front of both sides, no
   path opens. Until the first connection has shown
   what it carries, the frames that go by it are small or few. See
   [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
 - **Found through a server:** the two have to be paired first, at an address.
-  Unless the server passes streams on, a connection that began so has no other way
-  and ends when its path dies, and where no path opens there is no stream. Two
+  Unless the server passes streams on, a connection that began so has no other way:
+  the client has to connect again when its path dies, and where no path opens there is no stream. Two
   machines behind one router may not find each other so. A network that lets its users out through a
   web proxy alone keeps them from the server. Who knows the fingerprint of a
   host can keep its clients from being heard for as long as they go on, if they
@@ -713,10 +725,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   frame at 1080p. What a client without such a card decodes depends on the
   FFmpeg of its system. Fedora's has no HEVC, and its H.264 is a frame late.
   Where a card gives up on a stream the processor goes on with it, if it
-  decodes the codec: a stream of HEVC ends there on Fedora, as nobody tells
-  the host to go on in H.264. A host whose encoder does not take the size of
-  its screen, as NVENC's of H.264 takes none wider than 4,096, ends the
-  stream too ([ADR 0066](adr/0066-what-a-machine-can-do.md)). The floor on
+  decodes the codec, and otherwise the client connects again without it, which
+  the user sees. A screen wider or higher than NVENC encodes, 4,096 in H.264,
+  is made smaller by the processor, and with it all that is written there. The
+  encoder of Windows has a limit too, which nobody asked it for: a larger screen
+  ends the stream there ([ADR 0066](adr/0066-what-a-machine-can-do.md),
+  [ADR 0076](adr/0076-streams-that-go-on.md)). The floor on
   quality was set by the brightness of a desktop made for the purpose, not by
   eye on a real screen. See
   [ADR 0013](adr/0013-hardware-encoding.md),
@@ -733,7 +747,10 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0060](adr/0060-a-linux-client-on-the-card.md).
 - **Window:** in a window beside others, on Windows, a frame waits one to
   two refreshes in the desktop's composition; whether full screen skips it
-  has not been looked at yet. On Wayland a window as large as its display
+  has not been looked at yet. After a reset of the graphics card the window is
+  black until the next frame, and may lack its report and its notices, and
+  video is decoded by the processor from then on; none was
+  seen yet ([ADR 0076](adr/0076-streams-that-go-on.md)). On Wayland a window as large as its display
   may open behind the bars of the desktop. See [ADR 0049](adr/0049-the-window-over-the-whole-display.md). Where
   the system does not say when the display refreshes, as on Linux, a frame
   that waits for the display is shown at the first refresh after the one
@@ -748,7 +765,11 @@ These gaps are deliberate and are closed by the step that first needs them.
   the host chose, and nobody is asked. A client that controls the host can go
   to the next, without being told which there are
   ([ADR 0079](adr/0079-the-display-that-is-shown.md)).
-  Nothing of it was tried on a real desktop yet. While the desktop is locked
+  Nothing of it was tried on a real desktop yet. When the graphics card is lost,
+  as when its driver starts anew, the client connects again and the host opens
+  both on a new device; on Linux a context of CUDA that is lost ends the stream,
+  and those after it until the host is started again
+  ([ADR 0076](adr/0076-streams-that-go-on.md)). While the desktop is locked
   or asks for an administrator, the client goes on seeing the last picture,
   and a host started or connected to then has no screen to show. A display
   on another card than the encoder's comes through memory. A pointer that

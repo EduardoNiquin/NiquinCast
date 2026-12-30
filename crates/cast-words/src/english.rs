@@ -10,6 +10,7 @@ pub(crate) const WORDS: Words = Words {
     stream: Stream {
         waiting: "Connected. The other computer has not shown its screen yet: somebody may \
                   have to allow it there.",
+        again: "The connection was lost. Connecting again, which may take a while.",
         way_out: "Ctrl+Alt+Shift+Q closes this window.",
         stages: Stages {
             host: "host",
@@ -119,7 +120,7 @@ fn trouble(trouble: Trouble) -> &'static str {
              Settings."
         }
         Trouble::RightsChanged => {
-            "What this computer may do there was changed. Connect again to go on."
+            "What this computer may do there was changed. It has to connect again for that."
         }
         Trouble::CannotListen => {
             "The address that this computer listens on is not one of its own. Change it in Settings."

@@ -309,8 +309,17 @@ Then:
         in its window instead of its log alone
   - [ ] Both looked at in a window on a real screen, on Linux and Windows,
         also in full screen
-  - [ ] Words in the window for a client that loses its connection, which
-        still closes without any
+  - [x] Words in the window for a client that loses its connection, which
+        connects again by itself, for up to five minutes
+        ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] A connection cut for a while and taken up again, looked at on two
+        machines: by pulling the cable, by stopping and starting the host, and
+        by taking a laptop from one network to another
+  - [x] Of the windows of one machine the last one opened has the stream, also
+        when an older one is back after it had lost its connection (protocol
+        version 18, [ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] That looked at too: a cable pulled, a second window opened, and the
+        cable put back
   - [ ] Words for the user when the QUIC mappings differ, where TLS says "no
         application protocol"
   - [ ] A client that leaves while the desktop asks for the screen keeps the
@@ -768,6 +777,9 @@ Then:
         controls it, which goes from one to the next. On Linux the desktop asks
         again with a button
         ([ADR 0079](adr/0079-the-display-that-is-shown.md))
+  - [x] A window that is back after its connection, or the graphics card of its
+        host, was lost sees the display that it had turned to
+        ([ADR 0079](adr/0079-the-display-that-is-shown.md))
   - [ ] That tried on a Windows machine with two displays, and *Choose another*
         on a Linux desktop, by the procedure of
         [ADR 0079](adr/0079-the-display-that-is-shown.md)
@@ -854,9 +866,9 @@ Then:
   - [x] A stream that the card gives up on goes on on the processor, as on
         Windows, where the processor decodes its codec
         ([ADR 0066](adr/0066-what-a-machine-can-do.md))
-  - [ ] A stream of HEVC that the card gives up on where the processor
-        decodes H.264 alone, as on Fedora: the client would have to tell its
-        host anew what it decodes
+  - [x] A stream of HEVC that the card gives up on where the processor
+        decodes H.264 alone, as on Fedora: the client connects again without
+        HEVC ([ADR 0076](adr/0076-streams-that-go-on.md))
 - [ ] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
@@ -871,9 +883,13 @@ Then:
   - [ ] `check` run on the laptop, as a host and as a client, and on a real
         desktop of Linux, by the procedure of
         [ADR 0066](adr/0066-what-a-machine-can-do.md)
-  - [ ] A host whose encoder does not take the size of its screen in the codec
-        agreed on, as NVENC takes no H.264 wider than 4,096: the stream ends
-        at its first frame. The codec is agreed on before the screen is open
+  - [x] A host whose encoder does not take the size of its screen in the codec
+        agreed on, as NVENC takes no H.264 wider than 4,096: the picture is
+        made smaller ([ADR 0076](adr/0076-streams-that-go-on.md))
+    - [ ] The same for the encoder of Media Foundation, which nobody asked how
+          large a picture it takes
+    - [ ] The pointer of the host as large over such a picture as it is there:
+          it is drawn as many times too large as the picture was made smaller
 - [ ] All four combinations tested. Linux to Windows and Windows to Linux
       are, by hand with control, on 2026-12-29
 
@@ -1124,9 +1140,10 @@ it is in the way, or between steps.
       network of WSL keeps them. The error says so and how to see which ones are
       kept, and the interface offers a port that is free
       ([ADR 0080](adr/0080-less-to-do-by-hand.md))
-- [ ] A stream of odd width or height on the client: SDL's Rust wrapper
+- [x] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
-      ([audit 0002](audits/0002-after-the-first-stream.md))
+      ([audit 0002](audits/0002-after-the-first-stream.md),
+      [ADR 0076](adr/0076-streams-that-go-on.md))
 - [x] The client on Windows ended in an access violation whenever its
       window closed, since video is decoded on the graphics card: SDL
       unloads the library of Direct3D 11 with its window, and the client
@@ -1134,17 +1151,39 @@ it is in the way, or between steps.
       loaded once it hands the device out. Seen on the laptop on
       2026-12-23, in every run with a window; nothing of the stream was
       lost to it (#37)
-- [ ] The renderer after a reset of the graphics device on Windows: its
-      textures are gone and the next frame ends the session
-- [ ] A host that goes on after an `encode` that failed: the encoder opens
-      anew on the next frame, and the session ends before it can
-- [ ] A limit on the size of a picture a decoder accepts, and a capture
+- [x] The renderer after a reset of the graphics device on Windows: its
+      textures were gone and the next frame ended the session
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] A reset on a real card of Windows: `dxcap -forcetdr`, or the driver
+        turned off and on in the Device Manager, while a stream is shown
+  - [ ] What SDL does not make anew after one: the letters of the report and of
+        the notices. The window would need another renderer of SDL's
+  - [ ] A keyframe asked for after one, so that the window does not stay black
+        over a screen that stands still
+  - [ ] The decoder back on the card after one: the processor decodes from then
+        on until the client is started again
+- [x] A host that goes on after an `encode` that failed
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+- [x] A host on Windows that streams again after its graphics card was lost, as
+      when the driver starts anew: the client connects again, and the capture
+      and the encoders are opened on a new device
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] Seen on a real card: `dxcap -forcetdr` on the host, or its driver turned
+        off and on in the Device Manager, while it streams
+  - [ ] The same on Linux: a context of CUDA that is lost, which NVENC and the
+        capture share, and which nothing tells from another failure yet
+  - [ ] The encoder alone lost, on another card than the screen: the stream ends
+        after five seconds
+  - [ ] Both opened anew within the connection, for the second that a new one
+        takes
+- [x] A limit on the size of a picture a decoder accepts, and a capture
       that survives one buffer that does not add up
-- [ ] Limits of a client that follow its stream instead of the protocol:
-      it accepts messages of up to 64 MiB, and its host can have it hold
-      about 640 MiB, eight such messages waiting and two being put
-      together ([ADR 0020](adr/0020-a-frame-where-it-arrived.md),
-      [ADR 0030](adr/0030-video-on-datagrams.md))
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+- [x] What a hostile host can have its client hold: 864 MiB of messages at the
+      most, and 384 now
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] The 192 MiB that a second way adds, and the 128 of the messages being
+        put together, out of one budget for all the ways
 - [ ] A picture decoded on the processor handed to the renderer in
       FFmpeg's memory, as one on the card is, instead of copied out of it:
       0.06 ms at 1080p ([ADR 0017](adr/0017-decoding-on-the-graphics-card.md))
@@ -1196,10 +1235,9 @@ it is in the way, or between steps.
       ([ADR 0066](adr/0066-what-a-machine-can-do.md))
 - [x] A picture smaller than an NVIDIA card decodes (HEVC from 144x144 on, and
       H.264 from 48x16 on, on an RTX 3060 Ti) is refused with those sizes, and
-      the processor decodes it where it has the codec
-- [ ] The same on a client whose processor decodes no HEVC, as with Fedora's
-      FFmpeg: it still ends, though its card would take H.264. The two settle on
-      a codec before the host has said how large its picture is
+      the processor decodes it where it has the codec. Where it does not, as with
+      Fedora's FFmpeg, the client connects again without HEVC
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
 - [ ] The CUDA driver is loaded and bound by hand in three crates, each with
       the functions it calls: `cast-capture`, `cast-codec` and `cast-render`.
       One home for it would be a foundation crate
@@ -1248,11 +1286,14 @@ it is in the way, or between steps.
 - [x] Opening the screen waits for the user's answer without looking at the
       stop signal
       ([ADR 0051](adr/0051-a-host-that-says-why-not.md)) (#50)
-- [ ] A test of `cast-session` fails now and then with every processor taken
+- [x] A test of `cast-session` failed now and then with every processor taken
       twice over, 7 times in 120 runs:
       `a_frame_reaches_the_decoder_with_the_room_a_decoder_reads_past_its_end`
-      in `tests/quic.rs`, whose host ends with "closed". It did before ADR
-      0051 too. Nobody has looked for the cause
+      in `tests/quic.rs`. It was the client that ended with "closed", and not
+      its host: its first ping came when the host had closed already, and a
+      ping that failed ended the stream. That was put right on 2026-12-28,
+      after this was written down. The test passed 250 runs of 250 beside 32
+      busy loops, and with that change taken back it failed again
 - [x] An unused-dependency gate, and `tracing-subscriber` without the
       default features it does not use
       ([ADR 0067](adr/0067-gates-that-hold.md))
@@ -1262,11 +1303,10 @@ it is in the way, or between steps.
         behind
 - [x] `CLAUDE.md` said no `println!` outside `xtask`; `cast-core` has one,
       justified, for errors before logging starts
-- [ ] A client that is seconds behind when its host closes ends with an
-      error: it has not seen the end yet, and a ping or a request for a
-      keyframe fails on the closed connection. Seen twice of two with a 4K
-      stream to a decoder held to half a core
-      ([ADR 0035](adr/0035-a-client-says-what-it-decodes.md))
+- [x] A client that was seconds behind when its host closed ended with an
+      error: a ping failed on the closed connection, and the second it then
+      waited to hear how the connection had ended went by while it decoded.
+      It counts now only while it has nothing left to do
 - [ ] What a client says of its decoder, on a decoder that works on the
       card while `decode` returns, as one on Windows may: the time a call
       takes would not be the time a frame takes

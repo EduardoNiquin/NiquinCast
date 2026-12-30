@@ -159,6 +159,7 @@ fn greet(connection: &mut Connection) {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
     let sender = &mut connection.sender;
     sender.send(Delivery::Reliable, hello.encode()).unwrap();

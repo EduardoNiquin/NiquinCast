@@ -60,6 +60,13 @@ pub(super) fn start(sound: ClientSound) -> Option<(Box<dyn Player>, Hearing)> {
 }
 
 impl Hearing {
+    /// Takes note that another stream begins, whose sound has nothing to do
+    /// with that of the one before.
+    pub(super) fn begin_anew(&mut self) {
+        self.buffer().begin_anew();
+        self.counted.0 = None;
+    }
+
     /// Takes the sound in `packet` at `now`, and counts in `meter` what was
     /// heard since the last. `clocks` says how old that was.
     pub(super) fn take(

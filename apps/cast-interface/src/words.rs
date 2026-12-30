@@ -67,6 +67,7 @@ pub(crate) struct Words {
     pub(crate) of_computer: fn(&str, &str) -> String,
     pub(crate) is_open: &'static str,
     /// How many milliseconds a picture takes from the other computer.
+    pub(crate) stream_lost: &'static str,
     pub(crate) picture_takes: fn(u64) -> String,
     pub(crate) address: &'static str,
     pub(crate) address_note: &'static str,

@@ -161,6 +161,7 @@ mod tests {
         Message::Hello {
             version: 7,
             codecs: Vec::new(),
+            window: None,
         }
     }
 

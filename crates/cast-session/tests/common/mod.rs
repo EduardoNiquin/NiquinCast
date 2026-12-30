@@ -4,6 +4,7 @@
 
 pub(crate) mod links;
 pub(crate) mod serving;
+pub(crate) mod window;
 
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -24,7 +25,8 @@ use cast_session::{
 };
 use cast_transport::backend::loopback;
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, TransportError,
+    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received,
+    TransportError,
 };
 
 pub(crate) const SIZE: Size = Size::new(16, 9);
@@ -275,6 +277,53 @@ pub(crate) fn eventually(mut condition: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// What a scripted connection is hung up on with, which takes no notice.
+struct Nothing;
+
+impl HangUp for Nothing {
+    fn hang_up(&self) {}
+}
+
+/// The sending half of a client whose host hears its greeting and nothing
+/// after it: the connection fails to take the rest.
+#[derive(Default)]
+pub(crate) struct OnlyGreets {
+    greeted: bool,
+}
+
+impl MessageSender for OnlyGreets {
+    fn send(&mut self, _delivery: Delivery, _message: Vec<u8>) -> Result<(), TransportError> {
+        if std::mem::replace(&mut self.greeted, true) {
+            return Err(TransportError::Lost("the peer is gone".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn is_congested(&mut self) -> bool {
+        false
+    }
+
+    fn capacity(&self) -> Option<u64> {
+        None
+    }
+
+    fn was_interrupted(&mut self) -> bool {
+        false
+    }
+
+    fn prompt(&self) -> Box<dyn PromptSender> {
+        unimplemented!("there is no sound here")
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        Box::new(Nothing)
+    }
+
+    fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
 /// A message as the transport hands it over, and when it says the message
 /// arrived.
 pub(crate) type Arrived = (Vec<u8>, Instant);
@@ -433,6 +482,7 @@ impl NotingClient {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION,
             codecs,
+            window: None,
         };
         host.hand(vec![(hello.encode(), Instant::now())]);
         assert!(matches!(
@@ -568,6 +618,10 @@ impl MessageSender for WatchedSender {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         self.inner.prompt()
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        self.inner.hang_up()
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

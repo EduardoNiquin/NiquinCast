@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use cast_core::going::By;
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, mpsc, watch as signal};
+use tokio::sync::{Notify, watch as signal};
 use tokio::time::{MissedTickBehavior, interval};
 
 use self::beat::{BEAT_INTERVAL, Beat};
@@ -48,13 +48,13 @@ pub(super) use self::search::Search;
 use self::sender::WaysSender;
 use self::unconfirmed::Unconfirmed;
 use self::watch::Watch;
-use super::config::RECEIVE_QUEUE_CAPACITY;
 use super::datagrams::Datagrams;
 use super::direct::Found;
-use super::inbox::{End, Event, Inbox};
-use super::line::{CLOSE_MOVED, Line, Violation};
+use super::inbox::{End, Inbox};
+use super::line::{CLOSE_MOVED, Line, Loss, Violation};
 use super::link::{self, Aside, Endpoint};
 use super::outgoing::Outgoing;
+use super::queue::{Event, Queue};
 use super::receiver::QuicReceiver;
 use crate::{Connection, HangUp, ReceiveLimits, Route, TransportError};
 
@@ -84,7 +84,7 @@ pub(super) struct Ways {
     route: Route,
     limits: ReceiveLimits,
     stall_timeout: Duration,
-    events: mpsc::Sender<Event>,
+    queue: Queue,
     /// How many reliable messages were taken, from all the ways together.
     /// Held while one is handed on, so that they stay in order.
     taken: tokio::sync::Mutex<u64>,
@@ -112,7 +112,7 @@ struct State {
     farewell: Farewell,
     /// How the whole connection ended, once it has: in order, or for the
     /// reason given.
-    ended: Option<Result<(), String>>,
+    ended: Option<Result<(), Loss>>,
     /// Whether the receiving half was told that it did.
     end_told: bool,
 }
@@ -170,13 +170,13 @@ pub(super) fn establish(
     limits: ReceiveLimits,
     stall_timeout: Duration,
 ) -> (Connection, Box<dyn HangUp>) {
-    let (events, queue) = mpsc::channel(RECEIVE_QUEUE_CAPACITY);
+    let (queue, events) = Queue::within(limits);
     let runtime = endpoint.runtime.handle();
     let (first, by) = match first {
         First::Given(first) => (first, By::Address),
         First::Relayed(first) => (first, By::Server),
     };
-    let ways = Ways::beginning_with(first.clone(), by, runtime, events, limits, stall_timeout);
+    let ways = Ways::beginning_with(first.clone(), by, runtime, queue, limits, stall_timeout);
     endpoint.runtime.spawn(beat(Arc::clone(&ways)));
     endpoint.runtime.spawn(search.run(Arc::clone(&ways), first));
 
@@ -194,7 +194,7 @@ pub(super) fn establish(
     });
     let connection = Connection {
         sender: Box::new(WaysSender::new(Arc::clone(&owner))),
-        receiver: Box::new(QuicReceiver::new(owner, Arc::clone(endpoint), queue)),
+        receiver: Box::new(QuicReceiver::new(owner, Arc::clone(endpoint), events)),
         route,
     };
     (connection, hang_up)
@@ -206,19 +206,19 @@ struct WaysHangUp(Arc<Ways>);
 
 impl HangUp for WaysHangUp {
     fn hang_up(&self) {
-        self.0.finish(Err(DROPPED.to_owned()));
+        self.0.finish(Err(Loss::gone(DROPPED)));
     }
 }
 
 // What the ways themselves do.
 impl Ways {
     /// Those of a connection that has only the `first`, which goes `by` that
-    /// way and which `runtime` drives. What comes is left with `events`.
+    /// way and which `runtime` drives. What comes is left in `queue`.
     fn beginning_with(
         first: quinn::Connection,
         by: By,
         runtime: &Handle,
-        events: mpsc::Sender<Event>,
+        queue: Queue,
         limits: ReceiveLimits,
         stall_timeout: Duration,
     ) -> Arc<Self> {
@@ -229,7 +229,7 @@ impl Ways {
             route,
             limits,
             stall_timeout,
-            events,
+            queue,
             taken: tokio::sync::Mutex::new(0),
             state: Mutex::new(State {
                 first: None,
@@ -338,7 +338,7 @@ impl Ways {
         if works {
             self.route.turns_to(self.begins_by);
         } else {
-            state.end(Err(why.to_owned()));
+            state.end(Err(Loss::gone(why)));
         }
         drop(state);
         path.leave();
@@ -379,7 +379,7 @@ impl Ways {
 
     /// Ends the whole connection as `end` says, unless it has ended, and closes
     /// its ways.
-    fn finish(&self, end: Result<(), String>) {
+    fn finish(&self, end: Result<(), Loss>) {
         {
             // At once: a task that hears of the end lets go of its stream, and
             // on a way that is still open that says that all is in order.
@@ -395,8 +395,8 @@ impl Ways {
 impl Ways {
     /// Where unreliable messages are left: they need no order, and those of
     /// a way that is no longer in use still count.
-    pub(super) const fn events(&self) -> &mpsc::Sender<Event> {
-        &self.events
+    pub(super) const fn queue(&self) -> &Queue {
+        &self.queue
     }
 
     /// Takes the reliable message `number`, unless it has come already by
@@ -416,12 +416,12 @@ impl Ways {
         }
         // Counted once there is a place for it, and handed on in the same
         // breath: a task that ends while it waits has taken nothing.
-        let Ok(place) = self.events.reserve().await else {
+        let Some(place) = self.queue.place_for(message.len()).await else {
             return Ok(());
         };
         *taken += 1;
         self.state().taken = *taken;
-        place.send(Event::Message(message, Instant::now()));
+        place.leave(message, Instant::now());
         Ok(())
     }
 
@@ -457,9 +457,9 @@ impl Ways {
         self.state().read_out(number);
         match end {
             End::InOrder => self.finish(Ok(())),
-            End::Broken(reason) => self.finish(Err(reason)),
-            End::Lost(reason) if number == FIRST => self.first_way_ended(reason),
-            End::Lost(reason) => self.give_up(number, &reason),
+            End::Broken(loss) => self.finish(Err(loss)),
+            End::Lost(loss) if number == FIRST => self.first_way_ended(loss),
+            End::Lost(loss) => self.give_up(number, &loss.to_string()),
         }
         let told = {
             let mut state = self.state();
@@ -467,20 +467,19 @@ impl Ways {
             state.end_to_tell()
         };
         if let Some(event) = told {
-            // Nobody is listening if the receiver is already gone.
-            let _ = self.events.send(event).await;
+            self.queue.say(event).await;
         }
     }
 
-    /// The first way ended for `reason`: the connection goes on for as long
+    /// The first way ended as `loss` says: the connection goes on for as long
     /// as the direct path works, if there is one.
-    fn first_way_ended(&self, reason: String) {
+    fn first_way_ended(&self, loss: Loss) {
         let mut state = self.state();
         if state.direct.is_none() {
-            state.end(Err(reason));
+            state.end(Err(loss));
         } else if state.ended.is_none() {
             tracing::warn!(
-                reason,
+                reason = %loss,
                 "the first way is gone: if the direct path stops working too, the connection ends"
             );
         }
@@ -519,7 +518,7 @@ impl State {
         None
     }
 
-    fn end(&mut self, end: Result<(), String>) {
+    fn end(&mut self, end: Result<(), Loss>) {
         self.ended.get_or_insert(end);
     }
 
@@ -554,7 +553,7 @@ impl State {
         }
         let event = match end {
             Ok(()) => Event::Ended,
-            Err(reason) => Event::Lost(reason.clone()),
+            Err(loss) => Event::Lost(loss.clone()),
         };
         self.end_told = true;
         Some(event)
@@ -565,7 +564,7 @@ impl State {
         let end = self.ended.as_ref()?;
         Some(match end {
             Ok(()) => TransportError::Closed,
-            Err(reason) => TransportError::Lost(reason.clone()),
+            Err(loss) => loss.clone().into(),
         })
     }
 }
@@ -608,7 +607,7 @@ impl Owner {
     /// Closes every way, and waits until their last packets have left, but
     /// for those of the first, whose endpoint does.
     fn let_go(&self) {
-        self.ways.finish(Err(DROPPED.to_owned()));
+        self.ways.finish(Err(Loss::gone(DROPPED)));
         let (direct, first) = {
             let mut state = self.ways.state();
             (state.direct.take(), state.first.take())

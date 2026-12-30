@@ -57,6 +57,14 @@ impl Capturer for DxgiCapturer {
     fn show_next_display(&mut self) {
         self.display.turn_to_the_next();
     }
+
+    fn display(&self) -> Option<String> {
+        self.display.shown().map(str::to_owned)
+    }
+
+    fn show_display(&mut self, id: &str) {
+        self.display.turn_to(id);
+    }
 }
 
 #[cfg(test)]

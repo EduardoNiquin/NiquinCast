@@ -9,7 +9,7 @@ use cast_capture::{CaptureError, Captured, Capturer, Region};
 use cast_frame::{Pad, PadSlot, Rumble, Size};
 use cast_input::{Action, Gamepads, Injector, InputError, OnRumble};
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, Route,
+    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received, Route,
     TransportError,
 };
 
@@ -105,6 +105,10 @@ impl MessageSender for Sink {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         unimplemented!("there is no sound here")
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        unimplemented!("nobody hangs up here")
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

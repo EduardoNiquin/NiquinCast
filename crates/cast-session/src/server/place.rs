@@ -8,6 +8,7 @@ use cast_proto::Refusal;
 use cast_transport::Route;
 
 use super::eviction::Eviction;
+use super::opened::Opened;
 use crate::StopSignal;
 
 /// The place of the client a host streams to.
@@ -15,7 +16,9 @@ use crate::StopSignal;
 /// Whoever has it keeps it from every other client for as long as its
 /// stream lasts. The same client that comes again takes it over from its
 /// own connection: that one crashed, or its network changed, and nobody
-/// knows yet. The newest connection of a client is the one that counts.
+/// knows yet. The newest connection of a client is the one that counts, unless
+/// it is that of a window which was opened before the one that has
+/// the place.
 /// And the host may take the place from a client that is to have it no
 /// longer.
 ///
@@ -41,13 +44,21 @@ struct State {
 
 #[derive(Debug)]
 struct Holder {
-    client: Fingerprint,
-    /// What it may do for as long as it has the place.
-    may: Rights,
+    is: Claimant,
     claim: u64,
-    eviction: Eviction,
+}
+
+/// A connection of a client that is to have the place.
+#[derive(Debug)]
+pub(super) struct Claimant {
+    pub(super) client: Fingerprint,
+    /// What it may do for as long as it has the place.
+    pub(super) may: Rights,
+    pub(super) opened: Opened,
+    /// Ordered when it is to have the place no longer.
+    pub(super) eviction: Eviction,
     /// How its stream gets to it.
-    route: Route,
+    pub(super) route: Route,
 }
 
 /// What came of a claim to the place.
@@ -58,8 +69,8 @@ pub(super) enum Claim<'a> {
     /// Another client has it.
     TakenByAnother,
     /// It was taken from the claimant before it had it, for this reason: a
-    /// newer connection of the same client claimed it meanwhile, or the
-    /// client may no longer come in.
+    /// newer connection of the same client claimed it meanwhile, the user has
+    /// opened another window since, or the client may no longer come in.
     Evicted(Refusal),
     /// A stop was requested first.
     Stopped,
@@ -70,50 +81,44 @@ impl Place {
     #[must_use]
     pub fn holder(&self) -> Option<(Fingerprint, Rights)> {
         let state = self.state();
-        state.holder.as_ref().map(|h| (h.client, h.may))
+        state.holder.as_ref().map(|h| (h.is.client, h.is.may))
     }
 
     /// How the stream of the client that has the place gets to it.
     #[must_use]
     pub fn going(&self) -> Option<Going> {
         let state = self.state();
-        state.holder.as_ref().map(|holder| holder.route.now())
+        state.holder.as_ref().map(|h| h.is.route.now())
     }
 
     /// Whether a client other than `client` has the place.
     pub(super) fn is_taken_from(&self, client: Fingerprint) -> bool {
         let state = self.state();
-        state.holder.as_ref().is_some_and(|h| h.client != client)
+        state.holder.as_ref().is_some_and(|h| h.is.client != client)
     }
 
-    /// Claims the place for a new connection of `client` by `route`, which may
-    /// do what `may` says, until `eviction` is ordered. An older one that has it is
-    /// told to end, and this waits until its stream has, however long that
-    /// takes, or until `stop` is requested.
-    pub(super) fn claim(
-        &self,
-        client: Fingerprint,
-        may: Rights,
-        route: &Route,
-        eviction: &Eviction,
-        stop: &StopSignal,
-    ) -> Claim<'_> {
+    /// Claims the place for a new connection, the `claimant`, until its
+    /// eviction is ordered. An older one of the same client that has it is told
+    /// to end, and this waits until its stream has, however long that takes, or
+    /// until `stop` is requested.
+    pub(super) fn claim(&self, claimant: Claimant, stop: &StopSignal) -> Claim<'_> {
         let mut state = self.state();
-        if let Some(holder) = &state.holder {
-            if holder.client != client {
+        if let Some(Holder { is: holder, .. }) = &state.holder {
+            if holder.client != claimant.client {
                 return Claim::TakenByAnother;
+            }
+            if !holder.opened.gives_way_to(&claimant.opened) {
+                return Claim::Evicted(Refusal::Replaced);
             }
             holder.eviction.order(Refusal::Replaced);
             self.changed.notify_all();
         }
         state.claims += 1;
         let claim = state.claims;
+        let eviction = claimant.eviction.clone();
         state.holder = Some(Holder {
-            client,
-            may,
+            is: claimant,
             claim,
-            eviction: eviction.clone(),
-            route: route.clone(),
         });
 
         while state.in_use && !stop.is_requested() && eviction.reason().is_none() {
@@ -135,7 +140,7 @@ impl Place {
         Claim::Granted(Held {
             place: self,
             claim,
-            eviction: eviction.clone(),
+            eviction,
         })
     }
 
@@ -149,7 +154,7 @@ impl Place {
         let holder = {
             let state = self.state();
             let holder = state.holder.as_ref();
-            holder.map(|h| (h.client, h.may, h.eviction.clone()))
+            holder.map(|h| (h.is.client, h.is.may, h.is.eviction.clone()))
         };
         // Asked without the lock: it may take a look into a file.
         if let Some((client, may, eviction)) = holder
@@ -226,14 +231,22 @@ mod tests {
         stop
     }
 
-    /// Claims `place` for a connection that only the place has evicted.
+    /// Claims `place` for a connection that only the place has evicted, of a
+    /// window that was just opened.
     fn claim<'a>(
         place: &'a Place,
         client: Fingerprint,
         may: Rights,
         stop: &StopSignal,
     ) -> Claim<'a> {
-        place.claim(client, may, &Route::default(), &Eviction::default(), stop)
+        let claimant = Claimant {
+            client,
+            may,
+            opened: Opened::said_by(None, Instant::now()),
+            eviction: Eviction::default(),
+            route: Route::default(),
+        };
+        place.claim(claimant, stop)
     }
 
     fn granted(claim: Claim<'_>) -> Held<'_> {
@@ -325,6 +338,29 @@ mod tests {
             assert!(newest.join().unwrap());
         });
         assert!(!place.is_taken_from(client(2)));
+    }
+
+    #[test]
+    fn a_window_that_was_opened_before_the_one_that_has_the_place_leaves_it_there() {
+        let (place, stop) = (Place::default(), stop_in_the_end());
+        let newer = granted(claim(&place, client(1), Rights::Watch, &stop));
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(5));
+        let older = Claimant {
+            client: client(1),
+            may: Rights::Watch,
+            opened: Opened::said_by(None, long_ago.unwrap()),
+            eviction: Eviction::default(),
+            route: Route::default(),
+        };
+
+        let too_late = place.claim(older, &stop);
+
+        assert!(
+            matches!(too_late, Claim::Evicted(Refusal::Replaced)),
+            "got {too_late:?}"
+        );
+        assert!(!newer.evicted().is_requested());
+        assert!(place.is_taken_from(client(2)));
     }
 
     #[test]

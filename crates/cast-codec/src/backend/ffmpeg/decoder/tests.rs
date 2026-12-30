@@ -62,6 +62,31 @@ fn pictures_come_in_order_and_at_most_a_frame_late() {
 }
 
 #[test]
+fn no_picture_of_the_stream_before_comes_after_another_has_begun() {
+    for mut decoder in every(None) {
+        let codec = decoder.codec();
+        let stream = testdata::stream(codec).unwrap();
+        for frame in &stream {
+            decoder.decode(frame.clone()).unwrap();
+        }
+
+        decoder.begin_anew();
+        let later = |frame: &EncodedFrame| EncodedFrame {
+            pts: frame.pts + Duration::from_secs(10),
+            ..frame.clone()
+        };
+        let made: Vec<Duration> = stream
+            .iter()
+            .filter_map(|frame| decoder.decode(later(frame)).unwrap())
+            .map(|picture| picture.pts())
+            .collect();
+
+        assert!(made.len() >= 2, "{codec:?}: {made:?}");
+        assert_eq!(made[0], Duration::from_secs(10), "{codec:?}");
+    }
+}
+
+#[test]
 fn a_frame_of_another_codec_is_refused() {
     let mut decoder = decoder(Codec::H264).unwrap();
     let frame = EncodedFrame {
@@ -106,6 +131,26 @@ fn bytes_that_are_no_stream_are_an_error_and_the_decoder_goes_on_after_them() {
         "{} pictures followed the noise",
         after.len()
     );
+}
+
+#[test]
+fn a_stream_of_larger_pictures_than_a_decoder_is_to_make_is_refused() {
+    let stream = testdata::stream(Codec::H264).unwrap();
+    let mut decoder = decoder(Codec::H264).unwrap();
+    let size = pictures(&mut decoder)[0].1.size();
+    let within = |most_pixels| {
+        let mut decoder = FfmpegDecoder::within(most_pixels, Codec::H264, None).unwrap();
+        let frames = stream.iter().cloned();
+        let made: Vec<_> = frames.map(|frame| decoder.decode(frame)).collect();
+        made.iter()
+            .filter(|made| matches!(made, Ok(Some(_))))
+            .count()
+    };
+    let pixels = size.width * size.height;
+
+    // FFmpeg counts a little of what is around them.
+    assert!(within(2 * pixels) >= 2);
+    assert_eq!(within(pixels / 2), 0);
 }
 
 /// Windows has a graphics card that draws in software on every machine,

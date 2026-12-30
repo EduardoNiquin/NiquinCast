@@ -396,15 +396,24 @@ tells the user itself, by the exit code
 ([ADR 0069](docs/adr/0069-an-interface.md)). A client that crashed can be
 started again at once: it takes its place back from its own old connection.
 
+A client whose connection is lost connects again by itself, for up to five
+minutes, by the same ways as at first. Its window stays, with the last picture,
+and says so. Close it to end the stream. If you open another window meanwhile,
+that one keeps the stream, and the first one stops. After a refusal, or once the
+host has stopped, the client does not try again, unless what it may do was
+changed there: then it is back at once, with that
+([ADR 0076](docs/adr/0076-streams-that-go-on.md)).
+
 If that address leads the long way round, as one of a VPN may, the two look for
 a path between the public addresses of both machines, through the routers of
 both and without opening a port in either, and go over to it if it is the faster
 one. Each asks a public STUN server for its own address then. They do so only
-when the way by the address takes 10 ms there and back or more, or is through a server
-of yours (below), so in one house nobody is asked. The title of the window says which way the stream goes, and so
-does the interface at either machine. `--no-direct`, or the switch in *Settings*,
-turns that off, at one machine for both; the other says so where a path might
-have helped. When that path stops working, the picture stands still for a moment and goes
+when the way by the address takes 10 ms there and back or more, or is through a
+server of yours (below), so in one house nobody is asked. The title of the window
+says which way the stream goes, and so does the interface at either machine.
+`--no-direct`, or the switch in *Settings*, turns that off, at one machine for
+both; the other says so where a path might have helped. When that path stops
+working, the picture stands still for a moment and goes
 on by the address you gave; the two look for a direct path again and take it
 once there is one.
 

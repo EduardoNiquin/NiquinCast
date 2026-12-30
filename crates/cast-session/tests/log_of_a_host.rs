@@ -87,7 +87,12 @@ fn say(address: &LoopbackAddress, number: u8, message: Vec<u8>) -> Connection {
 
 fn hello(version: u16, codecs: &[Codec]) -> Vec<u8> {
     let codecs = codecs.to_vec();
-    Message::Hello { version, codecs }.encode()
+    Message::Hello {
+        version,
+        codecs,
+        window: None,
+    }
+    .encode()
 }
 
 #[test]

@@ -46,6 +46,7 @@ fn hello(version: u16, codecs: &[Codec]) -> Message {
     Message::Hello {
         version,
         codecs: codecs.to_vec(),
+        window: None,
     }
 }
 

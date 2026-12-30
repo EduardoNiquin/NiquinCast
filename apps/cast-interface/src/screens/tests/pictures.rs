@@ -55,7 +55,7 @@ fn shows_the_laptop(window: &mut Window, by: By, is_path_declined: bool) {
     computers.connect(machine.as_ref(), &settings, "192.0.2.23:47800", false);
     let millis = if by == By::DirectPath { 20 } else { 163 };
     machine.watched.set(Some(Watched {
-        going: going(by, is_path_declined),
+        going: Some(going(by, is_path_declined)),
         latency: Some(Duration::from_millis(millis)),
     }));
 }
@@ -71,6 +71,13 @@ fn of_the_streams() -> Vec<Sight> {
         }),
         ("computers-without-a-path", some_computers(), |window| {
             shows_the_laptop(window, By::Address, true);
+        }),
+        ("computers-connecting-again", some_computers(), |window| {
+            shows_the_laptop(window, By::DirectPath, false);
+            window.machine.watched.set(Some(Watched {
+                going: None,
+                latency: None,
+            }));
         }),
         ("this-computer-by-a-direct-path", some_clients(), |window| {
             window.turn_to(Page::ThisComputer);

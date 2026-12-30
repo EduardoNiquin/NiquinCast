@@ -8,6 +8,16 @@ use super::in_turn::InTurn;
 use super::{name_of, trial};
 use crate::Decoder;
 
+/// The most pixels of a picture that a decoder of video makes: those of a
+/// display of 8K, 7,680 by 4,320, in whole blocks of any codec and with a
+/// little to spare.
+///
+/// A few bytes of a stream say how large its pictures are, and a decoder
+/// keeps room for up to seventeen of them. Without a limit a host could have
+/// its client ask for gigabytes with one small message.
+#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
+pub(super) const MOST_PIXELS: u32 = 8_192 * 4_352;
+
 /// The video codecs a decoder is looked for, most wanted first.
 const DECODED: [Codec; 2] = [Codec::Hevc, Codec::H264];
 
@@ -94,7 +104,8 @@ impl<'a> Backends<'a> {
     /// What each has for `codec`, the most wanted first.
     fn of(&self, codec: Codec) -> Vec<Candidate> {
         let _ = (codec, self.device);
-        vec![
+        #[allow(unused_mut, reason = "a build without FFmpeg adds nothing")]
+        let mut candidates = vec![
             #[cfg(all(target_os = "linux", feature = "nvdec"))]
             Candidate {
                 backend: "NVDEC",
@@ -103,18 +114,28 @@ impl<'a> Backends<'a> {
                     boxed(decoder)
                 }),
             },
-            #[cfg(feature = "ffmpeg")]
-            Candidate {
-                backend: "FFmpeg",
-                // What a card is on Linux, FFmpeg cannot share: it is for
-                // NVDEC there.
-                decoder: boxed(super::ffmpeg::FfmpegDecoder::of(
-                    codec,
-                    self.device.filter(|_| cfg!(not(target_os = "linux"))),
-                )),
-            },
-        ]
+        ];
+        // What a card is on Linux, FFmpeg cannot share: it is for NVDEC
+        // there.
+        #[cfg(feature = "ffmpeg")]
+        candidates.extend(
+            on_the_card_and_off(self.device.filter(|_| cfg!(not(target_os = "linux")))).map(
+                |device| Candidate {
+                    backend: "FFmpeg",
+                    decoder: boxed(super::ffmpeg::FfmpegDecoder::of(codec, device)),
+                },
+            ),
+        );
+        candidates
     }
+}
+
+/// Where decoders of one backend decode that may share the card `device`, most
+/// wanted first: on the card, and without it. A card that was reset takes
+/// nothing any more from whoever had it before, not even a stream begun anew.
+#[cfg(feature = "ffmpeg")]
+fn on_the_card_and_off<T>(device: Option<T>) -> impl Iterator<Item = Option<T>> {
+    device.map(Some).into_iter().chain([None])
 }
 
 /// `decoder` as any other, or why there is none.
@@ -162,6 +183,15 @@ mod tests {
     #[test]
     fn the_ffmpeg_built_for_windows_decodes_hevc_and_h264() {
         assert_eq!(codecs_found(), [Codec::Hevc, Codec::H264]);
+    }
+
+    #[cfg(feature = "ffmpeg")]
+    #[test]
+    fn a_decoder_on_the_card_has_one_without_it_behind_it() {
+        let places = |device| on_the_card_and_off(device).collect::<Vec<_>>();
+
+        assert_eq!(places(Some("card")), [Some("card"), None]);
+        assert_eq!(places(None), [None]);
     }
 
     #[test]

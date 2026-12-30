@@ -115,6 +115,7 @@ fn greet(mut connection: Connection) -> Greeted {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
     connection
         .sender

@@ -334,7 +334,7 @@ fn how_a_stream_goes_is_said_while_it_is_open() {
     ];
     for (going, said, misses_a_path) in ways {
         window.machine.watched.set(Some(Watched {
-            going,
+            going: Some(going),
             latency: Some(Duration::from_micros(20_400)),
         }));
         window.settle();
@@ -344,9 +344,18 @@ fn how_a_stream_goes_is_said_while_it_is_open() {
         assert_eq!(window.says(no_path), misses_a_path, "{going:?}");
     }
 
+    // Nothing that was true of the connection before is said while it is lost.
+    window.machine.watched.set(Some(Watched {
+        going: None,
+        latency: None,
+    }));
+    window.settle();
+    assert!(window.says("The connection was lost, and is made again"));
+    assert!(!window.says("by a direct path") && !window.says("ms late"));
+
     window.machine.client_ends("192.0.2.1:47800", Ok(()));
     window.settle();
-    assert!(!window.says("by a direct path"));
+    assert!(!window.says("The connection was lost"));
 }
 
 #[test]

@@ -54,7 +54,14 @@ fn send(connection: &mut Connection, message: &Message) {
 fn greet(connection: &mut Connection) {
     let codecs = vec![Codec::Raw];
     let version = PROTOCOL_VERSION;
-    send(connection, &Message::Hello { version, codecs });
+    send(
+        connection,
+        &Message::Hello {
+            version,
+            codecs,
+            window: None,
+        },
+    );
 }
 
 /// A host played by the test, whose stream clock is its own.
@@ -438,7 +445,7 @@ fn whoever_asks_is_told_how_the_stream_goes_and_how_late_its_pictures_are() {
     client.finished().unwrap();
     let told = told.lock().unwrap();
     let (going, latency) = told.first().expect("nobody was told");
-    assert_eq!(going.by, By::Address);
+    assert_eq!(going.expect("there is a stream").by, By::Address);
     let latency = latency.expect("it is known");
     assert!(
         (200 * MS..200 * MS + SLACK).contains(&latency),

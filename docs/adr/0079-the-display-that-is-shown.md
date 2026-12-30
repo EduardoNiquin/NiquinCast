@@ -4,8 +4,8 @@
 - Date: 2026-12-29
 - Refines: 0011 (the desktop asks again when its user wants that), 0057 (a
   Windows host shows any display), 0061 (what a client does goes by the region
-  of that one), 0066 (what a program finds out for another to read) and 0069
-  (what the interface asks of a host)
+  of that one), 0066 (what a program finds out for another to read), 0069
+  (what the interface asks of a host) and 0076 (what a window that is back sees)
 
 ## Context
 
@@ -53,8 +53,19 @@ is asked for after each wait, and the pointer goes by it (0061).
 - **The next one is the one after what is seen**, which need not be the one that
   would be chosen now: a chosen display that is back while the main one stands
   in for it is not taken for the one that somebody looks at.
-- It holds for that stream. The next one begins with what was chosen at the
+- It holds for that window. The next one begins with what was chosen at the
   host, which nobody far away has changed.
+- **A window whose connection was lost and is back (0076) sees the display that
+  it had.** To its user it is the same stream, and it would be odd to have to
+  turn to that display again after each moment without a network. The host keeps
+  which display the last window was shown, for as long as no other window is
+  streamed to and the host runs, and knows the window by the number in its
+  greeting. So it is also after the graphics card was lost, which the host takes
+  for its client to connect again: it opens the display that was shown, and not
+  the first one. If that one is not there for the moment, the main one stands in
+  for it as ever.
+- One that may only watch by the time it is back sees what was chosen at the
+  host, as whoever watches does.
 - The stream goes on: the display is let go of and another is asked for, as
   after a change of its mode. The picture may change its size, which a stream
   could already.
@@ -111,6 +122,10 @@ By hand, on Windows with two displays:
 3. In the client, Ctrl+Alt+Shift+D: the other display, in a second or less,
    and the pointer on it. Again: back.
 4. With a client that may only watch, the same keys do nothing.
+   With one that controls, on the second display: the network of the client off
+   for ten seconds, and on again. It is back on the second display. The same after
+   Win+Ctrl+Shift+B at the host, which starts the driver of the card anew. A client
+   that is closed and opened begins with the chosen one.
 5. Unplug the chosen display while it is streamed: the main one is seen.
 
 On Linux, *Choose another* opens the question of the desktop; what is chosen

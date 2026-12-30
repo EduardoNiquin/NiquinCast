@@ -8,16 +8,16 @@
 //! The window waits for the display to refresh before it shows a frame,
 //! unless it is told to show each one at once. It can cover the whole
 //! display, and show over the picture how the stream is doing. What the host
-//! plays is heard beside it, where this machine has an output. The host is
+//! plays is heard beside it, where this machine has an output. When the
+//! connection is lost it is made again, by the same ways as at first. The host is
 //! one that this machine was paired with, or whose fingerprint its user
 //! gives.
 
 mod check;
 mod hosts;
+mod reach;
 mod trouble;
 
-use std::io;
-use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ExitCode;
 
 use anyhow::Context;
@@ -29,19 +29,19 @@ use cast_codec::backend::raw::RawDecoder;
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_frame::GpuDevice;
-use cast_identity::{Fingerprint, Identity, KnownHosts};
+use cast_identity::{Identity, KnownHosts};
 use cast_local::{Teller, Watched};
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 use cast_rendezvous::ServerAddress;
 use cast_session::{ClientPipeline, ClientSound, StopSignal};
-use cast_transport::Connection;
-use cast_transport::backend::quic::{self, Direct};
+use cast_transport::backend::quic::Direct;
 use cast_words::Language;
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 use crate::hosts::{HostOptions, NotPaired};
+use crate::reach::{Ways, found_at};
 
 /// What the title bar of the window says.
 const WINDOW_TITLE: &str = "NiquinCast";
@@ -200,7 +200,15 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
         }
         return Err(NotPaired(host.to_owned()).into());
     };
-    let connection = connect(cli, host, addresses, server, expected, &identity)
+    let ways = Ways {
+        host: host.to_owned(),
+        direct: (!cli.no_direct).then(Direct::default),
+        server,
+        expected,
+        identity,
+    };
+    let connection = ways
+        .connect()
         .with_context(|| format!("could not reach `{host}`"))?;
 
     // Only now is there something to end in an orderly way: until here, a
@@ -208,8 +216,9 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     let stop = stop_on_interrupt()?;
     // Opened last, so that a host that cannot be reached shows no window.
     let (renderer, device) = renderer(cli, language)?;
-    let mut client =
-        ClientPipeline::new(connection, decoders(device.as_ref()), renderer).speaking(language);
+    let mut client = ClientPipeline::new(connection, decoders(device.as_ref()), renderer)
+        .speaking(language)
+        .coming_back_by(move || ways.connect());
     if cli.no_explaining {
         client = client.without_explaining();
     }
@@ -228,55 +237,6 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     }
     client.run(&stop)?;
     Ok(())
-}
-
-/// The addresses that `host` leads to, as the user wrote it.
-fn found_at(host: &str) -> io::Result<Vec<SocketAddr>> {
-    Ok(host.to_socket_addrs()?.collect())
-}
-
-/// Connects to the host that proves `expected`, at one of `addresses` or, if
-/// there is a `server`, wherever `host` leads or through that.
-fn connect(
-    cli: &Cli,
-    host: &str,
-    addresses: Vec<SocketAddr>,
-    server: Option<ServerAddress>,
-    expected: Fingerprint,
-    identity: &Identity,
-) -> anyhow::Result<Connection> {
-    let limits = ClientPipeline::RECEIVE_LIMITS;
-    let direct = (!cli.no_direct).then(Direct::default);
-    let straight = {
-        let direct = direct.clone();
-        move |addresses: Vec<SocketAddr>, identity: &Identity| match &direct {
-            Some(direct) => quic::connect_directly(addresses, expected, identity, limits, direct),
-            None => quic::connect(addresses, expected, identity, limits),
-        }
-    };
-    let Some(server) = server else {
-        return Ok(straight(addresses, identity)?);
-    };
-    let at_its_address = {
-        let (host, identity) = (host.to_owned(), identity.clone());
-        move || {
-            let addresses = found_at(&host).unwrap_or_else(|error| {
-                tracing::info!(%error, "the address of the host leads nowhere from here");
-                Vec::new()
-            });
-            straight(addresses, &identity)
-        }
-    };
-    let identity = identity.clone();
-    let through_the_server = move || {
-        cast_session::find(&server, expected, &identity, |met| {
-            quic::connect_introduced(met, expected, &identity, limits, direct.as_ref())
-        })
-    };
-    Ok(cast_session::reach_either_way(
-        at_its_address,
-        through_the_server,
-    )?)
 }
 
 /// A signal that is raised when the process is asked to stop.

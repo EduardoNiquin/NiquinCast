@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 /// What a client says of its stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watched {
-    /// How the stream gets to it.
-    pub going: Going,
+    /// How the stream gets to it. None while the connection is lost, and is
+    /// made again.
+    pub going: Option<Going>,
     /// How long a picture takes from its capture to the screen, if that is
     /// known.
     pub latency: Option<Duration>,
@@ -118,11 +119,11 @@ mod tests {
 
     fn takes(latency: Duration) -> Watched {
         Watched {
-            going: Going {
+            going: Some(Going {
                 by: By::DirectPath,
                 round_trip: Duration::from_micros(8_400),
                 is_path_declined: false,
-            },
+            }),
             latency: Some(latency),
         }
     }

@@ -40,6 +40,7 @@ pub(super) const WORDS: Words = Words {
     change: "Cambiar",
     of_computer: |what, name| format!("{what}: {name}"),
     is_open: "Abierto en su propia ventana",
+    stream_lost: "Se perdió la conexión, y se está conectando otra vez.",
     picture_takes: |millis| format!("La imagen llega con unos {millis} ms de retraso."),
     address: "Dirección",
     address_note: "La que muestra el otro equipo junto al código.",
@@ -65,7 +66,8 @@ pub(super) const WORDS: Words = Words {
     may_nothing: "Nada",
     may_here_note: "Los dos ya se conocen, así que no le hace falta un código. Para ver este desde \
                     allí, elige «Verlo desde aquí» en su página «Este equipo».",
-    saving_cuts_off: "Ahora mismo está conectado a este equipo, y al guardar se corta su conexión.",
+    saving_cuts_off: "Ahora mismo está conectado a este equipo, y al guardar se corta su conexión. Si \
+                      aún puede entrar, vuelve enseguida.",
     asking_for_leave: "Guardando. Puede que el escritorio te pregunte si lo permites…",
     address_known_note: "La que muestra el otro equipo en su página «Este equipo».",
     how_to_add_known: "Los dos ya se conocen, así que no te hace falta un código. En el otro equipo, \

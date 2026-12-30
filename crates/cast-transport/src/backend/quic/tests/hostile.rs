@@ -80,12 +80,12 @@ fn send_whole(peer: &RawPeer, number: u32, message: &[u8]) {
 fn assert_disconnected_for(host: &mut Connection, violation: &str) {
     let received = recv(host);
     assert!(
-        matches!(&received, Err(TransportError::Lost(reason)) if reason.contains(violation)),
+        matches!(&received, Err(TransportError::BrokenRules(rule)) if rule.contains(violation)),
         "receiving gave {received:?}"
     );
     let sent = host.sender.send(crate::Delivery::Reliable, vec![1]);
     assert!(
-        matches!(&sent, Err(TransportError::Lost(reason)) if reason.contains(violation)),
+        matches!(&sent, Err(TransportError::BrokenRules(rule)) if rule.contains(violation)),
         "sending gave {sent:?}"
     );
 }

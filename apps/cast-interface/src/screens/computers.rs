@@ -107,7 +107,12 @@ fn show_entry(
         let open = colours(ui).open;
         ui.label(RichText::new(words.is_open).color(open));
         if let Some(watched) = &entry.watched {
-            way(ui, &watched.going, words);
+            match &watched.going {
+                Some(going) => way(ui, going, words),
+                None => {
+                    ui.label(words.stream_lost);
+                }
+            }
             if let Some(latency) = watched.latency {
                 note(ui, &(words.picture_takes)(in_millis(latency)));
             }

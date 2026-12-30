@@ -6,8 +6,10 @@
   that off, once the stream has begun), 0069 (the interface says how a stream
   goes), 0064 (who was paired in one direction needs no code for the other, and
   is told of the server), 0070 (its address is typed at one machine alone),
-  0072 (what the desk of a host says of a relay) and 0073 (a port that the
-  system keeps is told from one that is taken)
+  0072 (what the desk of a host says of a relay), 0073 (a port that the
+  system keeps is told from one that is taken) and 0076 (what a client that
+  connects again looks for and says, and that it does so when its rights were
+  changed)
 
 ## Context
 
@@ -68,6 +70,11 @@ ask for them against the wish of either user:
   is not. A host tells it by one more word in the pipe, *off*. The switch says so
   before anybody turns it.
 
+**A client that connects again looks anew** (0076), as at the first time: where
+the network has changed, so has the path. It does by the same options, and the
+host by its own, so who has it off at either machine has it off then too. The
+search of the connection before ends with that connection, at both ends.
+
 **The side that has it on says when the other has it off**
 
 The names in the handshake say so to both. It is worth a word only where a path
@@ -90,6 +97,11 @@ machine under the stream, with where it is turned on.
   and cleaned up for each. Its log goes to the other output.
 - A client goes on when the interface is closed. It writes on a thread of its
   own, drops what is not read, and stops writing when nobody can read any more.
+- **While the connection is lost** (0076) there is no way and no lateness to
+  speak of. The client says so once, and at each attempt that fails, and the page
+  says that the connection is made again in the place of what was true before. A
+  host knows of nobody then: its desk names no client, once it has noticed, and
+  the way of the new connection when that is there.
 
 **A computer that is paired in one direction is paired in the other without a
 code**
@@ -120,9 +132,11 @@ is sent for it, and there is no message:
 - **What it may do is changed for a stream that runs too**, and that ends it: the
   parts of a host are made for one or the other. The page says so before it is
   saved, if that computer is connected. The other one is told that its rights have
-  changed and that it may connect again, by a reason of its own (*Rights changed*,
-  protocol 19): *you connected from another window*, which it was told first, is
-  not what happened.
+  changed, by a reason of its own (*Rights changed*, protocol 19): *you connected
+  from another window*, which it was told first, is not what happened. It connects
+  again by itself, as after a connection that was lost (0076), and the host looks
+  up anew what it may do. One that may do nothing any more is told that it is not
+  known, and that ends it.
 - What the user leaves as it was in *Change* is not written. The form may stand
   open while another program lets that computer in or shuts it out.
 
@@ -236,7 +250,8 @@ By hand:
    it from here* on *This computer*, its address: it is shown, without a code.
    The same once more from *Watch only* to *Watch and control* while the other
    computer is connected: the page says that saving ends its connection, it goes on
-   until the desktop is answered, and then it is told that its rights have changed.
+   until the desktop is answered. Then the other window says that its rights have
+   changed, and is back a moment later with the control.
 4. A computer without a server is paired with a host that has one: its card says
    through which server it is looked for, *Settings* has an empty field and offers
    that server, and from another network *Connect* finds the host.

@@ -36,7 +36,7 @@ impl From<CallFailed> for Failure {
     /// answers it documents are not all it gives.
     fn from(failure: CallFailed) -> Self {
         if GONE.contains(&failure.source.code()) {
-            Self::Broken(Box::new(failure))
+            Self::CardLost(Box::new(failure))
         } else {
             Self::Away(Box::new(failure))
         }
@@ -65,7 +65,7 @@ mod tests {
             assert!(matches!(failure(code), Failure::Away(_)), "{code}");
         }
         for code in GONE {
-            assert!(matches!(failure(code), Failure::Broken(_)), "{code}");
+            assert!(matches!(failure(code), Failure::CardLost(_)), "{code}");
         }
     }
 

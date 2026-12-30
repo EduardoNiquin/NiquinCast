@@ -118,6 +118,7 @@ fn greeted(address: &LoopbackAddress, number: u8, codecs: &[Codec]) -> Connectio
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: codecs.to_vec(),
+        window: None,
     };
     say(&mut connection, &hello);
     let greeting = next_message(&mut connection);
@@ -365,6 +366,7 @@ fn somebody_who_plays_the_host_without_the_code_is_found_out() {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
     say(&mut impostor, &hello);
     assert!(matches!(
@@ -422,6 +424,10 @@ fn a_client_that_is_paired_again_to_do_less_does_not_keep_what_it_had() {
 
     assert_eq!(refusal(&mut streamed), Refusal::RightsChanged);
     assert_eq!(host.door.known().all().unwrap()[0].may, Rights::Watch);
+    // It may still come in, with what it may do now.
+    let _back = host.streams_to(NEW).unwrap();
+    let holder = host.serving.place.holder();
+    assert_eq!(holder, Some((client(NEW), Rights::Watch)));
     host.serving.stopped();
 }
 
@@ -461,6 +467,7 @@ fn a_client_of_an_older_version_learns_that_from_the_first_word_of_its_host() {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION - 1,
             codecs: vec![Codec::Raw],
+            window: None,
         };
         say(&mut old, &hello);
 
@@ -481,6 +488,7 @@ fn a_new_client_meets_a_host_of_an_older_version_and_says_which_to_update() {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION - 1,
         codecs: Vec::new(),
+        window: None,
     };
     say(&mut old, &hello);
     let parties = Parties {

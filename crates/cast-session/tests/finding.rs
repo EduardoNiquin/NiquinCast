@@ -291,6 +291,7 @@ fn a_client_that_comes_by_both_ways_is_one_and_the_same() {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION,
             codecs: vec![Codec::Raw],
+            window: None,
         };
         let sender = &mut connection.sender;
         sender.send(Delivery::Reliable, hello.encode()).unwrap();

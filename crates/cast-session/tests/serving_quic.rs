@@ -66,6 +66,7 @@ fn greet(connection: &mut Connection, version: u16) {
     let greeting = Message::Hello {
         version,
         codecs: vec![Codec::Raw],
+        window: None,
     };
     let sender = &mut connection.sender;
     sender.send(Delivery::Reliable, greeting.encode()).unwrap();

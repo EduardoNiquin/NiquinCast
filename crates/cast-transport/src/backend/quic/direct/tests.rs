@@ -287,6 +287,34 @@ fn a_short_way_that_is_held_up_now_and_then_is_no_reason_to_ask_anybody() {
 }
 
 #[test]
+fn a_connection_that_is_let_go_of_leaves_no_search_behind() {
+    // The host helps to none, so that the client looks again and again: a
+    // second after the first time, and after two more.
+    let (direct, asked) = counted();
+    let pair = Pair::connected_to_a_host_that(|| false, Some(honest()), Some(&direct));
+    let asked = || asked.load(Ordering::Relaxed);
+    let deadline = Instant::now() + PATIENCE;
+    while asked() == 0 {
+        assert!(Instant::now() < deadline, "the client did not look");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // The host stays, as it does for a client that is back a moment later.
+    let Pair {
+        client,
+        host: _host,
+        slow_way: _way,
+    } = pair;
+    drop(client);
+    // One that has just begun may still ask.
+    thread::sleep(Duration::from_millis(500));
+    let before = asked();
+    thread::sleep(Duration::from_secs(4));
+
+    assert_eq!(asked(), before);
+}
+
+#[test]
 fn a_path_that_opens_at_the_second_attempt_is_found() {
     // As in a network that takes the first session to an address one way
     // and those after it another: the host sends its first checks to where

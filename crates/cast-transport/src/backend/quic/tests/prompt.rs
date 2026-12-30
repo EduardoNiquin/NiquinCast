@@ -157,7 +157,7 @@ fn a_side_takes_no_prompt_message_beyond_what_it_accepts() {
 
         let received = recv(&mut host);
         assert!(
-            matches!(&received, Err(TransportError::Lost(reason)) if reason.contains("size limit")),
+            matches!(&received, Err(TransportError::BrokenRules(rule)) if rule.contains("size limit")),
             "the host received {received:?}"
         );
     }

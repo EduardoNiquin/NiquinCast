@@ -40,6 +40,7 @@ pub(super) const WORDS: Words = Words {
     change: "Change",
     of_computer: |what, name| format!("{what}: {name}"),
     is_open: "Open in a window of its own",
+    stream_lost: "The connection was lost, and is made again.",
     picture_takes: |millis| format!("The picture is about {millis} ms late."),
     address: "Address",
     address_note: "The one that the other computer shows beside the code.",
@@ -65,7 +66,8 @@ pub(super) const WORDS: Words = Words {
     may_nothing: "Nothing",
     may_here_note: "The two know each other, so it needs no code. To see this one from there, choose \
                     “See it from here” on its page “This computer”.",
-    saving_cuts_off: "It is connected to this computer just now, and saving ends its connection.",
+    saving_cuts_off: "It is connected to this computer just now, and saving ends its connection. If it \
+                      may still come in, it is back in a moment.",
     asking_for_leave: "Saving. Your desktop may ask you whether to allow it…",
     address_known_note: "The one that the other computer shows on its page “This computer”.",
     how_to_add_known: "The two know each other, so you need no code. On the other computer, go to \

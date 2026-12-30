@@ -10,22 +10,31 @@ mod common;
 
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroU32;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cast_codec::backend::raw::RawDecoder;
 use cast_core::going::By;
 use cast_identity::{Fingerprint, Identity};
 use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 use cast_proto::Refusal;
 use cast_rendezvous::{FindError, Presence, Relaying, Server, ServerAddress};
-use cast_session::{ClientPipeline, HostPipeline, SearchError, SessionError, be_found, find};
+use cast_session::{
+    ClientPipeline, HostPipeline, NeitherWay, NoConnection, SearchError, SessionError, StopSignal,
+    be_found, find,
+};
 use cast_transport::backend::quic::{Direct, QuicListener, connect_introduced};
-use cast_transport::{Connection, Route};
+use cast_transport::{Connection, Route, TransportError};
+use cast_words::Language;
 
 use crate::common::links::stun_server;
 use crate::common::serving::{Door, Factory, ServingHost};
-use crate::common::{PATIENCE, Presented, RecordingRenderer, eventually, start_client};
+use crate::common::window::{Event, Watched};
+use crate::common::{
+    PATIENCE, Presented, RecordingRenderer, eventually, in_background, start_client,
+};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
@@ -128,23 +137,40 @@ impl Setting {
 
     /// Finds the host as `client`.
     fn found_by(&self, client: &Identity) -> Result<Connection, SearchError> {
+        self.search_of(client)()
+    }
+
+    /// How `client` finds the host.
+    fn search_of(
+        &self,
+        client: &Identity,
+    ) -> impl Fn() -> Result<Connection, SearchError> + Send + Sync + 'static {
         let server = address_of(self.of_the_client_at, &self.server);
-        let limits = ClientPipeline::RECEIVE_LIMITS;
-        find(&server, self.host, client, |met| {
-            connect_introduced(met, self.host, client, limits, Some(&self.of_the_client))
-        })
+        let (host, client) = (self.host, client.clone());
+        let direct = self.of_the_client.clone();
+        move || {
+            let limits = ClientPipeline::RECEIVE_LIMITS;
+            find(&server, host, &client, |met| {
+                connect_introduced(met, host, &client, limits, Some(&direct))
+            })
+        }
+    }
+
+    /// Finds the host as its client, once the server knows it.
+    fn connected(&self) -> Connection {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            match self.found_by(&self.client) {
+                Ok(connection) => return connection,
+                Err(SearchError::NotFound(FindError::NotThere)) if Instant::now() < deadline => {}
+                Err(error) => panic!("it was not connected to: {error:?}"),
+            }
+        }
     }
 
     /// Has the client watch the host.
     fn watched(&self) -> Watching {
-        let deadline = Instant::now() + PATIENCE;
-        let connection = loop {
-            match self.found_by(&self.client) {
-                Ok(connection) => break connection,
-                Err(SearchError::NotFound(FindError::NotThere)) if Instant::now() < deadline => {}
-                Err(error) => panic!("it was not connected to: {error:?}"),
-            }
-        };
+        let connection = self.connected();
         let route = connection.route.clone();
         let renderer = RecordingRenderer::default();
         Watching {
@@ -174,25 +200,57 @@ fn address_of(address: SocketAddr, server: &Identity) -> ServerAddress {
 
 /// A way to the server at `to` by TCP alone: at the same port nothing answers
 /// by UDP.
-fn by_tcp_alone(to: SocketAddr) -> SocketAddr {
-    let listener = TcpListener::bind(LOCALHOST).unwrap();
-    let address = listener.local_addr().unwrap();
-    // It ends with the tests: nothing waits for it.
-    thread::spawn(move || {
-        for from in listener.incoming() {
-            let (from, to) = (from.unwrap(), TcpStream::connect(to).unwrap());
-            for (mut from, mut to) in [
-                (from.try_clone().unwrap(), to.try_clone().unwrap()),
-                (to, from),
-            ] {
-                thread::spawn(move || {
-                    let _ = std::io::copy(&mut from, &mut to);
-                    let _ = to.shutdown(Shutdown::Both);
-                });
-            }
+struct ByTcpAlone {
+    address: SocketAddr,
+    /// What goes by it, or none while it is cut.
+    carried: Arc<Mutex<Option<Vec<TcpStream>>>>,
+}
+
+impl ByTcpAlone {
+    fn to(server: SocketAddr) -> Self {
+        let listener = TcpListener::bind(LOCALHOST).unwrap();
+        let address = listener.local_addr().unwrap();
+        let carried = Arc::new(Mutex::new(Some(Vec::new())));
+        // It ends with the tests: nothing waits for it.
+        thread::spawn({
+            let carried = Arc::clone(&carried);
+            move || carry(&listener, server, &carried)
+        });
+        Self { address, carried }
+    }
+
+    /// Ends all that goes by it, and lets nothing through.
+    fn cut(&self) {
+        for stream in self.carried.lock().unwrap().take().unwrap() {
+            let _ = stream.shutdown(Shutdown::Both);
         }
-    });
-    address
+    }
+
+    fn mend(&self) {
+        *self.carried.lock().unwrap() = Some(Vec::new());
+    }
+}
+
+/// Carries what comes to `listener` to `server` and back, unless `carried` is
+/// none.
+fn carry(listener: &TcpListener, server: SocketAddr, carried: &Mutex<Option<Vec<TcpStream>>>) {
+    for from in listener.incoming() {
+        let from = from.unwrap();
+        let Some(carried) = &mut *carried.lock().unwrap() else {
+            continue;
+        };
+        let to = TcpStream::connect(server).unwrap();
+        carried.push(from.try_clone().unwrap());
+        for (mut from, mut to) in [
+            (from.try_clone().unwrap(), to.try_clone().unwrap()),
+            (to, from),
+        ] {
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                let _ = to.shutdown(Shutdown::Both);
+            });
+        }
+    }
 }
 
 /// A client that shows the stream.
@@ -304,7 +362,7 @@ fn a_stream_outlives_a_restart_of_the_server_that_passes_it_on() {
 #[test]
 fn where_nothing_but_tcp_gets_out_the_stream_goes_by_that() {
     let mut setting = Setting::new();
-    setting.of_the_client_at = by_tcp_alone(setting.at);
+    setting.of_the_client_at = ByTcpAlone::to(setting.at).address;
 
     let watching = setting.watched();
 
@@ -312,6 +370,51 @@ fn where_nothing_but_tcp_gets_out_the_stream_goes_by_that() {
     assert!(watching.route.is_relayed());
     setting.host_serves.stopped();
     watching.client.finished().unwrap();
+}
+
+#[test]
+fn a_client_that_loses_the_server_too_finds_its_host_again_once_the_server_is_back() {
+    let mut setting = Setting::new();
+    let by_tcp = ByTcpAlone::to(setting.at);
+    setting.of_the_client_at = by_tcp.address;
+    let connection = setting.connected();
+    let watched = Watched::default();
+    let shown = || {
+        let events = watched.events().into_iter();
+        events.filter(|event| *event == Event::Presented).count()
+    };
+    let client = in_background({
+        let search = setting.search_of(&setting.client);
+        let window = Box::new(watched.window());
+        move || {
+            let way = move || {
+                search().map_err(|error| {
+                    NoConnection::NeitherWay(NeitherWay {
+                        at_its_address: Box::new(TransportError::Connect("not at home".to_owned())),
+                        through_the_server: error,
+                    })
+                })
+            };
+            ClientPipeline::new(connection, vec![Box::new(RawDecoder)], window)
+                .coming_back_by(way)
+                .run(&StopSignal::new())
+        }
+    });
+    assert!(eventually(|| shown() > 20), "nothing is shown");
+
+    by_tcp.cut();
+    let again = Language::English.words().stream.again;
+    assert!(eventually(|| watched.notices().contains(&again.to_owned())));
+    by_tcp.mend();
+
+    let before = shown();
+    let deadline = Instant::now() + A_SEARCH_OR_TWO;
+    while shown() < before + 20 {
+        assert!(Instant::now() < deadline, "it did not come back");
+        thread::sleep(Duration::from_millis(5));
+    }
+    watched.closed.store(true, Ordering::Relaxed);
+    client.finished().unwrap();
 }
 
 #[test]

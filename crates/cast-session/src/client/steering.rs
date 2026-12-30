@@ -102,7 +102,7 @@ mod tests {
     use std::time::Duration;
 
     use cast_frame::{Button, Place, Switch};
-    use cast_transport::{Delivery, MessageSender, PromptSender, TransportError};
+    use cast_transport::{Delivery, HangUp, MessageSender, PromptSender, TransportError};
 
     use super::*;
 
@@ -138,6 +138,10 @@ mod tests {
 
         fn prompt(&self) -> Box<dyn PromptSender> {
             unimplemented!("there is no sound here")
+        }
+
+        fn hang_up(&self) -> Box<dyn HangUp> {
+            unimplemented!("nobody hangs up here")
         }
 
         fn close(&mut self) -> Result<(), TransportError> {
