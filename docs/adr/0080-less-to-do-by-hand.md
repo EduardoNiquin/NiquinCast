@@ -180,7 +180,11 @@ that it has the code.
   stopped at its next line in the log. A client that controls the machine could
   do that with one click, and could not take it back: its stream had stopped. A
   host turns the selecting by the mouse off for as long as it runs, and puts it
-  back. Text is selected from the menu of the console still. Windows Terminal
+  back however it ends by itself: when it is over, at a second Ctrl+C, and when it
+  is stopped while it still starts, where it ends at once. For that it watches for
+  Ctrl+C from before it changes the console, and what a program has to put back is
+  kept in one place (`cast_core::undo`), which also a process that stops at once
+  goes through. One that crashes or is ended from outside puts nothing back. Text is selected from the menu of the console still. Windows Terminal
   does not hold a program up, and is not changed by it.
 - **A second computer that finds the host busy** is told that one at a time can
   be connected, that another one is, and what has to happen. The words were
@@ -234,7 +238,8 @@ By hand:
    that server, and from another network *Connect* finds the host.
 5. On Windows, `cast-host` in a console that is not Windows Terminal, and a click
    into it from the client: the stream goes on. After the host has ended, the
-   mouse selects text there again.
+   mouse selects text there again: after one Ctrl+C, after two in a row with a
+   client connected, and after one right after it was started.
 6. On Windows, a host on a port that `netsh interface ipv4 show
    excludedportrange protocol=udp` lists: the page says that the system does not
    give it out, and *Use another port* works.

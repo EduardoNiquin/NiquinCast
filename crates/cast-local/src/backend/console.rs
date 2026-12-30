@@ -4,12 +4,19 @@
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use self::windows::{Console, without_selecting};
+pub(crate) use self::windows::without_selecting;
 
 /// No other system stops a program whose terminal is clicked into.
 #[cfg(not(windows))]
 #[derive(Debug)]
 pub(crate) enum Console {}
+
+#[cfg(not(windows))]
+impl Console {
+    pub(crate) fn put_back(self) {
+        match self {}
+    }
+}
 
 /// See [`crate::ClicksIgnored`].
 #[cfg(not(windows))]

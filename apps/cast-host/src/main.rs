@@ -12,6 +12,7 @@ mod desk;
 mod displays;
 mod guests;
 mod sign;
+mod stop;
 mod trouble;
 
 use std::net::SocketAddr;
@@ -36,15 +37,14 @@ use cast_frame::{Codec, GpuDevice, Size};
 use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights};
 use cast_local::{ClicksIgnored, HostOrder};
 use cast_rendezvous::{Presence, ServerAddress};
-use cast_session::{
-    HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory, StopSignal,
-};
+use cast_session::{HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory};
 use cast_transport::backend::quic::{Direct, QuicListener};
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 use crate::controls::{Controls, Need};
 use crate::desk::Reachable;
 use crate::guests::GuestOptions;
+use crate::stop::Stop;
 
 /// File, inside the application's data directory, in which the screen is
 /// remembered that the user of this machine agreed to share.
@@ -377,6 +377,12 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// Serves the clients in `known`, and those that the command line lets in,
 /// until the process is asked to stop.
 fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
+    let stop = Arc::new(Stop::default());
+    app::on_interrupt({
+        let stop = Arc::clone(&stop);
+        move || stop.request()
+    })?;
+    // Not before it is known how this host ends.
     let _console = ClicksIgnored::from_now_on();
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this host")?;
@@ -386,7 +392,6 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     let source = Source::chosen_by(cli)?;
     let place = Arc::new(Place::default());
     let controls = Arc::new(Controls::of(&source));
-    let stop = StopSignal::new();
     // From here on, so that the interface sees a host that waits for its user
     // to answer the desktop.
     let desk = Reachable::begin(cli.order(), &guests, &place, &controls, &stop);
@@ -428,10 +433,6 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
         )?);
     }
 
-    app::on_interrupt({
-        let stop = stop.clone();
-        move || stop.request()
-    })?;
     // The last thing before it can be used: its time runs from here.
     cli.guests.invite(&guests, listener.local_address())?;
     if guests.is_nobody()? {
@@ -439,6 +440,7 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
             "no client is paired with this host, so none is let in; `--pair` lets one in"
         );
     }
+    stop.listens();
     desk.listens_on(listener.local_address());
     let _sign = desk.sign(&guests);
     let _awake = desk.keep_awake(cli.keep_awake);
@@ -455,7 +457,7 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
         controls,
         sound: !cli.no_sound,
     });
-    cast_session::serve(&mut listener, &guests, &factory, &place, &stop);
+    cast_session::serve(&mut listener, &guests, &factory, &place, stop.signal());
     Ok(())
 }
 

@@ -12,7 +12,7 @@ use super::{put_back, unselected};
 /// input is something else.
 const INPUT: &str = "CONIN$";
 
-/// A console whose mode was changed, until this is dropped.
+/// A console whose mode was changed.
 #[derive(Debug)]
 pub(crate) struct Console {
     input: File,
@@ -33,9 +33,9 @@ pub(crate) fn without_selecting() -> Option<Console> {
     }
 }
 
-impl Drop for Console {
-    fn drop(&mut self) {
-        // The shell goes on in it.
+impl Console {
+    /// Puts it into the mode that it had.
+    pub(crate) fn put_back(self) {
         if let Err(error) = set_mode(&self.input, put_back(self.before)) {
             tracing::debug!(%error, "the console stays without selecting by the mouse");
         }

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use crate::logging::{self, LogConfig, LogError};
 use crate::trouble::{INTERRUPTED, Trouble};
+use crate::undo;
 
 /// Starts logging, runs `body` and turns its outcome into an exit code.
 ///
@@ -91,8 +92,10 @@ pub fn on_interrupt(stop: impl FnOnce() + Send + 'static) -> Result<(), Interrup
 }
 
 /// Ends the process here and now, as one that was asked to stop and has
-/// nothing to end in an orderly way.
+/// nothing to end in an orderly way. What it changed outside of itself is put
+/// back first ([`undo`]).
 pub fn stop_at_once() -> ! {
+    undo::all();
     std::process::exit(INTERRUPTED)
 }
 
