@@ -2,7 +2,7 @@ mod network;
 
 use std::net::UdpSocket;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -61,6 +61,18 @@ pub(in super::super) fn stun_server_that_says(
         }
     });
     address.to_string()
+}
+
+/// A path of this machine to look for, and how many times anybody has asked
+/// where it leads.
+pub(in super::super) fn counted() -> (Direct, Arc<AtomicU32>) {
+    let asked = Arc::new(AtomicU32::new(0));
+    let counting = Arc::clone(&asked);
+    let server = stun_server_that_says(move |truth| {
+        counting.fetch_add(1, Ordering::Relaxed);
+        truth
+    });
+    (Direct::within_this_machine(vec![server], 0), asked)
 }
 
 pub(in super::super) fn honest() -> Direct {
@@ -220,6 +232,60 @@ fn how_long_the_way_is_is_measured_for_as_long_as_there_is_one() {
     }
 }
 
+/// How many times a client asks where the internet sees it, by a way to its
+/// host that is held up whenever `is_slow` says so at the time since the
+/// client is connected, and that takes no time otherwise.
+fn asked_by_a_way_that(is_slow: impl Fn(Duration) -> bool) -> u32 {
+    let identity = Identity::generate().unwrap();
+    let mut listener =
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
+            .unwrap();
+    let held_up = Arc::new(AtomicBool::new(true));
+    let link = Conditions {
+        bytes_per_second: NonZeroU32::new(12_500_000).unwrap(),
+        delay: Duration::ZERO,
+        queue_bytes: 1024 * 1024,
+        loss: None,
+    };
+    let holds_up = Arc::clone(&held_up);
+    let way = Relay::filtered(LOCALHOST, listener.local_address(), link, move |_, _| {
+        if holds_up.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
+    })
+    .unwrap();
+    let (direct, asked) = counted();
+
+    let own = Identity::generate().unwrap();
+    let host = identity.fingerprint();
+    let client = connect_directly([way.address()], host, &own, LIMITS, &direct).unwrap();
+    let connected_at = Instant::now();
+    assert!(client.route.now().round_trip >= Going::FAR);
+    let _host = listener.accept(PATIENCE).expect("no client arrived");
+
+    // The client looks at the way three times: at once, and again after a
+    // second and after two more.
+    while connected_at.elapsed() < Duration::from_secs(5) {
+        held_up.store(is_slow(connected_at.elapsed()), Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(5));
+    }
+    asked.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_short_way_that_is_held_up_now_and_then_is_no_reason_to_ask_anybody() {
+    // First for as long as it takes a machine to begin a stream, and then
+    // for a third of the time.
+    let now_and_then = |since: Duration| match since.as_millis() {
+        since @ ..600 => since < 400,
+        later => later % 300 < 100,
+    };
+
+    assert_eq!(asked_by_a_way_that(now_and_then), 0);
+    assert!(asked_by_a_way_that(|_| true) > 0, "a long one is one");
+}
+
 #[test]
 fn a_path_that_opens_at_the_second_attempt_is_found() {
     // As in a network that takes the first session to an address one way
@@ -299,13 +365,7 @@ fn an_address_inside_a_network_is_not_taken_from_a_peer() {
 
 #[test]
 fn a_client_the_host_does_not_know_stays_where_it_is_and_costs_it_nothing() {
-    let asked = Arc::new(AtomicU32::new(0));
-    let by_the_host = Arc::clone(&asked);
-    let counting = stun_server_that_says(move |truth| {
-        by_the_host.fetch_add(1, Ordering::Relaxed);
-        truth
-    });
-    let host = Direct::within_this_machine(vec![counting], 0);
+    let (host, asked) = counted();
 
     // Between two that know each other this finds a path.
     let mut pair = Pair::connected_to_a_host_that(|| false, Some(host), Some(&honest()));

@@ -130,8 +130,7 @@ impl Datagrams {
         // little, and the smoothed round trip, which only moves as packets
         // are acknowledged, would keep a queue that has drained for seconds
         // (ADR 0037).
-        let round_trip =
-            newest_round_trip(self.line.connection.congestion_state()).unwrap_or(path.rtt);
+        let round_trip = newest_round_trip(&self.line.connection).unwrap_or(path.rtt);
         // What QUIC holds back for a moment as it paces its packets is not
         // counted: the window holds back what is more than it allows in
         // flight, which `in_flight` says.
@@ -250,9 +249,11 @@ fn messages_carried(controller: Box<dyn Controller>, carried: &Carried) -> Optio
     controller.carried().map(|bits| carried.of(bits))
 }
 
-/// The round trip of the last packet acknowledged, by `controller`.
-fn newest_round_trip(controller: Box<dyn Controller>) -> Option<Duration> {
-    let controller = controller
+/// The round trip of the last packet acknowledged on `connection`. The time
+/// that the peer let pass before it said so is part of it.
+pub(super) fn newest_round_trip(connection: &quinn::Connection) -> Option<Duration> {
+    let controller = connection
+        .congestion_state()
         .into_any()
         .downcast::<RealTimeController>()
         .ok()?;

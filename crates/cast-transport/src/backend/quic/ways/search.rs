@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use cast_core::going::{By, Going};
 use tokio::sync::oneshot;
 
+use super::super::datagrams::newest_round_trip;
 use super::super::direct::{self, Direct, Found, Offer};
+use super::beat::BEAT_INTERVAL;
 use super::{State, Ways};
 
 /// How long a client waits before it looks for a path again, once it has
@@ -20,6 +22,12 @@ use super::{State, Ways};
 /// as when a router forgot them, or never.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_mins(5);
+
+/// How long the first way is looked at before it counts as a long one. One
+/// answer that is late says little of it: either machine may have been busy
+/// at that moment, as it is when a stream begins. In this time twenty beats
+/// go by it.
+const MEASURED: Duration = Duration::from_secs(1);
 
 /// How long a path has to last for the waits to begin anew. One that is found
 /// and dies over and over costs a picture that stands still each time.
@@ -72,7 +80,7 @@ async fn look(
     } else {
         Duration::ZERO
     };
-    // At once: the stream goes on meanwhile.
+    // Without a wait: the stream goes on meanwhile.
     let mut waits = Waits::from_now();
     let mut found_at: Option<Instant> = None;
     loop {
@@ -82,7 +90,7 @@ async fn look(
             waits = Waits::default();
         }
         tokio::time::sleep(waits.next_wait()).await;
-        if !is_relayed && !is_far(first.rtt()) {
+        if !is_relayed && !is_far(first).await {
             continue;
         }
 
@@ -96,10 +104,18 @@ async fn look(
     }
 }
 
-/// Whether two that take `round_trip` from one to the other and back may have
-/// a shorter way that somebody would notice.
-fn is_far(round_trip: Duration) -> bool {
-    round_trip >= Going::FAR
+/// Whether the two ends of `first` may have a shorter way that somebody would
+/// notice: nothing that goes there and back in the time that this looks is
+/// [near](Going::FAR).
+async fn is_far(first: &quinn::Connection) -> bool {
+    let is_near = async {
+        // The newest is what a packet took, and the other leaves out what the
+        // peer waited before it answered. Neither is less than the way takes.
+        while newest_round_trip(first).is_none_or(|newest| newest.min(first.rtt()) >= Going::FAR) {
+            tokio::time::sleep(BEAT_INTERVAL).await;
+        }
+    };
+    tokio::time::timeout(MEASURED, is_near).await.is_err()
 }
 
 /// The host's side. A client is helped no more often than it has any reason
@@ -164,12 +180,6 @@ mod tests {
         let seconds: Vec<u64> = (0..11).map(|_| waits.next_wait().as_secs()).collect();
 
         assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
-    }
-
-    #[test]
-    fn two_in_one_house_look_for_no_path_and_two_in_different_towns_do() {
-        assert!(!is_far(Duration::from_millis(4)));
-        assert!(is_far(Duration::from_millis(25)));
     }
 
     #[test]
