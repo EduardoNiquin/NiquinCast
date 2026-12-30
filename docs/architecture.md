@@ -200,6 +200,9 @@ A host that is found through a server has a runtime of its own for the
 connection to it, which is made again whenever it is lost. Each client that the
 server announces is met on a thread, four at once, which opens the path to it
 and leaves it with the listener: from there on it is a client like any other.
+One that the host does not know, and that came by the name it has while it shows a
+code, is paired with on a thread of its own and never gets to the listener
+([ADR 0085](adr/0085-paired-from-another-network.md)).
 Neither the thread that calls `serve` nor a stream has to do with the server, unless
 it passes the stream on. Then each side has a thread more for as long as the
 connection lasts, which carries datagrams between QUIC and the server through two
@@ -593,8 +596,7 @@ These gaps are deliberate and are closed by the step that first needs them.
   path opens. Until the first connection has shown
   what it carries, the frames that go by it are small or few. See
   [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
-- **Found through a server:** the two have to be paired first, at an address.
-  Unless the server passes streams on, a connection that began so has no other way:
+- **Found through a server:** unless the server passes streams on, a connection that began so has no other way:
   the client has to connect again when its path dies, and where no path opens there is no stream. Two
   machines behind one router may not find each other so. A network that lets its users out through a
   web proxy alone keeps them from the server. Who knows the fingerprint of a
