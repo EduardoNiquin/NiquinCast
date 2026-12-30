@@ -40,6 +40,20 @@ further. By the brightness of a desktop nothing finer was worth its size
 ([ADR 0021](0021-a-still-picture-and-the-floor-on-quality.md)), and at 2 Mbit/s
 H.264 did not reach 18 in 90 frames where it had reached 22 in 38.
 
+**After a loss the floor is 22 again for half a second.** The frame after one
+that was lost has all to say that changed since an older one. On a desktop where
+someone types, at 4 Mbit/s in HEVC and with a frame lost ten before, a floor of
+18 made that frame as large as a keyframe:
+
+| kB | The first | Ten frames | Thirty |
+|---|---|---|---|
+| Floor of 18 | 23 | 75 | 147 |
+| Floor of 22 for 30 frames, as it is now | 13 | 42 | 76 |
+| With a keyframe instead | 24 | 47 | 185 |
+
+The card changes its floor in the session that runs, without a keyframe, as it
+changes its rate.
+
 **H.264 looks at each picture twice**, first at a quarter of its size
 (`NV_ENC_TWO_PASS_QUARTER_RESOLUTION`). It then knows what the picture will
 cost before it spends on the first rows. From 10 Mbit/s on, text comes back 1
@@ -157,12 +171,6 @@ did nothing else. A game shares that card. So `missed` with a high
 - A desktop that moves costs more while the rate has room: one that scrolls
   takes 7.6 Mbit/s of 20 in HEVC where it took 4.1, and 3.6 in H.264 where it
   took 2.2. At 2 Mbit/s nothing changes.
-- So does the way back from a loss, in HEVC. At 4 Mbit/s, on a desktop where
-  someone types, the frame after one that was lost ten frames before is 23 kB
-  where it was 14, as large as a keyframe. It is as fine as those before it,
-  where a keyframe leaves the picture coarse for half a second, and that half
-  second is 147 kB with a keyframe's at 185. Of the first ten frames the
-  keyframe's are the smaller, 47 kB to 75.
 - One that stands still is fine sooner at 20 Mbit/s: after 5 frames in HEVC
   that took 109 kB, where it took 12 and 144 kB, and in H.264 after 2 of
   89 kB, where it took 8 and 72 kB.
