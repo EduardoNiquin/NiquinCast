@@ -180,6 +180,10 @@ const fn in_words(refusal: Refusal) -> &'static str {
             "it has no screen to show; look at the host, whose desktop may be asking to share its \
              screen or whose user may have said no, and at its log"
         }
+        Refusal::ScreenLost => {
+            "it lost the graphics card that its screen was on, as when the driver starts anew; \
+             try again in a moment"
+        }
         Refusal::Replaced => {
             "this machine connected to it again, and the newer connection took over; close the \
              other client to go on with this one"

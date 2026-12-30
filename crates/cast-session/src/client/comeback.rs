@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Instant;
 
 use cast_core::app;
+use cast_proto::Refusal;
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, TransportError};
 
@@ -52,14 +53,16 @@ impl Comeback {
     /// host greeted this client at `greeted`, if it did: one that never has
     /// may not want to.
     ///
-    /// It is if the connection was lost. A host that refuses its client has
-    /// said why, and one that breaks the protocol would do so again.
+    /// It is if the connection was lost, or the host has lost the graphics card
+    /// of its screen and asks for it. One that refuses its client for anything
+    /// else has said why, and one that breaks the protocol would do so again.
     pub(super) const fn is_for(&self, error: &SessionError, greeted: Option<Instant>) -> bool {
         let is_lost = matches!(
             error,
             SessionError::Transport(TransportError::Lost(_) | TransportError::Closed)
                 | SessionError::ClosedBeforeHandshake
                 | SessionError::HandshakeTimedOut(_)
+                | SessionError::Refused(Refusal::ScreenLost)
         );
         is_lost && (greeted.is_some() || self.patience.is_some())
     }

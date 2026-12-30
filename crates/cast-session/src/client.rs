@@ -427,7 +427,7 @@ impl Client {
         renderer.controls_host(false);
         if is_lost {
             let error = cast_core::app::chain(&error);
-            tracing::warn!(error, "the connection was lost: it is made again");
+            tracing::warn!(error, "the stream was lost: the host is connected to again");
             self.say_it_is_lost(renderer)?;
         }
         let failed = |renderer: &mut dyn Renderer| self.say_it_is_lost(renderer);

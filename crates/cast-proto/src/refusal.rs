@@ -12,6 +12,10 @@ pub enum Refusal {
     /// The host has no screen to show: its user did not share it, or it
     /// could not be captured or encoded.
     NoScreen,
+    /// The host lost the graphics card that its screen was on, in the middle of
+    /// a stream, as when a driver starts anew. The client may connect again at
+    /// once.
+    ScreenLost,
     /// The same client connected again, and the new connection took the
     /// place of this one.
     Replaced,

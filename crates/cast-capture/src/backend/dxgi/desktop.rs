@@ -80,6 +80,15 @@ impl Desktop for PrimaryDisplay {
 
     #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
     fn open(&mut self) -> Result<Duplicated, Failure> {
+        // Windows need not say so by itself: on a card that is gone it may
+        // only find no display, for as long as it is asked.
+        let encoders = self.encoders.as_ref().map(GpuDevice::device);
+        for device in encoders.into_iter().chain(&self.own) {
+            // SAFETY: a call on a device that is alive.
+            unsafe { device.GetDeviceRemovedReason() }
+                .map_err(failed("ID3D11Device::GetDeviceRemovedReason"))
+                .map_err(|failure| Failure::CardLost(failure.into()))?;
+        }
         let Found {
             output,
             device,

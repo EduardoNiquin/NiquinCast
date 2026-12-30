@@ -52,6 +52,7 @@ use self::recovery::{Recovered, Recovery};
 use self::report::{Stages, Window};
 use self::rumbling::Rumbling;
 use self::setback::Setback;
+pub(crate) use self::setback::{PATIENCE as CARD_PATIENCE, PAUSE as CARD_PAUSE};
 use self::shown::Shown;
 pub use self::sound::HostSound;
 use self::still::{Sent, StillPicture};

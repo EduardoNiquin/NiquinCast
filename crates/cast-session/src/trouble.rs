@@ -12,7 +12,7 @@ impl From<&SessionError> for Trouble {
         match error {
             SessionError::Refused(why) => match why {
                 Refusal::Busy => Self::Busy,
-                Refusal::NoScreen => Self::HostHasNoScreen,
+                Refusal::NoScreen | Refusal::ScreenLost => Self::HostHasNoScreen,
                 Refusal::Replaced => Self::Replaced,
                 Refusal::Unpaired => Self::Unpaired,
                 Refusal::NotInviting => Self::NotInviting,

@@ -10,6 +10,7 @@
 
 mod attendance;
 mod eviction;
+mod lost_card;
 mod opened;
 mod opening;
 mod pairing;
@@ -28,12 +29,13 @@ use cast_proto::Refusal;
 use cast_transport::{Accepted, Connection, Listener};
 
 use self::attendance::Attendance;
+use self::lost_card::LostCard;
 use self::opened::Opened;
 pub use self::place::Place;
 use self::place::{Claim, Claimant, Held};
 use self::visit::Visit;
 use crate::handshake::{self, Greeting, Outcome};
-use crate::host::{self, Ending, HostStages, Until};
+use crate::host::{self, CARD_PAUSE, Ending, HostStages, Until};
 use crate::stop::RequestOnDrop;
 use crate::{SessionError, StopSignal, farewell};
 
@@ -121,6 +123,7 @@ pub fn serve(
         factory,
         codecs: factory.codecs(),
         place,
+        card: LostCard::default(),
         stop,
     };
     thread::scope(|threads| {
@@ -175,6 +178,8 @@ struct Reception<'a> {
     /// The codecs of its encoders.
     codecs: Vec<Codec>,
     place: &'a Place,
+    /// That of the screen, if it was lost.
+    card: LostCard,
     stop: &'a StopSignal,
 }
 
@@ -315,6 +320,34 @@ impl Reception<'_> {
         }
     }
 
+    /// Opens the stages of a stream to `client`, which may do what `may` says
+    /// and has its `place`: again and again while the graphics card is not back
+    /// yet, unless the client is to leave. None once the host stops.
+    fn open(
+        &self,
+        client: Fingerprint,
+        may: Rights,
+        place: &Held<'_>,
+    ) -> Option<Result<HostStages, OpenError>> {
+        loop {
+            let error = match opening::open(self.factory, client, may, self.stop)? {
+                Err(error)
+                    if self.card.may_come_back(Instant::now())
+                        && !place.evicted().is_requested() =>
+                {
+                    error
+                }
+                opened => return Some(opened),
+            };
+            let error = app::chain(error.as_ref());
+            tracing::info!(error, "the graphics card is not back yet");
+            let next = Instant::now() + CARD_PAUSE;
+            while Instant::now() < next && !self.stop.is_requested() {
+                thread::sleep(StopSignal::CHECK_INTERVAL);
+            }
+        }
+    }
+
     /// Streams to `guest`, at the other end of `connection`, which arrived at
     /// `arrived`, until the stream ends, and parts with it.
     fn stream(
@@ -330,14 +363,15 @@ impl Reception<'_> {
             shown,
             place,
         } = guest;
-        let stages = match opening::open(self.factory, client, may, self.stop) {
+        let stages = match self.open(client, may, &place) {
             Some(Ok(stages)) => stages,
             Some(Err(error)) => {
                 let error = app::chain(error.as_ref());
                 tracing::warn!(error, "there is nothing to stream to the client");
+                let why = place.why_evicted().unwrap_or(Refusal::NoScreen);
                 drop(place);
                 visit.is_over(Instant::now());
-                farewell::refuse(connection, Refusal::NoScreen, self.stop);
+                farewell::refuse(connection, why, self.stop);
                 return;
             }
             None => return close(connection),
@@ -374,6 +408,7 @@ impl Reception<'_> {
             // It did not leave by itself, and its connection was ended.
             Err(SessionError::Transport(_)) if evicted.is_some() => {}
             Err(error) => {
+                self.card.note(&error, Instant::now());
                 let described = app::chain(&error);
                 if error.is_the_peers_doing() {
                     tracing::debug!(error = described, "a client did not follow the protocol");

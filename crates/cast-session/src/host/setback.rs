@@ -12,11 +12,11 @@ use cast_frame::{EncodedFrame, Frame};
 /// How long an encoder may fail without making a frame in between before the
 /// stream ends: a driver that restarts is back by then. The client keeps its
 /// last picture meanwhile.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
 /// How long the host waits before it tries again: opening an encoder keeps
 /// the card busy, and with it the desktop.
-const PAUSE: Duration = Duration::from_millis(250);
+pub(crate) const PAUSE: Duration = Duration::from_millis(250);
 
 /// How the encoder of a stream has fared.
 #[derive(Debug, Default)]
