@@ -12,6 +12,7 @@ use tokio::time::timeout;
 use crate::address::ServerAddress;
 use crate::line::{CHUNK, Line, LineError};
 use crate::message::{LENGTH_LEN, MOST_LEN, Message};
+use crate::name::ShortName;
 use crate::reach::runtime;
 use crate::relay::{KEY_LEN, Pass, SEALED_LEN};
 
@@ -55,7 +56,7 @@ impl Numbers {
     /// Any message, about one of a few visits.
     pub(crate) fn message(&mut self) -> Message {
         let visit = u32::try_from(self.below(4)).unwrap();
-        match self.below(12) {
+        match self.below(17) {
             0 => Message::Here,
             1 => Message::Beat,
             2 => Message::Ask(self.machine()),
@@ -70,8 +71,18 @@ impl Numbers {
             8 => Message::Enter(self.pass().sealed),
             9 => Message::Ready,
             10 => Message::Closed,
+            11 => Message::Invite,
+            12 => Message::Invited(self.name()),
+            13 => Message::Uninvite,
+            14 => Message::AskByName(self.name()),
+            15 => Message::AskedByName(visit, self.machine()),
             _ => Message::NotThere,
         }
+    }
+
+    /// One of a few names.
+    fn name(&mut self) -> ShortName {
+        ShortName::from_number(u32::try_from(self.below(4)).unwrap()).unwrap()
     }
 
     /// A pass that no server gave.
@@ -117,7 +128,7 @@ fn bytes_that_are_no_message_are_read_or_refused() {
         is_read(&made_up);
         // One of the kinds there are, so that what follows is looked at.
         if let Some(kind) = made_up.first_mut() {
-            *kind %= 13;
+            *kind %= 18;
             were_read += usize::from(is_read(&made_up));
         }
     }

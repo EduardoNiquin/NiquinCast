@@ -186,3 +186,54 @@ fn a_host_that_takes_nothing_is_asked_no_more_than_it_has_room_for() {
     // Each leaves a message that it asks, and one that it left.
     assert!(asked <= TO_A_HOST, "{asked}");
 }
+
+#[test]
+fn a_host_is_asked_for_by_its_name_until_that_is_taken_back() {
+    let register = Register::default();
+    let (host, mut to_host) = register.enter(machine(1));
+    let ask = |name| register.ask_by_name(name, machine(2), origin(2));
+    let name = host.give_a_name().unwrap();
+
+    let (_asking, mut to_client) = ask(name).unwrap();
+    assert_eq!(
+        waiting(&mut to_host).0,
+        [Message::AskedByName(0, machine(2))]
+    );
+    // Who came to pair is given a pipe, whatever the server passes on.
+    let passes = |_| panic!("a relay was made for somebody who came to pair");
+    assert!(host.answer(0, passes));
+    assert_eq!(waiting(&mut to_client).0, [ToClient::Answered]);
+
+    let another = host.give_a_name().unwrap();
+    assert_ne!(another, name);
+    assert!(ask(name).is_none(), "the older name is good still");
+    assert!(ask(another).is_some());
+    host.take_the_name_back();
+    assert!(ask(another).is_none());
+    // Whoever had asked goes on.
+    host.say(0, vec![1]);
+    assert_eq!(
+        waiting(&mut to_client),
+        (vec![ToClient::Words(vec![1])], false)
+    );
+}
+
+#[test]
+fn a_name_goes_with_the_connection_of_its_host() {
+    let register = Register::default();
+    let ask = |name| register.ask_by_name(name, machine(2), origin(2));
+    let (older, _to_older) = register.enter(machine(1));
+    let first = older.give_a_name().unwrap();
+
+    let (newer, _to_newer) = register.enter(machine(1));
+    assert!(ask(first).is_none());
+    // What is left of the older one gets none.
+    assert_eq!(older.give_a_name(), None);
+    let second = newer.give_a_name().unwrap();
+    drop(older);
+    assert!(ask(second).is_some());
+
+    drop(newer);
+    assert!(ask(second).is_none());
+    assert!(register.state().names.is_empty(), "a name is kept");
+}

@@ -20,8 +20,20 @@ const MOST_FROM_ONE_ADDRESS: usize = 16;
 /// How many connections one address may begin at once, and how often it may
 /// begin another after that. Each costs the server the proof of who it is,
 /// which is what a flood would be after.
-const BURST: u32 = 20;
-const PACE: Duration = Duration::from_secs(3);
+const CONNECTIONS: Often = Often {
+    burst: 20,
+    pace: Duration::from_secs(3),
+};
+
+/// How often one address may ask for a host by a name, whether there is one of
+/// that name or not. A user types a name once or twice. So one address guesses
+/// the nine digits of a host once in some twenty million times while a code is
+/// good, and all that the server has places for, once in some twenty thousand
+/// (ADR 0085).
+const NAMES: Often = Often {
+    burst: 6,
+    pace: Duration::from_secs(10),
+};
 
 /// How many paces are kept. Addresses that fall together share one: which
 /// those are nobody outside can know.
@@ -66,7 +78,7 @@ impl Drop for Place {
     }
 }
 
-/// How often something happens that may happen `BURST` times at once and
+/// How often something happens that may happen so many times at once and
 /// then once every so often. It is due again when all it was allowed would
 /// have happened at that pace.
 #[derive(Debug, Clone, Copy, Default)]
@@ -87,31 +99,48 @@ impl Pace {
     }
 }
 
-/// How often each address begins a connection.
+/// How often something may happen: `burst` times at once, and then once every
+/// `pace`.
+#[derive(Debug, Clone, Copy)]
+struct Often {
+    burst: u32,
+    pace: Duration,
+}
+
+/// How often each address does something.
 #[derive(Debug)]
 pub(super) struct Rates {
+    often: Often,
     paces: Mutex<Vec<Pace>>,
     /// Made up anew each time the server starts.
     places: RandomState,
 }
 
-impl Default for Rates {
-    fn default() -> Self {
+impl Rates {
+    /// For the connections that they begin.
+    pub(super) fn of_connections() -> Self {
+        Self::of(CONNECTIONS)
+    }
+
+    /// For the names by which they ask for a host.
+    pub(super) fn of_names() -> Self {
+        Self::of(NAMES)
+    }
+
+    fn of(often: Often) -> Self {
         Self {
+            often,
             paces: Mutex::new(vec![Pace::default(); RATES]),
             places: RandomState::new(),
         }
     }
-}
 
-impl Rates {
-    /// Whether somebody from `origin` may begin a connection at `now`, which
-    /// they then have.
+    /// Whether somebody from `origin` may do it at `now`, which they then have.
     pub(super) fn allow(&self, origin: Origin, now: Instant) -> bool {
         let mut paces = lock(&self.paces);
         let most = u64::try_from(paces.len()).unwrap_or(u64::MAX);
         let place = usize::try_from(self.places.hash_one(origin) % most).unwrap_or(0);
-        paces[place].allow(now, BURST, PACE)
+        paces[place].allow(now, self.often.burst, self.often.pace)
     }
 }
 
@@ -153,7 +182,8 @@ mod tests {
 
     #[test]
     fn an_address_that_comes_too_often_has_to_wait_and_others_do_not() {
-        let rates = Rates::default();
+        let rates = Rates::of_connections();
+        let pace = CONNECTIONS.pace;
         let now = Instant::now();
         let at_once = |now| {
             let allowed = std::iter::repeat_with(|| rates.allow(origin(0), now));
@@ -161,10 +191,24 @@ mod tests {
         };
 
         assert_eq!(at_once(now), 20);
-        assert_eq!(at_once(now + PACE), 1);
-        assert_eq!(at_once(now + PACE * 4), 3);
+        assert_eq!(at_once(now + pace), 1);
+        assert_eq!(at_once(now + pace * 4), 3);
         // Two of these may share a pace with the first. Not all do.
         assert!((1..10).any(|number| rates.allow(origin(number), now)));
-        assert_eq!(at_once(now + PACE * 1_000), 20);
+        assert_eq!(at_once(now + pace * 1_000), 20);
+    }
+
+    #[test]
+    fn names_are_tried_far_less_often_than_connections_are_begun() {
+        let rates = Rates::of_names();
+        let started = Instant::now();
+
+        // As fast as it goes, for as long as a code is good.
+        let tried = (0..5 * 60 * 10).filter(|tenths| {
+            let now = started + Duration::from_millis(100) * *tenths;
+            rates.allow(origin(0), now)
+        });
+
+        assert_eq!(tried.count(), 6 + 29);
     }
 }

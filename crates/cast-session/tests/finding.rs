@@ -159,7 +159,7 @@ fn a_client_that_is_forgotten_finds_the_host_no_more() {
 /// says that this is the one. It has the identity that its user pinned: it is
 /// the real one, taken over.
 fn lying_server(identity: &Identity, another: Introducer) -> ServerAddress {
-    let config = tls::server(identity, &[b"niquincast-signal/2"]).unwrap();
+    let config = tls::server(identity, &[b"niquincast-signal/3"]).unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = std::net::TcpListener::bind(LOCALHOST).unwrap();
     let address = listener.local_addr().unwrap();
