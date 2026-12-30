@@ -112,6 +112,11 @@ impl RawPeer {
         stream.reset(VarInt::from_u32(0)).unwrap();
     }
 
+    /// Closes the connection for `reason`.
+    pub(super) fn leaves_saying(&self, reason: &[u8]) {
+        self.connection.close(VarInt::from_u32(7), reason);
+    }
+
     /// Leaves the way a dropped connection does: with no code and no reason.
     pub(super) fn vanish(self) {
         self.connection.close(VarInt::from_u32(0), b"");

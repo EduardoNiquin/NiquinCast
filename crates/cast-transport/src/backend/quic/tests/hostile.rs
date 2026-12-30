@@ -204,6 +204,22 @@ fn a_peer_that_leaves_without_a_word_is_lost() {
 }
 
 #[test]
+fn what_a_peer_says_when_it_leaves_is_told_in_plain_characters_alone() {
+    let (mut host, peer) = host_and_raw_peer();
+
+    peer.leaves_saying("bye\x1b[2J\u{9b}\0\r\nforged \u{202e}line".as_bytes());
+
+    let ending = recv(&mut host);
+    let Err(TransportError::Lost(reason)) = ending else {
+        panic!("the connection ended with {ending:?}");
+    };
+    assert!(
+        reason.contains(r"bye\u{1b}[2J\u{9b}\u{0}\u{d}\u{a}forged \u{202e}line"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn a_client_that_nobody_has_accepted_cannot_have_megabytes_held_for_it() {
     // What a host of this program accepts: small reliable messages only.
     let limits = ReceiveLimits {

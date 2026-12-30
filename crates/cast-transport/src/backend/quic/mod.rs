@@ -224,7 +224,7 @@ fn reach(
     let connected = endpoint.runtime.block_on(async {
         let connecting = endpoint.quic.connect_with(config, address, SERVER_NAME);
         let connecting = connecting.map_err(|error| error.to_string())?;
-        connecting.await.map_err(|error| error.to_string())
+        connecting.await.map_err(|end| line::in_words(&end))
     });
     let connection = connected.map_err(TransportError::Connect)?;
     Ok((endpoint, connection))

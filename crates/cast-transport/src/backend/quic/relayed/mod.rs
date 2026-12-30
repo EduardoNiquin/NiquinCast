@@ -21,6 +21,7 @@ use tokio::time::timeout;
 pub(super) use self::socket::Socket;
 use super::config::{HANDSHAKE_TIMEOUT, STALL_TIMEOUT, transport_within};
 use super::direct::{self, Direct, Offer};
+use super::line::in_words;
 use super::link::{self, Aside, Endpoint};
 use super::waiting_room::{Client, Moves};
 use super::ways::{self, First, Search};
@@ -55,7 +56,7 @@ pub(super) fn connect(
         let connecting = endpoint.quic.connect_with(config, PEER, SERVER_NAME);
         let connecting = connecting.map_err(|error| error.to_string())?;
         match timeout(ANSWER_TIMEOUT, connecting).await {
-            Ok(connected) => connected.map_err(|error| error.to_string()),
+            Ok(connected) => connected.map_err(|end| in_words(&end)),
             Err(_) => Err("the host does not answer through the relay".to_owned()),
         }
     });

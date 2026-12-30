@@ -39,7 +39,7 @@ impl FromStr for ServerAddress {
             .and_then(|rest| rest.strip_suffix(']'));
         let is_name = match bracketed {
             Some(address) => address.parse::<Ipv6Addr>().is_ok(),
-            None => !name.is_empty() && !name.contains([':', '[', ']']),
+            None => is_name(name),
         };
         if !is_name {
             return Err(InvalidServerAddress);
@@ -51,6 +51,16 @@ impl FromStr for ServerAddress {
             fingerprint: fingerprint.parse().map_err(|_| InvalidServerAddress)?,
         })
     }
+}
+
+/// Whether `text` can be the name of a machine or an address of IPv4. A peer may
+/// say it and a person reads it, so nothing else gets through: no control
+/// character, and none that has a line read otherwise than it is.
+fn is_name(text: &str) -> bool {
+    /// Of a name in DNS.
+    const LONGEST: usize = 253;
+    let is_of_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+    (1..=LONGEST).contains(&text.len()) && text.chars().all(is_of_a_name)
 }
 
 impl fmt::Display for ServerAddress {
@@ -82,6 +92,30 @@ mod tests {
 
             assert_eq!(address.to_string(), text);
         }
+    }
+
+    #[test]
+    fn a_name_that_no_machine_can_have_is_none() {
+        let fingerprint = "ab".repeat(32);
+        let parsed = |name: &str| format!("{name}:443/{fingerprint}").parse::<ServerAddress>();
+        for name in [
+            "find.example",
+            "192.0.2.1",
+            "my_server-2",
+            "xn--bcher-kva.example",
+        ] {
+            assert!(parsed(name).is_ok(), "{name:?}");
+        }
+        for hidden in [
+            "\0", "\x1b[2J", "\u{9b}2J", "\n", "\r", "\t", " ", "\u{202e}", "\u{200b}", "é", "'",
+            "%", "$(x)",
+        ] {
+            for name in [format!("find{hidden}.example"), hidden.to_owned()] {
+                assert_eq!(parsed(&name), Err(InvalidServerAddress), "{name:?}");
+            }
+        }
+        assert!(parsed(&"a".repeat(253)).is_ok());
+        assert!(parsed(&"a".repeat(254)).is_err());
     }
 
     #[test]

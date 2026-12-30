@@ -29,6 +29,23 @@ const NO_DATAGRAMS: Violation = "the peer takes no datagrams";
 /// A way in which a peer broke the rules of this transport.
 pub(super) type Violation = &'static str;
 
+/// What `end` says of why a connection ended or never came about, in one line of
+/// plain characters. The peer may give a reason of its own, and that goes to
+/// logs and terminals here: what else is in it is written by its number.
+pub(super) fn in_words(end: &ConnectionError) -> String {
+    let is_plain = |c: char| c == ' ' || c.is_ascii_graphic();
+    let said = end.to_string();
+    let mut plain = String::with_capacity(said.len());
+    for c in said.chars() {
+        if is_plain(c) {
+            plain.push(c);
+        } else {
+            plain.extend(c.escape_unicode());
+        }
+    }
+    plain
+}
+
 /// A connection, shared by all that send on it. Whoever holds one does not
 /// keep the socket it runs on.
 #[derive(Debug, Clone)]
@@ -152,7 +169,7 @@ impl Fate {
             ConnectionError::ApplicationClosed(close) if close.error_code == CLOSE_DONE => Ok(()),
             ConnectionError::LocallyClosed if self.closed_here.load(Ordering::Relaxed) => Ok(()),
             ConnectionError::LocallyClosed => Err("this side dropped the connection".to_owned()),
-            lost => Err(lost.to_string()),
+            lost => Err(in_words(lost)),
         }
     }
 
