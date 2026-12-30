@@ -850,8 +850,8 @@ Then:
       frame just before each refresh: Wayland's `wp_presentation`, which
       SDL does not use, asked on SDL's own connection. On both systems it is
       learned how long before a refresh that is, and frames no longer wait
-      behind one another after one was late. A test pattern of 1080p took 18
-      to 22 ms from capture to screen in KWin without a display, and 45 to 57
+      behind one another after one was late. A test pattern of 1080p took 16
+      to 30 ms from capture to screen in KWin without a display, and 45 to 57
       before ([ADR 0077](adr/0077-on-time-everywhere.md))
   - [ ] Measured on the laptop with Windows and on a real desktop of Wayland,
         by the procedure of [ADR 0077](adr/0077-on-time-everywhere.md): in a
