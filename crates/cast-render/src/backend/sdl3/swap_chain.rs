@@ -310,6 +310,14 @@ mod tests {
     }
 
     #[test]
+    fn a_way_that_windows_does_not_specify_is_not_known() {
+        use windows::Win32::Graphics::Dxgi::DXGI_FRAME_PRESENTATION_MODE_NONE as NONE;
+
+        assert_eq!(name_of(NONE), "not known");
+        assert_ne!(name_of(DXGI_FRAME_PRESENTATION_MODE_COMPOSED), "not known");
+    }
+
+    #[test]
     fn ticks_of_a_counter_are_dated_from_now() {
         let now = Instant::now() + 10 * MS;
 
