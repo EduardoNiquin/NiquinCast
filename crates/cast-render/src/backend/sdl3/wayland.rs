@@ -82,6 +82,18 @@ struct Answer {
     is_direct: bool,
 }
 
+impl Answer {
+    /// Tells `screen` what became of the picture.
+    fn tell(self, screen: &mut Screen) {
+        if let Some((at, every)) = self.shown {
+            screen.shown(self.picture, Some(at));
+            screen.refreshing(Refreshes::new(at, every));
+        } else {
+            screen.left_out(self.picture);
+        }
+    }
+}
+
 impl Feedback {
     /// A compositor of Wayland shows every picture whole, whenever it is
     /// handed over: nothing has to wait for the display for that.
@@ -121,14 +133,11 @@ impl Feedback {
             return;
         }
         for answer in asking.answered.new.drain(..) {
-            screen.shown(answer.picture, answer.shown.map(|(at, _)| at));
+            answer.tell(screen);
             if answer.shown.is_some() && asking.is_direct != Some(answer.is_direct) {
                 asking.is_direct = Some(answer.is_direct);
                 let is_direct = answer.is_direct;
                 tracing::info!(is_direct, "the frames of the window go to the display");
-            }
-            if let Some((at, every)) = answer.shown {
-                screen.refreshing(Refreshes::new(at, every));
             }
         }
     }
@@ -372,6 +381,31 @@ mod tests {
         .unwrap();
 
         assert!(ended.success(), "it failed inside the compositor: {ended}");
+    }
+
+    /// It says that a picture was replaced as soon as it is, and that the one
+    /// before it was shown only after the refresh that shows it.
+    #[test]
+    fn a_picture_replaced_while_the_one_before_it_is_on_its_way_hides_nothing_of_it() {
+        const REFRESH: Duration = Duration::from_micros(16_667);
+        let start = Instant::now();
+        let mut screen = Screen::default();
+        for picture in 1..=3 {
+            screen.presented(picture.into(), Some(picture));
+        }
+        let answer = |picture, shown| Answer {
+            picture,
+            shown,
+            is_direct: false,
+        };
+
+        answer(2, None).tell(&mut screen);
+        answer(1, Some((start, REFRESH))).tell(&mut screen);
+
+        let OnScreen::Told(Some(shown)) = screen.on_screen() else {
+            panic!("no frame is known to be shown");
+        };
+        assert_eq!((shown.frame, shown.at), (1, start));
     }
 
     /// Shows a window of the desktop that the test starts, on no display:

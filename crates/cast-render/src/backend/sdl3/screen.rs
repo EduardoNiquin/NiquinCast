@@ -54,7 +54,7 @@ impl Screen {
 
     /// Takes note that the last picture the system showed is the one it gave
     /// `number`, and when the refresh that began to show it came, if that is
-    /// known. One that the system says it never showed has no such moment.
+    /// known.
     pub(super) fn shown(&mut self, number: u32, at: Option<Instant>) {
         while let Some(&(frame, followed)) = self.followed.front() {
             if followed > number {
@@ -71,6 +71,14 @@ impl Screen {
                 self.unmatched = 0;
             }
         }
+    }
+
+    /// Takes note that the system will never show the picture it gave
+    /// `number`, as a newer one took its place. Those before it may still be
+    /// on their way to the screen.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn left_out(&mut self, number: u32) {
+        self.followed.retain(|&(_, followed)| followed != number);
     }
 
     /// Takes note of when the display refreshes, if the system says so now.
@@ -147,6 +155,26 @@ mod tests {
             every: Some(REFRESH),
         };
         assert_eq!(screen.on_screen(), OnScreen::Told(Some(shown)));
+    }
+
+    #[test]
+    fn a_picture_that_was_left_out_does_not_take_the_one_before_it_along() {
+        let start = Instant::now();
+        let mut screen = Screen::default();
+        for number in 1..=3 {
+            screen.presented(number.into(), Some(number));
+        }
+
+        // The first is on its way to the display when the third takes the
+        // place of the second.
+        screen.left_out(2);
+        screen.shown(1, Some(start));
+
+        let OnScreen::Told(Some(shown)) = screen.on_screen() else {
+            panic!("no frame is known to be shown");
+        };
+        assert_eq!((shown.frame, shown.at), (1, start));
+        assert_eq!(screen.followed, [(3, 3)]);
     }
 
     #[test]
