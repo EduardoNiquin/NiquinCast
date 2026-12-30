@@ -24,6 +24,11 @@ pub trait Capturer: Send {
     /// unbounded, so the caller decides how long a frame is worth waiting
     /// for.
     ///
+    /// Of such a source, a caller that was away for a while, as to encode the
+    /// frame before, gets the newest picture there was meanwhile. At most one
+    /// waits for them, and it was taken when the screen showed it, not when
+    /// it is asked for.
+    ///
     /// The pointer is part of the frames of a source that says nothing of
     /// it. One that leaves it out of its frames says from the start what
     /// becomes of it, with [`Captured::Pointer`]: no frame comes because the
