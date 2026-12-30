@@ -66,6 +66,18 @@ pub struct Status {
     pub invitation: Option<Invitation>,
     /// What came of the last thing it was asked for.
     pub answer: Option<Answer>,
+    /// The answers before that one, for whoever has not looked since. It
+    /// remembers a few.
+    pub answers_before: Vec<Answer>,
+}
+
+impl Status {
+    /// What came of `ask`, once the host has answered it.
+    #[must_use]
+    pub fn answer_to(&self, ask: &AskId) -> Option<&Answer> {
+        let answers = self.answer.iter().chain(&self.answers_before);
+        answers.into_iter().find(|answer| answer.to == *ask)
+    }
 }
 
 /// A client that a host streams to.

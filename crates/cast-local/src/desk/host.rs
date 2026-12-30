@@ -29,6 +29,10 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(100);
 /// at it has it for a moment, and another host for as long as it runs.
 const PATIENCE: Duration = Duration::from_millis(500);
 
+/// How many answers a host remembers besides its last. Whoever asked looks for
+/// theirs twice a second, and a user asks for few things in that time.
+const ANSWERS_BEFORE: usize = 8;
+
 /// The desk of a host that runs.
 #[derive(Debug)]
 pub struct Desk {
@@ -65,11 +69,14 @@ pub trait Attended: Send + Sync {
     fn stop(&self);
 }
 
-/// Something that waits for the leave to control this machine.
-struct Pending {
-    id: AskId,
-    purpose: Purpose,
-    leave: Receiver<Result<(), Trouble>>,
+/// Those that wait for the leave to control this machine, which the desktop is
+/// asked for once, however many want it.
+#[derive(Default)]
+struct Waiting {
+    /// What the desktop says, once it does, if it was asked.
+    leave: Option<Receiver<Result<(), Trouble>>>,
+    /// Who wants to know, in the order they came.
+    who: Vec<(AskId, Purpose)>,
 }
 
 /// What the leave to control this machine is asked for.
@@ -78,6 +85,32 @@ enum Purpose {
     Invitation(Option<String>),
     /// For somebody who is known already.
     Acquaintance,
+}
+
+impl Waiting {
+    /// Has `id` wait too, and asks the desktop unless that is being done.
+    fn add(&mut self, id: AskId, purpose: Purpose, host: &Arc<dyn Attended>) {
+        self.who.push((id, purpose));
+        self.leave.get_or_insert_with(|| leave_to_control(host));
+    }
+
+    /// Has nobody wait for a code any more, as the user of this machine wants
+    /// none, or another.
+    fn drop_the_invitation(&mut self) {
+        self.who
+            .retain(|(_, purpose)| matches!(purpose, Purpose::Acquaintance));
+    }
+
+    /// What the desktop has said, and who waited for it, once it has.
+    fn answered(&mut self) -> Option<(Result<(), Trouble>, Vec<(AskId, Purpose)>)> {
+        let leave = match self.leave.as_ref()?.try_recv() {
+            Ok(leave) => leave,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(Trouble::NoControl),
+        };
+        self.leave = None;
+        Some((leave, std::mem::take(&mut self.who)))
+    }
 }
 
 impl Desk {
@@ -117,13 +150,13 @@ impl Desk {
     /// Does for `host` what it is asked for at the desk, and says what it
     /// does and whom its `guests` invite, until `is_over` says so.
     pub fn attend(&self, guests: &Guests, host: &Arc<dyn Attended>, is_over: impl Fn() -> bool) {
-        let mut pending = None;
+        let mut waiting = Waiting::default();
         while !is_over() {
             for (id, ask) in self.asked() {
                 match ask {
                     Ask::Stop => host.stop(),
                     Ask::Uninvite => {
-                        pending = None;
+                        waiting.drop_the_invitation();
                         guests.uninvite();
                         self.answer(id, Ok(()));
                     }
@@ -131,48 +164,33 @@ impl Desk {
                         may: Rights::Watch,
                         name,
                     } => {
-                        pending = None;
+                        waiting.drop_the_invitation();
                         self.answer(id, invite(guests, Rights::Watch, name));
                     }
                     Ask::Invite {
                         may: Rights::Control,
                         name,
                     } => {
-                        pending = Some(Pending {
-                            id,
-                            purpose: Purpose::Invitation(name),
-                            leave: leave_to_control(host),
-                        });
+                        waiting.drop_the_invitation();
+                        waiting.add(id, Purpose::Invitation(name), host);
                     }
                     Ask::AllowControl => {
-                        pending = Some(Pending {
-                            id,
-                            purpose: Purpose::Acquaintance,
-                            leave: leave_to_control(host),
-                        });
+                        waiting.add(id, Purpose::Acquaintance, host);
                     }
                 }
             }
-            pending = pending.and_then(|waits| self.look_after(waits, guests));
+            if let Some((leave, who)) = waiting.answered() {
+                for (id, purpose) in who {
+                    let outcome = leave.and_then(|()| match purpose {
+                        Purpose::Invitation(name) => invite(guests, Rights::Control, name),
+                        Purpose::Acquaintance => Ok(()),
+                    });
+                    self.answer(id, outcome);
+                }
+            }
             self.show(guests, host.as_ref());
             thread::sleep(LOOK_INTERVAL);
         }
-    }
-
-    /// Goes on with what waits for the leave, or returns it if that has yet to
-    /// come.
-    fn look_after(&self, waits: Pending, guests: &Guests) -> Option<Pending> {
-        let leave = match waits.leave.try_recv() {
-            Ok(leave) => leave,
-            Err(TryRecvError::Empty) => return Some(waits),
-            Err(TryRecvError::Disconnected) => Err(Trouble::NoControl),
-        };
-        let outcome = leave.and_then(|()| match waits.purpose {
-            Purpose::Invitation(name) => invite(guests, Rights::Control, name),
-            Purpose::Acquaintance => Ok(()),
-        });
-        self.answer(waits.id, outcome);
-        None
     }
 
     /// Says who finds the host, whom it streams to and which code it shows.
@@ -206,7 +224,11 @@ impl Desk {
 
     fn answer(&self, to: AskId, outcome: Result<(), Trouble>) {
         let trouble = outcome.err();
-        self.say(|status| status.answer = Some(Answer { to, trouble }));
+        self.say(|status| {
+            let before = status.answer.replace(Answer { to, trouble });
+            status.answers_before.splice(..0, before);
+            status.answers_before.truncate(ANSWERS_BEFORE);
+        });
     }
 
     /// Changes what the host says of itself. Written only if it has changed.

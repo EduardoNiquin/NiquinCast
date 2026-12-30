@@ -122,13 +122,19 @@ impl Scene {
         }
     }
 
+    /// Whether the host has taken all that it was asked for.
+    fn directory_is_cleared(&self) -> bool {
+        let entries = std::fs::read_dir(self.directory.path()).unwrap();
+        entries
+            .filter_map(|entry| Some(entry.ok()?.path().extension()? == ASK_EXTENSION))
+            .all(|is_ask| !is_ask)
+    }
+
     /// What the host says once it has answered `ask`.
     fn asked(&self, ask: &Ask) -> (Status, Option<Trouble>) {
         let id = self.visitor.ask(ask).unwrap();
-        let is_answered =
-            |status: &Status| status.answer.as_ref().is_some_and(|answer| answer.to == id);
-        let status = self.says(is_answered);
-        let trouble = status.answer.as_ref().and_then(|answer| answer.trouble);
+        let status = self.says(|status| status.answer_to(&id).is_some());
+        let trouble = status.answer_to(&id).unwrap().trouble;
         (status, trouble)
     }
 }
@@ -276,6 +282,62 @@ fn the_desktop_is_asked_for_somebody_who_needs_no_code_and_none_is_shown() {
         assert_eq!(trouble, wanted);
         assert_eq!(scene.guests.invited(Instant::now()), None);
     }
+}
+
+#[test]
+fn a_code_and_somebody_who_needs_none_wait_for_one_word_of_the_desktop_and_both_hear_it() {
+    let scene = Scene::begun();
+    for (is_refused, wanted) in [(true, Some(Trouble::NoControl)), (false, None)] {
+        let asked_before = scene.host.asked.load(Ordering::SeqCst);
+        scene.host.is_refused.store(is_refused, Ordering::SeqCst);
+        scene.host.is_waiting.store(true, Ordering::SeqCst);
+        let asks = [invite(Rights::Control), Ask::AllowControl]
+            .map(|ask| scene.visitor.ask(&ask).unwrap());
+        // Both are waiting by then.
+        while !scene.directory_is_cleared() {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        scene.host.is_waiting.store(false, Ordering::SeqCst);
+
+        let status = scene.says(|status| asks.iter().all(|ask| status.answer_to(ask).is_some()));
+        for ask in &asks {
+            assert_eq!(status.answer_to(ask).unwrap().trouble, wanted);
+        }
+        let asked = scene.host.asked.load(Ordering::SeqCst);
+        assert_eq!(asked - asked_before, 1, "the desktop was asked again");
+        assert_eq!(status.invitation.is_some(), !is_refused);
+    }
+}
+
+#[test]
+fn a_code_that_is_taken_back_leaves_who_needs_none_waiting() {
+    let scene = Scene::begun();
+    scene.host.is_waiting.store(true, Ordering::SeqCst);
+    let [_code, known] =
+        [invite(Rights::Control), Ask::AllowControl].map(|ask| scene.visitor.ask(&ask).unwrap());
+    let (_, trouble) = scene.asked(&Ask::Uninvite);
+    assert_eq!(trouble, None);
+
+    scene.host.is_waiting.store(false, Ordering::SeqCst);
+
+    let status = scene.says(|status| status.answer_to(&known).is_some());
+    assert_eq!(status.answer_to(&known).unwrap().trouble, None);
+    assert_eq!(scene.guests.invited(Instant::now()), None);
+}
+
+#[test]
+fn a_host_remembers_no_more_answers_than_somebody_looks_for() {
+    let scene = Scene::begun();
+    let first = scene.visitor.ask(&Ask::Uninvite).unwrap();
+    for _ in 0..12 {
+        scene.asked(&Ask::Uninvite);
+    }
+
+    let status = scene.says(|_| true);
+
+    assert_eq!(status.answers_before.len(), 8);
+    assert_eq!(status.answer_to(&first), None);
 }
 
 #[test]

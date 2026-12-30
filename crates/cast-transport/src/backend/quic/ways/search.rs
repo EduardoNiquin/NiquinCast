@@ -117,7 +117,7 @@ async fn is_far(ways: &Ways, first: &quinn::Connection) -> bool {
             ways.say_now.notify_one();
             tokio::time::sleep(IN_A_ROW).await;
             ways.say_now.notify_one();
-            tokio::time::sleep(BEAT_INTERVAL - IN_A_ROW).await;
+            tokio::time::sleep(BEAT_INTERVAL.saturating_sub(IN_A_ROW)).await;
         }
     };
     tokio::time::timeout(MEASURED, is_near).await.is_err()
