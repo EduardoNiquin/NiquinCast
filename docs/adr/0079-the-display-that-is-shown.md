@@ -109,7 +109,8 @@ is asked for after each wait, and the pointer goes by it (0061).
 Nothing of the Windows part ran on a desktop. Its choice, its place in the
 list and the switch during a stream are tested with displays that are played;
 the calls to Windows are only compiled here, and one test of them runs in CI,
-on a machine that may have no display. On Linux the desktop was not asked by
+on a machine that may have no display. The same goes for the display of a window
+that is back, and for a card that was lost. On Linux the desktop was not asked by
 `--choose` in a trial.
 
 By hand, on Windows with two displays:
@@ -122,11 +123,11 @@ By hand, on Windows with two displays:
 3. In the client, Ctrl+Alt+Shift+D: the other display, in a second or less,
    and the pointer on it. Again: back.
 4. With a client that may only watch, the same keys do nothing.
-   With one that controls, on the second display: the network of the client off
+5. With one that controls, on the second display: the network of the client off
    for ten seconds, and on again. It is back on the second display. The same after
    Win+Ctrl+Shift+B at the host, which starts the driver of the card anew. A client
    that is closed and opened begins with the chosen one.
-5. Unplug the chosen display while it is streamed: the main one is seen.
+6. Unplug the chosen display while it is streamed: the main one is seen.
 
 On Linux, *Choose another* opens the question of the desktop; what is chosen
 there is seen from the next connection on. Closing the question changes nothing,

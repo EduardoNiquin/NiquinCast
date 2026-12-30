@@ -233,8 +233,9 @@ that it has the code.
 
 Nothing here ran between two machines, over the internet or on Windows. The two
 programs streamed a test pattern to each other on one machine: what each says of
-the stream, the server that is handed over at a pairing, a client whose reader
-goes away, and the two errors of a port. The mode of the console was compiled
+the stream, also while its host is gone and once it is back, the server that is
+handed over at a pairing, a client whose reader goes away, and the two errors of a
+port. The mode of the console was compiled
 for Windows and not run there.
 
 By hand:
