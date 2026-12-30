@@ -48,6 +48,13 @@ What those 26 are, by the code:
 - Before each present the compositor is asked about the picture that comes.
   It says when that was shown, how long a refresh lasts and whether the
   display read it directly, or that it never was shown.
+- That a picture was replaced is said at once, while the one before it may still
+  be on its way to the display. So it says nothing of any other, unlike the
+  statistics of Windows, where those before the last one shown are over.
+- After a reset of the graphics card
+  ([ADR 0076](0076-streams-that-go-on.md)) the window is another one to the
+  system: what was on its way is not waited for. A frame lost with the card
+  counts as handed over, and is not looked for on the screen.
 - It is bound in its first version. There, a display whose refreshes follow
   the pictures (VRR) says that a refresh lasts no time. Then nothing is
   waited for, as before.
