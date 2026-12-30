@@ -315,6 +315,11 @@ Then:
   - [ ] A connection cut for a while and taken up again, looked at on two
         machines: by pulling the cable, by stopping and starting the host, and
         by taking a laptop from one network to another
+  - [x] Of the windows of one machine the last one opened has the stream, also
+        when an older one is back after it had lost its connection (protocol
+        version 18, [ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] That looked at too: a cable pulled, a second window opened, and the
+        cable put back
   - [ ] Words for the user when the QUIC mappings differ, where TLS says "no
         application protocol"
   - [ ] A client that leaves while the desktop asks for the screen keeps the
@@ -1123,13 +1128,27 @@ it is in the way, or between steps.
         the notices. The window would need another renderer of SDL's
   - [ ] A keyframe asked for after one, so that the window does not stay black
         over a screen that stands still
+  - [ ] The decoder back on the card after one: the processor decodes from then
+        on until the client is started again
 - [x] A host that goes on after an `encode` that failed
       ([ADR 0076](adr/0076-streams-that-go-on.md))
+- [x] A host on Windows that streams again after its graphics card was lost, as
+      when the driver starts anew: the client connects again, and the capture
+      and the encoders are opened on a new device
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
+  - [ ] Seen on a real card: `dxcap -forcetdr` on the host, or its driver turned
+        off and on in the Device Manager, while it streams
+  - [ ] The same on Linux: a context of CUDA that is lost, which NVENC and the
+        capture share, and which nothing tells from another failure yet
+  - [ ] The encoder alone lost, on another card than the screen: the stream ends
+        after five seconds
+  - [ ] Both opened anew within the connection, for the second that a new one
+        takes
 - [x] A limit on the size of a picture a decoder accepts, and a capture
       that survives one buffer that does not add up
       ([ADR 0076](adr/0076-streams-that-go-on.md))
-- [x] What a hostile host can have its client hold: 832 MiB of messages at the
-      most, and 352 now
+- [x] What a hostile host can have its client hold: 864 MiB of messages at the
+      most, and 384 now
       ([ADR 0076](adr/0076-streams-that-go-on.md))
   - [ ] The 192 MiB that a second way adds, and the 128 of the messages being
         put together, out of one budget for all the ways

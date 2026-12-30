@@ -245,6 +245,7 @@ others why not.
 | Unpaired | `0x03` | The host does not know the client. It may come in the middle of a stream, when the host has forgotten it |
 | Not inviting | `0x04` | The client came to [pair](#pairing), and the host has no code: it shows none, or the one it showed was used, ran out or was guessed wrong too often |
 | Wrong code | `0x05` | The client came to pair, and its proof was not the right one |
+| Screen lost | `0x06` | The graphics card that the screen was on is gone, in the middle of a stream. It may be back in a moment, and the client may connect again |
 
 Any other reason, and extra bytes, are errors.
 
@@ -736,7 +737,7 @@ way.
 - **Anything else** (silence, a vanished peer): the connection was lost, and
   the side that notices reports an error. A client may connect again. It is a
   client like any other then: it proves its identity, greets, and is refused if
-  its host no longer knows it. What it says and is sent begins anew, with the
+  its host no longer knows it, or another window of it was opened since. What it says and is sent begins anew, with the
   first numbers ([ADR 0076](adr/0076-streams-that-go-on.md)).
 
 ## QUIC mapping

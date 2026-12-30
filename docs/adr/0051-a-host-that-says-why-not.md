@@ -5,7 +5,8 @@
   strangers at the door at the most, and an end to the time a client takes to
   leave), 0069 (a client that another program started leaves the explaining to
   it), 0073 (it says so in the language of the user) and 0076 (a client whose
-  connection is lost says so and connects again)
+  connection is lost says so and connects again, and an older window does not
+  take the stream from a newer one)
 - Date: 2026-12-28
 - Refines: 0002 (the threads of a host), 0004 (what waits for clients is a
   contract), 0005 (where the fingerprint lives), 0007 (what a stop may leave

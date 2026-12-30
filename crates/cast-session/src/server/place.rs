@@ -16,7 +16,7 @@ use crate::StopSignal;
 /// stream lasts. The same client that comes again takes it over from its
 /// own connection: that one crashed, or its network changed, and nobody
 /// knows yet. The newest connection of a client is the one that counts, unless
-/// it is that of a window which was [opened](Opened) before the one that has
+/// it is that of a window which was opened before the one that has
 /// the place.
 /// And the host may take the place from a client that is to have it no
 /// longer.

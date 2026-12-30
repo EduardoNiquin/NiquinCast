@@ -276,7 +276,7 @@ When the connection is lost, the threads that receive and answer end with it.
 The first one keeps the window and says so there. It has the program connect
 again, each time on a thread of its own that may be left behind, attends to the
 window meanwhile, and starts the other two anew once there is a connection. The
-decoders, the player and the counts of the stream go on. See
+decoders, emptied, the player and the counts of the stream go on. See
 [ADR 0076](adr/0076-streams-that-go-on.md).
 
 The report drawn over the picture is drawn with each frame. The window is
@@ -558,13 +558,15 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Host:** streams to one client at a time, because two sessions of NVENC in
   one process crash its driver now and then. Another client is told that the
   host is busy and has to try again by itself, also for the five seconds it
-  takes to notice that the one before vanished. Two windows of one machine
-  take the stream from each other. Peers whose QUIC mappings differ are told
+  takes to notice that the one before vanished. Of several windows of one
+  machine the last one opened has the stream, and the others stop. Peers whose QUIC mappings differ are told
   so by TLS, not in words for their users. See
-  [ADR 0051](adr/0051-a-host-that-says-why-not.md).
+  [ADR 0051](adr/0051-a-host-that-says-why-not.md) and
+  [ADR 0076](adr/0076-streams-that-go-on.md).
 - **Lost connections:** it takes a client five seconds of silence to know that
   its connection is lost, and what it is sent from then on is a new stream, with
-  a keyframe. It gives up after five minutes. See
+  a keyframe. It gives up after five minutes, in which streams that lasted less
+  than one count too. See
   [ADR 0076](adr/0076-streams-that-go-on.md).
 - **Direct paths:** the picture stands still while a path that died is
   noticed. A path that carries nothing for longer than a quarter of a
@@ -741,7 +743,8 @@ These gaps are deliberate and are closed by the step that first needs them.
 - **Window:** in a window beside others, on Windows, a frame waits one to
   two refreshes in the desktop's composition; whether full screen skips it
   has not been looked at yet. After a reset of the graphics card the window is
-  black until the next frame, and may lack its report and its notices; none was
+  black until the next frame, and may lack its report and its notices, and
+  video is decoded by the processor from then on; none was
   seen yet ([ADR 0076](adr/0076-streams-that-go-on.md)). On Wayland a window as large as its display
   may open behind the bars of the desktop. See [ADR 0049](adr/0049-the-window-over-the-whole-display.md). Where
   the system does not say when the display refreshes, as on Linux, a frame
@@ -754,7 +757,11 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
   [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
 - **Capture on Windows:** the primary display alone, and nobody is asked.
-  Nothing of it was tried on a real desktop yet. While the desktop is locked
+  Nothing of it was tried on a real desktop yet. When the graphics card is lost,
+  as when its driver starts anew, the client connects again and the host opens
+  both on a new device; on Linux a context of CUDA that is lost ends the stream,
+  and those after it until the host is started again
+  ([ADR 0076](adr/0076-streams-that-go-on.md)). While the desktop is locked
   or asks for an administrator, the client goes on seeing the last picture,
   and a host started or connected to then has no screen to show. A display
   on another card than the encoder's comes through memory. A pointer that

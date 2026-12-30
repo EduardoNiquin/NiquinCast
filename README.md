@@ -388,7 +388,8 @@ started again at once: it takes its place back from its own old connection.
 
 A client whose connection is lost connects again by itself, for up to five
 minutes, by the same ways as at first. Its window stays, with the last picture,
-and says so. Close it to end the stream. After a refusal, or once the host has
+and says so. Close it to end the stream. If you open another window meanwhile,
+that one keeps the stream, and the first one stops. After a refusal, or once the host has
 stopped, the client does not try again
 ([ADR 0076](docs/adr/0076-streams-that-go-on.md)).
 
