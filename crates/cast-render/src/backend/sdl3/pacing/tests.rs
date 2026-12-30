@@ -283,3 +283,40 @@ fn no_refresh_is_named_for_two_frames() {
         );
     }
 }
+
+/// Whether the `frame`-th is one of those that are late by chance, one in
+/// `one_in`.
+fn is_unlucky(frame: u64, one_in: u64) -> bool {
+    let mut mixed = frame.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    mixed ^= mixed >> 29;
+    mixed = mixed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed ^= mixed >> 32;
+    mixed.is_multiple_of(one_in)
+}
+
+#[test]
+fn frames_that_are_late_by_chance_do_not_make_the_others_older() {
+    let ways: [fn(u64) -> (Duration, u32); 2] = [
+        |frame| (3 * MS, u32::from(is_unlucky(frame, 200))),
+        |frame| (3 * MS, u32::from(is_unlucky(frame, 50))),
+    ];
+    for takes in ways {
+        for queues in [false, true] {
+            let desktop = Desktop {
+                takes,
+                queues,
+                draws: |_| MS,
+                stream: Duration::from_micros(16_700),
+            };
+
+            let passed = desktop.show(300);
+
+            // 4 would do for all the others.
+            let to_the_screen = settled(&passed, |frame| frame.to_the_screen);
+            assert!(
+                to_the_screen < 8 * MS,
+                "{to_the_screen:?}, queues: {queues}"
+            );
+        }
+    }
+}
