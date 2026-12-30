@@ -20,6 +20,18 @@ pub(crate) struct Stages {
     pub(crate) send: Duration,
 }
 
+impl Stages {
+    /// Those of a frame that waited for `capture` before the pipeline had it
+    /// at `taken`, and was `encoded` and `sent` after that.
+    pub(crate) fn of(capture: Duration, taken: Instant, encoded: Instant, sent: Instant) -> Self {
+        Self {
+            capture,
+            encode: encoded.saturating_duration_since(taken),
+            send: sent.saturating_duration_since(encoded),
+        }
+    }
+}
+
 /// Measures a stream over one window at a time.
 ///
 /// A window closes when a frame is counted after the interval has elapsed,

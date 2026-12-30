@@ -33,35 +33,35 @@ pub fn pair(capacity: NonZeroUsize) -> (Connection, Connection) {
 
 /// Like [`pair`], with what ends the connection from outside.
 fn pair_to_hang_up(capacity: NonZeroUsize) -> (Connection, Connection, LoopbackHangUp) {
-    let (first_sender, second_receiver) = half(capacity);
-    let (second_sender, first_receiver) = half(capacity);
-    let hang_up = LoopbackHangUp([&first_sender, &second_sender].map(|s| Arc::clone(&s.queue)));
+    let queues = [(); 2].map(|()| Arc::new(Queue::holding(capacity)));
+    let [there, back] = &queues;
     (
-        connection(first_sender, first_receiver),
-        connection(second_sender, second_receiver),
-        hang_up,
+        connection(there, back),
+        connection(back, there),
+        LoopbackHangUp(queues.clone()),
     )
 }
 
-fn half(capacity: NonZeroUsize) -> (LoopbackSender, LoopbackReceiver) {
-    let queue = Arc::new(Queue::holding(capacity));
-    let sender = LoopbackSender {
-        queue: Arc::clone(&queue),
-        closed: false,
-    };
-    (sender, LoopbackReceiver { queue })
-}
-
-fn connection(sender: LoopbackSender, receiver: LoopbackReceiver) -> Connection {
+/// The end of a connection that sends to the queue `to` and receives from the
+/// queue `from`.
+fn connection(to: &Arc<Queue>, from: &Arc<Queue>) -> Connection {
     Connection {
-        sender: Box::new(sender),
-        receiver: Box::new(receiver),
+        sender: Box::new(LoopbackSender {
+            queue: Arc::clone(to),
+            other: Arc::clone(from),
+            closed: false,
+        }),
+        receiver: Box::new(LoopbackReceiver {
+            queue: Arc::clone(from),
+        }),
         route: Route::default(),
     }
 }
 
 struct LoopbackSender {
     queue: Arc<Queue>,
+    /// That of the other direction.
+    other: Arc<Queue>,
     /// Whether the connection has been closed from this side.
     closed: bool,
 }
@@ -92,6 +92,10 @@ impl MessageSender for LoopbackSender {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         Box::new(LoopbackPromptSender(Arc::clone(&self.queue)))
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        Box::new(LoopbackHangUp([&self.queue, &self.other].map(Arc::clone)))
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -199,6 +203,24 @@ mod tests {
         assert_eq!(message(&mut client), &[1, 2]);
         assert_eq!(message(&mut client), b"");
         assert_eq!(message(&mut host), &[3]);
+    }
+
+    #[test]
+    fn either_side_can_be_hung_up_on_by_what_its_sender_gives() {
+        for of_the_host in [true, false] {
+            let (mut host, mut client) = pair(ONE);
+            let one = if of_the_host { &host } else { &client };
+
+            one.sender.hang_up().hang_up();
+
+            for end in [&mut host, &mut client] {
+                let received = recv(end);
+                assert!(
+                    matches!(received, Err(TransportError::Lost(_))),
+                    "{received:?}"
+                );
+            }
+        }
     }
 
     #[test]

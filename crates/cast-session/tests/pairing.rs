@@ -107,6 +107,7 @@ fn greeted(address: &LoopbackAddress, number: u8, codecs: &[Codec]) -> Connectio
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: codecs.to_vec(),
+        window: None,
     };
     say(&mut connection, &hello);
     let greeting = next_message(&mut connection);
@@ -330,6 +331,7 @@ fn somebody_who_plays_the_host_without_the_code_is_found_out() {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
     say(&mut impostor, &hello);
     assert!(matches!(
@@ -426,6 +428,7 @@ fn a_client_of_an_older_version_learns_that_from_the_first_word_of_its_host() {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION - 1,
             codecs: vec![Codec::Raw],
+            window: None,
         };
         say(&mut old, &hello);
 
@@ -446,6 +449,7 @@ fn a_new_client_meets_a_host_of_an_older_version_and_says_which_to_update() {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION - 1,
         codecs: Vec::new(),
+        window: None,
     };
     say(&mut old, &hello);
     let parties = Parties {

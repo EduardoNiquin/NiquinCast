@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use cast_capture::CaptureError;
 use cast_proto::{Message, Refusal};
 use cast_transport::{Connection, Received};
 
@@ -42,6 +43,9 @@ pub(crate) fn after(error: &SessionError, connection: Connection, stop: &StopSig
         // the codecs. Only it has to arrive.
         SessionError::IncompatibleVersion { .. } | SessionError::NoCommonCodec { .. } => {
             let_hang_up(connection, stop);
+        }
+        SessionError::Capture(CaptureError::CardLost(_)) => {
+            refuse(connection, Refusal::ScreenLost, stop);
         }
         SessionError::Capture(_) | SessionError::Codec(_) => {
             refuse(connection, Refusal::NoScreen, stop);

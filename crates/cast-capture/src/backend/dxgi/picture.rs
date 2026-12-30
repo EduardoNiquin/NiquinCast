@@ -91,7 +91,7 @@ impl Pictures {
             .read(picture, |rows, pitch| {
                 self.turn.copy(rows, pitch, self.size)
             })?
-            .ok_or_else(|| Failure::Broken(TooShort.into()))?;
+            .ok_or_else(|| Failure::Unusable(TooShort.into()))?;
         let shown = self.turn.upright(self.size);
         // The fourth byte of a pixel of a screen means nothing.
         Frame::from_packed(shown, PixelFormat::Bgrx8, pixels, pts).map_err(unusable)
@@ -100,7 +100,7 @@ impl Pictures {
 
 /// A picture that makes no frame: none of its display would.
 fn unusable(error: cast_frame::FrameError) -> Failure {
-    Failure::Broken(error.into())
+    Failure::Unusable(error.into())
 }
 
 /// The card lent less memory than the picture takes.

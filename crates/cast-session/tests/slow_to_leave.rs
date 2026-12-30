@@ -77,6 +77,7 @@ fn greet(connection: &mut Connection) {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
     assert!(send(connection.sender.as_mut(), &hello));
     let greeting = next_message(connection);

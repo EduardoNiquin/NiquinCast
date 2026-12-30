@@ -93,6 +93,10 @@ pub enum CaptureError {
     /// The user did not allow the screen to be captured.
     #[error("the screen was not shared: its user said no")]
     Refused,
+    /// The graphics card is gone, as when its driver starts anew, and with it
+    /// all that was made on it. Another capturer may work.
+    #[error("the graphics card that the screen was captured on is gone")]
+    CardLost(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The capture backend reported a failure.
     #[error("the capture backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),

@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use cast_frame::Codec;
-use cast_proto::{Message, PROTOCOL_VERSION};
+use cast_proto::{Message, PROTOCOL_VERSION, Window};
 use cast_transport::Connection;
 
 use crate::messaging::{self, Incoming};
@@ -24,35 +24,55 @@ pub(crate) const PROTOCOL_LIMITS: Limits = Limits {
     early_messages: 64,
 };
 
+/// What a side says of itself when it greets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Greeting {
+    /// The codecs it has.
+    pub(crate) codecs: Vec<Codec>,
+    /// Which window it is, if it is a client that says so.
+    pub(crate) window: Option<Window>,
+}
+
+impl Greeting {
+    /// That of a side which is no window and has `codecs`.
+    pub(crate) fn with(codecs: &[Codec]) -> Self {
+        Self {
+            codecs: codecs.to_vec(),
+            window: None,
+        }
+    }
+}
+
 /// How an exchange of greetings ended, when it did not fail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// Both sides know each other: the stream can start. With it, the
-    /// codecs the peer has.
-    Greeted(Vec<Codec>),
+    /// Both sides know each other: the stream can start.
+    Greeted(Greeting),
     /// A stop was requested before the peer greeted.
     Stopped,
 }
 
-/// Introduces this side and its `codecs` to the peer and waits for the peer
+/// Introduces this side to the peer by its `greeting` and waits for the peer
 /// to do the same, within `limits`.
 pub(crate) fn perform(
     connection: &mut Connection,
-    codecs: &[Codec],
+    greeting: Greeting,
     limits: Limits,
     stop: &StopSignal,
 ) -> Result<Outcome, SessionError> {
-    greet(connection, codecs)?;
+    greet(connection, greeting)?;
     hear_the_greeting(connection, limits, stop)
 }
 
-/// Introduces this side and its `codecs` to the peer.
+/// Introduces this side to the peer by its `greeting`.
 ///
 /// Both sides greet without waiting for the other, so neither blocks.
-pub(crate) fn greet(connection: &mut Connection, codecs: &[Codec]) -> Result<(), SessionError> {
+pub(crate) fn greet(connection: &mut Connection, greeting: Greeting) -> Result<(), SessionError> {
+    let Greeting { codecs, window } = greeting;
     let greeting = Message::Hello {
         version: PROTOCOL_VERSION,
-        codecs: codecs.to_vec(),
+        codecs,
+        window,
     };
     messaging::send(connection.sender.as_mut(), &greeting)?;
     Ok(())
@@ -77,7 +97,8 @@ pub(crate) fn hear_the_greeting(
             Message::Hello {
                 version: PROTOCOL_VERSION,
                 codecs,
-            } => return Ok(Outcome::Greeted(codecs)),
+                window,
+            } => return Ok(Outcome::Greeted(Greeting { codecs, window })),
             Message::Hello { version, .. } => {
                 return Err(SessionError::IncompatibleVersion {
                     ours: PROTOCOL_VERSION,
@@ -155,6 +176,7 @@ mod tests {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION,
             codecs: THEIRS.to_vec(),
+            window: None,
         };
         Received::Message(hello.encode(), Instant::now())
     }
@@ -193,14 +215,19 @@ mod tests {
         limits: Limits,
     ) -> Result<Outcome, SessionError> {
         let mut connection = ScriptedPeer::saying(script).connection();
-        perform(&mut connection, &[Codec::Raw], limits, &StopSignal::new())
+        perform(
+            &mut connection,
+            Greeting::with(&[Codec::Raw]),
+            limits,
+            &StopSignal::new(),
+        )
     }
 
     #[test]
     fn a_peer_that_greets_is_accepted_and_its_codecs_are_known() {
         assert_eq!(
             outcome([greeting()], PATIENT).unwrap(),
-            Outcome::Greeted(THEIRS.to_vec())
+            Outcome::Greeted(Greeting::with(&THEIRS))
         );
     }
 
@@ -230,7 +257,7 @@ mod tests {
 
         assert_eq!(
             outcome(script, PATIENT).unwrap(),
-            Outcome::Greeted(THEIRS.to_vec())
+            Outcome::Greeted(Greeting::with(&THEIRS))
         );
     }
 
@@ -280,7 +307,13 @@ mod tests {
         let stop = StopSignal::new();
         stop.request();
 
-        let outcome = perform(&mut connection, &[Codec::Raw], PATIENT, &stop).unwrap();
+        let outcome = perform(
+            &mut connection,
+            Greeting::with(&[Codec::Raw]),
+            PATIENT,
+            &stop,
+        )
+        .unwrap();
 
         assert_eq!(outcome, Outcome::Stopped);
     }

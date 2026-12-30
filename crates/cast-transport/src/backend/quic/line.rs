@@ -1,5 +1,6 @@
 //! One QUIC connection as this side sees it: how it ends, and why.
 
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -29,6 +30,40 @@ const NO_DATAGRAMS: Violation = "the peer takes no datagrams";
 /// A way in which a peer broke the rules of this transport.
 pub(super) type Violation = &'static str;
 
+/// Why a connection ended that did not end in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Loss {
+    /// The peer broke the rules, and this side ended it.
+    Breach(Violation),
+    /// It stopped working, or the peer ended it.
+    Gone(String),
+}
+
+impl Loss {
+    /// That it stopped working, as `reason` says.
+    pub(super) fn gone(reason: impl Into<String>) -> Self {
+        Self::Gone(reason.into())
+    }
+}
+
+impl fmt::Display for Loss {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Breach(violation) => violation,
+            Self::Gone(reason) => reason,
+        })
+    }
+}
+
+impl From<Loss> for TransportError {
+    fn from(loss: Loss) -> Self {
+        match loss {
+            Loss::Breach(violation) => Self::BrokenRules(violation),
+            Loss::Gone(reason) => Self::Lost(reason),
+        }
+    }
+}
+
 /// A connection, shared by all that send on it. Whoever holds one does not
 /// keep the socket it runs on.
 #[derive(Debug, Clone)]
@@ -54,7 +89,7 @@ impl Line {
     pub(super) fn error(&self, end: &ConnectionError) -> TransportError {
         match self.fate.of(end) {
             Ok(()) => TransportError::Closed,
-            Err(reason) => TransportError::Lost(reason),
+            Err(loss) => loss.into(),
         }
     }
 
@@ -74,15 +109,14 @@ impl Line {
         match self.failure() {
             Some(failure) => failure,
             None if self.connection.close_reason().is_some() => TransportError::Closed,
-            None => self.give_up(NO_DATAGRAMS),
+            None => self.give_up(Loss::Breach(NO_DATAGRAMS)),
         }
     }
 
-    /// Ends the connection because the peer broke the rules, and returns the
-    /// error that says so.
-    pub(super) fn give_up(&self, violation: Violation) -> TransportError {
-        let violation = self.fate.disconnect(&self.connection, violation);
-        TransportError::Lost(violation.to_owned())
+    /// Ends the connection because the peer broke the rules or stalled, and
+    /// returns the error that says so.
+    pub(super) fn give_up(&self, why: Loss) -> TransportError {
+        self.fate.disconnect(&self.connection, why).into()
     }
 
     /// Ends the connection in an orderly way, which tells the peer that
@@ -133,8 +167,8 @@ impl Line {
 #[derive(Debug, Default)]
 pub(super) struct Fate {
     /// Set when this side closes the connection because the peer broke the
-    /// rules.
-    violation: OnceLock<Violation>,
+    /// rules or stalled.
+    given_up: OnceLock<Loss>,
     /// Set when this side closes the connection in an orderly way. QUIC
     /// only says that this side closed it, which is also what it says of a
     /// connection that was dropped.
@@ -144,22 +178,22 @@ pub(super) struct Fate {
 impl Fate {
     /// Whether a connection that ended with `end` ended in an orderly way,
     /// and why it was lost if it did not.
-    pub(super) fn of(&self, end: &ConnectionError) -> Result<(), String> {
-        if let Some(violation) = self.violation.get() {
-            return Err((*violation).to_owned());
+    pub(super) fn of(&self, end: &ConnectionError) -> Result<(), Loss> {
+        if let Some(why) = self.given_up.get() {
+            return Err(why.clone());
         }
         match end {
             ConnectionError::ApplicationClosed(close) if close.error_code == CLOSE_DONE => Ok(()),
             ConnectionError::LocallyClosed if self.closed_here.load(Ordering::Relaxed) => Ok(()),
-            ConnectionError::LocallyClosed => Err("this side dropped the connection".to_owned()),
-            lost => Err(lost.to_string()),
+            ConnectionError::LocallyClosed => Err(Loss::gone("this side dropped the connection")),
+            lost => Err(Loss::gone(lost.to_string())),
         }
     }
 
     /// Whether this side closed the connection because the peer broke the
-    /// rules.
-    pub(super) fn is_a_violation(&self) -> bool {
-        self.violation.get().is_some()
+    /// rules or stalled.
+    pub(super) fn is_given_up(&self) -> bool {
+        self.given_up.get().is_some()
     }
 
     /// Whether a connection that ended with `end` was closed by either side
@@ -170,18 +204,15 @@ impl Fate {
             ConnectionError::ApplicationClosed(close)
                 if [CLOSE_ABORTED, CLOSE_VIOLATION].contains(&close.error_code)
         );
-        by_the_peer || self.is_a_violation()
+        by_the_peer || self.is_given_up()
     }
 
-    /// Closes `connection` because its peer broke the rules. Returns the
-    /// violation that counts, which is the first: it is the one that closed.
-    pub(super) fn disconnect(
-        &self,
-        connection: &quinn::Connection,
-        violation: Violation,
-    ) -> Violation {
-        let first = *self.violation.get_or_init(|| violation);
-        connection.close(CLOSE_VIOLATION, first.as_bytes());
-        first
+    /// Closes `connection` because its peer broke the rules or stalled, as
+    /// `why` says. Returns the reason that counts, which is the first: it is
+    /// the one that closed.
+    pub(super) fn disconnect(&self, connection: &quinn::Connection, why: Loss) -> Loss {
+        let first = self.given_up.get_or_init(|| why);
+        connection.close(CLOSE_VIOLATION, first.to_string().as_bytes());
+        first.clone()
     }
 }

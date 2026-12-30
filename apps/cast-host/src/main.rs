@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use anyhow::Context;
@@ -246,9 +246,10 @@ impl Encoders {
     }
 
     /// The graphics card the hardware's encoders take pictures on, if they
-    /// take any.
-    fn gpu_device(&self) -> Option<GpuDevice> {
-        self.hardware.gpu_device()
+    /// take any. Pictures stay there unless the user wants them to go
+    /// `through_memory` (ADR 0056).
+    fn gpu_device(&self, through_memory: bool) -> Option<GpuDevice> {
+        self.hardware.gpu_device().filter(|_| !through_memory)
     }
 
     /// The codecs of the encoders for a stream, in their order.
@@ -270,15 +271,22 @@ impl Encoders {
 /// What this host makes its streams of, anew for each client.
 struct Stages {
     source: Source,
-    /// Where the source puts its pictures, if not in memory.
-    device: Option<GpuDevice>,
-    encoders: Encoders,
+    /// Whether the source keeps its pictures in memory, and off the card of
+    /// the encoders.
+    through_memory: bool,
+    /// Locked while a stream is opened: a card that was lost is found anew
+    /// then.
+    encoders: Mutex<Encoders>,
     controls: Arc<Controls>,
     /// Whether the streams have sound.
     sound: bool,
 }
 
 impl Stages {
+    fn encoders(&self) -> MutexGuard<'_, Encoders> {
+        self.encoders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The sound of a stream whose pictures count from `epoch`, if it is to
     /// have any. A machine whose sound cannot be captured streams its
     /// pictures.
@@ -307,16 +315,22 @@ fn open_sound(epoch: Instant) -> Result<HostSound, AudioError> {
 
 impl StageFactory for Stages {
     fn codecs(&self) -> Vec<Codec> {
-        self.encoders.codecs()
+        self.encoders().codecs()
     }
 
     fn open(&self, _client: Fingerprint, may: Rights) -> Result<HostStages, OpenError> {
-        let capturer = self.source.open(self.device.as_ref())?;
+        let (device, encoders) = {
+            let mut encoders = self.encoders();
+            encoders.hardware.regain_card()?;
+            let device = encoders.gpu_device(self.through_memory);
+            (device, encoders.for_a_stream())
+        };
+        let capturer = self.source.open(device.as_ref())?;
         let sound = self.sound_since(capturer.epoch());
         let injector = self.controls.injector_for(may);
         Ok(HostStages {
             capturer,
-            encoders: self.encoders.for_a_stream(),
+            encoders,
             gamepads: injector.as_ref().and_then(|_| Controls::gamepads()),
             injector,
             sound,
@@ -363,13 +377,7 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
         frame_rate: source.frame_rate(),
     };
     let encoders = Encoders::found_for(target, cli.encoding.long_term_references);
-    // Pictures stay on the card the encoders take them on, where there is
-    // one, unless the user wants them out of it (ADR 0056).
-    let device = if cli.through_memory {
-        None
-    } else {
-        encoders.gpu_device()
-    };
+    let device = encoders.gpu_device(cli.through_memory);
     // Opened once before listening: a host that cannot stream must say so
     // when it starts, not when its first client arrives. It is also when
     // the user of this machine is asked for the screen, while they are
@@ -416,8 +424,8 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
 
     let factory: Arc<dyn StageFactory> = Arc::new(Stages {
         source,
-        device,
-        encoders,
+        through_memory: cli.through_memory,
+        encoders: Mutex::new(encoders),
         controls,
         sound: !cli.no_sound,
     });

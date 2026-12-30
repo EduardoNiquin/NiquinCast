@@ -24,6 +24,7 @@ mod rate;
 mod recovery;
 mod report;
 mod rumbling;
+mod setback;
 mod shown;
 mod sound;
 mod still;
@@ -50,11 +51,13 @@ use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
 use self::report::{Stages, Window};
 use self::rumbling::Rumbling;
+use self::setback::Setback;
+pub(crate) use self::setback::{PATIENCE as CARD_PATIENCE, PAUSE as CARD_PAUSE};
 use self::shown::Shown;
 pub use self::sound::HostSound;
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
-use crate::handshake::{self, Outcome};
+use crate::handshake::{self, Greeting, Outcome};
 use crate::messaging::VERDICT_PATIENCE;
 use crate::rumbles::Rumbles;
 use crate::{SessionError, StopSignal, farewell, messaging};
@@ -200,6 +203,10 @@ impl HostPipeline {
     /// held back and left out as one is for a connection that falls behind,
     /// and the encoder is told the frames a second it is then given.
     ///
+    /// An encoder that fails once it has worked is given a frame again a
+    /// moment later, for a few seconds, and goes on with a keyframe: what
+    /// failed may have been the driver of its card, which starts anew.
+    ///
     /// A connection that had to go on by another path, and may have lost
     /// what was sent last, is given a keyframe next.
     ///
@@ -254,8 +261,13 @@ fn greet_and_stream(
     stop: &StopSignal,
 ) -> Result<(Ending, Tally), SessionError> {
     let offered: Vec<Codec> = stages.encoders.iter().map(|e| e.codec()).collect();
-    match handshake::perform(connection, &offered, handshake::PROTOCOL_LIMITS, stop)? {
-        Outcome::Greeted(shown) => {
+    match handshake::perform(
+        connection,
+        Greeting::with(&offered),
+        handshake::PROTOCOL_LIMITS,
+        stop,
+    )? {
+        Outcome::Greeted(Greeting { codecs: shown, .. }) => {
             let epoch = stages.capturer.epoch();
             // Nobody is served here who could take its place, or would.
             let never = StopSignal::new();
@@ -448,6 +460,7 @@ impl Serving<'_> {
         let mut rate = encoder.target().map(RateControl::new);
         // As many frames as the client says its decoder decodes.
         let mut pace = Pace::default();
+        let mut setback = Setback::default();
         // The next frame to send, while the connection has no room for it.
         // It goes as soon as there is room, unless a newer one comes first:
         // a screen that then stands still would otherwise be left showing
@@ -502,19 +515,19 @@ impl Serving<'_> {
             // sent by a stream that is to end by now: serving the client may
             // have taken as long as the client liked.
             let is_to_end = until.requested().is_some();
-            if is_to_end || !self.door_is_open(&pace, last_sent, Instant::now()) {
+            if is_to_end || !self.door_is_open(&pace, &setback, last_sent, Instant::now()) {
                 held = Some(next);
                 continue;
             }
-            let (frame, again) = match next {
-                Held::Captured(frame) => (frame, false),
-                Held::Again(frame) => (frame, true),
-            };
             let sequence = tally.sent;
             let answer = requests.answer(encoder);
-            let captured = frame.pts();
-            let compressed = encoder.encode(&frame)?;
+            let Some(compressed) = setback.encode(encoder, next.frame())? else {
+                held = Some(next);
+                continue;
+            };
             let encoded_at = Instant::now();
+            let (frame, again) = next.into_parts();
+            let captured = frame.pts();
             if let Some(rate) = &mut rate {
                 let bytes = compressed.data.len();
                 rate.encoded(frame.size(), bytes, compressed.keyframe, encoded_at);
@@ -523,13 +536,13 @@ impl Serving<'_> {
             let independent_from = requests.sent(answer, sequence, captured, keyframe, encoded_at);
             let recovered = !keyframe && independent_from < sequence;
             tally.recoveries += u64::from(window.recovered(recovered));
-            let message = Message::Video(VideoPacket {
+            let video = VideoPacket {
                 sequence,
                 independent_from,
                 sent: self.clock.told.at(encoded_at),
                 frame: self.clock.stamped(compressed),
-            });
-            let bytes = match messaging::send(self.sender, &message) {
+            };
+            let bytes = match messaging::send(self.sender, &Message::Video(video)) {
                 Ok(bytes) => bytes,
                 Err(failure) => return self.after(failure),
             };
@@ -543,12 +556,9 @@ impl Serving<'_> {
                 refinable: encoder.can_refine(),
             };
             still.sent(frame, last_sent, sent);
-            let stages = Stages {
-                // For a frame that was held, the time it waited as well.
-                capture: clock.at(taken).saturating_sub(captured),
-                encode: encoded_at.saturating_duration_since(taken),
-                send: last_sent.saturating_duration_since(encoded_at),
-            };
+            // For a frame that was held, the time it waited as well.
+            let waited = clock.at(taken).saturating_sub(captured);
+            let stages = Stages::of(waited, taken, encoded_at, last_sent);
             if let Some(report) = window.frame(bytes, keyframe, stages, last_sent) {
                 report.publish();
             }
@@ -559,15 +569,22 @@ impl Serving<'_> {
     }
 
     /// Whether a frame may be encoded and sent at `now`: the client is due
-    /// one by `pace`, and the connection has room for it or has had none for
+    /// one by `pace`, the encoder is not at rest after a `setback`, and the connection has room for it or has had none for
     /// so long since `last_sent` that it goes anyway.
     ///
     /// A picture sent again, a keyframe that is asked for, and a frame that
     /// answers frames the client lacks, wait for `pace` too: the decoder
     /// has to decode them as it does any frame.
-    fn door_is_open(&mut self, pace: &Pace, last_sent: Instant, now: Instant) -> bool {
+    fn door_is_open(
+        &mut self,
+        pace: &Pace,
+        setback: &Setback,
+        last_sent: Instant,
+        now: Instant,
+    ) -> bool {
         let waited_for_long = now.saturating_duration_since(last_sent) >= SKIPPING_PATIENCE;
-        pace.allows(now) && (!self.sender.is_congested() || waited_for_long)
+        let is_due = pace.allows(now) && setback.allows(now);
+        is_due && (!self.sender.is_congested() || waited_for_long)
     }
 
     /// Tells `encoder` what `rate` decides it should keep to now, by what
@@ -867,6 +884,22 @@ enum Held {
     Captured(Frame),
     /// The picture sent last, to be sent again.
     Again(Frame),
+}
+
+impl Held {
+    const fn frame(&self) -> &Frame {
+        match self {
+            Self::Captured(frame) | Self::Again(frame) => frame,
+        }
+    }
+
+    /// The frame, and whether it was sent before.
+    fn into_parts(self) -> (Frame, bool) {
+        match self {
+            Self::Captured(frame) => (frame, false),
+            Self::Again(frame) => (frame, true),
+        }
+    }
 }
 
 /// What became of the frames of a stream.

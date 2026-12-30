@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
+use super::super::line::Loss;
 use super::super::patience::{NOT_TAKING, while_acknowledging};
 use super::super::prompt;
 use super::super::sender::length_of;
-use super::{Farewell, Owner, State, Way, Ways};
-use crate::{Delivery, MessageSender, PromptSender, TransportError};
+use super::{Farewell, Owner, State, Way, Ways, WaysHangUp};
+use crate::{Delivery, HangUp, MessageSender, PromptSender, TransportError};
 
 pub(super) struct WaysSender {
     owner: Arc<Owner>,
@@ -62,6 +63,10 @@ impl MessageSender for WaysSender {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         Box::new(WaysPromptSender(Arc::clone(&self.owner)))
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        Box::new(WaysHangUp(Arc::clone(&self.owner.ways)))
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -120,7 +125,7 @@ impl Ways {
                 Ok(Ok(true)) => break,
                 Ok(Ok(false)) => {}
                 Ok(Err(error)) => return Err(error),
-                Err(_) => return Err(self.current()?.line.give_up(NOT_TAKING)),
+                Err(_) => return Err(self.current()?.line.give_up(Loss::gone(NOT_TAKING))),
             }
         }
         self.tell();
@@ -162,7 +167,7 @@ impl Ways {
             while_acknowledging(&way.line, done).await?;
         }
         match self.state().ended.clone() {
-            Some(Err(reason)) => Err(TransportError::Lost(reason)),
+            Some(Err(loss)) => Err(loss.into()),
             Some(Ok(())) | None => Ok(()),
         }
     }

@@ -136,6 +136,7 @@ fn hello(codecs: Vec<Codec>) -> Message {
     Message::Hello {
         version: PROTOCOL_VERSION,
         codecs,
+        window: None,
     }
 }
 

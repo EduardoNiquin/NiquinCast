@@ -131,6 +131,47 @@ impl Hardware {
         Self { card, ..self }
     }
 
+    /// Finds the graphics card anew if it was lost, as when its driver has
+    /// started anew: encoders that are made from then on work again. Does
+    /// nothing while the card is there. NVENC does not say that its card was
+    /// lost.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CardNotBack`] while it does not encode what it did.
+    pub fn regain_card(&mut self) -> Result<(), CardNotBack> {
+        let is_lost = match &self.card {
+            #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
+            Card::MediaFoundation { device, .. } => device.is_lost(),
+            _ => false,
+        };
+        if is_lost {
+            self.regain_from(Self::probe())?;
+            tracing::info!("the graphics card was lost and is back");
+        }
+        Ok(())
+    }
+
+    /// Goes on with what was `found` in the place of this, and as this was
+    /// told to.
+    fn regain_from(&mut self, found: Self) -> Result<(), CardNotBack> {
+        // Clients were told of these codecs.
+        if found.codecs != self.codecs {
+            return Err(CardNotBack);
+        }
+        let long_term = match &self.card {
+            #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
+            Card::MediaFoundation { long_term, .. } => *long_term,
+            _ => false,
+        };
+        *self = if long_term {
+            found.with_long_term_references()
+        } else {
+            found
+        };
+        Ok(())
+    }
+
     /// The codecs that were found, most wanted first.
     #[must_use]
     pub fn codecs(&self) -> &[Codec] {
@@ -181,6 +222,11 @@ impl Hardware {
         self.codecs.iter().filter_map(encoder).collect()
     }
 }
+
+/// The graphics card of the encoders was lost, and does not encode again yet.
+#[derive(Debug, thiserror::Error)]
+#[error("the graphics card was lost, and does not encode again yet")]
+pub struct CardNotBack;
 
 /// What came of the backends tried so far, for each codec of [`ENCODED`].
 struct Tried(Vec<Ability>);
@@ -280,6 +326,20 @@ mod tests {
         assert_eq!(said.count(), found.len());
         // Where it found any, they take pictures on the card it holds.
         assert_eq!(hardware.gpu_device().is_some(), !found.is_empty());
+    }
+
+    #[test]
+    fn a_card_is_back_once_it_encodes_what_it_did() {
+        let found = |codecs: &[Codec]| Tried::default().found(codecs.to_vec(), Card::None);
+        let mut hardware = found(&[Codec::H264]);
+
+        assert!(hardware.regain_from(found(&[])).is_err());
+        assert_eq!(hardware.codecs(), [Codec::H264]);
+        hardware.regain_from(found(&[Codec::H264])).unwrap();
+
+        // One that is there is not looked for: here it would not be found.
+        hardware.regain_card().unwrap();
+        assert_eq!(hardware.codecs(), [Codec::H264]);
     }
 
     #[cfg(feature = "nvenc")]

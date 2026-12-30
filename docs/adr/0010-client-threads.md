@@ -1,13 +1,13 @@
 # 0010. The client presents on the thread that runs it
 
 - Status: accepted; refined by 0012 (a panic, and a window that is closed),
-  0014 (what the receiving thread does when a frame is missing), 0017
-  (a device the two threads share), 0022 (presentation paced to the
-  display), 0025 (a receiving thread that falls behind), 0034 (the
-  newest frame taken just before each refresh), 0047 (a third thread,
-  which sends where the user points), 0048 (and all else they do), 0049
-  (the size of the window, and full screen) and 0054 (and how they hold
-  their gamepads)
+  0014 (what the receiving thread does when a frame is missing), 0017 (a
+  device the two threads share), 0022 (presentation paced to the display),
+  0025 (a receiving thread that falls behind), 0034 (the newest frame taken
+  just before each refresh), 0047 (a third thread, which sends where the user
+  points), 0048 (and all else they do), 0049 (the size of the window, and full
+  screen), 0054 (and how they hold their gamepads) and 0076 (the thread that
+  presents outlives a connection that is lost)
 - Date: 2026-12-16
 - Refines: 0002 (synchronous layer traits), 0007 (stopping a pipeline)
 

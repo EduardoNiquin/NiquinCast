@@ -53,7 +53,14 @@ fn send(connection: &mut Connection, message: &Message) {
 fn greet(connection: &mut Connection) {
     let codecs = vec![Codec::Raw];
     let version = PROTOCOL_VERSION;
-    send(connection, &Message::Hello { version, codecs });
+    send(
+        connection,
+        &Message::Hello {
+            version,
+            codecs,
+            window: None,
+        },
+    );
 }
 
 /// A host played by the test, whose stream clock is its own.

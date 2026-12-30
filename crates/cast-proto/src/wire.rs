@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use cast_frame::{Codec, EncodedFrame, Payload};
 
-use crate::{Message, PROTOCOL_VERSION, ProtoError, Refusal, VideoPacket};
+use crate::{Message, PROTOCOL_VERSION, ProtoError, Refusal, VideoPacket, Window};
 
 const TAG_HELLO: u8 = 0x01;
 const TAG_VIDEO: u8 = 0x02;
@@ -44,6 +44,7 @@ const REFUSED_REPLACED: u8 = 0x02;
 const REFUSED_UNPAIRED: u8 = 0x03;
 const REFUSED_NOT_INVITING: u8 = 0x04;
 const REFUSED_WRONG_CODE: u8 = 0x05;
+const REFUSED_SCREEN_LOST: u8 = 0x06;
 
 /// Bytes before the payload: tag, sequence, the frame it is independent
 /// from, the two times, flags and codec.
@@ -51,7 +52,11 @@ const VIDEO_HEADER_LEN: usize = 1 + 8 + 8 + 8 + 8 + 1 + 1;
 
 pub(crate) fn encode(message: &Message) -> Vec<u8> {
     match message {
-        Message::Hello { version, codecs } => {
+        Message::Hello {
+            version,
+            codecs,
+            window,
+        } => {
             // The count is one byte. There are fewer codecs than it can
             // tell, and one named twice says nothing new: what does not
             // fit is left out rather than refused.
@@ -67,6 +72,10 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
                     .take(usize::from(count))
                     .map(|&codec| codec_id(codec)),
             );
+            if let Some(Window { number, age }) = window {
+                bytes.extend_from_slice(&number.to_le_bytes());
+                bytes.extend_from_slice(&micros(*age));
+            }
             bytes
         }
         Message::Video(packet) => {
@@ -134,24 +143,7 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
     let mut reader = Reader { remaining: &bytes };
 
     match reader.u8()? {
-        TAG_HELLO => {
-            if reader.array::<4>()? != MAGIC {
-                return Err(ProtoError::BadMagic);
-            }
-            let version = u16::from_le_bytes(reader.array()?);
-            // What follows the version belongs to that version. Read by
-            // the rules of another, it would be an error that hides the
-            // real one: the versions differ.
-            if version != PROTOCOL_VERSION {
-                let codecs = Vec::new();
-                return Ok(Message::Hello { version, codecs });
-            }
-            let count = reader.u8()?;
-            let codecs = (0..count)
-                .map(|_| codec_from_id(reader.u8()?))
-                .collect::<Result<_, _>>()?;
-            reader.finished(Message::Hello { version, codecs })
-        }
+        TAG_HELLO => decode_hello(&mut reader),
         TAG_VIDEO => {
             let sequence = u64::from_le_bytes(reader.array()?);
             let independent_from = u64::from_le_bytes(reader.array()?);
@@ -232,6 +224,41 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
     }
 }
 
+/// Reads what follows the tag of a greeting.
+fn decode_hello(reader: &mut Reader<'_>) -> Result<Message, ProtoError> {
+    if reader.array::<4>()? != MAGIC {
+        return Err(ProtoError::BadMagic);
+    }
+    let version = u16::from_le_bytes(reader.array()?);
+    // What follows the version belongs to that version. Read by
+    // the rules of another, it would be an error that hides the
+    // real one: the versions differ.
+    if version != PROTOCOL_VERSION {
+        return Ok(Message::Hello {
+            version,
+            codecs: Vec::new(),
+            window: None,
+        });
+    }
+    let count = reader.u8()?;
+    let codecs = (0..count)
+        .map(|_| codec_from_id(reader.u8()?))
+        .collect::<Result<_, _>>()?;
+    let window = if reader.remaining.is_empty() {
+        None
+    } else {
+        Some(Window {
+            number: u64::from_le_bytes(reader.array()?),
+            age: reader.time()?,
+        })
+    };
+    reader.finished(Message::Hello {
+        version,
+        codecs,
+        window,
+    })
+}
+
 const fn codec_id(codec: Codec) -> u8 {
     match codec {
         Codec::Raw => CODEC_RAW,
@@ -257,6 +284,7 @@ const fn refusal_id(refusal: Refusal) -> u8 {
         Refusal::Unpaired => REFUSED_UNPAIRED,
         Refusal::NotInviting => REFUSED_NOT_INVITING,
         Refusal::WrongCode => REFUSED_WRONG_CODE,
+        Refusal::ScreenLost => REFUSED_SCREEN_LOST,
     }
 }
 
@@ -268,6 +296,7 @@ const fn refusal_from_id(id: u8) -> Result<Refusal, ProtoError> {
         REFUSED_UNPAIRED => Ok(Refusal::Unpaired),
         REFUSED_NOT_INVITING => Ok(Refusal::NotInviting),
         REFUSED_WRONG_CODE => Ok(Refusal::WrongCode),
+        REFUSED_SCREEN_LOST => Ok(Refusal::ScreenLost),
         _ => Err(ProtoError::UnknownRefusal(id)),
     }
 }
@@ -354,6 +383,7 @@ mod tests {
         Message::Hello {
             version: PROTOCOL_VERSION,
             codecs: codecs.to_vec(),
+            window: None,
         }
     }
 
@@ -469,13 +499,14 @@ mod tests {
             (Refusal::Unpaired, 0x03),
             (Refusal::NotInviting, 0x04),
             (Refusal::WrongCode, 0x05),
+            (Refusal::ScreenLost, 0x06),
         ] {
             let message = Message::Refused(refusal);
 
             assert_eq!(encode(&message), [0x10, reason]);
             assert_eq!(decode(vec![0x10, reason]), Ok(message));
         }
-        assert_eq!(decode(vec![0x10, 6]), Err(ProtoError::UnknownRefusal(6)));
+        assert_eq!(decode(vec![0x10, 7]), Err(ProtoError::UnknownRefusal(7)));
         assert_eq!(decode(vec![0x10]), Err(ProtoError::Truncated));
         assert_eq!(decode(vec![0x10, 0, 0]), Err(ProtoError::TrailingBytes));
     }
@@ -561,7 +592,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 17);
+        assert_eq!(PROTOCOL_VERSION, 18);
     }
 
     #[test]
@@ -582,11 +613,46 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x11, 0x00, // version
+            0x12, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];
         assert_eq!(bytes, expected);
+    }
+
+    /// The greeting of a client that shows raw pixels, in a window.
+    fn hello_of_a_window() -> Message {
+        Message::Hello {
+            version: PROTOCOL_VERSION,
+            codecs: vec![Codec::Raw],
+            window: Some(Window {
+                number: 0x0102_0304_0506_0708,
+                age: Duration::from_millis(20),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_hello_of_a_window_ends_with_which_one_it_is() {
+        let bytes = encode(&hello_of_a_window());
+
+        let expected = [
+            0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, // number
+            0x20, 0x4E, 0, 0, 0, 0, 0, 0, // age: 20,000 µs
+        ];
+        assert_eq!(
+            bytes,
+            [&encode(&hello(&[Codec::Raw]))[..], &expected].concat()
+        );
+        assert_eq!(decode(bytes.clone()), Ok(hello_of_a_window()));
+        // All of it or nothing, and nothing after it.
+        for len in bytes.len() - 15..bytes.len() {
+            assert_eq!(decode(bytes[..len].to_vec()), Err(ProtoError::Truncated));
+        }
+        assert_eq!(
+            decode([&bytes[..], &[0]].concat()),
+            Err(ProtoError::TrailingBytes)
+        );
     }
 
     #[test]
@@ -606,6 +672,7 @@ mod tests {
         let expected = Message::Hello {
             version: 0x1234,
             codecs: Vec::new(),
+            window: None,
         };
 
         // Whatever that version puts after its number, or nothing at all:
@@ -689,7 +756,7 @@ mod tests {
         );
         assert_eq!(
             decode([&hello[..], &[0]].concat()),
-            Err(ProtoError::TrailingBytes)
+            Err(ProtoError::Truncated)
         );
         assert_eq!(
             decode(video[..video.len() - 1].to_vec()),

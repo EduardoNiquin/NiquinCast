@@ -41,7 +41,9 @@ pub trait Encoder: Send {
     ///
     /// # Errors
     ///
-    /// Returns a [`CodecError`] when the frame cannot be encoded.
+    /// Returns a [`CodecError`] when the frame cannot be encoded. The encoder
+    /// may be given it again, or another one, and starts anew for it: what
+    /// failed need not fail twice.
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError>;
 
     /// Whether the picture of the last frame would come out finer if it
@@ -93,6 +95,11 @@ pub trait Encoder: Send {
 pub trait Decoder: Send {
     /// The format of the frames this decoder takes.
     fn codec(&self) -> Codec;
+
+    /// Lets go of the stream so far: the next frame is the first of another
+    /// one, and no picture of the one before comes any more. A decoder that
+    /// keeps nothing between two frames has nothing to do.
+    fn begin_anew(&mut self) {}
 
     /// Decodes `frame` and returns the picture that is ready.
     ///

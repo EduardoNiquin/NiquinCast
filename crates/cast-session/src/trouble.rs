@@ -5,14 +5,14 @@ use cast_proto::Refusal;
 use cast_rendezvous::{FindError, ReachError, RelayError};
 use cast_transport::TransportError;
 
-use crate::{NeitherWay, PairError, SearchError, SessionError};
+use crate::{NeitherWay, NoConnection, PairError, SearchError, SessionError};
 
 impl From<&SessionError> for Trouble {
     fn from(error: &SessionError) -> Self {
         match error {
             SessionError::Refused(why) => match why {
                 Refusal::Busy => Self::Busy,
-                Refusal::NoScreen => Self::HostHasNoScreen,
+                Refusal::NoScreen | Refusal::ScreenLost => Self::HostHasNoScreen,
                 Refusal::Replaced => Self::Replaced,
                 Refusal::Unpaired => Self::Unpaired,
                 Refusal::NotInviting => Self::NotInviting,
@@ -25,12 +25,9 @@ impl From<&SessionError> for Trouble {
             SessionError::NoCommonCodec { .. } => Self::NoCommonCodec,
             SessionError::Unproven => Self::Unproven,
             SessionError::Render(_) => Self::NoWindow,
-            SessionError::Transport(_)
-            | SessionError::ClosedBeforeHandshake
-            | SessionError::HandshakeTimedOut(_)
-            | SessionError::ClosedWhilePairing
-            | SessionError::PairingTimedOut(_) => Self::Lost,
-            SessionError::Capture(_)
+            SessionError::NotReachedAgain(why) => why.into(),
+            SessionError::Transport(TransportError::BrokenRules(_))
+            | SessionError::Capture(_)
             | SessionError::Codec(_)
             | SessionError::Protocol(_)
             | SessionError::TooMuchBeforeHandshake(_)
@@ -38,6 +35,11 @@ impl From<&SessionError> for Trouble {
             | SessionError::Pairing(_)
             | SessionError::UnexpectedMessage(_)
             | SessionError::Thread(_) => Self::Other,
+            SessionError::Transport(_)
+            | SessionError::ClosedBeforeHandshake
+            | SessionError::HandshakeTimedOut(_)
+            | SessionError::ClosedWhilePairing
+            | SessionError::PairingTimedOut(_) => Self::Lost,
         }
     }
 }
@@ -69,6 +71,16 @@ impl From<&SearchError> for Trouble {
             SearchError::NotReached(TransportError::Connect(_)) => Self::NoPath,
             SearchError::NotReached(TransportError::AnotherHost { .. }) => Self::AnotherComputer,
             SearchError::NotReached(_) => Self::Other,
+        }
+    }
+}
+
+impl From<&NoConnection> for Trouble {
+    fn from(error: &NoConnection) -> Self {
+        match error {
+            NoConnection::AtItsAddress(TransportError::AnotherHost { .. }) => Self::AnotherComputer,
+            NoConnection::AtItsAddress(_) => Self::Unreachable,
+            NoConnection::NeitherWay(neither) => neither.into(),
         }
     }
 }
