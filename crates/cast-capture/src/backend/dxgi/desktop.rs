@@ -19,6 +19,7 @@ use super::displays::{self, Name};
 use super::duplication::{Duplicated, Source};
 use super::failed::{CallFailed, failed};
 use super::follow::{Desktop, Failure};
+use super::naming::text;
 
 /// The display that is chosen, or the main one while that is not there.
 /// Which it is, is looked up each time it is asked for.
@@ -48,7 +49,7 @@ impl ChosenDisplay {
     /// The display and a device on the card it is on.
     fn find(&mut self) -> Result<Found, Failure> {
         let (names, displays) = self::displays();
-        let shown = self.choice.among(&displays);
+        let shown = self.choice.show(&displays);
         let shown = shown.ok_or_else(|| Failure::Away(NoDisplay.into()))?;
         let name = names[shown];
         tracing::debug!(display = ?displays[shown], "the display that is shown");
@@ -162,6 +163,7 @@ fn search(name: &Name) -> Result<Option<(IDXGIAdapter, IDXGIOutput1)>, CallFaile
 
 /// The display called `name`, if it is on `adapter` and part of the desktop.
 fn output_of(adapter: &IDXGIAdapter, name: &Name) -> Option<IDXGIOutput1> {
+    let name = text(name);
     #[allow(unsafe_code, reason = "DXGI is reached through unsafe calls")]
     // SAFETY: a call on an adapter that is alive. It fails past the last
     // output.
@@ -170,7 +172,7 @@ fn output_of(adapter: &IDXGIAdapter, name: &Name) -> Option<IDXGIOutput1> {
         .filter_map(|output| output.cast::<IDXGIOutput1>().ok())
         .find(|output| {
             description_of(output).is_some_and(|description| {
-                description.AttachedToDesktop.as_bool() && description.DeviceName == *name
+                description.AttachedToDesktop.as_bool() && text(&description.DeviceName) == name
             })
         })
 }

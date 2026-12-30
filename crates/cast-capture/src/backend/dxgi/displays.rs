@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
 use windows::core::PCWSTR;
 
-use super::choice;
+use super::naming::{id_in, text};
 use crate::Region;
 
 /// What Windows calls a display until its settings change, ended by a zero.
@@ -68,7 +68,7 @@ fn described(device: &DISPLAY_DEVICEW) -> Option<Display> {
     let Region { x, y, size } = region_of(&device.DeviceName)?;
     let name = PCWSTR(device.DeviceName.as_ptr());
     let monitor = self::device(name, 0, EDD_GET_DEVICE_INTERFACE_NAME);
-    let monitor = monitor.and_then(|monitor| choice::id_in(&text(&monitor.DeviceID)));
+    let monitor = monitor.and_then(|monitor| id_in(&text(&monitor.DeviceID)));
     Some(Display {
         // One without a monitor, as that of a remote session, has nothing
         // that lasts.
@@ -98,12 +98,6 @@ fn device(of: PCWSTR, index: u32, flags: u32) -> Option<DISPLAY_DEVICEW> {
 
 fn is(device: &DISPLAY_DEVICEW, what: DISPLAY_DEVICE_STATE_FLAGS) -> bool {
     device.StateFlags.contains(what)
-}
-
-/// What is written in `wide` before the zero that ends it.
-fn text(wide: &[u16]) -> String {
-    let end = wide.iter().position(|&unit| unit == 0);
-    String::from_utf16_lossy(&wide[..end.unwrap_or(wide.len())])
 }
 
 #[cfg(test)]

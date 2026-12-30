@@ -34,6 +34,7 @@
 mod choice;
 mod dating;
 mod follow;
+mod naming;
 mod pace;
 mod pointer;
 mod shape;
