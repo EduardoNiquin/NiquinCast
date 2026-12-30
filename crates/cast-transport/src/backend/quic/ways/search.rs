@@ -25,9 +25,13 @@ const LONGEST_WAIT: Duration = Duration::from_mins(5);
 
 /// How long the first way is looked at before it counts as a long one. One
 /// answer that is late says little of it: either machine may have been busy
-/// at that moment, as it is when a stream begins. In this time twenty beats
-/// go by it.
+/// at that moment, as it is when a stream begins.
 const MEASURED: Duration = Duration::from_secs(1);
+
+/// Between the two beats that measure it. A peer may wait before it
+/// acknowledges one packet, for longer than the way takes between two that
+/// are near, and does not for the second of two.
+const IN_A_ROW: Duration = Duration::from_millis(5);
 
 /// How long a path has to last for the waits to begin anew. One that is found
 /// and dies over and over costs a picture that stands still each time.
@@ -90,7 +94,7 @@ async fn look(
             waits = Waits::default();
         }
         tokio::time::sleep(waits.next_wait()).await;
-        if !is_relayed && !is_far(first).await {
+        if !is_relayed && !is_far(ways, first).await {
             continue;
         }
 
@@ -106,13 +110,14 @@ async fn look(
 
 /// Whether the two ends of `first` may have a shorter way that somebody would
 /// notice: nothing that goes there and back in the time that this looks is
-/// [near](Going::FAR).
-async fn is_far(first: &quinn::Connection) -> bool {
+/// [near](Going::FAR). Has `ways` say more meanwhile, to be answered.
+async fn is_far(ways: &Ways, first: &quinn::Connection) -> bool {
     let is_near = async {
-        // The newest is what a packet took, and the other leaves out what the
-        // peer waited before it answered. Neither is less than the way takes.
-        while newest_round_trip(first).is_none_or(|newest| newest.min(first.rtt()) >= Going::FAR) {
-            tokio::time::sleep(BEAT_INTERVAL).await;
+        while newest_round_trip(first).is_none_or(|newest| newest >= Going::FAR) {
+            ways.say_now.notify_one();
+            tokio::time::sleep(IN_A_ROW).await;
+            ways.say_now.notify_one();
+            tokio::time::sleep(BEAT_INTERVAL - IN_A_ROW).await;
         }
     };
     tokio::time::timeout(MEASURED, is_near).await.is_err()
