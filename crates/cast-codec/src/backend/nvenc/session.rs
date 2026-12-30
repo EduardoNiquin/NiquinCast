@@ -20,19 +20,9 @@ use cast_frame::{Codec, CpuBuffer, Size};
 
 use super::api::{self, Config, InitializeParams, Status};
 use super::card::{self, Device};
+use super::floor::FLOOR;
 use super::library::Interface;
 use super::references;
-
-/// The finest quantizer the card is let use. Without a floor the card goes on
-/// refining a picture that does not change, at megabits a second for as long
-/// as it stays (ADR 0021). A higher one leaves much of a rate unspent on a
-/// picture in motion, which is then coarser than it had to be (ADR 0078).
-pub(super) const FLOOR: u32 = 18;
-
-/// The quantizer at which a picture that does not change is fine enough: the
-/// eye can tell none finer (ADR 0021). Down to the floor it would only take
-/// longer and cost more, at a low rate without getting there (ADR 0078).
-pub(super) const FINE: u32 = 22;
 
 /// What the first pictures of a session are made with before the rate
 /// control has seen any: what FFmpeg gave NVENC for a floor of 22 (ADR 0021).
@@ -129,6 +119,8 @@ pub(super) struct Session {
     frame_rate: NonZeroU32,
     /// The bitrate it keeps to now, for `frame_rate`.
     bitrate: u32,
+    /// The finest quantizer it uses now.
+    pub(super) floor: u32,
     /// The pictures it keeps to refer back to. A frame the client lost can
     /// be left out of what later frames refer to while a picture made before
     /// it is among them.
@@ -205,6 +197,7 @@ impl Session {
             forgets: false,
             frame_rate,
             bitrate,
+            floor: FLOOR,
             references: references::kept(codec, shape.size),
             device: device.clone(),
         };
@@ -549,13 +542,32 @@ impl Session {
         if bitrate == self.bitrate {
             return Ok(());
         }
-        let _current = self.device.current();
-        let reconfigure = function(self.interface.functions().reconfigure_encoder)?;
         let buffer = self.buffer_for(bitrate);
         let rate_control = &mut self.config.rc_params;
         rate_control.average_bit_rate = bitrate;
         rate_control.max_bit_rate = bitrate;
         rate_control.vbv_buffer_size = buffer;
+        self.reconfigure("changing the rate")?;
+        self.bitrate = bitrate;
+        Ok(())
+    }
+
+    /// Makes no picture finer than `quantizer` from the next one on, in the
+    /// stream that runs, as a change of the rate does.
+    pub(super) fn keep_above(&mut self, quantizer: u32) -> Result<(), SessionError> {
+        if quantizer == self.floor {
+            return Ok(());
+        }
+        self.config.rc_params.min_qp = floor_of(quantizer);
+        self.reconfigure("changing the floor on quality")?;
+        self.floor = quantizer;
+        Ok(())
+    }
+
+    /// Has the card go on with the configuration as it is now.
+    fn reconfigure(&mut self, doing: &'static str) -> Result<(), SessionError> {
+        let _current = self.device.current();
+        let reconfigure = function(self.interface.functions().reconfigure_encoder)?;
         let mut params: Box<api::ReconfigureParams> = Box::new(api::zeroed());
         params.version = api::RECONFIGURE_PARAMS_VER;
         // SAFETY: both are parameters of the same layout; the copy points
@@ -570,9 +582,7 @@ impl Session {
         // SAFETY: the session is set up, and the parameters, with neither
         // a reset nor a keyframe asked for, point at its configuration.
         let status = unsafe { reconfigure(self.encoder.as_ptr(), &raw mut *params) };
-        self.check("changing the rate", status)?;
-        self.bitrate = bitrate;
-        Ok(())
+        self.check(doing, status)
     }
 
     /// Leaves the picture the session stamped `stamp` out of what later
@@ -642,6 +652,15 @@ fn function<F>(function: Option<F>) -> Result<F, SessionError> {
     function.ok_or(SessionError::NoFunction)
 }
 
+/// No picture finer than `quantizer`, of whatever kind.
+const fn floor_of(quantizer: u32) -> api::Qp {
+    api::Qp {
+        inter_p: quantizer,
+        inter_b: quantizer,
+        intra: quantizer,
+    }
+}
+
 /// Changes the card's preset into what this project asks of a stream of
 /// `codec`, at `bitrate` with `buffer` bits to run ahead of it, that refers
 /// back to as many as `references` pictures: what FFmpeg made of the same
@@ -668,11 +687,7 @@ fn configure(config: &mut Config, codec: Codec, (bitrate, buffer): (u32, u32), r
         Codec::H264 => api::MULTI_PASS_QUARTER,
         Codec::Hevc | Codec::Raw => api::MULTI_PASS_DISABLED,
     };
-    rate_control.min_qp = api::Qp {
-        inter_p: FLOOR,
-        inter_b: FLOOR,
-        intra: FLOOR,
-    };
+    rate_control.min_qp = floor_of(FLOOR);
     rate_control.initial_rc_qp = FIRST_QP;
     rate_control.lookahead_depth = 0;
     rate_control.flags = (rate_control.flags & !api::RC_ENABLE_LOOKAHEAD)

@@ -14,6 +14,7 @@
 mod api;
 #[cfg(target_os = "linux")]
 mod cuda;
+mod floor;
 mod library;
 #[cfg(not(target_os = "linux"))]
 mod no_device;
@@ -30,9 +31,10 @@ use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, Size};
 pub(crate) use self::card::Device;
 #[cfg(target_os = "linux")]
 use self::cuda as card;
+use self::floor::{FINE, Floor};
 #[cfg(not(target_os = "linux"))]
 use self::no_device as card;
-use self::session::{FINE, Input, Pixels, Session, SessionError, Shape};
+use self::session::{Input, Pixels, Session, SessionError, Shape};
 use crate::{CodecError, Encoder, Target};
 
 /// Keeps the tests that open sessions of NVENC from doing so side by side:
@@ -97,6 +99,8 @@ pub(crate) struct NvencEncoder {
     /// The frames to leave out, which the session is told just before the
     /// next frame: a session opened anew meanwhile knows none of them.
     forgotten: Vec<u64>,
+    /// How fine the next frame may be.
+    floor: Floor,
 }
 
 /// A frame the session made.
@@ -121,6 +125,7 @@ impl NvencEncoder {
             refinable: false,
             recent: VecDeque::new(),
             forgotten: Vec::new(),
+            floor: Floor::default(),
         })
     }
 
@@ -192,6 +197,12 @@ impl Encoder for NvencEncoder {
             size: frame.size(),
             input,
         };
+        let floor = self.floor.of_next();
+        if let Some(Err(failure)) = self.session.as_mut().map(|open| open.keep_above(floor)) {
+            // As after a change of the rate that failed.
+            tracing::warn!(%failure, "the card did not change its floor on quality: its session starts anew");
+            self.close();
+        }
         let mut forgotten = std::mem::take(&mut self.forgotten);
         // A session opened anew refers to nothing of the one before, and
         // stamps its frames anew.
@@ -286,6 +297,7 @@ impl Encoder for NvencEncoder {
             .extend(self.recent.iter().skip(place).map(|made| made.stamp));
         // They are no longer what anything refers to.
         self.recent.truncate(place);
+        self.floor.lost();
         true
     }
 
