@@ -99,9 +99,9 @@ fn a_picture_that_is_too_small_for_the_card_is_refused_for_that() {
     let picture = Frame::from_packed(size, format, pixels, pts_of(0)).unwrap();
     let card = nvenc::Device::open().expect("needs an NVIDIA card");
     let mut encoder = nvenc::NvencEncoder::of(Codec::Hevc, target, card).unwrap();
-    let encoded = encoder.encode(&picture).unwrap();
+    let frame = encoder.encode(&picture).unwrap();
 
-    let refused = into_memory(Codec::Hevc).decode(encoded).unwrap_err();
+    let refused = into_memory(Codec::Hevc).decode(frame).unwrap_err();
 
     let why = cast_core::app::chain(&refused);
     assert!(why.contains("the card decodes no pictures of"), "{why}");
