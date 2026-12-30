@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use cast_capture::backend::synthetic::SyntheticCapturer;
 use cast_capture::{CaptureError, Captured, Capturer};
 use cast_codec::backend::raw::RawDecoder;
+use cast_core::going::By;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Identity};
 use cast_proto::Refusal;
@@ -99,6 +100,9 @@ fn a_client_whose_links_were_cut_for_a_while_goes_on_by_the_direct_path() {
     setting.links.mend();
 
     assert!(setting.goes_on(), "it did not come back");
+    // As the desk of the host says of the new connection.
+    let by_a_path = || setting.serving.place.going().map(|going| going.by) == Some(By::DirectPath);
+    assert!(eventually(by_a_path));
     let before = setting.links.carried_by_the_path();
     assert!(setting.goes_on());
     assert!(setting.links.carried_by_the_path() > before);

@@ -34,20 +34,14 @@ impl RawPeer {
         Self::dial(address, host, transport, false)
     }
 
-    /// Like [`connect`](Self::connect), as a client that looks for direct
-    /// paths does, but that finds none.
-    pub(super) fn connect_and_find_no_path(
+    /// Like [`connect`](Self::connect), as a client that would go over to a
+    /// direct path does, but that asks for none.
+    pub(super) fn connect_and_ask_for_no_path(
         address: SocketAddr,
         host: Fingerprint,
         transport: Arc<TransportConfig>,
     ) -> Self {
-        let peer = Self::dial(address, host, transport, true);
-        peer.runtime.block_on(async {
-            let (mut talk, _) = peer.connection.open_bi().await.unwrap();
-            // Not a word of that talk: the host waits for no other.
-            talk.write_all(&[0xFF; 13]).await.unwrap();
-        });
-        peer
+        Self::dial(address, host, transport, true)
     }
 
     fn dial(
@@ -116,6 +110,11 @@ impl RawPeer {
     pub(super) fn abandon(&self, mut stream: SendStream) {
         let _context = self.runtime.enter();
         stream.reset(VarInt::from_u32(0)).unwrap();
+    }
+
+    /// Closes the connection for `reason`.
+    pub(super) fn leaves_saying(&self, reason: &[u8]) {
+        self.connection.close(VarInt::from_u32(7), reason);
     }
 
     /// Leaves the way a dropped connection does: with no code and no reason.

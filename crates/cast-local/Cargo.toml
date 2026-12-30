@@ -20,9 +20,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-# What the firewall of Windows does with a program.
+# What the firewall of Windows does with a program, and the mode of its
+# console.
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_NetworkManagement_WindowsFirewall", "Win32_System_Com"] }
+windows = { workspace = true, features = ["Win32_NetworkManagement_WindowsFirewall", "Win32_System_Com", "Win32_System_Console"] }
 windows-registry.workspace = true
 
 [dev-dependencies]

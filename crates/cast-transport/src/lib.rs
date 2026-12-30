@@ -5,17 +5,18 @@
 //! sender does choose, message by message, is a [`Delivery`] class.
 
 pub mod backend;
+mod route;
 #[cfg(test)]
 mod testing;
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use cast_identity::Fingerprint;
 use tokio::sync::mpsc;
+
+pub use self::route::Route;
 
 /// How hard the transport tries to deliver a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,25 +200,6 @@ impl fmt::Debug for Connection {
     }
 }
 
-/// By which way a connection goes, which may change while it lasts.
-///
-/// Its clones say the same, also once the connection has ended.
-#[derive(Debug, Clone, Default)]
-pub struct Route(Arc<AtomicBool>);
-
-impl Route {
-    /// Whether it goes through a [`Relay`] now: a server of the user's, whose
-    /// traffic it takes.
-    #[must_use]
-    pub fn is_relayed(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn set_relayed(&self, relayed: bool) {
-        self.0.store(relayed, Ordering::Relaxed);
-    }
-}
-
 /// What two machines that share no address are given by whoever introduces
 /// them to each other. They need not trust them with anything.
 #[derive(Debug)]
@@ -322,6 +304,16 @@ pub enum TransportError {
         proved: Fingerprint,
         /// That of the host.
         expected: Fingerprint,
+    },
+    /// Nothing but a direct path would lead to the host, and one of the two
+    /// was told to look for none.
+    #[error(
+        "nothing but a direct path leads to the host, and {} was told to look for none",
+        if *.by_the_host { "it" } else { "this side" }
+    )]
+    PathOff {
+        /// Whether that was the host, and not this side.
+        by_the_host: bool,
     },
     /// The transport itself could not be set up.
     #[error("the transport could not be set up")]

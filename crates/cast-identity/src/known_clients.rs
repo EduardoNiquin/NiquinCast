@@ -65,7 +65,14 @@ impl KnownClients {
     }
 
     /// Adds `client`, in place of what was known of the same one.
-    pub(crate) fn add(&self, client: KnownClient) -> Result<(), StoreError> {
+    ///
+    /// Whoever calls this knows that it is the one its user means, as after a
+    /// pairing in either direction.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StoreError`] when the list cannot be read or kept.
+    pub fn add(&self, client: KnownClient) -> Result<(), StoreError> {
         self.0.change(|known| {
             known.retain(|other| other.fingerprint != client.fingerprint);
             known.push(client);

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cast_core::allowance::DATAGRAM_HEADERS;
+use cast_core::going::By;
 use cast_identity::{Fingerprint, Identity};
 use quinn::VarInt;
 use tokio::time::timeout;
@@ -20,11 +21,12 @@ use tokio::time::timeout;
 pub(super) use self::socket::Socket;
 use super::config::{HANDSHAKE_TIMEOUT, STALL_TIMEOUT, transport_within};
 use super::direct::{self, Direct, Offer};
+use super::line::in_words;
 use super::link::{self, Aside, Endpoint};
 use super::waiting_room::{Client, Moves};
 use super::ways::{self, First, Search};
 use super::{SERVER_NAME, refusal_of, tls};
-use crate::{Connection, ReceiveLimits, Relay, TransportError};
+use crate::{Connection, ReceiveLimits, Relay, Route, TransportError};
 
 /// Where QUIC takes the peer to be. It asks for an address, and there is none
 /// here: this one is for documentation, and so nobody's.
@@ -38,15 +40,15 @@ const DATAGRAM: u64 = 1_200;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Connects through `relay` to the host that proves `host`, and looks for a
-/// `direct` path to it from then on.
+/// `direct` path to it from then on, if there is any to look for.
 pub(super) fn connect(
     relay: Relay,
     host: Fingerprint,
     identity: &Identity,
     limits: ReceiveLimits,
-    direct: &Direct,
+    direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
-    let (mut config, refused) = tls::client(Some(host), identity, limits, true)?;
+    let (mut config, refused) = tls::client(Some(host), identity, limits, direct.is_some())?;
     config.transport_config(transport_within(limits, Some(ceiling(&relay))));
     let runtime = Endpoint::runtime()?;
     let endpoint = Endpoint::relayed(Socket::over(relay), runtime, None)?;
@@ -54,33 +56,47 @@ pub(super) fn connect(
         let connecting = endpoint.quic.connect_with(config, PEER, SERVER_NAME);
         let connecting = connecting.map_err(|error| error.to_string())?;
         match timeout(ANSWER_TIMEOUT, connecting).await {
-            Ok(connected) => connected.map_err(|error| error.to_string()),
+            Ok(connected) => connected.map_err(|end| in_words(&end)),
             Err(_) => Err("the host does not answer through the relay".to_owned()),
         }
     });
     let connection = connected
         .map_err(|why| refusal_of(&refused, host).unwrap_or(TransportError::Connect(why)))?;
 
-    if !direct::is_wanted_by_both(&connection) {
-        // Every host that takes clients from a relay looks for direct paths.
-        tracing::warn!("the host stays with the relay");
+    let is_wanted_by_both = direct::is_wanted_by_both(&connection);
+    let Some(direct) = direct.filter(|_| is_wanted_by_both) else {
+        let route = stays_with_the_relay(direct.is_some());
         return Ok(link::establish(
             &endpoint,
             connection,
             limits,
             STALL_TIMEOUT,
+            route,
         ));
-    }
+    };
     let over_a_path = tls::client(Some(host), identity, limits, false)?.0;
     let (connection, _) = ways::establish(
         &endpoint,
         First::Relayed(connection),
-        None,
         Search::Client(direct.clone(), Box::new(over_a_path)),
         limits,
         STALL_TIMEOUT,
     );
     Ok(connection)
+}
+
+/// How a connection goes that looks for no direct path, because its user or,
+/// if this side `would_look`, that of the other wants none.
+fn stays_with_the_relay(would_look: bool) -> Route {
+    let route = Route::by(By::Server);
+    if would_look {
+        route.is_declined();
+    }
+    tracing::info!(
+        by_the_other = would_look,
+        "the stream stays with the server: one of the two was told to look for no direct path"
+    );
+    route
 }
 
 /// The most that QUIC may send through `relay`, in bytes a second: its rate
@@ -121,9 +137,17 @@ pub(super) fn accept(
     // The relay is for one client, and it is here.
     endpoint.quic.set_server_config(None);
     let is_there = tls::proved_by(&connection) == Some(client);
-    if !is_there || !offer.is_for(&connection) || !direct::is_wanted_by_both(&connection) {
+    if !is_there || !offer.is_for(&connection) {
         tracing::debug!("whoever came through the relay is not known, or another one");
         return None;
+    }
+    if !direct::is_wanted_by_both(&connection) {
+        return Some(Client {
+            connection,
+            endpoint: Some(Aside::keeping(endpoint)),
+            moves: None,
+            route: stays_with_the_relay(offer.is_made()),
+        });
     }
     // One search at a time.
     connection.set_max_concurrent_bi_streams(VarInt::from_u32(1));
@@ -132,9 +156,9 @@ pub(super) fn accept(
         endpoint: Some(Aside::keeping(endpoint)),
         moves: Some(Moves {
             search: Search::Host(Arc::clone(offer)),
-            found: None,
             relayed: true,
         }),
+        route: Route::by(By::Server),
     })
 }
 

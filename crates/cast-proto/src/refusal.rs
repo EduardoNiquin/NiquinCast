@@ -29,4 +29,7 @@ pub enum Refusal {
     /// The client came to pair with the host with another code than the
     /// host has, or somebody is between the two.
     WrongCode,
+    /// What the client may do was changed at the host while it was connected.
+    /// It may connect again, and has the new rights then.
+    RightsChanged,
 }

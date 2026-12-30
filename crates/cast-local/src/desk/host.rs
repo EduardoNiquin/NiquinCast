@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use cast_core::app;
+use cast_core::going::Going;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Guests, Rights, private};
 
@@ -28,6 +29,10 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(100);
 /// at it has it for a moment, and another host for as long as it runs.
 const PATIENCE: Duration = Duration::from_millis(500);
 
+/// How many answers a host remembers besides its last. Whoever asked looks for
+/// theirs twice a second, and a user asks for few things in that time.
+const ANSWERS_BEFORE: usize = 8;
+
 /// The desk of a host that runs.
 #[derive(Debug)]
 pub struct Desk {
@@ -42,8 +47,8 @@ pub trait Attended: Send + Sync {
     /// The client it streams to, and what that one may do.
     fn client(&self) -> Option<(Fingerprint, Rights)>;
 
-    /// Whether that stream goes through a server.
-    fn is_relayed(&self) -> bool;
+    /// How that stream gets to it.
+    fn going(&self) -> Option<Going>;
 
     /// Whether it is connected to the server through which clients are to
     /// find it, if they are.
@@ -64,11 +69,51 @@ pub trait Attended: Send + Sync {
     fn stop(&self);
 }
 
-/// An invitation that waits for the leave to control this machine.
-struct Pending {
-    id: AskId,
-    name: Option<String>,
-    leave: Receiver<Result<(), Trouble>>,
+/// What the desktop says to whether this machine may be controlled.
+type Leave = Result<(), Trouble>;
+
+/// Those that wait for the leave to control this machine, which the desktop is
+/// asked for once, however many want it.
+#[derive(Default)]
+struct Waiting {
+    /// What the desktop says, once it does, if it was asked.
+    leave: Option<Receiver<Leave>>,
+    /// Who wants to know, in the order they came.
+    who: Vec<(AskId, Purpose)>,
+}
+
+/// What the leave to control this machine is asked for.
+enum Purpose {
+    /// To invite somebody new, who is called so if anything.
+    Invitation(Option<String>),
+    /// For somebody who is known already.
+    Acquaintance,
+}
+
+impl Waiting {
+    /// Has `id` wait too, and asks the desktop unless that is being done.
+    fn add(&mut self, id: AskId, purpose: Purpose, host: &Arc<dyn Attended>) {
+        self.who.push((id, purpose));
+        self.leave.get_or_insert_with(|| leave_to_control(host));
+    }
+
+    /// Has nobody wait for a code any more, as the user of this machine wants
+    /// none, or another.
+    fn drop_the_invitation(&mut self) {
+        self.who
+            .retain(|(_, purpose)| matches!(purpose, Purpose::Acquaintance));
+    }
+
+    /// What the desktop has said, and who waited for it, once it has.
+    fn answered(&mut self) -> Option<(Leave, Vec<(AskId, Purpose)>)> {
+        let leave = match self.leave.as_ref()?.try_recv() {
+            Ok(leave) => leave,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(Trouble::NoControl),
+        };
+        self.leave = None;
+        Some((leave, std::mem::take(&mut self.who)))
+    }
 }
 
 impl Desk {
@@ -108,13 +153,13 @@ impl Desk {
     /// Does for `host` what it is asked for at the desk, and says what it
     /// does and whom its `guests` invite, until `is_over` says so.
     pub fn attend(&self, guests: &Guests, host: &Arc<dyn Attended>, is_over: impl Fn() -> bool) {
-        let mut pending = None;
+        let mut waiting = Waiting::default();
         while !is_over() {
             for (id, ask) in self.asked() {
                 match ask {
                     Ask::Stop => host.stop(),
                     Ask::Uninvite => {
-                        pending = None;
+                        waiting.drop_the_invitation();
                         guests.uninvite();
                         self.answer(id, Ok(()));
                     }
@@ -122,26 +167,28 @@ impl Desk {
                         may: Rights::Watch,
                         name,
                     } => {
-                        pending = None;
+                        waiting.drop_the_invitation();
                         self.answer(id, invite(guests, Rights::Watch, name));
                     }
                     Ask::Invite {
                         may: Rights::Control,
                         name,
                     } => {
-                        let leave = leave_to_control(host);
-                        pending = Some(Pending { id, name, leave });
+                        waiting.drop_the_invitation();
+                        waiting.add(id, Purpose::Invitation(name), host);
+                    }
+                    Ask::AllowControl => {
+                        waiting.add(id, Purpose::Acquaintance, host);
                     }
                 }
             }
-            if let Some(Pending { id, name, leave }) = pending.take() {
-                match leave.try_recv() {
-                    Ok(leave) => {
-                        let invited = leave.and_then(|()| invite(guests, Rights::Control, name));
-                        self.answer(id, invited);
-                    }
-                    Err(TryRecvError::Empty) => pending = Some(Pending { id, name, leave }),
-                    Err(TryRecvError::Disconnected) => self.answer(id, Err(Trouble::NoControl)),
+            if let Some((leave, who)) = waiting.answered() {
+                for (id, purpose) in who {
+                    let outcome = leave.and_then(|()| match purpose {
+                        Purpose::Invitation(name) => invite(guests, Rights::Control, name),
+                        Purpose::Acquaintance => Ok(()),
+                    });
+                    self.answer(id, outcome);
                 }
             }
             self.show(guests, host.as_ref());
@@ -151,7 +198,7 @@ impl Desk {
 
     /// Says who finds the host, whom it streams to and which code it shows.
     fn show(&self, guests: &Guests, host: &dyn Attended) {
-        let is_relayed = host.is_relayed();
+        let going = host.going();
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
         let (is_findable, has_icon) = (host.is_findable(), host.has_icon());
@@ -160,7 +207,7 @@ impl Desk {
             status.is_findable = is_findable;
             status.has_icon = has_icon;
             status.client = client;
-            status.is_relayed = is_relayed;
+            status.going = steady(status.going, going);
             let shown = status.invitation.take();
             status.invitation = invited.map(|invited| {
                 let code = invited.code.to_string();
@@ -180,7 +227,11 @@ impl Desk {
 
     fn answer(&self, to: AskId, outcome: Result<(), Trouble>) {
         let trouble = outcome.err();
-        self.say(|status| status.answer = Some(Answer { to, trouble }));
+        self.say(|status| {
+            let before = status.answer.replace(Answer { to, trouble });
+            status.answers_before.splice(..0, before);
+            status.answers_before.truncate(ANSWERS_BEFORE);
+        });
     }
 
     /// Changes what the host says of itself. Written only if it has changed.
@@ -257,6 +308,24 @@ impl Drop for Desk {
     }
 }
 
+/// What is said of a stream that goes like `now`, where `said` was said last:
+/// the same for as long as a person would call it so. What it takes there and
+/// back is never twice the same, and each change is written to a file.
+fn steady(said: Option<Going>, now: Option<Going>) -> Option<Going> {
+    const NOTHING: Duration = Duration::from_millis(3);
+    said.filter(|said| {
+        now.is_some_and(|now| {
+            let is_near = said.round_trip.abs_diff(now.round_trip) <= NOTHING + said.round_trip / 5;
+            let but_for_that = Going {
+                round_trip: said.round_trip,
+                ..now
+            };
+            is_near && but_for_that == *said
+        })
+    })
+    .or(now)
+}
+
 fn invite(guests: &Guests, may: Rights, name: Option<String>) -> Result<(), Trouble> {
     let invited = guests.invite(may, name, Guests::CODE_LIFETIME);
     invited.map(drop).map_err(|error| {
@@ -267,7 +336,7 @@ fn invite(guests: &Guests, may: Rights, name: Option<String>) -> Result<(), Trou
 
 /// Asks for the leave to control this machine on a thread of its own, so
 /// that the host can be asked to stop meanwhile.
-fn leave_to_control(host: &Arc<dyn Attended>) -> Receiver<Result<(), Trouble>> {
+fn leave_to_control(host: &Arc<dyn Attended>) -> Receiver<Leave> {
     let (sender, receiver) = mpsc::channel();
     let host = Arc::clone(host);
     let asking = thread::Builder::new()

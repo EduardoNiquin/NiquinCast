@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **18**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **19**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -37,11 +37,11 @@ provides:
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
 | Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
-| Pointer, Motion, Wheel, Button, Key, Let go | Reliable | A button that goes down has to come up, where the pointer was by then |
+| Pointer, Motion, Wheel, Button, Key, Let go, Next display | Reliable | A button that goes down has to come up, where the pointer was by then |
 | Pad, Pad gone, Rumble | Reliable | Each holds until the next one |
 | Pointer unseen, look, shape, place, following, held | Reliable | What the pointer looks like holds until it changes, and a number means nothing before the shape it stands for |
 | Refused | Reliable | It is the last the client hears |
-| Pairing share, pairing proof | Reliable | Each step waits for the one before it |
+| Pairing share, pairing proof, server of the host | Reliable | Each step waits for the one before it |
 
 The class of a message also limits its size. A side ends the connection when
 it receives a larger one:
@@ -81,6 +81,7 @@ it receives a larger one:
 | `0x14` | Pad |
 | `0x15` | Pad gone |
 | `0x16` | Rumble |
+| `0x17` | Next display |
 | `0x20` | Pointer unseen |
 | `0x21` | Pointer look |
 | `0x22` | Pointer shape |
@@ -89,6 +90,7 @@ it receives a larger one:
 | `0x25` | Pointer held |
 | `0x30` | Pairing share |
 | `0x31` | Pairing proof |
+| `0x32` | Server of the host |
 
 Any other tag is an error.
 
@@ -241,11 +243,12 @@ others why not.
 |---|---|---|
 | Busy | `0x00` | Another client is streamed to |
 | No screen | `0x01` | The screen could not be opened, or could no longer be captured or encoded |
-| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one, or it may do something else from now on and has to connect again. It may come in the middle of a stream. Also to a window that is back after it had lost its connection, when another one of the client that was opened later has the stream |
+| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one. It may come in the middle of a stream. Also to a window that is back after it had lost its connection, when another one of the client that was opened later has the stream |
 | Unpaired | `0x03` | The host does not know the client. It may come in the middle of a stream, when the host has forgotten it |
 | Not inviting | `0x04` | The client came to [pair](#pairing), and the host has no code: it shows none, or the one it showed was used, ran out or was guessed wrong too often |
 | Wrong code | `0x05` | The client came to pair, and its proof was not the right one |
 | Screen lost | `0x06` | The graphics card that the screen was on is gone, in the middle of a stream. It may be back in a moment, and the client may connect again |
+| Rights changed | `0x07` | What the client may do was changed at the host in the middle of its stream. It may connect again at once, and is let in by what it may do now |
 
 Any other reason, and extra bytes, are errors.
 
@@ -272,14 +275,24 @@ gave them the same code, and that nobody is between them
 |---|---|
 | Pairing share | 33 bytes: the letter `A` from the client or `B` from the host, and a point |
 | Pairing proof | 32 bytes |
+| Server of the host | The rest of the message: text in UTF-8, of 512 bytes at the most |
 
 1. The client sends its share after its Hello, which lists no codec.
 2. The host answers with its own, or with [Refused](#refusing-a-client).
 3. The client sends its proof.
 4. If that is right, the host remembers the client and sends its own proof. If
    it is not, it sends Refused, with *wrong code*.
-5. If the proof of the host is right, the client remembers the host. It then
-   closes the connection, and makes another one to be streamed to.
+5. Right after its proof, the host says through which server it is found from
+   other networks, as `name:port/fingerprint`, or with nothing in the message if
+   it is found through none ([ADR 0080](adr/0080-less-to-do-by-hand.md)). It is
+   said to nobody who has not shown that they have the code. The name is an
+   address, one of IPv6 in brackets, or up to 253 ASCII letters, digits, `-`, `.`
+   and `_`; with anything else it is nonsense. The client asks there for this
+   host and for no other.
+6. If the proof of the host is right, the client remembers the host. It then
+   reads what comes after it, closes the connection, and makes another one to be
+   streamed to. The two are paired whether that is a server, nonsense, or never
+   comes.
 
 Each side waits for the next step for at most 5 seconds. Anything else in the
 place of a step is an error and ends the connection, and so is a share that is
@@ -553,6 +566,11 @@ for a slot says that one was plugged in:
 
 **Let go**, the user holds nothing down any more, on their gamepads neither,
 has no body.
+
+**Next display**, the user wants to see the next of the displays of the host,
+has none either. A host that has another one to show goes on with that, and
+after the last with the first; its frames may have another size from then on.
+One that has not, or whose desktop has its user choose, goes on as it was.
 
 And the other way, sent by a host to a client that controls it, **Rumble**, a
 game has one of its gamepads rumble like this from now on:
@@ -947,13 +965,12 @@ stream or closed with code 1. Any other end means the connection was lost.
 ### A direct path
 
 With the ALPN name `niquincast/6+direct`, and only then, the client opens a
-bidirectional stream before anything else, and the two sides tell each
-other on it where the internet sees them
+bidirectional stream, and the two sides tell each other on it where the internet sees them
 ([ADR 0043](adr/0043-a-direct-path.md)). It carries words of 13 bytes:
 
 | Field | Type | Meaning |
 |---|---|---|
-| kind | `u8` | `0x00` stay, `0x01` at |
+| kind | `u8` | `0x00` stay, `0x01` at, `0x02` off |
 | kept address | 4 bytes | For *at*, the IPv4 address of the kept end, in network order; otherwise zero |
 | kept port | `u16` | For *at*, its UDP port; otherwise zero |
 | new address | 4 bytes | The same of the new end |
@@ -979,14 +996,23 @@ the whole search, and one that is new in each attempt.
    proves another, or whose client it no longer knows. The other end of each side is closed.
 5. Otherwise the client says *stay*, and there is no direct path for now.
 
+Either side names `niquincast/6+direct` unless its user turned the direct path
+off, and so each knows whether the other did
+([ADR 0080](adr/0080-less-to-do-by-hand.md)). A side whose user did asks no STUN
+server and tells the other no address, by whichever way the two are connected.
+
 A host takes no address of a private network, and accepts on either of its
 ends nothing but one connection from the address that goes with it, of those
 the client named last.
 
-The first message waits for the end of that. From then on the client may
-begin a search again, on another bidirectional stream, whenever there is no
-direct path; one such stream may be open at a time. This client waits a
-second after a path stopped working, and twice as long after every search
+Messages go by the first connection from the start, and wait for none of that.
+The client may begin a search whenever there is no direct path, each on a
+bidirectional stream of its own; one such stream may be open at a time. This
+client begins with the first one without a wait, and with none while the first
+connection takes less than 10 ms there and back. For that it measures for up to a
+second, each time before it would search, and the least counts: twenty times it
+sends two [beats](#a-connection-that-moves) 5 ms apart, of which the host
+acknowledges the second at once. It waits a second after a path stopped working, and twice as long after every search
 that finds none, up to five minutes; a path that lasted a minute has it
 begin with a second again. This host begins no more than one search a
 second.
@@ -1055,7 +1081,9 @@ nobody trusts whoever carries it:
    time.
 2. Inside, they say the words of [a direct path](#a-direct-path), in the same
    order. Any path that is answered is taken, since there is none to compare
-   it with.
+   it with. A host whose user turned the direct path off answers the first word
+   with *off*, and a client whose user did does not begin at all: there is no
+   other way for the two, and the client says which of them it was.
 3. The client opens a QUIC connection over it with the ALPN name
    `niquincast/6`, on which both prove the same identities again.
 
@@ -1070,12 +1098,15 @@ Whoever introduces the two may pass on whole datagrams between them instead, as 
 introduction of the kind above:
 
 1. The client opens a QUIC connection through the relay with the ALPN name
-   `niquincast/6+direct`, and both prove their identities on it. The host goes on
-   with a client it knows and no other.
+   `niquincast/6+direct`, or `niquincast/6` if either wants no direct path, and
+   both prove their identities on it. The host goes on with a client it knows and
+   no other.
 2. That is way 0 of [a connection that moves](#a-connection-that-moves), and
    messages go by it at once. The client looks for [a direct path](#a-direct-path)
    from then on, beginning without a wait. A path is the faster one here if it
-   takes no more than 20 ms longer, there and back, than the relay.
+   takes no more than 20 ms longer, there and back, than the relay. By
+   `niquincast/6` no path is looked for, and the connection stays with the relay
+   until it ends.
 
 Neither side sends more by the relay than the rate it was told.
 

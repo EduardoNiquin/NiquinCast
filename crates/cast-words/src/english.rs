@@ -23,6 +23,8 @@ pub(crate) const WORDS: Words = Words {
         },
         sound: "sound",
         relayed: "through the server",
+        direct_path: "by a direct path",
+        no_path: "the other computer has direct paths turned off",
     },
     host: Host {
         nobody: "This computer can be reached. Nobody is connected.",
@@ -54,7 +56,8 @@ fn trouble(trouble: Trouble) -> &'static str {
         }
         Trouble::AnotherServer => {
             "It does not answer at its address, and who answers as your server is another one. \
-             Copy the line that your server shows into Settings again."
+             Copy the line that your server shows into Settings again, or, if you have it from the \
+             other computer, add that one again with a new code."
         }
         Trouble::NotFound => {
             "It is not found. It has to be on, allow access and have the same server in its \
@@ -65,9 +68,13 @@ fn trouble(trouble: Trouble) -> &'static str {
              another network, or with a VPN that both are in."
         }
         Trouble::Unpaired => {
-            "The two computers do not know each other any more. Add it again with a new code."
+            "The other computer does not let this one in. Allow it there, or add it again with a \
+             new code."
         }
-        Trouble::Busy => "It is busy with somebody else. Try again once they are done.",
+        Trouble::Busy => {
+            "Another computer is connected to it, and only one can be at a time. Try again once \
+             that one has closed its window."
+        }
         Trouble::HostHasNoScreen => {
             "It could not show its screen. Its desktop may be waiting for somebody to allow it."
         }
@@ -90,16 +97,31 @@ fn trouble(trouble: Trouble) -> &'static str {
         Trouble::Lost => "The connection was lost.",
         Trouble::NoWindow => "The window to show it could not be opened.",
         Trouble::NoScreen => {
-            "The screen of this computer cannot be shared. If your desktop asked you, you have to \
-             say yes."
+            "The screen of this computer cannot be shared. The check in Settings may say why."
+        }
+        Trouble::ScreenRefused => {
+            "Your desktop asked which screen to share, and got none. Try again, and choose one."
         }
         Trouble::NoControl => {
             "Your desktop does not let this computer be controlled. If it asked you, you have to \
              say yes. You can also let them watch only."
         }
-        Trouble::PortTaken => {
-            "The port that this computer listens on cannot be used: another program has it, or \
-             the system keeps it for itself."
+        Trouble::PortTaken => "The port that this computer listens on is taken by another program.",
+        Trouble::PortKept => {
+            "The system does not give out the port that this computer listens on, though perhaps \
+             no program has it."
+        }
+        Trouble::PathOffHere => {
+            "It is there, but your server does not pass the stream on, and this computer has the \
+             direct path turned off, which is the only other way. Turn it on in Settings."
+        }
+        Trouble::PathOffThere => {
+            "It is there, but your server does not pass the stream on, and the other computer has \
+             the direct path turned off, which is the only other way. Turn it on there, in \
+             Settings."
+        }
+        Trouble::RightsChanged => {
+            "What this computer may do there was changed. It has to connect again for that."
         }
         Trouble::CannotListen => {
             "The address that this computer listens on is not one of its own. Change it in Settings."

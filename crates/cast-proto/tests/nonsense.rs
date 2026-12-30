@@ -75,6 +75,7 @@ fn messages() -> Vec<Vec<u8>> {
         Input::Pad(slot, Some(Pad::default())),
         Input::Pad(slot, None),
         Input::LetGo,
+        Input::NextDisplay,
     ];
     let pointers = [
         HostPointer::Unseen,
@@ -122,6 +123,7 @@ fn messages() -> Vec<Vec<u8>> {
         Message::Refused(Refusal::Unpaired),
         Message::Pairing(Pairing::Share([1; 33])),
         Message::Pairing(Pairing::Proof([1; 32])),
+        Message::Pairing(Pairing::FoundThrough(Some("find.example:443".to_owned()))),
     ];
     let inputs = inputs.map(Message::Input);
     let pointers = pointers.map(Message::HostPointer);

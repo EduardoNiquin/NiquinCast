@@ -101,5 +101,7 @@ fn exchange(
         "paired with a client: from now on it comes in without a code"
     );
     say(connection, Pairing::Proof(proof))?;
+    let server = guests.server().map(str::to_owned);
+    say(connection, Pairing::FoundThrough(server))?;
     Ok(())
 }

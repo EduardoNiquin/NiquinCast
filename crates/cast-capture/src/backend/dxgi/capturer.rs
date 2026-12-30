@@ -1,33 +1,38 @@
-//! The capturer of the primary display of Windows.
+//! The capturer of a display of Windows.
 
 use std::time::{Duration, Instant};
 
 use cast_frame::GpuDevice;
 
-use super::desktop::PrimaryDisplay;
+use super::choice::Choice;
+use super::desktop::ChosenDisplay;
 use super::follow::Follower;
 use crate::{CaptureError, Captured, Capturer, Pictures, Region};
 
-/// Captures the primary display.
+/// Captures one display.
 #[derive(Debug)]
 pub(in crate::backend) struct DxgiCapturer {
-    display: Follower<PrimaryDisplay>,
+    display: Follower<ChosenDisplay>,
     /// What the timestamps of its frames count from.
     epoch: Instant,
 }
 
 impl DxgiCapturer {
-    /// Starts to capture the primary display: onto `device` where the
-    /// display is on that card and the card converts its pictures, in
+    /// Starts to capture the display with the id `display`, or the main one if
+    /// there is none or it is not there: onto `device` where it is on that card and the card converts its pictures, in
     /// memory otherwise.
     ///
     /// # Errors
     ///
     /// Returns a [`CaptureError`] when Windows does not hand out the
     /// display, as while the desktop is locked.
-    pub(in crate::backend) fn open(device: Option<&GpuDevice>) -> Result<Self, CaptureError> {
+    pub(in crate::backend) fn open(
+        display: Option<String>,
+        device: Option<&GpuDevice>,
+    ) -> Result<Self, CaptureError> {
         let epoch = Instant::now();
-        let display = Follower::start(PrimaryDisplay::new(device.cloned(), epoch), epoch)?;
+        let display = ChosenDisplay::new(Choice::of(display), device.cloned(), epoch);
+        let display = Follower::start(display, epoch)?;
         Ok(Self { display, epoch })
     }
 }
@@ -51,6 +56,18 @@ impl Capturer for DxgiCapturer {
 
     fn keep_to_memory(&mut self) {
         self.display.keep_to_memory();
+    }
+
+    fn show_next_display(&mut self) {
+        self.display.turn_to_the_next();
+    }
+
+    fn display(&self) -> Option<String> {
+        self.display.shown().map(str::to_owned)
+    }
+
+    fn show_display(&mut self, id: &str) {
+        self.display.turn_to(id);
     }
 }
 
@@ -84,8 +101,8 @@ mod tests {
     /// ```
     #[test]
     #[ignore = "needs a desktop that is not locked"]
-    fn the_primary_display_is_captured_in_memory() {
-        let mut capturer = DxgiCapturer::open(None).unwrap();
+    fn the_main_display_is_captured_in_memory() {
+        let mut capturer = DxgiCapturer::open(None, None).unwrap();
 
         // The first one comes also of a screen that stands still.
         let (news, frame) = next(&mut capturer);
@@ -102,9 +119,9 @@ mod tests {
 
     #[test]
     #[ignore = "needs a desktop that is not locked, on a graphics card with a video processor"]
-    fn the_primary_display_is_captured_on_its_card_and_in_memory_once_asked() {
+    fn the_main_display_is_captured_on_its_card_and_in_memory_once_asked() {
         let device = GpuDevice::new(testing::hardware_card());
-        let mut capturer = DxgiCapturer::open(Some(&device)).unwrap();
+        let mut capturer = DxgiCapturer::open(None, Some(&device)).unwrap();
         let (_, frame) = next(&mut capturer);
         assert!(
             matches!(frame.buffer(), FrameBuffer::Gpu(_)),
@@ -116,5 +133,25 @@ mod tests {
 
         let (_, frame) = next(&mut capturer);
         assert!(matches!(frame.buffer(), FrameBuffer::Cpu(_)));
+    }
+
+    #[test]
+    #[ignore = "needs a desktop that is not locked"]
+    fn each_display_is_captured_in_its_turn_with_the_region_it_has() {
+        let displays = super::super::displays();
+        let mut capturer = DxgiCapturer::open(None, None).unwrap();
+
+        let mut seen = Vec::new();
+        for _ in &displays {
+            let (_, frame) = next(&mut capturer);
+            let region = capturer.region().unwrap();
+            assert_eq!(region.size, frame.size());
+            seen.push((region.x, region.y));
+            capturer.show_next_display();
+        }
+
+        seen.sort_unstable();
+        let all: Vec<_> = displays.iter().map(|d| (d.x, d.y)).collect();
+        assert_eq!(seen, all);
     }
 }

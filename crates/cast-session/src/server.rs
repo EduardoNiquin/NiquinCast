@@ -10,6 +10,7 @@
 
 mod attendance;
 mod eviction;
+mod left_off;
 mod lost_card;
 mod opened;
 mod opening;
@@ -29,6 +30,7 @@ use cast_proto::Refusal;
 use cast_transport::{Accepted, Connection, Listener};
 
 use self::attendance::Attendance;
+use self::left_off::LeftOff;
 use self::lost_card::LostCard;
 use self::opened::Opened;
 pub use self::place::Place;
@@ -124,6 +126,7 @@ pub fn serve(
         codecs: factory.codecs(),
         place,
         card: LostCard::default(),
+        left_off: LeftOff::default(),
         stop,
     };
     thread::scope(|threads| {
@@ -180,6 +183,8 @@ struct Reception<'a> {
     place: &'a Place,
     /// That of the screen, if it was lost.
     card: LostCard,
+    /// What the last window was shown, which may be back.
+    left_off: LeftOff,
     stop: &'a StopSignal,
 }
 
@@ -190,6 +195,8 @@ struct Guest<'a> {
     may: Rights,
     /// The codecs it shows.
     shown: Vec<Codec>,
+    /// Which of its windows it is.
+    window: Option<u64>,
     /// The place it holds.
     place: Held<'a>,
 }
@@ -291,6 +298,7 @@ impl Reception<'_> {
                 client,
                 may,
                 shown,
+                window: window.map(|window| window.number),
                 place,
             }),
             Claim::TakenByAnother => Admission::Refused(Refusal::Busy),
@@ -307,8 +315,8 @@ impl Reception<'_> {
             // One that is in was let in by what could be read.
             match self.guests.rights_of(client).ok()? {
                 None => Some(Refusal::Unpaired),
-                // It was paired again, on another connection.
-                Some(other) if other != may => Some(Refusal::Replaced),
+                // It was paired again, or the user of this machine said so.
+                Some(other) if other != may => Some(Refusal::RightsChanged),
                 Some(_) => None,
             }
         });
@@ -361,9 +369,10 @@ impl Reception<'_> {
             client,
             may,
             shown,
+            window,
             place,
         } = guest;
-        let stages = match self.open(client, may, &place) {
+        let mut stages = match self.open(client, may, &place) {
             Some(Ok(stages)) => stages,
             Some(Err(error)) => {
                 let error = app::chain(error.as_ref());
@@ -385,11 +394,24 @@ impl Reception<'_> {
             farewell::refuse(connection, why, self.stop);
             return;
         }
+        if let Some(display) = self.left_off.display_of(client, window, may) {
+            stages.capturer.show_display(&display);
+        }
         let until = Until {
             stop: self.stop,
             evicted: place.evicted(),
         };
-        let ended = host::stream(stages, &mut connection, &shown, arrived, until);
+        let mut display = None;
+        let ended = host::stream(
+            stages,
+            &mut connection,
+            &shown,
+            arrived,
+            until,
+            &mut display,
+        );
+        // Before its next connection has the place.
+        self.left_off.note(client, window, display);
         let evicted = place.why_evicted();
         // Free from here on: the stages are gone, and parting with a client
         // takes a while that the next one need not wait.

@@ -1,8 +1,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use cast_core::going::{By, Going};
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
+use cast_local::Watched;
 use cast_local::desk::{Ask, Status};
 use cast_local::login::{AtLogin, Obstacle};
 use cast_words::Language;
@@ -13,7 +15,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use super::*;
 use crate::look;
 use crate::testing::canvas::Textures;
-use crate::testing::{Pretended, SERVER, a_client, a_host, a_newer_version};
+use crate::testing::{Pretended, SERVER, a_client, a_display, a_host, a_newer_version};
 use crate::words;
 
 mod pictures;
@@ -165,6 +167,215 @@ fn a_computer_is_connected_to_in_a_window_or_over_the_whole_display() {
 }
 
 #[test]
+fn a_computer_that_is_known_is_let_in_here_where_it_is_changed() {
+    let mut window = Window::of(knows_a_desk());
+
+    window.press("Change: Desk");
+    window.press("Watch and control");
+    assert!(!window.says("saving ends its connection"));
+    window.press("Save");
+
+    let clients = window.machine.clients.borrow().clone();
+    assert_eq!(clients, [a_client(1, Some("Desk"), Rights::Control)]);
+    window.press("Change: Desk");
+    window.press("Nothing");
+    window.press("Save");
+    assert_eq!(*window.machine.clients.borrow(), []);
+}
+
+#[test]
+fn who_changes_what_a_connected_computer_may_do_is_told_that_it_is_cut_off() {
+    let machine = knows_a_desk();
+    machine.runs_a_host();
+    let desk = a_client(1, Some("Desk"), Rights::Watch);
+    machine.clients.borrow_mut().push(desk.clone());
+    machine.host_streams_to(&desk);
+    let mut window = Window::of(machine);
+    let warning = "saving ends its connection";
+
+    window.press("Change: Desk");
+    assert!(!window.says(warning));
+    window.press("Watch and control");
+    assert!(window.says(warning));
+    window.press("Save");
+    assert!(window.says("Your desktop may ask you"));
+    window.machine.host_answers(Some(Trouble::NoControl));
+    window.settle();
+
+    assert!(window.says("Your desktop does not let this computer be controlled"));
+    assert_eq!(*window.machine.clients.borrow(), [desk]);
+}
+
+#[test]
+fn a_computer_that_was_let_in_is_seen_from_here_once_the_user_says_where_it_is() {
+    let machine = runs_a_host();
+    let laptop = a_client(7, Some("Laptop"), Rights::Watch);
+    machine.clients.borrow_mut().push(laptop.clone());
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+
+    window.press("See it from here: Laptop");
+    assert!(window.says("you need no code"));
+    window.type_in("Address", "192.0.2.23");
+    window.press_key(Key::Enter);
+
+    let hosts = window.machine.hosts.borrow().clone();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].fingerprint, laptop.fingerprint);
+    assert!(window.says("192.0.2.23:47800"));
+    window.turn_to(Page::ThisComputer);
+    assert!(!window.says("See it from here"));
+}
+
+#[test]
+fn the_server_of_a_computer_is_for_that_one_until_the_user_wants_it_for_this_one_too() {
+    let mut window = Window::of(knows_a_desk());
+    window.press("Add a computer");
+    window.type_in("Address", "192.0.2.9");
+    window.type_in("Code", "4821-7730");
+    window.press("Add");
+    window.machine.pairing_names(SERVER);
+    window.settle();
+    let own = |window: &Window| {
+        let settings = window.machine.settings().unwrap();
+        assert_eq!(
+            settings.host_order().server,
+            settings.server.as_ref().map(ToString::to_string)
+        );
+        settings.host_order().server
+    };
+    assert_eq!(own(&window), None);
+    assert!(window.says("looked for through its server, find.example:443"));
+
+    // Each is asked of the server that it named, and the other of none.
+    window.press("Connect: 192.0.2.9:47800");
+    window.press("Connect: Desk");
+    let asked: Vec<_> = {
+        let orders = window.machine.client_orders.borrow();
+        orders.iter().map(|order| order.server.clone()).collect()
+    };
+    assert_eq!(asked, [Some(SERVER.to_owned()), None]);
+
+    // It says so for as long as nobody has decided, also to who comes back.
+    let mut again = Window::of(knows_a_desk());
+    again.machine.hosts.borrow_mut()[0].server = Some(SERVER.to_owned());
+    again.settle();
+    again.turn_to(Page::Settings);
+    assert!(again.says("“Desk” is found through find.example:443"));
+    assert_eq!(own(&again), None);
+    again.press("Use it here too: find.example:443");
+    assert_eq!(own(&again).as_deref(), Some(SERVER));
+    assert!(!again.says("Use it here too"));
+}
+
+#[test]
+fn a_screen_that_nobody_chose_is_told_from_one_that_cannot_be_shown() {
+    let machine = Pretended::default();
+    machine.asks_for_its_screen();
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+    window.settle();
+
+    for (trouble, said) in [
+        (Trouble::ScreenRefused, "You chose none"),
+        (Trouble::NoScreen, "The one that you chose cannot be shown"),
+    ] {
+        window.press(window.words.choose_screen);
+        window.machine.user_answers_the_desktop(Err(trouble));
+        window.settle();
+        assert!(window.says(said), "{trouble}");
+        assert!(window.says("still see the one from before"), "{trouble}");
+    }
+}
+
+#[test]
+fn an_address_where_another_computer_is_known_is_not_taken_for_a_known_one() {
+    let machine = knows_a_desk();
+    let laptop = a_client(7, Some("Laptop"), Rights::Watch);
+    machine.clients.borrow_mut().push(laptop.clone());
+    machine.runs_a_host();
+    let before = machine.hosts.borrow().clone();
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+
+    window.press("See it from here: Laptop");
+    window.type_in("Address", "192.0.2.1");
+    window.press("Add");
+
+    assert!(window.says("You know “Desk” at that address already"));
+    assert_eq!(*window.machine.hosts.borrow(), before);
+    window.type_in("Address", "9");
+    window.press("Add");
+    assert!(window.machine.hosts.borrow().iter().any(|host| {
+        host.fingerprint == laptop.fingerprint && host.address == "192.0.2.19:47800"
+    }));
+}
+
+/// A stream that goes `by` that way, 150 ms there and back, to somebody who
+/// would look for a path, whether the other side would or not.
+fn going(by: By, is_path_declined: bool) -> Going {
+    Going {
+        by,
+        round_trip: Duration::from_millis(150),
+        is_path_declined,
+    }
+}
+
+#[test]
+fn how_a_stream_goes_is_said_while_it_is_open() {
+    let mut window = Window::of(knows_a_desk());
+    window.press("Connect: Desk");
+    let no_path = "the other computer has the direct path turned off";
+    let ways = [
+        (going(By::Address, false), "by the address", false),
+        (going(By::Address, true), "by the address", true),
+        (going(By::Server, false), "through your server", false),
+        (going(By::DirectPath, true), "by a direct path", false),
+    ];
+    for (going, said, misses_a_path) in ways {
+        window.machine.watched.set(Some(Watched {
+            going: Some(going),
+            latency: Some(Duration::from_micros(20_400)),
+        }));
+        window.settle();
+
+        assert!(window.says(said), "{going:?}");
+        assert!(window.says("about 20 ms late"));
+        assert_eq!(window.says(no_path), misses_a_path, "{going:?}");
+    }
+
+    // Nothing that was true of the connection before is said while it is lost.
+    window.machine.watched.set(Some(Watched {
+        going: None,
+        latency: None,
+    }));
+    window.settle();
+    assert!(window.says("The connection was lost, and is made again"));
+    assert!(!window.says("by a direct path") && !window.says("ms late"));
+
+    window.machine.client_ends("192.0.2.1:47800", Ok(()));
+    window.settle();
+    assert!(!window.says("The connection was lost"));
+}
+
+#[test]
+fn how_the_stream_of_somebody_who_came_in_goes_is_said_too() {
+    let machine = runs_a_host();
+    let laptop = a_client(1, Some("Laptop"), Rights::Watch);
+    machine.host_streams_to(&laptop);
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+
+    window
+        .machine
+        .host_says(|status| status.going = Some(going(By::Address, true)));
+    window.settle();
+
+    assert!(window.says("about 150 ms there and back"));
+    assert!(window.says("the other computer has the direct path turned off"));
+}
+
+#[test]
 fn why_a_computer_is_not_shown_is_said_beside_it() {
     let mut window = Window::of(knows_a_desk());
     window.press("Connect: Desk");
@@ -173,7 +384,7 @@ fn why_a_computer_is_not_shown_is_said_beside_it() {
     window.machine.client_ends("192.0.2.1:47800", busy);
     window.settle();
 
-    assert!(window.says("busy with somebody else"));
+    assert!(window.says("only one can be at a time"));
     assert!(window.says("Connect: Desk"));
 }
 
@@ -218,19 +429,24 @@ fn others_are_let_in_with_a_button_and_a_code() {
 }
 
 #[test]
-fn a_host_whose_port_is_taken_is_started_on_another_with_a_button() {
-    let mut window = Window::of(Pretended::default());
-    window.turn_to(Page::ThisComputer);
-    window.press("Allow access");
-    window.machine.host_ends(Err(Trouble::PortTaken));
-    window.settle();
-    assert!(window.says("another program has it"));
+fn a_host_whose_port_cannot_be_had_is_started_on_another_with_a_button() {
+    for (trouble, said) in [
+        (Trouble::PortTaken, "taken by another program"),
+        (Trouble::PortKept, "The system does not give out the port"),
+    ] {
+        let mut window = Window::of(Pretended::default());
+        window.turn_to(Page::ThisComputer);
+        window.press("Allow access");
+        window.machine.host_ends(Err(trouble));
+        window.settle();
+        assert!(window.says(said), "{trouble}");
 
-    window.press("Use another port");
+        window.press("Use another port");
 
-    let orders = window.machine.host_orders.borrow().clone();
-    assert_eq!(orders.len(), 2);
-    assert_ne!(orders[1].listen.port(), orders[0].listen.port());
+        let orders = window.machine.host_orders.borrow().clone();
+        assert_eq!(orders.len(), 2);
+        assert_ne!(orders[1].listen.port(), orders[0].listen.port());
+    }
 }
 
 #[test]
@@ -343,6 +559,44 @@ fn settings_that_change_while_others_may_come_in_count_with_a_button() {
     let orders = window.machine.host_orders.borrow();
     assert_eq!(orders.len(), 1);
     assert!(!orders[0].sound);
+}
+
+#[test]
+fn another_display_is_shown_once_the_user_has_chosen_it_and_the_host_starts_again() {
+    let machine = runs_a_host();
+    machine.has_displays(vec![a_display("a", 0, 0), a_display("b", 1_920, 0)]);
+    let order = crate::settings::Settings::default().host_order();
+    machine.host_says(|status| status.order = Some(order));
+    let mut window = Window::high(machine);
+    window.turn_to(Page::ThisComputer);
+    window.settle();
+    assert!(window.says("1: the main one, 1920 × 1080"));
+
+    window.press("2: on the right, 1920 × 1080");
+    window.press("Start it again with these");
+    window.machine.host_ends(Ok(()));
+    window.settle();
+
+    let orders = window.machine.host_orders.borrow();
+    assert_eq!(orders[0].display.as_deref(), Some("b"));
+}
+
+#[test]
+fn where_the_desktop_asks_for_the_screen_it_does_so_again_with_a_button() {
+    let machine = runs_a_host();
+    machine.asks_for_its_screen();
+    let mut window = Window::high(machine);
+    window.turn_to(Page::ThisComputer);
+    window.settle();
+
+    window.press("Choose another");
+    assert!(window.says("in the window that your desktop has opened"));
+    window.machine.user_answers_the_desktop(Ok(()));
+    window.settle();
+
+    assert!(window.says("the one that you chose from the next time"));
+    // Whoever is connected goes on seeing the one from before.
+    assert_eq!(window.asked(), []);
 }
 
 /// A machine that knew of a newer version the last time it was started.

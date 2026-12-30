@@ -34,12 +34,14 @@ pub(crate) struct Preferences {
 pub(crate) struct Draft {
     pub(crate) listen: String,
     pub(crate) megabits: String,
-    pub(crate) direct: bool,
+    pub(crate) direct_path: bool,
     /// Empty if there is none.
     pub(crate) server: String,
     pub(crate) sound: bool,
     pub(crate) vsync: bool,
     pub(crate) keep_awake: bool,
+    /// The display that others see, by its id. None is the main one.
+    pub(crate) display: Option<String>,
     pub(crate) look_for_updates: bool,
 }
 
@@ -57,7 +59,7 @@ impl Draft {
         Self {
             listen: settings.listen.to_string(),
             megabits: settings.megabits.to_string(),
-            direct: settings.direct,
+            direct_path: settings.direct_path,
             server: settings
                 .server
                 .as_ref()
@@ -65,6 +67,7 @@ impl Draft {
             sound: settings.sound,
             vsync: settings.vsync,
             keep_awake: settings.keep_awake,
+            display: settings.display.clone(),
             look_for_updates: settings.look_for_updates,
         }
     }
@@ -75,11 +78,12 @@ impl Draft {
         Settings {
             listen: address::to_listen_on(&self.listen).unwrap_or(before.listen),
             megabits: megabits(&self.megabits).unwrap_or(before.megabits),
-            direct: self.direct,
+            direct_path: self.direct_path,
             server: server(&self.server).unwrap_or_else(|_| before.server.clone()),
             sound: self.sound,
             vsync: self.vsync,
             keep_awake: self.keep_awake,
+            display: self.display.clone(),
             look_for_updates: self.look_for_updates,
         }
     }
@@ -91,6 +95,11 @@ impl Draft {
     /// Whether it names a server, or none on purpose.
     pub(crate) fn has_a_server_or_none(&self) -> bool {
         server(&self.server).is_ok()
+    }
+
+    /// Whether the user has named no server, and is not about to.
+    pub(crate) fn has_no_server(&self) -> bool {
+        self.server.trim().is_empty()
     }
 
     pub(crate) fn has_a_rate(&self) -> bool {

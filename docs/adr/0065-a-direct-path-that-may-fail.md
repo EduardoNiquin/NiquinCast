@@ -2,8 +2,8 @@
 
 - Status: accepted; refined by 0070 (a connection that has a path and no first
   connection), 0072 (the first connection goes by a relay, and a path need not
-  be faster than that) and 0076 (the connection is made again once no way is
-  left)
+  be faster than that), 0076 (the connection is made again once no way is left)
+  and 0080 (the first search is as those after it)
 - Date: 2026-12-28
 - Refines: 0004 (a connection of more than one way, and a sender that says
   it was interrupted), 0008 (a client may have a host look for a path

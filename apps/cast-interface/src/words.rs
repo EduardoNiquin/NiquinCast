@@ -5,11 +5,14 @@
 mod english;
 mod spanish;
 
+use cast_core::going::By;
 use cast_core::trouble::Trouble;
 use cast_identity::Rights;
 use cast_local::login::Obstacle;
 use cast_updates::Version;
 use cast_words::Language;
+
+use crate::model::screen::Place;
 
 /// What is said of something that a computer can do or not.
 pub(crate) struct AbilityWords {
@@ -47,6 +50,11 @@ pub(crate) struct Words {
     /// What went wrong, and what the user can do.
     pub(crate) trouble: fn(Trouble) -> &'static str,
 
+    /// By which way a stream goes.
+    pub(crate) goes_by: fn(By) -> &'static str,
+    /// It goes a long way, and the other computer looks for no shorter one.
+    pub(crate) no_path: &'static str,
+
     // The computers.
     pub(crate) no_computers: &'static str,
     pub(crate) how_to_add: &'static str,
@@ -58,6 +66,9 @@ pub(crate) struct Words {
     /// beside which it is.
     pub(crate) of_computer: fn(&str, &str) -> String,
     pub(crate) is_open: &'static str,
+    /// How many milliseconds a picture takes from the other computer.
+    pub(crate) stream_lost: &'static str,
+    pub(crate) picture_takes: fn(u64) -> String,
     pub(crate) address: &'static str,
     pub(crate) address_note: &'static str,
     pub(crate) code: &'static str,
@@ -66,6 +77,21 @@ pub(crate) struct Words {
     pub(crate) wrong_address: &'static str,
     pub(crate) wrong_code: &'static str,
     pub(crate) save: &'static str,
+    /// The server that a computer named when it was added, by its name and
+    /// port.
+    pub(crate) found_through: fn(&str) -> String,
+    /// Another computer is known at the address, by this name.
+    pub(crate) address_taken: fn(&str) -> String,
+    /// What the other computer may do at this one.
+    pub(crate) may_here: &'static str,
+    pub(crate) may_nothing: &'static str,
+    pub(crate) may_here_note: &'static str,
+    /// It is connected, and what was chosen is something else than it may do.
+    pub(crate) saving_cuts_off: &'static str,
+    pub(crate) asking_for_leave: &'static str,
+    /// Where one is that the two know each other of already.
+    pub(crate) how_to_add_known: &'static str,
+    pub(crate) address_known_note: &'static str,
     pub(crate) forget_computer: fn(&str) -> String,
     pub(crate) forget_computer_note: &'static str,
 
@@ -101,6 +127,8 @@ pub(crate) struct Words {
     pub(crate) nobody_connected: &'static str,
     /// Who is connected, and what they may do.
     pub(crate) connected: fn(&str, Rights) -> String,
+    /// How many milliseconds the way there and back takes.
+    pub(crate) network_takes: fn(u64) -> String,
     pub(crate) let_in: &'static str,
     pub(crate) let_in_to: &'static str,
     /// What somebody may do.
@@ -116,8 +144,21 @@ pub(crate) struct Words {
     pub(crate) code_unused: &'static str,
     pub(crate) who_may_come_in: &'static str,
     pub(crate) nobody_may: &'static str,
+    pub(crate) see_from_here: &'static str,
     pub(crate) forget_client: fn(&str) -> String,
     pub(crate) forget_client_note: &'static str,
+    /// Which screen of this computer others see.
+    pub(crate) screen: &'static str,
+    /// A display by its number, where it is, and its width and height.
+    pub(crate) display: fn(usize, Place, (u32, u32)) -> String,
+    pub(crate) display_missing: &'static str,
+    pub(crate) display_note: &'static str,
+    pub(crate) screen_note: &'static str,
+    pub(crate) choose_screen: &'static str,
+    pub(crate) desktop_asks: &'static str,
+    pub(crate) screen_chosen: &'static str,
+    pub(crate) screen_kept: &'static str,
+    pub(crate) screen_failed: &'static str,
     pub(crate) nobody_here: &'static str,
     pub(crate) at_login: &'static str,
     pub(crate) at_login_note: &'static str,
@@ -137,6 +178,10 @@ pub(crate) struct Words {
     pub(crate) server: &'static str,
     pub(crate) server_note: &'static str,
     pub(crate) wrong_server: &'static str,
+    /// The computer of this name has the server at this name and port, and this
+    /// one could have it too.
+    pub(crate) server_of_another: fn(&str, &str) -> String,
+    pub(crate) use_server: &'static str,
     pub(crate) direct: &'static str,
     pub(crate) direct_note: &'static str,
     pub(crate) listen: &'static str,

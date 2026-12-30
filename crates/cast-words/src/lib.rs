@@ -60,6 +60,10 @@ pub struct Stream {
     pub sound: &'static str,
     /// The stream goes through the server of the user.
     pub relayed: &'static str,
+    /// It goes by a direct path.
+    pub direct_path: &'static str,
+    /// It goes a long way, and the other computer looks for no shorter one.
+    pub no_path: &'static str,
 }
 
 /// The parts of the time that a picture takes to get here, in their order.
@@ -111,6 +115,8 @@ mod tests {
                 stream.way_out,
                 stream.sound,
                 stream.relayed,
+                stream.direct_path,
+                stream.no_path,
                 stages.host,
                 stages.path,
                 stages.queue,

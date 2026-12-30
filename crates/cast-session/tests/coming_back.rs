@@ -239,6 +239,65 @@ fn a_client_that_was_forgotten_meanwhile_is_told_so_and_does_not_come_back() {
 }
 
 #[test]
+fn a_client_that_may_do_something_else_from_now_on_comes_back_for_it_and_says_so() {
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+    stream_to(&mut host);
+    assert!(has_shown(&watched, 1));
+
+    say(&mut host, &Message::Refused(Refusal::RightsChanged));
+    let mut host = way.leads_to_a_host();
+    greet_with(&mut host, &[Codec::Raw]);
+    say(&mut host, &Message::Control { allowed: true });
+    assert!(eventually(
+        || watched.events().last() == Some(&Event::Controls(true))
+    ));
+    host.sender.close().unwrap();
+
+    client.finished().unwrap();
+    // Not that the connection was lost, which it was not.
+    let why = (Language::English.words().trouble)(Trouble::RightsChanged);
+    assert_eq!(watched.notices(), [why]);
+}
+
+#[test]
+fn whoever_asks_how_the_stream_goes_is_told_that_there_is_none_until_it_is_back() {
+    let watched = Watched::default();
+    let told = Arc::<Mutex<Vec<bool>>>::default();
+    let (mut host, connection) = loopback::pair(ROOMY);
+    let (gives, outcomes) = mpsc::channel::<Attempt>();
+    let outcomes = Mutex::new(outcomes);
+    let client = in_background({
+        let (window, told) = (Box::new(watched.window()), Arc::clone(&told));
+        move || {
+            ClientPipeline::new(connection, vec![Box::new(RawDecoder)], window)
+                .telling(move |going, _| told.lock().unwrap().push(going.is_some()))
+                .coming_back_by(move || outcomes.lock().unwrap().recv_timeout(PATIENCE).unwrap())
+                .run(&StopSignal::new())
+        }
+    });
+    let last_told = |is_there: bool| eventually(|| told.lock().unwrap().last() == Some(&is_there));
+
+    stream_to(&mut host);
+    assert!(last_told(true));
+    drop(host);
+    assert!(last_told(false));
+    // Nothing else is said for as long as it lasts.
+    thread::sleep(2 * SETTLE);
+    assert!(last_told(false) && !told.lock().unwrap().is_empty());
+    let (mut host, connection) = loopback::pair(ROOMY);
+    gives.send(Ok(connection)).unwrap();
+    stream_to(&mut host);
+    assert!(last_told(true));
+    host.sender.close().unwrap();
+
+    client.finished().unwrap();
+    let mut told = told.lock().unwrap().clone();
+    told.dedup();
+    assert_eq!(told, [true, false, true]);
+}
+
+#[test]
 fn a_client_that_is_back_says_that_it_is_the_same_window() {
     let hears_from = |host: &mut Connection| {
         say(

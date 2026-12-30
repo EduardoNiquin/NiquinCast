@@ -14,9 +14,10 @@ mod pointer;
 pub mod synthetic;
 
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::PathBuf;
 
 use cast_core::ability::{Ability, Way};
+use cast_core::displays::Displays;
 use cast_frame::GpuDevice;
 
 use crate::{CaptureError, Capturer};
@@ -25,12 +26,26 @@ use crate::{CaptureError, Capturer};
 /// less often gives fewer.
 pub const SCREEN_FRAME_RATE: NonZeroU32 = NonZeroU32::new(60).unwrap();
 
-/// Opens a capturer of this machine's screen, with the backend this system
-/// has.
+/// Which screen is captured, of those a machine has.
+#[derive(Debug, Clone)]
+pub struct Wanted {
+    /// The [id](cast_core::displays::Display::id) of a display, where a
+    /// program chooses it. Without one, or while that one is not there, it is
+    /// the main display.
+    pub display: Option<String>,
+    /// Where it is remembered what the user of this machine answered, where
+    /// the desktop asks them.
+    pub memory: PathBuf,
+    /// Whether they are to be asked anew, whatever they answered before.
+    pub asks_anew: bool,
+}
+
+/// Opens a capturer of the screen that is `wanted`, with the backend this
+/// system has.
 ///
 /// A system may ask its user before it shows its screen to a program. What
-/// the backend learns from the answer it keeps in the file `memory`, so
-/// that it need not ask again.
+/// the backend learns from the answer it remembers, so that it need not ask
+/// again.
 ///
 /// Given the graphics card of the encoder that takes the frames
 /// (`cast_codec::backend::Hardware::gpu_device`), the capturer puts its
@@ -45,26 +60,46 @@ pub const SCREEN_FRAME_RATE: NonZeroU32 = NonZeroU32::new(60).unwrap();
 /// user does not allow it, and another [`CaptureError`] when the backend
 /// fails.
 pub fn screen(
-    memory: &Path,
+    wanted: &Wanted,
     device: Option<&GpuDevice>,
 ) -> Result<Box<dyn Capturer>, CaptureError> {
     #[cfg(all(feature = "pipewire", target_os = "linux"))]
     {
-        Ok(Box::new(pipewire::PipewireCapturer::open(memory, device)?))
+        Ok(Box::new(pipewire::PipewireCapturer::open(wanted, device)?))
     }
     #[cfg(all(feature = "dxgi", target_os = "windows"))]
     {
         // Windows asks nobody, so there is no answer to remember.
-        let _ = memory;
-        Ok(Box::new(dxgi::DxgiCapturer::open(device)?))
+        let display = wanted.display.clone();
+        Ok(Box::new(dxgi::DxgiCapturer::open(display, device)?))
     }
     #[cfg(not(any(
         all(feature = "pipewire", target_os = "linux"),
         all(feature = "dxgi", target_os = "windows")
     )))]
     {
-        let _ = (memory, device);
+        let _ = (wanted, device);
         Err(CaptureError::Unavailable)
+    }
+}
+
+/// The displays of this machine that [`screen`] can be told to show.
+#[must_use]
+pub fn displays() -> Displays {
+    #[cfg(all(feature = "pipewire", target_os = "linux"))]
+    {
+        Displays::AskedByTheDesktop
+    }
+    #[cfg(all(feature = "dxgi", target_os = "windows"))]
+    {
+        Displays::OneOf(dxgi::displays())
+    }
+    #[cfg(not(any(
+        all(feature = "pipewire", target_os = "linux"),
+        all(feature = "dxgi", target_os = "windows")
+    )))]
+    {
+        Displays::OneOf(Vec::new())
     }
 }
 
@@ -85,8 +120,8 @@ pub fn screen_ability() -> Ability {
         #[cfg(all(feature = "dxgi", target_os = "windows"))]
         Way::tried(
             "DXGI",
-            "the primary display was captured",
-            dxgi::DxgiCapturer::open(None),
+            "the main display was captured",
+            dxgi::DxgiCapturer::open(None, None),
         ),
     ];
     Ability {

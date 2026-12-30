@@ -1,10 +1,12 @@
 //! What the interface says in Spanish.
 
+use cast_core::going::By;
 use cast_identity::Rights;
 use cast_local::login::Obstacle;
 use cast_words::Language;
 
 use super::{AbilityWords, Words};
+use crate::model::screen::Place;
 
 pub(super) const WORDS: Words = Words {
     computers: "Equipos",
@@ -21,6 +23,14 @@ pub(super) const WORDS: Words = Words {
     name_if_any: "Nombre (opcional)",
     trouble: Language::Spanish.words().trouble,
 
+    goes_by: |way| match way {
+        By::Address => "La conexión va por la dirección del equipo.",
+        By::DirectPath => "La conexión va por un camino directo entre los dos equipos.",
+        By::Server => "La conexión pasa por tu servidor.",
+    },
+    no_path: "Podría haber un camino más corto, pero el otro equipo tiene desactivado el camino \
+              directo. Se activa allí, en Ajustes.",
+
     no_computers: "Todavía no hay equipos",
     how_to_add: "En el equipo que quieras ver, abre NiquinCast, entra en «Este equipo» y elige \
                  «Dejar entrar a alguien». Te dará una dirección y un código.",
@@ -30,6 +40,8 @@ pub(super) const WORDS: Words = Words {
     change: "Cambiar",
     of_computer: |what, name| format!("{what}: {name}"),
     is_open: "Abierto en su propia ventana",
+    stream_lost: "Se perdió la conexión, y se está conectando otra vez.",
+    picture_takes: |millis| format!("La imagen llega con unos {millis} ms de retraso."),
     address: "Dirección",
     address_note: "La que muestra el otro equipo junto al código.",
     code: "Código",
@@ -38,6 +50,28 @@ pub(super) const WORDS: Words = Words {
     wrong_address: "Eso no es una dirección. Suele ser como 192.0.2.10.",
     wrong_code: "El código tiene ocho cifras.",
     save: "Guardar",
+    found_through: |at| {
+        format!(
+            "Si no responde ahí, se busca a través de su servidor, {at}, que sabe entonces que lo \
+             buscas."
+        )
+    },
+    address_taken: |name| {
+        format!(
+            "En esa dirección ya conoces a «{name}», que es otro equipo. Si ha cambiado, olvida \
+             primero ese."
+        )
+    },
+    may_here: "Qué puede hacer en este equipo",
+    may_nothing: "Nada",
+    may_here_note: "Los dos ya se conocen, así que no le hace falta un código. Para ver este desde \
+                    allí, elige «Verlo desde aquí» en su página «Este equipo».",
+    saving_cuts_off: "Ahora mismo está conectado a este equipo, y al guardar se corta su conexión. Si \
+                      aún puede entrar, vuelve enseguida.",
+    asking_for_leave: "Guardando. Puede que el escritorio te pregunte si lo permites…",
+    address_known_note: "La que muestra el otro equipo en su página «Este equipo».",
+    how_to_add_known: "Los dos ya se conocen, así que no te hace falta un código. En el otro equipo, \
+                       ve a «Equipos», elige «Cambiar» junto a este y di qué puede hacer allí.",
     forget_computer: |name| format!("¿Olvidar «{name}»?"),
     forget_computer_note: "Para volver a verlo necesitarás un código nuevo.",
 
@@ -72,6 +106,7 @@ pub(super) const WORDS: Words = Words {
               avisa cuando entra alguien.",
     nobody_connected: "No hay nadie conectado.",
     connected: Language::Spanish.words().host.connected,
+    network_takes: |millis| format!("La red tarda unos {millis} ms en ir y volver."),
     let_in: "Dejar entrar a alguien",
     let_in_to: "¿Qué podrá hacer?",
     may: |may| match may {
@@ -88,9 +123,31 @@ pub(super) const WORDS: Words = Words {
     code_unused: "Ese código ya no vale. Si hace falta, pide otro.",
     who_may_come_in: "Quién puede entrar",
     nobody_may: "Todavía nadie.",
+    see_from_here: "Verlo desde aquí",
     forget_client: |name| format!("¿Olvidar «{name}»?"),
     forget_client_note: "No podrá volver a entrar sin un código nuevo. Si está conectado, se le \
                          desconectará.",
+    screen: "Qué pantalla se ve",
+    display: |number, place, (width, height)| {
+        let place = match place {
+            Place::Main => "la principal",
+            Place::Left => "a la izquierda",
+            Place::Right => "a la derecha",
+            Place::Above => "encima",
+            Place::Below => "debajo",
+        };
+        format!("{number}: {place}, {width} × {height}")
+    },
+    display_missing: "La que elegiste no está conectada. Mientras tanto se ve la principal.",
+    display_note: "Quien controla este equipo puede pasar a la siguiente mientras está conectado, \
+                   con Ctrl+Alt+Mayús+D.",
+    screen_note: "Se ve la que elegiste cuando te lo preguntó el escritorio.",
+    choose_screen: "Elegir otra",
+    desktop_asks: "Elígela en la ventana que ha abierto tu escritorio.",
+    screen_chosen: "Se verá la que has elegido desde la próxima vez que alguien se conecte.",
+    screen_kept: "No has elegido ninguna, así que se sigue viendo la de antes.",
+    screen_failed: "No se ha podido mostrar la que has elegido, así que se sigue viendo la de \
+                    antes. Elige otra vez, o mira en el registro qué ha fallado.",
     nobody_here: "Cuando no haya nadie aquí delante",
     at_login: "Permitir el acceso al iniciar sesión",
     at_login_note: "Cuenta desde la próxima vez, con los ajustes que tengas entonces, y el icono \
@@ -112,13 +169,25 @@ pub(super) const WORDS: Words = Words {
     connection: "Conexión",
     server: "Servidor que encuentra tus equipos (opcional)",
     server_note: "Con uno, los equipos ya emparejados se encuentran desde cualquier red. Escribe \
-                  la línea que muestra cast-signal al arrancar, la misma en los dos. Además, \
-                  preguntan su dirección a un servidor público.",
+                  la línea que muestra cast-signal al arrancar. Quien entre con un código a partir \
+                  de entonces la recibe de este equipo, y la usa solo para encontrarlo. En los \
+                  demás, escribe la misma.",
     wrong_server: "Esa no es la línea completa del servidor, así que todavía no cuenta. Es como \
                    find.example:443/ y otras 64 letras y cifras.",
+    server_of_another: |name, at| {
+        format!(
+            "«{name}» se encuentra a través de {at}, y este equipo no. Si también lo usa, tus \
+             equipos podrán encontrarlo desde otras redes, y ese servidor sabrá cuándo deja entrar \
+             y quién lo busca, y también a quién busca este."
+        )
+    },
+    use_server: "Usarlo también aquí",
     direct: "Buscar un camino directo",
-    direct_note: "Por si la dirección da un rodeo, como en una VPN. Actívalo en los dos equipos. \
-                  Pregunta a un servidor público qué dirección tiene este.",
+    direct_note: "Por si la conexión da un rodeo, como en una VPN. Hace falta en los dos equipos, y \
+                  solo se busca con los que están lejos o encuentra tu servidor: entonces este \
+                  pregunta a un servidor público qué dirección tiene, y se la dice al otro. Sin \
+                  esto no hace ninguna de las dos cosas, y si tu servidor no transmite la imagen \
+                  no hay conexión a través de él.",
     listen: "Dirección en la que escucha este equipo",
     listen_note: "0.0.0.0 es la red entera; 127.0.0.1, solo este equipo.",
     wrong_listen: "Eso no es una dirección de este equipo. Se sigue usando la anterior.",

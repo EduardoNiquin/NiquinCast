@@ -32,7 +32,7 @@ fn host_and_raw_peer() -> (Connection, RawPeer) {
 }
 
 /// A host that looks for direct paths, and a raw peer that said it would
-/// and found none.
+/// and asks for none.
 fn host_with_ways_and_raw_peer() -> (Connection, RawPeer) {
     let identity = Identity::generate().unwrap();
     let nowhere = Direct::within_this_machine(Vec::new(), 0);
@@ -40,7 +40,7 @@ fn host_with_ways_and_raw_peer() -> (Connection, RawPeer) {
         QuicListener::bind_with_direct_paths(LOCALHOST, &identity, ROOMY, nowhere, |_| true)
             .unwrap();
 
-    let peer = RawPeer::connect_and_find_no_path(
+    let peer = RawPeer::connect_and_ask_for_no_path(
         listener.local_address(),
         identity.fingerprint(),
         transport(ROOMY),
@@ -200,6 +200,22 @@ fn a_peer_that_leaves_without_a_word_is_lost() {
     assert!(
         matches!(&again, Err(TransportError::Lost(repeated)) if *repeated == reason),
         "asked again, the connection ended with {again:?}"
+    );
+}
+
+#[test]
+fn what_a_peer_says_when_it_leaves_is_told_in_plain_characters_alone() {
+    let (mut host, peer) = host_and_raw_peer();
+
+    peer.leaves_saying("bye\x1b[2J\u{9b}\0\r\nforged \u{202e}line".as_bytes());
+
+    let ending = recv(&mut host);
+    let Err(TransportError::Lost(reason)) = ending else {
+        panic!("the connection ended with {ending:?}");
+    };
+    assert!(
+        reason.contains(r"bye\u{1b}[2J\u{9b}\u{0}\u{d}\u{a}forged \u{202e}line"),
+        "{reason}"
     );
 }
 

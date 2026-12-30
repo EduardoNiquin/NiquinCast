@@ -1,10 +1,14 @@
 //! The parts that the pages are made of.
 
+use std::time::Duration;
+
+use cast_core::going::Going;
 use eframe::egui::{
     Button, Color32, Frame, Key, Margin, Response, RichText, Stroke, TextEdit, Ui, Vec2, WidgetInfo,
 };
 
 use crate::look::{Colours, strong};
+use crate::words::Words;
 
 pub(super) fn colours(ui: &Ui) -> &'static Colours {
     Colours::of(ui.theme())
@@ -42,6 +46,20 @@ pub(super) fn wrong(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(colour));
 }
 
+/// By which way a stream goes, and what keeps it from a shorter one.
+pub(super) fn way(ui: &mut Ui, going: &Going, words: &Words) {
+    note(ui, (words.goes_by)(going.by));
+    if going.misses_a_path() {
+        ui.label(words.no_path);
+    }
+}
+
+/// `time` for a person: in milliseconds, of which there is always one.
+pub(super) fn in_millis(time: Duration) -> u64 {
+    let rounded = (time + Duration::from_micros(500)).as_millis();
+    u64::try_from(rounded).unwrap_or(u64::MAX).max(1)
+}
+
 /// The one thing to do. At most one in a card is one.
 pub(super) fn main_button(ui: &mut Ui, text: &str) -> Response {
     let colours = colours(ui);
@@ -75,9 +93,10 @@ pub(super) fn long_field(ui: &mut Ui, label: &str, text: &mut String) -> Respons
 }
 
 /// Puts the keyboard into `first`, the first field of something that was
-/// opened just now.
+/// opened just now. Not in the moment in which it leaves that field: whether it
+/// [was entered](was_entered) could not be told any more.
 pub(super) fn begin_in(ui: &Ui, first: &Response) {
-    if ui.memory(|memory| memory.focused().is_none()) {
+    if ui.memory(|memory| memory.focused().is_none()) && !first.lost_focus() {
         first.request_focus();
     }
 }

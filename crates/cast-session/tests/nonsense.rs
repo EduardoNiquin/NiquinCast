@@ -219,8 +219,8 @@ fn a_host_outlives_whatever_is_said_to_it_out_of_turn() {
             );
         }
         for _ in 0..10 {
-            let tags = [0x01, 0x02, 0x11, 0x30, 0x31, numbers.byte()];
-            let tag = tags[usize::from(numbers.byte() % 6)];
+            let tags = [0x01, 0x02, 0x11, 0x30, 0x31, 0x32, numbers.byte()];
+            let tag = tags[usize::from(numbers.byte() % 7)];
             let len = [0, 7, 32, 33, 60][usize::from(numbers.byte() % 5)];
             let rest = (0..len).map(|_| numbers.byte());
             say(&mut client, std::iter::once(tag).chain(rest).collect());

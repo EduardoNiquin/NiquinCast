@@ -23,6 +23,8 @@ pub(crate) const WORDS: Words = Words {
         },
         sound: "sonido",
         relayed: "por el servidor",
+        direct_path: "por un camino directo",
+        no_path: "el otro equipo tiene desactivado el camino directo",
     },
     host: Host {
         nobody: "Se puede entrar en este equipo. No hay nadie conectado.",
@@ -54,7 +56,8 @@ fn trouble(trouble: Trouble) -> &'static str {
         }
         Trouble::AnotherServer => {
             "No responde en su dirección, y quien responde como tu servidor es otro. Copia otra \
-             vez en Ajustes la línea que muestra tu servidor."
+             vez en Ajustes la línea que muestra tu servidor o, si te lo dio el otro equipo, añade \
+             ese otra vez con un código nuevo."
         }
         Trouble::NotFound => {
             "No se le encuentra. Tiene que estar encendido, permitir el acceso y tener el mismo \
@@ -66,9 +69,13 @@ fn trouble(trouble: Trouble) -> &'static str {
              red, o con una VPN en la que estén los dos."
         }
         Trouble::Unpaired => {
-            "Los dos equipos ya no se conocen. Añádelo otra vez con un código nuevo."
+            "El otro equipo no deja entrar a este. Permítelo allí, o añádelo otra vez con un \
+             código nuevo."
         }
-        Trouble::Busy => "Está atendiendo a otro. Prueba cuando haya terminado.",
+        Trouble::Busy => {
+            "Ya hay otro equipo conectado, y solo puede haber uno a la vez. Prueba cuando ese haya \
+             cerrado su ventana."
+        }
         Trouble::HostHasNoScreen => {
             "No pudo mostrar su pantalla. Puede que allí haya que permitirlo en el escritorio."
         }
@@ -91,16 +98,34 @@ fn trouble(trouble: Trouble) -> &'static str {
         Trouble::Lost => "Se perdió la conexión.",
         Trouble::NoWindow => "No se pudo abrir la ventana para verlo.",
         Trouble::NoScreen => {
-            "No se puede compartir la pantalla de este equipo. Si el escritorio te preguntó, \
-             tienes que aceptar."
+            "No se puede compartir la pantalla de este equipo. La comprobación de Ajustes quizá \
+             diga por qué."
+        }
+        Trouble::ScreenRefused => {
+            "El escritorio preguntó qué pantalla compartir y no se eligió ninguna. Prueba otra \
+             vez y elige una."
         }
         Trouble::NoControl => {
             "El escritorio no deja controlar este equipo. Si te preguntó, tienes que aceptar. \
              También puedes dejar solo ver."
         }
         Trouble::PortTaken => {
-            "No se puede usar el puerto en el que escucha este equipo: lo tiene otro programa, o el \
-             sistema se lo reserva."
+            "Otro programa tiene ocupado el puerto en el que escucha este equipo."
+        }
+        Trouble::PortKept => {
+            "El sistema se reserva el puerto en el que escucha este equipo, aunque quizá no lo \
+             tenga ningún programa."
+        }
+        Trouble::PathOffHere => {
+            "Está ahí, pero tu servidor no transmite la imagen y este equipo tiene desactivado el \
+             camino directo, que es la única otra forma. Actívalo en Ajustes."
+        }
+        Trouble::PathOffThere => {
+            "Está ahí, pero tu servidor no transmite la imagen y el otro equipo tiene desactivado \
+             el camino directo, que es la única otra forma. Actívalo allí, en Ajustes."
+        }
+        Trouble::RightsChanged => {
+            "Allí ha cambiado lo que puede hacer este equipo. Para eso tiene que conectarse otra vez."
         }
         Trouble::CannotListen => {
             "La dirección en la que escucha este equipo no es suya. Cámbiala en Ajustes."

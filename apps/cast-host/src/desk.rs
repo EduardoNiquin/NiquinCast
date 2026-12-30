@@ -1,9 +1,9 @@
 //! This host as the interface reaches it, while it runs.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use cast_core::going::Going;
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_identity::{Fingerprint, Guests, Rights};
@@ -15,6 +15,7 @@ use cast_session::{Place, StopSignal};
 use crate::awake::Awake;
 use crate::controls::Controls;
 use crate::sign::Sign;
+use crate::stop::Stop;
 use crate::trouble;
 
 /// The desk of this host, if it has one, attended to until this is dropped.
@@ -30,14 +31,11 @@ pub(crate) struct Reachable {
 struct Host {
     place: Arc<Place>,
     controls: Arc<Controls>,
-    stop: StopSignal,
+    stop: Arc<Stop>,
     /// What has it found through a server, if its user named one.
     presence: OnceLock<Presence>,
     /// Whether its icon is on the desktop, once that is known.
     has_icon: Mutex<Option<bool>>,
-    /// Whether it has got as far as to listen, and ends in an orderly way
-    /// when `stop` is raised.
-    listens: AtomicBool,
 }
 
 impl Reachable {
@@ -49,15 +47,14 @@ impl Reachable {
         guests: &Arc<Guests>,
         place: &Arc<Place>,
         controls: &Arc<Controls>,
-        stop: &StopSignal,
+        stop: &Arc<Stop>,
     ) -> Self {
         let host = Arc::new(Host {
             place: Arc::clone(place),
             controls: Arc::clone(controls),
-            stop: stop.clone(),
+            stop: Arc::clone(stop),
             presence: OnceLock::new(),
             has_icon: Mutex::default(),
-            listens: AtomicBool::new(false),
         });
         let over = StopSignal::new();
         let desk = taken(order).map(Arc::new);
@@ -106,7 +103,6 @@ impl Reachable {
 
     /// Says that the host listens on `address` from now on.
     pub(crate) fn listens_on(&self, address: std::net::SocketAddr) {
-        self.host.listens.store(true, Ordering::Release);
         if let Some(desk) = &self.desk {
             desk.listens_on(address);
         }
@@ -146,8 +142,8 @@ impl Attended for Host {
         self.place.holder()
     }
 
-    fn is_relayed(&self) -> bool {
-        self.place.is_relayed()
+    fn going(&self) -> Option<Going> {
+        self.place.going()
     }
 
     fn is_findable(&self) -> Option<bool> {
@@ -171,11 +167,6 @@ impl Attended for Host {
 
     fn stop(&self) {
         tracing::info!("asked to stop by the user of this machine");
-        if !self.listens.load(Ordering::Acquire) {
-            // It may wait for its user to answer the desktop, which nothing
-            // interrupts, and has nobody to say goodbye to.
-            app::stop_at_once();
-        }
         self.stop.request();
     }
 }

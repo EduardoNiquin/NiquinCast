@@ -1,5 +1,7 @@
 use super::*;
-use crate::testing::{CODE, Pretended, a_client};
+use cast_local::desk::Answer;
+
+use crate::testing::{CODE, Pretended, a_client, fingerprint};
 
 /// A computer into which others may come.
 fn open() -> (Pretended, ThisComputer) {
@@ -306,4 +308,62 @@ fn a_host_that_is_told_to_stop_stays_so() {
 
     assert_eq!(*machine.host_orders.borrow(), []);
     assert_eq!(this.state(&machine), Ok(State::Off));
+}
+
+#[test]
+fn a_computer_that_is_known_is_let_in_without_a_code_as_far_as_the_user_says() {
+    let machine = Pretended::default();
+    let mut this = ThisComputer::of(&machine);
+    let desk = fingerprint(1);
+    let mut lets = |may| {
+        this.let_in(&machine, desk, Some("Desk".to_owned()), may)
+            .unwrap();
+        this.rights_of(desk)
+    };
+
+    for may in [Some(Rights::Watch), Some(Rights::Control)] {
+        assert_eq!(lets(may), may);
+        let clients = machine.clients.borrow().clone();
+        assert_eq!(clients, [a_client(1, Some("Desk"), may.unwrap())]);
+    }
+    assert_eq!(lets(None), None);
+    assert_eq!(*machine.clients.borrow(), []);
+}
+
+#[test]
+fn the_desktop_is_asked_for_its_leave_by_the_host_that_runs_and_by_nobody_if_none_does() {
+    let (machine, mut this) = open();
+    let asked = this.ask_for_leave(&machine).unwrap().unwrap();
+    assert_eq!(*machine.asked.borrow(), [Ask::AllowControl]);
+    assert_eq!(this.leave(&asked), None);
+
+    machine.host_answers(Some(Trouble::NoControl));
+    this.refresh(&machine, &Settings::default());
+    assert_eq!(this.leave(&asked), Some(Err(Trouble::NoControl)));
+
+    *machine.host.borrow_mut() = None;
+    this.refresh(&machine, &Settings::default());
+    assert_eq!(this.leave(&asked), Some(Ok(())));
+    assert_eq!(this.ask_for_leave(&machine), Ok(None));
+    assert_eq!(machine.asked.borrow().len(), 1);
+}
+
+#[test]
+fn an_answer_counts_also_when_the_host_has_given_another_since() {
+    let (machine, mut this) = open();
+    invite(&mut this, &machine);
+    machine.host_answers(None);
+    let other = this.ask_for_leave(&machine).unwrap().unwrap();
+    machine.host_says(|status| {
+        status.answers_before = status.answer.take().into_iter().collect();
+        status.answer = Some(Answer {
+            to: other,
+            trouble: Some(Trouble::NoControl),
+        });
+    });
+
+    this.refresh(&machine, &Settings::default());
+
+    assert!(this.inviting.is_none(), "the form still waits");
+    assert_eq!(this.trouble, None);
 }

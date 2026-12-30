@@ -18,11 +18,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, SystemTime};
 
 use cast_core::ability::{Ability, Way};
+use cast_core::displays::{Display, Displays};
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::desk::{Answer, Ask, AskId, Invitation, Served, Status};
 use cast_local::login::AtLogin;
-use cast_local::{ClientOrder, HostOrder};
+use cast_local::{ClientOrder, HostOrder, Watched};
 use cast_updates::{Known, Version};
 
 use crate::machine::{Checked, Machine, Newest, Running};
@@ -37,6 +38,9 @@ pub(crate) const OTHER_PORT: u16 = 28_800;
 /// A server that finds computers, as it prints itself.
 pub(crate) const SERVER: &str =
     "find.example:443/5d0c1f7a9be24c638f1072ab4cd935e60f8b7a214ce35d9618a2f07be46c93d1";
+
+/// By which it knows the program that has its desktop ask for a screen.
+const CHOOSING: &str = "a screen";
 
 /// See the module.
 pub(crate) struct Pretended {
@@ -53,6 +57,8 @@ pub(crate) struct Pretended {
     /// How each program ended that it started, by what it shows. The host has
     /// no name.
     ends: Rc<RefCell<BTreeMap<String, Result<(), Trouble>>>>,
+    /// What each client says of its stream.
+    pub(crate) watched: Rc<Cell<Option<Watched>>>,
     /// Why no program can be started, if none can.
     pub(crate) starts_nothing: Cell<Option<Trouble>>,
     settings: RefCell<Settings>,
@@ -61,6 +67,8 @@ pub(crate) struct Pretended {
     checking: RefCell<Option<Sender<Checked>>>,
     /// What helps against its firewall, if that keeps others out.
     pub(crate) remedy: RefCell<Option<String>>,
+    /// The displays that a host on it could show.
+    displays: RefCell<Displays>,
     /// Whether its system starts a host at login.
     pub(crate) at_login: Cell<AtLogin>,
     keeps_login: Cell<bool>,
@@ -81,12 +89,14 @@ impl Default for Pretended {
             host_orders: RefCell::default(),
             client_orders: RefCell::default(),
             ends: Rc::default(),
+            watched: Rc::default(),
             starts_nothing: Cell::default(),
             settings: RefCell::new(Settings::default()),
             has_broken_files: Cell::default(),
             pairing: RefCell::default(),
             checking: RefCell::default(),
             remedy: RefCell::default(),
+            displays: RefCell::new(Displays::OneOf(vec![a_display("a", 0, 0)])),
             at_login: Cell::new(AtLogin {
                 is_on: false,
                 obstacle: None,
@@ -108,6 +118,19 @@ pub(crate) fn a_host(address: &str, name: Option<&str>) -> KnownHost {
         address: address.to_owned(),
         fingerprint: fingerprint(1),
         name: name.map(str::to_owned),
+        server: None,
+    }
+}
+
+/// A display that is known by `id`, with its corner at `x`, `y`.
+pub(crate) fn a_display(id: &str, x: i32, y: i32) -> Display {
+    Display {
+        id: id.to_owned(),
+        is_main: (x, y) == (0, 0),
+        x,
+        y,
+        width: 1_920,
+        height: 1_080,
     }
 }
 
@@ -182,16 +205,41 @@ impl Pretended {
         self.client_ends("", how);
     }
 
-    /// Has the pairing that is under way come to `outcome`.
+    /// Has the pairing that is under way come to `outcome`: a host that names
+    /// no server.
     pub(crate) fn pairing_ends(&self, outcome: Result<(), Trouble>) {
+        self.pairing_ends_with(outcome.map(|()| None));
+    }
+
+    /// Has the pairing that is under way succeed, with a host that is found
+    /// through `server`.
+    pub(crate) fn pairing_names(&self, server: &str) {
+        self.pairing_ends_with(Ok(Some(server.to_owned())));
+    }
+
+    fn pairing_ends_with(&self, outcome: Result<Option<String>, Trouble>) {
         let Pairing {
             address,
             outcome: sender,
         } = self.pairing.borrow_mut().take().unwrap();
-        if outcome.is_ok() {
-            self.hosts.borrow_mut().push(a_host(&address, None));
-        }
+        let outcome = outcome.map(|server| self.remembers(&address, fingerprint(1), server));
         sender.send(outcome).unwrap();
+    }
+
+    /// Knows who proves `fingerprint` as the host at `address`, in place of any
+    /// other there, whose name it keeps: as [`KnownHosts::remember`] does.
+    ///
+    /// [`KnownHosts::remember`]: cast_identity::KnownHosts::remember
+    fn remembers(&self, address: &str, fingerprint: Fingerprint, server: Option<String>) {
+        let mut hosts = self.hosts.borrow_mut();
+        let before = hosts.extract_if(.., |host| host.is_at(address));
+        let name = before.filter_map(|host| host.name).last();
+        hosts.push(KnownHost {
+            address: address.to_owned(),
+            fingerprint,
+            name,
+            server,
+        });
     }
 
     pub(crate) fn finishes_the_check(&self) {
@@ -228,6 +276,20 @@ impl Pretended {
         };
         let checking = self.checking.borrow_mut().take().unwrap();
         checking.send(checked).unwrap();
+    }
+
+    pub(crate) fn has_displays(&self, displays: Vec<Display>) {
+        *self.displays.borrow_mut() = Displays::OneOf(displays);
+    }
+
+    /// Has its desktop ask which screen is shared, as on Linux.
+    pub(crate) fn asks_for_its_screen(&self) {
+        *self.displays.borrow_mut() = Displays::AskedByTheDesktop;
+    }
+
+    /// Has the user whom its desktop asks for a screen come to `outcome`.
+    pub(crate) fn user_answers_the_desktop(&self, outcome: Result<(), Trouble>) {
+        self.client_ends(CHOOSING, outcome);
     }
 
     /// Has `time` pass on it.
@@ -269,6 +331,7 @@ impl Pretended {
         self.ends.borrow_mut().remove(name);
         Ok(Box::new(Started {
             name: name.to_owned(),
+            watched: Rc::clone(&self.watched),
             ends: Rc::clone(&self.ends),
         }))
     }
@@ -287,12 +350,17 @@ struct Pairing {
 
 struct Started {
     name: String,
+    watched: Rc<Cell<Option<Watched>>>,
     ends: Rc<RefCell<BTreeMap<String, Result<(), Trouble>>>>,
 }
 
 impl Running for Started {
     fn ended(&mut self) -> Option<Result<(), Trouble>> {
         self.ends.borrow().get(&self.name).copied()
+    }
+
+    fn watched(&self) -> Option<Watched> {
+        self.watched.get()
     }
 }
 
@@ -305,7 +373,7 @@ impl Machine for Pretended {
     fn rename_host(&self, address: &str, name: Option<String>) -> Result<(), Trouble> {
         self.files()?;
         for host in self.hosts.borrow_mut().iter_mut() {
-            if host.address == address {
+            if host.is_at(address) {
                 host.name.clone_from(&name);
             }
         }
@@ -314,7 +382,7 @@ impl Machine for Pretended {
 
     fn forget_host(&self, address: &str) -> Result<(), Trouble> {
         self.files()?;
-        self.hosts.borrow_mut().retain(|h| h.address != address);
+        self.hosts.borrow_mut().retain(|host| !host.is_at(address));
         Ok(())
     }
 
@@ -325,6 +393,12 @@ impl Machine for Pretended {
             outcome: sender,
         });
         receiver
+    }
+
+    fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble> {
+        self.files()?;
+        self.remembers(address, fingerprint, None);
+        Ok(())
     }
 
     fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble> {
@@ -352,6 +426,12 @@ impl Machine for Pretended {
         Ok(self.clients.borrow().clone())
     }
 
+    fn let_in(&self, client: &KnownClient) -> Result<(), Trouble> {
+        self.forget_client(client.fingerprint)?;
+        self.clients.borrow_mut().push(client.clone());
+        Ok(())
+    }
+
     fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble> {
         self.files()?;
         let mut clients = self.clients.borrow_mut();
@@ -371,6 +451,16 @@ impl Machine for Pretended {
         let (sender, receiver) = mpsc::channel();
         sender.send(self.remedy.borrow().clone()).unwrap();
         receiver
+    }
+
+    fn displays(&self) -> Receiver<Result<Displays, Trouble>> {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(self.displays.borrow().clone())).unwrap();
+        receiver
+    }
+
+    fn choose_screen(&self) -> Result<Box<dyn Running>, Trouble> {
+        self.started(CHOOSING)
     }
 
     fn at_login(&self) -> Receiver<Result<AtLogin, Trouble>> {

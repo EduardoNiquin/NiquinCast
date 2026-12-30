@@ -8,11 +8,12 @@ use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
 
 use cast_core::ability::Ability;
+use cast_core::displays::Displays;
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost};
 use cast_local::desk::{Ask, AskId, Status};
 use cast_local::login::AtLogin;
-use cast_local::{ClientOrder, HostOrder, Program};
+use cast_local::{ClientOrder, HostOrder, Program, Watched};
 use cast_updates::{Known, Version};
 
 pub(crate) use self::this::{HOST, ThisMachine};
@@ -30,9 +31,13 @@ pub(crate) trait Machine {
     fn rename_host(&self, address: &str, name: Option<String>) -> Result<(), Trouble>;
     /// Forgets the host at `address`.
     fn forget_host(&self, address: &str) -> Result<(), Trouble>;
-    /// Pairs with the host at `address`, in the background.
+    /// Pairs with the host at `address`, in the background. The host is known
+    /// from then on, with the server through which it is found if it named one.
     fn pair(&self, address: &str, code: &Code) -> Receiver<Result<(), Trouble>>;
-    /// Starts a client.
+    /// Knows the one that proves `fingerprint` as the host at `address` from
+    /// now on, which it was paired with as a client.
+    fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble>;
+    /// Starts a client, which says how its stream goes.
     fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble>;
 
     /// Starts a host.
@@ -43,6 +48,9 @@ pub(crate) trait Machine {
     fn ask_host(&self, ask: &Ask) -> Result<AskId, Trouble>;
     /// The clients that a host on this machine lets in.
     fn clients(&self) -> Result<Vec<KnownClient>, Trouble>;
+    /// Lets `client` in from now on, which it was paired with as a host, or
+    /// lets it do something else than before.
+    fn let_in(&self, client: &KnownClient) -> Result<(), Trouble>;
     /// Forgets one of them.
     fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble>;
     /// The address by which others on its network reach it, if it has one.
@@ -54,6 +62,12 @@ pub(crate) trait Machine {
     /// others from its host. What an administrator can do about it then is
     /// what is returned.
     fn remedy_for_the_firewall(&self) -> Receiver<Option<String>>;
+
+    /// Finds out, in the background, which of its displays a host could show.
+    fn displays(&self) -> Receiver<Result<Displays, Trouble>>;
+    /// Has the desktop ask its user which screen others see from the next
+    /// client on. The program that is returned ends once they have answered.
+    fn choose_screen(&self) -> Result<Box<dyn Running>, Trouble>;
 
     /// Asks the system, in the background, whether a host starts when its user
     /// logs in.
@@ -89,11 +103,17 @@ pub(crate) type Newest = Result<Option<Version>, Trouble>;
 pub(crate) trait Running {
     /// Whether it has ended, and what trouble stopped it if any did.
     fn ended(&mut self) -> Option<Result<(), Trouble>>;
+    /// What it said last of the stream that it shows, if it shows one.
+    fn watched(&self) -> Option<Watched>;
 }
 
 impl Running for Program {
     fn ended(&mut self) -> Option<Result<(), Trouble>> {
         Program::ended(self)
+    }
+
+    fn watched(&self) -> Option<Watched> {
+        Program::watched(self)
     }
 }
 

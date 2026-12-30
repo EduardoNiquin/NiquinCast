@@ -772,7 +772,19 @@ Then:
         sent as many places, and one for each refresh would do
   - [ ] A Windows host without a mouse: whether it shows a pointer once input
         is injected. If not, its client sees none and has its mouse caught
-  - [ ] The display chosen by the user, and not the primary one alone
+  - [x] The display chosen by the user, and not the primary one alone: at the
+        host, in the interface and with `--display`, and by a client that
+        controls it, which goes from one to the next. On Linux the desktop asks
+        again with a button
+        ([ADR 0079](adr/0079-the-display-that-is-shown.md))
+  - [x] A window that is back after its connection, or the graphics card of its
+        host, was lost sees the display that it had turned to
+        ([ADR 0079](adr/0079-the-display-that-is-shown.md))
+  - [ ] That tried on a Windows machine with two displays, and *Choose another*
+        on a Linux desktop, by the procedure of
+        [ADR 0079](adr/0079-the-display-that-is-shown.md)
+  - [ ] Several screens of a Linux desktop, which the portal can share at once,
+        for a client to go from one to the next
   - [x] Control of a Windows host, through `SendInput`: the pointer, its
         buttons, the wheel and the keyboard, on displays of any scale. The
         region that control goes by follows a display that changes its size
@@ -785,8 +797,11 @@ Then:
   - [ ] Whether another primary display, chosen while it is streamed, ends the
         duplication of the one before, as a change of its mode does. If not,
         the stream and the region stay with the old one
-  - [ ] A client that clicks into the console the host runs in stops the host,
-        until a key is pressed there
+  - [x] A client that clicks into the console the host runs in does not stop it
+        any more ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] That tried in a console of Windows, not in Windows Terminal: a click in
+        it from the client and from the machine itself, and whether the mouse
+        selects again once the host has ended
   - [ ] Gamepads on a Windows host, which take a driver
   - [ ] The display kept from going to sleep while it is streamed, and
         woken when a client connects
@@ -941,8 +956,10 @@ Then:
         `cast-local`, and troubles of their own for a server that is not there,
         a host that is not, and no way between the two
         ([ADR 0073](adr/0073-an-interface-in-use.md))
-  - [ ] The address of the server handed over with the pairing, so that it is
-        entered at the host alone
+  - [x] The address of the server handed over with the pairing, so that it is
+        entered at the host alone ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] The same from a client that has a server to a host that has none, once
+        the user of the host has said yes
   - [ ] Two machines behind one router find each other so: their addresses
         inside, taken only from a peer that the same router is in front of
   - [ ] A server behind a web server that has port 443: the PROXY protocol, which
@@ -974,7 +991,7 @@ Then:
         ([ADR 0043](adr/0043-a-direct-path.md), #40)
   - [x] Until there is a signaling service, host and client hand each other
         their addresses over a connection they already have, such as the one
-        through Tailscale: `--direct` on both (#40)
+        through Tailscale (#40)
   - [x] A stream whose direct path stops working goes back to the first
         connection instead of ending, and takes a direct path again once
         one opens
@@ -996,9 +1013,13 @@ Then:
         and has to be tried between the two machines
   - [ ] The first connection made again when it is lost while the stream
         goes by the direct path: until then nothing is left to go back to
-  - [ ] Without being asked, once the user has lived with `--direct` for a
-        while: it asks a public STUN server, and costs some seconds where
-        no path opens
+  - [x] Without being asked, unless it is turned off at either machine; the
+        stream begins at once and goes over when a path is there, and where
+        one side has it off the other says so
+        ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] That tried between the two machines without any option: the first
+        picture as soon as without a path, and the title and the interface of
+        both saying *by a direct path* some seconds later
 - [x] A relay both sides connect out to when traversal fails: symmetric
       NAT, or a carrier's. `cast-signal --relay` passes the stream on, which it
       cannot read, by UDP or by TCP. A connection begins there and goes over to
@@ -1012,8 +1033,9 @@ Then:
   - [ ] Tried by hand over the internet: from a mobile network, from one that lets
         out nothing but TCP 443, the server started again in the middle, and
         what the traffic of an hour comes to beside what the provider counts
-  - [ ] The interface shows that a stream goes through the server, for which the
-        desk of a host has `is_relayed`
+  - [x] The interface shows how a stream goes at both machines: by the address,
+        by a direct path or through the server, and how late it is
+        ([ADR 0080](adr/0080-less-to-do-by-hand.md))
   - [ ] By TCP a packet that is lost costs a round trip in which nothing arrives:
         whether BBR on the server makes that better, measured over the internet
   - [ ] A side that began by UDP goes over to TCP when a network stops UDP in the
@@ -1040,6 +1062,13 @@ Then:
   - [x] A computer that proves another identity told apart from one that does
         not answer
   - [x] Settings of a host that runs: a button starts it again to use them
+  - [x] Two computers that are paired in one direction need no code for the
+        other: each user does one half at their own
+        ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] That tried between the two machines, with a Linux host that runs and
+        whose desktop is asked for control then
+  - [ ] The address of a client filled in when it is to be seen from its host,
+        where the host can know it
   - [ ] Letters for names in scripts that Noto Sans does not have
   - [x] An icon of its own ([ADR 0071](adr/0071-installers.md))
   - [x] A tray icon that says whether others may come in and who is there, of
@@ -1051,7 +1080,9 @@ Then:
   - [ ] A window that is open already comes to the front on Wayland when the
         icon is pressed. It takes the token of the desktop, which the first
         window would have to use, and winit has no call for that
-  - [ ] A host on Windows whose port is taken, and one that the firewall
+  - [x] A port that the system keeps told from one that a program has, and what
+        to do about either ([ADR 0080](adr/0080-less-to-do-by-hand.md))
+  - [ ] A host on Windows whose port the system keeps, and one that the firewall
         blocks, seen by hand: whether the page says so, and whether the command
         it offers helps, on a private and on a public network
   - [ ] AccessKit on `zbus` 6, and the three exceptions in `deny.toml` gone
@@ -1135,10 +1166,11 @@ it is in the way, or between steps.
   - [ ] Colours at full size (4:4:4), for coloured letters: a format of its
         own in frames, decoders and windows, and a word between client and host
   - [ ] The floor of Media Foundation, still 22, measured as NVENC's was
-- [ ] A host on Windows may not get its port: the laptop refuses those around
+- [x] A host on Windows may not get its port: the laptop refuses those around
       47800, though `netstat` shows nobody on them; perhaps the mirrored
-      network of WSL keeps them. Say in the error what else may hold it, or choose a port that is
-      free more often
+      network of WSL keeps them. The error says so and how to see which ones are
+      kept, and the interface offers a port that is free
+      ([ADR 0080](adr/0080-less-to-do-by-hand.md))
 - [x] A stream of odd width or height on the client: SDL's Rust wrapper
       refuses planes of odd size
       ([audit 0002](audits/0002-after-the-first-stream.md),
@@ -1232,6 +1264,11 @@ it is in the way, or between steps.
       NVENC makes in H.264 of a 1440p picture, for its level, 6.0. NVENC keeps
       as many pictures as level 5.2 has room for now
       ([ADR 0066](adr/0066-what-a-machine-can-do.md))
+- [x] A picture smaller than an NVIDIA card decodes (HEVC from 144x144 on, and
+      H.264 from 48x16 on, on an RTX 3060 Ti) is refused with those sizes, and
+      the processor decodes it where it has the codec. Where it does not, as with
+      Fedora's FFmpeg, the client connects again without HEVC
+      ([ADR 0076](adr/0076-streams-that-go-on.md))
 - [ ] The CUDA driver is loaded and bound by hand in three crates, each with
       the functions it calls: `cast-capture`, `cast-codec` and `cast-render`.
       One home for it would be a foundation crate

@@ -14,6 +14,8 @@ pub(super) enum Command {
     FullScreen,
     /// To show the report over the picture, or no longer.
     Report,
+    /// To see the next display of the host.
+    NextDisplay,
     /// To close the window.
     Close,
 }
@@ -31,6 +33,7 @@ impl Command {
         match key {
             Scancode::F => Some(Self::FullScreen),
             Scancode::S => Some(Self::Report),
+            Scancode::D => Some(Self::NextDisplay),
             Scancode::Q => Some(Self::Close),
             _ => None,
         }
@@ -69,6 +72,7 @@ mod tests {
     fn a_chord_gives_its_command() {
         assert_eq!(Command::of(Scancode::F, LEFT), Some(Command::FullScreen));
         assert_eq!(Command::of(Scancode::S, LEFT), Some(Command::Report));
+        assert_eq!(Command::of(Scancode::D, LEFT), Some(Command::NextDisplay));
         assert_eq!(Command::of(Scancode::Q, LEFT), Some(Command::Close));
         assert_eq!(Command::of(Scancode::A, LEFT), None);
     }

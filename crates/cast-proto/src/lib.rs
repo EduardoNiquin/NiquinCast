@@ -27,7 +27,7 @@ pub use self::window::Window;
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 18;
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,10 +133,12 @@ impl Message {
             Self::Input(Input::Down(Switch::Key(_)) | Input::Up(Switch::Key(_))) => "key",
             Self::Input(Input::Pad(..)) => "gamepad",
             Self::Input(Input::LetGo) => "let go",
+            Self::Input(Input::NextDisplay) => "next display",
             Self::Rumble(..) => "rumble",
             Self::Refused(_) => "refusal",
             Self::Pairing(Pairing::Share(_)) => "pairing share",
             Self::Pairing(Pairing::Proof(_)) => "pairing proof",
+            Self::Pairing(Pairing::FoundThrough(_)) => "server of the host",
             Self::HostPointer(HostPointer::Unseen) => "pointer unseen",
             Self::HostPointer(HostPointer::Looks { .. }) => "pointer look",
             Self::HostPointer(HostPointer::LooksNew { .. }) => "pointer shape",
@@ -235,6 +237,9 @@ pub enum ProtoError {
     /// The reason of a refusal is not part of this protocol version.
     #[error("unknown reason for a refusal {0:#04x}")]
     UnknownRefusal(u8),
+    /// What is said to be a server is no text, or longer than any.
+    #[error("the address of the server is none")]
+    NoServer,
     /// The number of a shape is beyond [`HostPointer::SHAPES`].
     #[error("no shape of a pointer has the number {0}")]
     NoSuchShape(u8),

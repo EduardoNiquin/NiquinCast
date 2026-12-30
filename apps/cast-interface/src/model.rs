@@ -5,14 +5,17 @@ pub(crate) mod address;
 pub(crate) mod computers;
 pub(crate) mod login;
 pub(crate) mod preferences;
+pub(crate) mod screen;
 pub(crate) mod this_computer;
 mod updates;
 
+use cast_identity::KnownClient;
 use cast_updates::Version;
 
 use self::computers::Computers;
 use self::login::Login;
 use self::preferences::Preferences;
+use self::screen::Screen;
 use self::this_computer::ThisComputer;
 use self::updates::Updates;
 use crate::machine::Machine;
@@ -36,6 +39,7 @@ pub(crate) struct Model {
     pub(crate) page: Page,
     pub(crate) computers: Computers,
     pub(crate) this_computer: ThisComputer,
+    pub(crate) screen: Screen,
     pub(crate) login: Login,
     pub(crate) preferences: Preferences,
     updates: Updates,
@@ -48,6 +52,7 @@ impl Model {
             page: Page::Computers,
             computers: Computers::of(machine),
             this_computer: ThisComputer::of(machine),
+            screen: Screen::default(),
             login: Login::default(),
             preferences: Preferences::of(machine),
             updates: Updates::of(machine),
@@ -72,13 +77,24 @@ impl Model {
             .start(machine, self.preferences.settings());
     }
 
+    /// Has the user say where `client` is, which may come in to this computer,
+    /// so that this one can show it too.
+    pub(crate) fn begin_seeing(&mut self, client: &KnownClient) {
+        self.computers.begin_adding_known(client);
+        self.page = Page::Computers;
+    }
+
     /// Looks what has changed, which it may at any time and by the doing of
     /// other programs.
     pub(crate) fn refresh(&mut self, machine: &dyn Machine) {
         self.computers.refresh(machine);
         self.this_computer
             .refresh(machine, self.preferences.settings());
-        self.login.refresh(machine, self.page == Page::ThisComputer);
+        self.computers
+            .hear_of_the_leave(machine, &mut self.this_computer);
+        let is_seen = self.page == Page::ThisComputer;
+        self.screen.refresh(machine, is_seen);
+        self.login.refresh(machine, is_seen);
         self.preferences.refresh();
         let wants_updates = self.preferences.settings().look_for_updates;
         self.updates.refresh(machine, wants_updates);

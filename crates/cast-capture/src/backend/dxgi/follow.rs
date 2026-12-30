@@ -33,6 +33,17 @@ pub(super) trait Desktop {
     /// Gives displays whose pictures are in memory from now on, and says
     /// whether those before may have been others.
     fn keep_to_memory(&mut self) -> bool;
+
+    /// Gives the next of the displays there are from now on, and says whether
+    /// that is another one.
+    fn turn_to_the_next(&mut self) -> bool;
+
+    /// Gives the display with this `id` from now on, and says whether that is
+    /// another one.
+    fn turn_to(&mut self, id: &str) -> bool;
+
+    /// The id of the display that it gave last.
+    fn shown(&self) -> Option<&str>;
 }
 
 /// A display that is there.
@@ -179,9 +190,34 @@ impl<D: Desktop> Follower<D> {
     /// waits is left out.
     pub(super) fn keep_to_memory(&mut self) {
         if self.desktop.keep_to_memory() {
-            self.screen = None;
-            self.frame = None;
+            self.ask_anew();
         }
+    }
+
+    /// Follows the next of the displays there are from now on. A frame of the
+    /// one before that waits is left out.
+    pub(super) fn turn_to_the_next(&mut self) {
+        if self.desktop.turn_to_the_next() {
+            self.ask_anew();
+        }
+    }
+
+    /// Follows the display with this `id`, as [the next](Self::turn_to_the_next).
+    pub(super) fn turn_to(&mut self, id: &str) {
+        if self.desktop.turn_to(id) {
+            self.ask_anew();
+        }
+    }
+
+    /// The id of the display it follows.
+    pub(super) fn shown(&self) -> Option<&str> {
+        self.desktop.shown()
+    }
+
+    /// Lets go of the display, to ask for it as the desktop gives it now.
+    fn ask_anew(&mut self) {
+        self.screen = None;
+        self.frame = None;
     }
 
     /// How long from `now` there is no use in looking for a frame.
@@ -313,6 +349,8 @@ mod tests {
         events: VecDeque<Event>,
         epoch: Instant,
         in_memory: bool,
+        /// Whether it has more than one display.
+        has_another: bool,
         asked: Vec<Instant>,
     }
 
@@ -362,6 +400,18 @@ mod tests {
 
         fn keep_to_memory(&mut self) -> bool {
             !std::mem::replace(&mut self.in_memory, true)
+        }
+
+        fn turn_to_the_next(&mut self) -> bool {
+            self.has_another
+        }
+
+        fn turn_to(&mut self, _id: &str) -> bool {
+            self.has_another
+        }
+
+        fn shown(&self) -> Option<&str> {
+            Some("the only one")
         }
     }
 
@@ -426,6 +476,7 @@ mod tests {
             events: events.iter().copied().collect(),
             epoch,
             in_memory: false,
+            has_another: true,
             asked: Vec::new(),
         };
         Follower::start(desktop, epoch)
@@ -504,6 +555,43 @@ mod tests {
         follower.keep_to_memory();
 
         assert_eq!(width_of_next(&mut follower), 16);
+    }
+
+    #[test]
+    fn the_next_display_is_shown_at_once_with_its_region_and_nothing_of_the_one_before() {
+        let events = [There(8), PictureAndMoved(1), Away, There(16), Picture];
+        let mut follower = following(&events).unwrap();
+        // Its picture waits by now.
+        assert_eq!(place_of_next(&mut follower), at(1));
+
+        follower.turn_to_the_next();
+
+        assert_eq!(width_of_next(&mut follower), 16);
+        assert_eq!(follower.region().unwrap().size.width, 16);
+        assert_eq!(follower.desktop.asked.len(), 2);
+    }
+
+    #[test]
+    fn where_there_is_no_other_display_the_same_one_goes_on() {
+        let mut follower = following(&[There(8), PictureAndMoved(1)]).unwrap();
+        follower.desktop.has_another = false;
+        assert_eq!(place_of_next(&mut follower), at(1));
+
+        follower.turn_to_the_next();
+
+        assert_eq!(width_of_next(&mut follower), 8);
+        assert_eq!(follower.desktop.asked.len(), 1);
+    }
+
+    #[test]
+    fn a_display_that_is_turned_to_before_anything_was_seen_is_the_first_one_seen() {
+        let mut follower = following(&[There(8), Picture, Away, There(16), Picture]).unwrap();
+
+        follower.turn_to("the other one");
+
+        assert_eq!(width_of_next(&mut follower), 16);
+        assert_eq!(follower.desktop.asked.len(), 2);
+        assert_eq!(follower.shown(), Some("the only one"));
     }
 
     #[test]

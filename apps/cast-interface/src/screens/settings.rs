@@ -6,10 +6,11 @@ use cast_updates::Version;
 use eframe::egui::{RichText, Ui};
 
 use super::Scene;
-use super::parts::{card, colours, field, long_field, note, title, wrong};
+use super::parts::{card, colours, field, known_as, long_field, note, title, wrong};
 use super::this_computer::offer_to_restart;
 use crate::look::strong;
 use crate::model::Model;
+use crate::model::computers::Computers;
 use crate::model::preferences::{Check, Preferences};
 use crate::words::Words;
 
@@ -19,6 +20,7 @@ const NUMBER_WIDTH: f32 = 80.0;
 pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     let words = scene.words;
     let Model {
+        computers,
         preferences,
         this_computer,
         ..
@@ -41,8 +43,11 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
         } else {
             wrong(ui, words.wrong_server);
         }
+        if draft.has_no_server() {
+            offer_servers(ui, computers, &mut draft.server, words);
+        }
         ui.add_space(4.0);
-        ui.checkbox(&mut draft.direct, words.direct);
+        ui.checkbox(&mut draft.direct_path, words.direct);
         note(ui, words.direct_note);
         ui.add_space(4.0);
         field(ui, words.listen, &mut draft.listen, ADDRESS_WIDTH);
@@ -72,6 +77,32 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     }
     ui.add_space(12.0);
     what_it_can_do(ui, preferences, scene);
+}
+
+/// The servers that other computers are found through, each of which this one
+/// could have too: `own` is that of this computer, which has none.
+fn offer_servers(ui: &mut Ui, computers: &Computers, own: &mut String, words: &Words) {
+    let entries = computers.entries().unwrap_or_default();
+    let mut offered = Vec::new();
+    for entry in &entries {
+        let (Some(server), Some(at)) = (&entry.server, entry.server_at()) else {
+            continue;
+        };
+        if offered.contains(&server) {
+            continue;
+        }
+        offered.push(server);
+        ui.add_space(4.0);
+        ui.label((words.server_of_another)(entry.title(), at));
+        if known_as(
+            ui.button(words.use_server),
+            &(words.of_computer)(words.use_server, at),
+        )
+        .clicked()
+        {
+            own.clone_from(server);
+        }
+    }
 }
 
 /// What this computer can do, once the user wants to know.
