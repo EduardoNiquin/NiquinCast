@@ -1194,6 +1194,12 @@ it is in the way, or between steps.
       NVENC makes in H.264 of a 1440p picture, for its level, 6.0. NVENC keeps
       as many pictures as level 5.2 has room for now
       ([ADR 0066](adr/0066-what-a-machine-can-do.md))
+- [x] A picture smaller than an NVIDIA card decodes (HEVC from 144x144 on, and
+      H.264 from 48x16 on, on an RTX 3060 Ti) is refused with those sizes, and
+      the processor decodes it where it has the codec
+- [ ] The same on a client whose processor decodes no HEVC, as with Fedora's
+      FFmpeg: it still ends, though its card would take H.264. The two settle on
+      a codec before the host has said how large its picture is
 - [ ] The CUDA driver is loaded and bound by hand in three crates, each with
       the functions it calls: `cast-capture`, `cast-codec` and `cast-render`.
       One home for it would be a foundation crate
