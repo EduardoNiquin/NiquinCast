@@ -306,7 +306,13 @@ fn a_code_and_somebody_who_needs_none_wait_for_one_word_of_the_desktop_and_both_
         }
         let asked = scene.host.asked.load(Ordering::SeqCst);
         assert_eq!(asked - asked_before, 1, "the desktop was asked again");
-        assert_eq!(status.invitation.is_some(), !is_refused);
+        assert_eq!(
+            scene.guests.invited(Instant::now()).is_some(),
+            !is_refused,
+            "a code is there if the desktop agreed"
+        );
+        // The host answers first, and shows the code a moment later.
+        scene.says(|status| status.invitation.is_some() != is_refused);
     }
 }
 
