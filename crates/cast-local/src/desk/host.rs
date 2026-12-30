@@ -69,12 +69,15 @@ pub trait Attended: Send + Sync {
     fn stop(&self);
 }
 
+/// What the desktop says to whether this machine may be controlled.
+type Leave = Result<(), Trouble>;
+
 /// Those that wait for the leave to control this machine, which the desktop is
 /// asked for once, however many want it.
 #[derive(Default)]
 struct Waiting {
     /// What the desktop says, once it does, if it was asked.
-    leave: Option<Receiver<Result<(), Trouble>>>,
+    leave: Option<Receiver<Leave>>,
     /// Who wants to know, in the order they came.
     who: Vec<(AskId, Purpose)>,
 }
@@ -102,7 +105,7 @@ impl Waiting {
     }
 
     /// What the desktop has said, and who waited for it, once it has.
-    fn answered(&mut self) -> Option<(Result<(), Trouble>, Vec<(AskId, Purpose)>)> {
+    fn answered(&mut self) -> Option<(Leave, Vec<(AskId, Purpose)>)> {
         let leave = match self.leave.as_ref()?.try_recv() {
             Ok(leave) => leave,
             Err(TryRecvError::Empty) => return None,
@@ -333,7 +336,7 @@ fn invite(guests: &Guests, may: Rights, name: Option<String>) -> Result<(), Trou
 
 /// Asks for the leave to control this machine on a thread of its own, so
 /// that the host can be asked to stop meanwhile.
-fn leave_to_control(host: &Arc<dyn Attended>) -> Receiver<Result<(), Trouble>> {
+fn leave_to_control(host: &Arc<dyn Attended>) -> Receiver<Leave> {
     let (sender, receiver) = mpsc::channel();
     let host = Arc::clone(host);
     let asking = thread::Builder::new()

@@ -33,19 +33,10 @@ pub enum PairError {
     Keep(#[from] StoreError),
 }
 
-/// A host that this machine was just paired with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewHost {
-    /// What it proves.
-    pub fingerprint: Fingerprint,
-    /// The server through which it says that it is found from other networks,
-    /// if there is one.
-    pub server: Option<ServerAddress>,
-}
-
 /// Pairs the machine that proves `own` with the host that its user calls
 /// `address`, over the `code` they read there, and remembers it among those
-/// in `known`. Returns what is known of that host.
+/// in `known`, with the server through which it says that it is found from
+/// other networks, if there is one. Returns what that host proves.
 ///
 /// `meet` connects to whoever answers there, and says what they proved.
 ///
@@ -58,7 +49,7 @@ pub fn pair_with(
     own: &Identity,
     known: &KnownHosts,
     meet: impl FnOnce() -> Result<(Connection, Fingerprint), TransportError>,
-) -> Result<NewHost, PairError> {
+) -> Result<Fingerprint, PairError> {
     // Better said before the host has spent its code on this machine.
     known.all()?;
     let (connection, host) = meet().map_err(PairError::Reach)?;
@@ -67,12 +58,15 @@ pub fn pair_with(
         host,
     };
     let server = pair(connection, &parties, code).map_err(PairError::Pair)?;
-    known.remember(address, host)?;
-    tracing::info!(fingerprint = %host, "paired with the host: from now on its address is enough");
-    Ok(NewHost {
-        fingerprint: host,
+    let server = server.map(|server| server.to_string());
+    known.remember(address, host, server.clone())?;
+    tracing::info!(
+        fingerprint = %host,
         server,
-    })
+        "paired with the host: from now on its address is enough, and where it does not answer \
+         there it is looked for through its server, if it named one"
+    );
+    Ok(host)
 }
 
 /// Pairs this client with the host at the other end of `connection` over

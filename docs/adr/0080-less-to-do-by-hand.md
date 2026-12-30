@@ -105,14 +105,26 @@ is sent for it, and there is no message:
   same list as *Who may come in*, and what is chosen counts at once.
 - At the computer that is to see, *See it from here* beside a client asks for
   its address and no code. A host does not know where its clients would be
-  reached: they came from behind a router, by a path or through a server.
+  reached: they came from behind a router, by a path or through a server. An
+  address at which another computer is known already is refused, with the name of
+  that one: it would take its place, and the identity that was pinned there. Only
+  a new code does that, which proves who is there.
 - **Both users have to want it**, since each does one half at their own machine.
   Either half alone lets nobody in: a host that did not allow it refuses the
   client, which says so and where to allow it.
 - Control needs the leave of the desktop on Linux, which a host asks for when a
   code is made. It is asked for at the same moment here, by a word at the desk
-  (`AllowControl`). If the answer is no, the page says so, and the other one
-  watches until it is asked again.
+  (`AllowControl`), and once for all that wait for it: a code may do so too, and
+  each is answered. The other computer may do more only when the desktop has said
+  yes. If the answer is no, the page says so, and it may do what it could before.
+- **What it may do is changed for a stream that runs too**, and that ends it: the
+  parts of a host are made for one or the other. The page says so before it is
+  saved, if that computer is connected. The other one is told that its rights have
+  changed and that it may connect again, by a reason of its own (*Rights changed*,
+  protocol 19): *you connected from another window*, which it was told first, is
+  not what happened.
+- What the user leaves as it was in *Change* is not written. The form may stand
+  open while another program lets that computer in or shuts it out.
 
 On the command line there is nothing new: `--allow-control` and `--fingerprint`
 take the fingerprints that both programs print.
@@ -125,16 +137,30 @@ with it, in one more message after its proof (`Server of the host`, protocol
 19). It goes to nobody else, over a connection whose other end has just shown
 that it has the code.
 
-- **The interface takes it if it has none**, and says so on the page of the
-  computers until its user has been in *Settings*, where it is to be seen and
-  taken out. One that the user has named stays: two servers are not merged, and
-  nobody else's word goes before theirs.
-- The command line keeps no settings. The client says the server in its log,
-  with the option that takes it.
-- What this trusts: a host that was let choose where its clients ask for it. A
-  server learns which identities ask for which, and when (0070). It cannot
-  play a host, whose identity is pinned. Whoever pairs with a machine to see it
-  trusts it with more than that.
+- **It is kept with that host, and used to reach that one alone.** What a
+  computer knows of a host is its address, its identity, its name and now its
+  server. The computer that was let in gets no server of its own by that: its own
+  host is not found through one, at login neither, and nobody else is asked for
+  there. Taken as the one setting, as it was at first, the word of one host had
+  decided where its guest is found and where it asks for all its others.
+- **The guest has it for itself if its user says so.** Under the empty field in
+  *Settings* it says which computer is found through which server, and what that
+  server would learn, with a button. It stands there for as long as there is
+  something to offer, so nothing is to be seen once and is gone.
+- **`cast-client` does the same**: it looks for a host through the server that the
+  host named. `--signal` goes before it, and a host that is named by
+  `--fingerprint` has said nothing.
+- A host that has another server later is not found by those it told of the one
+  before. They are paired again, as with a host that has another identity.
+- **Who hears what.** The server of A, handed to B, learns the identity and the
+  address of B, and that B asks for A, each time that B connects and A does not
+  answer at its address within a second. That is what A has it for. It learns
+  nothing of the other hosts of B, nor whether B lets anybody in, until the user
+  of B presses the button: then also when B can be reached, who asks for it, and
+  whom it asks for of those that named no server. The card of each computer says
+  through which server it is looked for, and that this one learns of it.
+- What this trusts: a host that was let choose where its clients ask for it. It
+  cannot have another play the host, whose identity is pinned.
 - Only the host tells. A client that has a server and pairs with a host that has
   none could tell as well, but a host that is found through a server because
   somebody was let in to watch is a step that its user should take.
@@ -200,8 +226,12 @@ By hand:
 3. On *Computers*, *Change* beside the other computer, *Watch and control*,
    *Save*: on Linux the desktop asks, if a host runs. At the other computer, *See
    it from here* on *This computer*, its address: it is shown, without a code.
-4. A computer without a server is paired with a host that has one: *Settings*
-   has the server of that host.
+   The same once more from *Watch only* to *Watch and control* while the other
+   computer is connected: the page says that saving ends its connection, it goes on
+   until the desktop is answered, and then it is told that its rights have changed.
+4. A computer without a server is paired with a host that has one: its card says
+   through which server it is looked for, *Settings* has an empty field and offers
+   that server, and from another network *Connect* finds the host.
 5. On Windows, `cast-host` in a console that is not Windows Terminal, and a click
    into it from the client: the stream goes on. After the host has ended, the
    mouse selects text there again.

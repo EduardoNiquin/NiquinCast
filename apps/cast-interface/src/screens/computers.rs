@@ -30,7 +30,6 @@ enum Done {
 
 pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     let settings = model.preferences.settings().clone();
-    let has_a_new_server = model.preferences.has_a_new_server;
     let Model {
         computers,
         this_computer,
@@ -59,9 +58,6 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
         });
         return;
     }
-    if has_a_new_server {
-        card(ui, |ui| ui.label(scene.words.new_server));
-    }
     for entry in &entries {
         ui.push_id(&entry.address, |ui| {
             card(ui, |ui| {
@@ -88,6 +84,9 @@ fn show_entry(
     title(ui, entry.title());
     if entry.name.is_some() {
         note(ui, &entry.address);
+    }
+    if let Some(at) = entry.server_at() {
+        note(ui, &(words.found_through)(at));
     }
     if let Form::Editing(editing) = &mut computers.form
         && editing.address == entry.address
@@ -169,7 +168,9 @@ fn edit(
         }
         was_entered(ui, &name)
     });
-    if is_connected && editing.has_other_rights() {
+    if is_waiting {
+        ui.label(words.asking_for_leave);
+    } else if is_connected && editing.has_other_rights() {
         ui.label(words.saving_cuts_off);
     } else {
         note(ui, words.may_here_note);
@@ -186,9 +187,7 @@ fn edit(
         if ui.button(words.cancel).clicked() {
             return Done::Cancel;
         }
-        if is_waiting {
-            ui.label(words.asking_for_leave);
-        } else if ui.button(words.forget).clicked() {
+        if !is_waiting && ui.button(words.forget).clicked() {
             editing.is_forgetting = true;
         }
         Done::Nothing
@@ -212,10 +211,10 @@ fn add(ui: &mut Ui, adding: &mut Adding, words: &Words) -> Done {
         let entered = ui.add_enabled_ui(!is_pairing, |ui| {
             let address = field(ui, words.address, &mut adding.address, FIELD_WIDTH);
             begin_in(ui, &address);
-            if adding.wrong == Some(Wrong::Address) {
-                wrong(ui, words.wrong_address);
-            } else {
-                note(ui, where_from);
+            match &adding.wrong {
+                Some(Wrong::Address) => wrong(ui, words.wrong_address),
+                Some(Wrong::TakenBy(name)) => wrong(ui, &(words.address_taken)(name)),
+                _ => note(ui, where_from),
             }
             ui.add_space(4.0);
             let mut fields = vec![address];

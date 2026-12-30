@@ -7,11 +7,10 @@ use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::Watched;
 use cast_local::desk::AskId;
-use cast_rendezvous::ServerAddress;
 
 use super::this_computer::ThisComputer;
 use super::{address, name_in};
-use crate::machine::{Machine, Paired, Running};
+use crate::machine::{Machine, Running};
 use crate::settings::Settings;
 
 /// The computers that this one was paired with, and what goes on with each.
@@ -21,9 +20,6 @@ pub(crate) struct Computers {
     streams: BTreeMap<String, Box<dyn Running>>,
     /// Why the last client of an address ended, or what else went wrong.
     troubles: BTreeMap<String, Trouble>,
-    /// The server that the computer added last is found through, until
-    /// somebody takes it.
-    handed_over: Option<ServerAddress>,
     pub(crate) form: Form,
 }
 
@@ -55,16 +51,19 @@ pub(crate) struct Adding {
 struct Pairing {
     /// The address in full.
     address: String,
-    outcome: Receiver<Paired>,
+    outcome: Receiver<Result<(), Trouble>>,
 }
 
 /// What is wrong with a computer that is to be added.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Wrong {
     /// What was typed is no address.
     Address,
     /// What was typed is no code.
     Code,
+    /// Another computer is known there, by this name. The user would take
+    /// whatever answers there for that one.
+    TakenBy(String),
     /// It could not be paired with.
     Trouble(Trouble),
 }
@@ -97,6 +96,9 @@ pub(crate) struct Entry {
     pub(crate) address: String,
     pub(crate) fingerprint: Fingerprint,
     pub(crate) name: Option<String>,
+    /// The server through which it is found from other networks, as it said
+    /// itself.
+    pub(crate) server: Option<String>,
     /// Whether it is being shown, or is about to be.
     pub(crate) is_running: bool,
     /// How that goes, once its client has said so.
@@ -109,6 +111,11 @@ impl Entry {
     /// What the user knows it by.
     pub(crate) fn title(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.address)
+    }
+
+    /// The name and port of its server, without what that proves.
+    pub(crate) fn server_at(&self) -> Option<&str> {
+        self.server.as_deref()?.split('/').next()
     }
 }
 
@@ -137,7 +144,6 @@ impl Computers {
             known: machine.hosts(),
             streams: BTreeMap::new(),
             troubles: BTreeMap::new(),
-            handed_over: None,
             form: Form::None,
         }
     }
@@ -153,6 +159,7 @@ impl Computers {
             address: host.address.clone(),
             fingerprint: host.fingerprint,
             name: host.name.clone(),
+            server: host.server.clone(),
             is_running: self.streams.contains_key(&host.address),
             watched: self
                 .streams
@@ -171,11 +178,15 @@ impl Computers {
         address: &str,
         full_screen: bool,
     ) {
+        let known = self.known.as_deref().unwrap_or_default();
+        let Some(host) = known.iter().find(|host| host.address == address) else {
+            return;
+        };
         if self.streams.contains_key(address) {
             return;
         }
         self.troubles.remove(address);
-        match machine.connect(&settings.client_order(address, full_screen)) {
+        match machine.connect(&settings.client_order(host, full_screen)) {
             Ok(stream) => {
                 self.streams.insert(address.to_owned(), stream);
             }
@@ -242,6 +253,13 @@ impl Computers {
             return;
         };
         if let Some(fingerprint) = adding.known {
+            let known = self.known.as_deref().unwrap_or_default();
+            let there = known.iter().find(|host| host.is_at(&address));
+            if let Some(other) = there.filter(|host| host.fingerprint != fingerprint) {
+                let title = other.name.as_ref().unwrap_or(&other.address);
+                adding.wrong = Some(Wrong::TakenBy(title.clone()));
+                return;
+            }
             let kept = machine.know_host(&address, fingerprint);
             let named = kept.and_then(|()| named(machine, &address, adding));
             return self.settled(machine, address, named);
@@ -355,11 +373,6 @@ impl Computers {
         self.known = machine.hosts();
     }
 
-    /// The server that a computer handed over when it was added, once.
-    pub(crate) fn take_server(&mut self) -> Option<ServerAddress> {
-        self.handed_over.take()
-    }
-
     fn look_after_the_pairing(&mut self, machine: &dyn Machine) {
         let Form::Adding(adding) = &mut self.form else {
             return;
@@ -373,8 +386,7 @@ impl Computers {
             Err(TryRecvError::Disconnected) => Err(Trouble::Other),
         };
         match outcome {
-            Ok(server) => {
-                self.handed_over = server;
+            Ok(()) => {
                 let address = address.clone();
                 let named = named(machine, &address, adding);
                 self.settled(machine, address, named);

@@ -209,8 +209,9 @@ fn a_client_remembers_the_host_it_was_paired_with_and_no_other() {
     assert_eq!(known.all().unwrap(), []);
 
     let paired = pair_with("desk:1", &code, &own, &known, meet).unwrap();
-    assert_eq!((paired.fingerprint, paired.server), (client(HOST), None));
-    assert_eq!(known.at("desk:1").unwrap(), Some(client(HOST)));
+    assert_eq!(paired, client(HOST));
+    let kept = known.at("desk:1").unwrap().unwrap();
+    assert_eq!((kept.fingerprint, kept.server), (client(HOST), None));
     host.serving.stopped();
 }
 
@@ -227,12 +228,12 @@ fn a_client_that_is_paired_is_told_of_the_server_of_its_host_and_nobody_else_is(
 
         let wrong = pair_with("desk:1", &another_than(&code), &own, &known, meet);
         assert!(wrong.is_err());
-        let paired = pair_with("desk:1", &code, &own, &known, meet).unwrap();
+        pair_with("desk:1", &code, &own, &known, meet).unwrap();
 
-        let told = paired.server.map(|server| server.to_string());
-        assert_eq!(told.as_ref(), understood);
+        let kept = known.at("desk:1").unwrap().unwrap();
+        assert_eq!(kept.server.as_ref(), understood);
         // The two know each other, whatever came of that.
-        assert_eq!(known.at("desk:1").unwrap(), Some(client(HOST)));
+        assert_eq!(kept.fingerprint, client(HOST));
         host.serving.stopped();
     }
 }

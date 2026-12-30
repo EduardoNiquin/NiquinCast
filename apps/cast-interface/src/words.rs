@@ -76,8 +76,11 @@ pub(crate) struct Words {
     pub(crate) wrong_address: &'static str,
     pub(crate) wrong_code: &'static str,
     pub(crate) save: &'static str,
-    /// The computer that was added has handed over its server.
-    pub(crate) new_server: &'static str,
+    /// The server that a computer named when it was added, by its name and
+    /// port.
+    pub(crate) found_through: fn(&str) -> String,
+    /// Another computer is known at the address, by this name.
+    pub(crate) address_taken: fn(&str) -> String,
     /// What the other computer may do at this one.
     pub(crate) may_here: &'static str,
     pub(crate) may_nothing: &'static str,
@@ -173,6 +176,10 @@ pub(crate) struct Words {
     pub(crate) server: &'static str,
     pub(crate) server_note: &'static str,
     pub(crate) wrong_server: &'static str,
+    /// The computer of this name has the server at this name and port, and this
+    /// one could have it too.
+    pub(crate) server_of_another: fn(&str, &str) -> String,
+    pub(crate) use_server: &'static str,
     pub(crate) direct: &'static str,
     pub(crate) direct_note: &'static str,
     pub(crate) listen: &'static str,

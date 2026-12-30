@@ -21,9 +21,6 @@ pub(crate) struct Preferences {
     /// Why they could not be read or kept.
     pub(crate) trouble: Option<Trouble>,
     pub(crate) check: Check,
-    /// Whether there is a server that another computer named, and the user has
-    /// not been where it is to be seen.
-    pub(crate) has_a_new_server: bool,
     /// Whether the user wants to see what the programs say of it themselves.
     pub(crate) shows_details: bool,
 }
@@ -100,6 +97,11 @@ impl Draft {
         server(&self.server).is_ok()
     }
 
+    /// Whether the user has named no server, and is not about to.
+    pub(crate) fn has_no_server(&self) -> bool {
+        self.server.trim().is_empty()
+    }
+
     pub(crate) fn has_a_rate(&self) -> bool {
         megabits(&self.megabits).is_some()
     }
@@ -133,7 +135,6 @@ impl Preferences {
             settings,
             trouble,
             check: Check::NotAsked,
-            has_a_new_server: false,
             shows_details: false,
         }
     }
@@ -147,16 +148,6 @@ impl Preferences {
     pub(crate) fn listen_on(&mut self, address: SocketAddr, machine: &dyn Machine) {
         self.draft.listen = address.to_string();
         self.changed(machine);
-    }
-
-    /// Takes `server`, which a computer handed over that was added, unless the
-    /// user has named one.
-    pub(crate) fn take_server(&mut self, server: &ServerAddress, machine: &dyn Machine) {
-        if self.settings.server.is_none() && self.draft.server.trim().is_empty() {
-            self.draft.server = server.to_string();
-            self.changed(machine);
-            self.has_a_new_server = true;
-        }
     }
 
     /// Has count what the user has changed, and keeps it.

@@ -26,7 +26,7 @@ use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder, Watched};
 use cast_updates::{Known, Version};
 
-use crate::machine::{Checked, Machine, Newest, Paired, Running};
+use crate::machine::{Checked, Machine, Newest, Running};
 use crate::settings::Settings;
 
 /// The code that its host shows.
@@ -118,6 +118,7 @@ pub(crate) fn a_host(address: &str, name: Option<&str>) -> KnownHost {
         address: address.to_owned(),
         fingerprint: fingerprint(1),
         name: name.map(str::to_owned),
+        server: None,
     }
 }
 
@@ -204,16 +205,41 @@ impl Pretended {
         self.client_ends("", how);
     }
 
-    /// Has the pairing that is under way come to `outcome`.
-    pub(crate) fn pairing_ends(&self, outcome: Paired) {
+    /// Has the pairing that is under way come to `outcome`: a host that names
+    /// no server.
+    pub(crate) fn pairing_ends(&self, outcome: Result<(), Trouble>) {
+        self.pairing_ends_with(outcome.map(|()| None));
+    }
+
+    /// Has the pairing that is under way succeed, with a host that is found
+    /// through `server`.
+    pub(crate) fn pairing_names(&self, server: &str) {
+        self.pairing_ends_with(Ok(Some(server.to_owned())));
+    }
+
+    fn pairing_ends_with(&self, outcome: Result<Option<String>, Trouble>) {
         let Pairing {
             address,
             outcome: sender,
         } = self.pairing.borrow_mut().take().unwrap();
-        if outcome.is_ok() {
-            self.hosts.borrow_mut().push(a_host(&address, None));
-        }
+        let outcome = outcome.map(|server| self.remembers(&address, fingerprint(1), server));
         sender.send(outcome).unwrap();
+    }
+
+    /// Knows who proves `fingerprint` as the host at `address`, in place of any
+    /// other there, whose name it keeps: as [`KnownHosts::remember`] does.
+    ///
+    /// [`KnownHosts::remember`]: cast_identity::KnownHosts::remember
+    fn remembers(&self, address: &str, fingerprint: Fingerprint, server: Option<String>) {
+        let mut hosts = self.hosts.borrow_mut();
+        let before = hosts.extract_if(.., |host| host.is_at(address));
+        let name = before.filter_map(|host| host.name).last();
+        hosts.push(KnownHost {
+            address: address.to_owned(),
+            fingerprint,
+            name,
+            server,
+        });
     }
 
     pub(crate) fn finishes_the_check(&self) {
@@ -319,7 +345,7 @@ fn ask_id(number: usize) -> AskId {
 /// A pairing that a test has yet to end.
 struct Pairing {
     address: String,
-    outcome: Sender<Paired>,
+    outcome: Sender<Result<(), Trouble>>,
 }
 
 struct Started {
@@ -347,7 +373,7 @@ impl Machine for Pretended {
     fn rename_host(&self, address: &str, name: Option<String>) -> Result<(), Trouble> {
         self.files()?;
         for host in self.hosts.borrow_mut().iter_mut() {
-            if host.address == address {
+            if host.is_at(address) {
                 host.name.clone_from(&name);
             }
         }
@@ -356,11 +382,11 @@ impl Machine for Pretended {
 
     fn forget_host(&self, address: &str) -> Result<(), Trouble> {
         self.files()?;
-        self.hosts.borrow_mut().retain(|h| h.address != address);
+        self.hosts.borrow_mut().retain(|host| !host.is_at(address));
         Ok(())
     }
 
-    fn pair(&self, address: &str, _code: &Code) -> Receiver<Paired> {
+    fn pair(&self, address: &str, _code: &Code) -> Receiver<Result<(), Trouble>> {
         let (sender, receiver) = mpsc::channel();
         *self.pairing.borrow_mut() = Some(Pairing {
             address: address.to_owned(),
@@ -371,10 +397,7 @@ impl Machine for Pretended {
 
     fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble> {
         self.files()?;
-        self.hosts.borrow_mut().push(KnownHost {
-            fingerprint,
-            ..a_host(address, None)
-        });
+        self.remembers(address, fingerprint, None);
         Ok(())
     }
 

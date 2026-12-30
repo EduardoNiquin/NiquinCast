@@ -76,7 +76,9 @@ struct Cli {
     /// it starts, as `name:port/fingerprint`. The host has to be started with
     /// the same, and be paired with this machine. The two then connect through
     /// their routers, for which a public STUN server is asked for the address
-    /// of this machine, unless `--no-direct` says otherwise.
+    /// of this machine, unless `--no-direct` says otherwise. A host that was
+    /// started with a server when the two were paired has named it, and is
+    /// looked for through that one without this.
     #[arg(long, value_name = "SERVER", conflicts_with = "pair")]
     signal: Option<ServerAddress>,
 
@@ -175,8 +177,12 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// closed or the process is asked to stop.
 fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     let language = Language::of_the_system();
+    let server = match &cli.signal {
+        Some(server) => Some(server.clone()),
+        None => cli.which.server_of(host, known)?,
+    };
     // With a server it need not lead anywhere from here.
-    let addresses = if cli.signal.is_some() {
+    let addresses = if server.is_some() {
         Vec::new()
     } else {
         found_at(host).with_context(|| format!("`{host}` is not a valid host address"))?
@@ -194,7 +200,7 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
         }
         return Err(NotPaired(host.to_owned()).into());
     };
-    let connection = connect(cli, host, addresses, expected, &identity)
+    let connection = connect(cli, host, addresses, server, expected, &identity)
         .with_context(|| format!("could not reach `{host}`"))?;
 
     // Only now is there something to end in an orderly way: until here, a
@@ -230,11 +236,12 @@ fn found_at(host: &str) -> io::Result<Vec<SocketAddr>> {
 }
 
 /// Connects to the host that proves `expected`, at one of `addresses` or, if
-/// the user named a server, wherever `host` leads or through that server.
+/// there is a `server`, wherever `host` leads or through that.
 fn connect(
     cli: &Cli,
     host: &str,
     addresses: Vec<SocketAddr>,
+    server: Option<ServerAddress>,
     expected: Fingerprint,
     identity: &Identity,
 ) -> anyhow::Result<Connection> {
@@ -247,7 +254,7 @@ fn connect(
             None => quic::connect(addresses, expected, identity, limits),
         }
     };
-    let Some(server) = cli.signal.clone() else {
+    let Some(server) = server else {
         return Ok(straight(addresses, identity)?);
     };
     let at_its_address = {

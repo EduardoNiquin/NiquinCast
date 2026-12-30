@@ -54,7 +54,8 @@ fn trouble(trouble: Trouble) -> &'static str {
         }
         Trouble::AnotherServer => {
             "It does not answer at its address, and who answers as your server is another one. \
-             Copy the line that your server shows into Settings again."
+             Copy the line that your server shows into Settings again, or, if you have it from the \
+             other computer, add that one again with a new code."
         }
         Trouble::NotFound => {
             "It is not found. It has to be on, allow access and have the same server in its \

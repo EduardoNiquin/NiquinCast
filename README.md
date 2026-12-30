@@ -419,8 +419,9 @@ cast-client --signal signal.example:443/<fingerprint of the server> 192.0.2.7:47
 ```
 
 A host that was started with a server when it was paired has told the client of
-it: the interface uses it from then on if it had none, and `cast-client` says it
-once. The address is the one that the host was paired at. If it does not answer there
+it. Both `cast-client` and the interface look for that host through it from then
+on, without `--signal`, and for no other host. In *Settings* the interface offers
+it for the computer itself. The address is the one that the host was paired at. If it does not answer there
 within a second, the client looks for it through the server as well, and goes by
 whichever is there first: so the same command works at home and away. Through the
 server the two connect through their routers, without an open port in either.

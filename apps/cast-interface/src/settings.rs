@@ -4,6 +4,7 @@ use std::error::Error;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
 
+use cast_identity::KnownHost;
 use cast_local::{ClientOrder, HostOrder, PORT};
 use cast_rendezvous::ServerAddress;
 use serde::{Deserialize, Serialize};
@@ -88,12 +89,15 @@ impl Settings {
         }
     }
 
-    /// How a client is to show the host at `address` with them.
-    pub(crate) fn client_order(&self, address: &str, full_screen: bool) -> ClientOrder {
+    /// How a client is to show `host` with them. One that named the server
+    /// through which it is found is looked for through that: it is where that
+    /// host is, whichever server this computer has.
+    pub(crate) fn client_order(&self, host: &KnownHost, full_screen: bool) -> ClientOrder {
+        let own = || self.server.as_ref().map(ToString::to_string);
         ClientOrder {
-            address: address.to_owned(),
+            address: host.address.clone(),
             direct: self.direct_path,
-            server: self.server.as_ref().map(ToString::to_string),
+            server: host.server.clone().or_else(own),
             sound: self.sound,
             vsync: self.vsync,
             full_screen,
@@ -127,13 +131,14 @@ mod as_written {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{SERVER, a_host};
 
     #[test]
     fn settings_are_read_as_they_were_written() {
         let settings = Settings {
             listen: "192.0.2.1:5000".parse().unwrap(),
             direct_path: false,
-            server: Some(crate::testing::SERVER.parse().unwrap()),
+            server: Some(SERVER.parse().unwrap()),
             sound: false,
             vsync: false,
             megabits: NonZeroU32::new(35).unwrap(),
@@ -161,14 +166,19 @@ mod tests {
     #[test]
     fn who_never_turned_the_direct_path_on_has_it_now_and_who_turns_it_off_does_not() {
         let before = Settings::read(br#"{"direct": false}"#).unwrap();
-        assert!(before.host_order().direct && before.client_order("desk:1", false).direct);
+        assert!(
+            before.host_order().direct
+                && before.client_order(&a_host("desk:1", None), false).direct
+        );
 
         let off = Settings {
             direct_path: false,
             ..before
         };
         let read = Settings::read(&off.written().unwrap()).unwrap();
-        assert!(!read.host_order().direct && !read.client_order("desk:1", false).direct);
+        assert!(
+            !read.host_order().direct && !read.client_order(&a_host("desk:1", None), false).direct
+        );
     }
 
     #[test]
@@ -185,12 +195,35 @@ mod tests {
     #[test]
     fn a_server_is_named_to_both_programs() {
         let settings = Settings {
-            server: Some(crate::testing::SERVER.parse().unwrap()),
+            server: Some(SERVER.parse().unwrap()),
             ..Settings::default()
         };
 
-        let named = Some(crate::testing::SERVER.to_owned());
+        let named = Some(SERVER.to_owned());
         assert_eq!(settings.host_order().server, named);
-        assert_eq!(settings.client_order("desk:1", false).server, named);
+        assert_eq!(
+            settings.client_order(&a_host("desk:1", None), false).server,
+            named
+        );
+    }
+
+    #[test]
+    fn a_computer_that_named_its_server_is_looked_for_there_and_this_one_is_not_found_there() {
+        let theirs = SERVER.replace("find", "theirs");
+        let host = KnownHost {
+            server: Some(theirs.clone()),
+            ..a_host("desk:1", None)
+        };
+        let own = Settings {
+            server: Some(SERVER.parse().unwrap()),
+            ..Settings::default()
+        };
+
+        for settings in [Settings::default(), own.clone()] {
+            let order = settings.client_order(&host, false);
+            assert_eq!(order.server.as_ref(), Some(&theirs));
+        }
+        assert_eq!(own.host_order().server.as_deref(), Some(SERVER));
+        assert_eq!(Settings::default().host_order().server, None);
     }
 }

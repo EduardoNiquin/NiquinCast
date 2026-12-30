@@ -49,8 +49,18 @@ pub(super) const WORDS: Words = Words {
     wrong_address: "That is not an address. It mostly looks like 192.0.2.10.",
     wrong_code: "A code has eight digits.",
     save: "Save",
-    new_server: "This computer uses the server of the one that you added now, so that they find \
-                 each other from other networks. It is in “Settings”.",
+    found_through: |at| {
+        format!(
+            "If it does not answer there, it is looked for through its server, {at}, which learns \
+             then that you look for it."
+        )
+    },
+    address_taken: |name| {
+        format!(
+            "You know “{name}” at that address already, which is another computer. If that has \
+             changed, forget that one first."
+        )
+    },
     may_here: "What it may do at this computer",
     may_nothing: "Nothing",
     may_here_note: "The two know each other, so it needs no code. To see this one from there, choose \
@@ -156,9 +166,18 @@ pub(super) const WORDS: Words = Words {
     server: "Server that finds your computers (optional)",
     server_note: "With one, computers that are paired find each other from any network. Write the \
                   line that cast-signal shows when it starts. Whoever is let in with a code from \
-                  then on gets it from this computer; on the others, write the same one.",
+                  then on gets it from this computer, and uses it to find this one alone. On the \
+                  others, write the same one.",
     wrong_server: "That is not the whole line of the server, so it does not count yet. It looks \
                    like find.example:443/ and 64 more letters and digits.",
+    server_of_another: |name, at| {
+        format!(
+            "“{name}” is found through {at}, and this computer is not. If it uses that server too, \
+             your computers can find it from other networks, and the server learns when it allows \
+             access and who looks for it, and also whom this one looks for."
+        )
+    },
+    use_server: "Use it here too",
     direct: "Look for a direct path",
     direct_note: "In case the connection goes the long way round, as in a VPN. Both computers have \
                   to have it on, and it is only looked for with those that are far or that your \

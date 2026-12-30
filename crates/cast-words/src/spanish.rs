@@ -54,7 +54,8 @@ fn trouble(trouble: Trouble) -> &'static str {
         }
         Trouble::AnotherServer => {
             "No responde en su dirección, y quien responde como tu servidor es otro. Copia otra \
-             vez en Ajustes la línea que muestra tu servidor."
+             vez en Ajustes la línea que muestra tu servidor o, si te lo dio el otro equipo, añade \
+             ese otra vez con un código nuevo."
         }
         Trouble::NotFound => {
             "No se le encuentra. Tiene que estar encendido, permitir el acceso y tener el mismo \

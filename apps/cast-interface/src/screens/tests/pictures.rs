@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use super::*;
 use crate::look::Colours;
 use crate::model::computers::Form;
-use crate::testing::{a_display, canvas};
+use crate::testing::{a_display, canvas, fingerprint};
+use cast_identity::KnownHost;
 
 /// As narrow as the window gets.
 const NARROW: Vec2 = Vec2::new(crate::LEAST_SIZE[0], HIGH);
@@ -109,13 +110,12 @@ fn of_the_computers() -> Vec<Sight> {
             window.press(window.words.add);
             window.machine.pairing_ends(Err(Trouble::WrongCode));
         }),
-        ("computers-with-a-new-server", some_computers(), |window| {
+        ("computers-with-a-server", some_computers(), |window| {
             window.press(window.words.add_a_computer);
             window.type_in(window.words.address, "192.0.2.40");
             window.type_in(window.words.code, "4821-7731");
             window.press(window.words.add);
-            let server = SERVER.parse().unwrap();
-            window.machine.pairing_ends(Ok(Some(server)));
+            window.machine.pairing_names(SERVER);
             window.settle();
         }),
         ("computers-changing", some_computers(), |window| {
@@ -133,6 +133,44 @@ fn of_the_computers() -> Vec<Sight> {
                 window.type_in(window.words.address, "192.0.2.23");
             },
         ),
+        (
+            "computers-changing-one-that-is-connected",
+            knows_a_desk(),
+            |window| {
+                window.machine.runs_a_host();
+                let desk = a_client(1, None, Rights::Watch);
+                window.machine.host_streams_to(&desk);
+                window.machine.clients.borrow_mut().push(desk);
+                window.settle();
+                let computers = &mut window.harness.state_mut().computers;
+                let entries = computers.entries().unwrap();
+                computers.begin_editing(&entries[0], Some(Rights::Watch));
+                if let Form::Editing(editing) = &mut computers.form {
+                    editing.may = Some(Rights::Control);
+                }
+            },
+        ),
+        ("computers-asking-the-desktop", knows_a_desk(), |window| {
+            window.machine.runs_a_host();
+            window.settle();
+            let change = window.words.change;
+            window.press(&(window.words.of_computer)(change, "Desk"));
+            window.press((window.words.may)(Rights::Control));
+            window.press(window.words.save);
+        }),
+        ("computers-at-a-taken-address", some_clients(), |window| {
+            let desk = KnownHost {
+                fingerprint: fingerprint(9),
+                ..a_host("192.0.2.23:47800", Some("Desk"))
+            };
+            window.machine.hosts.borrow_mut().push(desk);
+            window.turn_to(Page::ThisComputer);
+            window.settle();
+            let see = window.words.see_from_here;
+            window.press(&(window.words.of_computer)(see, "Portátil"));
+            window.type_in(window.words.address, "192.0.2.23");
+            window.press(window.words.add);
+        }),
         ("computers-forgetting", some_computers(), |window| {
             let computers = &mut window.harness.state_mut().computers;
             let entries = computers.entries().unwrap();
@@ -329,6 +367,12 @@ fn of_the_settings() -> Vec<Sight> {
             window.turn_to(Page::Settings);
         }),
         ("settings", Pretended::default(), |window| {
+            window.turn_to(Page::Settings);
+        }),
+        ("settings-server-of-another", some_computers(), |window| {
+            for host in window.machine.hosts.borrow_mut().iter_mut() {
+                host.server = Some(SERVER.to_owned());
+            }
             window.turn_to(Page::Settings);
         }),
         ("settings-restart", runs_a_host(), |window| {

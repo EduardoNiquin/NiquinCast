@@ -103,7 +103,7 @@ fn a_computer_is_added_with_its_name_once_the_two_have_paired() {
     assert!(adding(&mut computers).is_pairing());
     assert_eq!(computers.entries().unwrap(), []);
 
-    machine.pairing_ends(Ok(None));
+    machine.pairing_ends(Ok(()));
     computers.refresh(&machine);
 
     assert!(matches!(computers.form, Form::None));

@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use anyhow::Context;
 use cast_core::console;
 use cast_identity::{Code, Fingerprint, Identity, KnownHost, KnownHosts};
+use cast_rendezvous::ServerAddress;
 use cast_session::ClientPipeline;
 use cast_transport::backend::quic;
 use clap::Args;
@@ -62,21 +63,30 @@ impl HostOptions {
             return Ok(Some(fingerprint));
         }
         let Some(code) = &self.pair else {
-            return Ok(known.at(name)?);
+            return Ok(known.at(name)?.map(|host| host.fingerprint));
         };
         let host = cast_session::pair_with(name, code, own, known, || {
             let limits = ClientPipeline::RECEIVE_LIMITS;
             quic::meet(addresses.iter().copied(), own, limits)
         })
         .with_context(|| format!("no pairing with `{name}`"))?;
-        if let Some(server) = host.server {
-            tracing::info!(
-                %server,
-                "the host is found through a server: `--signal` with it finds the host from other \
-                 networks"
-            );
+        Ok(Some(host))
+    }
+
+    /// The server through which the host is found that the user calls `name`,
+    /// as that host said when it was paired. One that is named by its
+    /// fingerprint, or is yet to be paired, has said nothing.
+    pub(crate) fn server_of(
+        &self,
+        name: &str,
+        known: &KnownHosts,
+    ) -> anyhow::Result<Option<ServerAddress>> {
+        if self.fingerprint.is_some() || self.pair.is_some() {
+            return Ok(None);
         }
-        Ok(Some(host.fingerprint))
+        let server = known.at(name)?.and_then(|host| host.server);
+        let server = server.map(|server| server.parse());
+        Ok(server.transpose()?)
     }
 }
 
@@ -104,9 +114,12 @@ fn described(host: &KnownHost) -> String {
         address,
         fingerprint,
         name,
+        server,
     } = host;
     let name = name.as_ref().map(|name| format!("  {name}"));
-    format!("{fingerprint}  {address}{}", name.unwrap_or_default())
+    let server = server.as_ref().map(|at| format!("  through {at}"));
+    let [name, server] = [name, server].map(Option::unwrap_or_default);
+    format!("{fingerprint}  {address}{name}{server}")
 }
 
 #[cfg(test)]
@@ -117,6 +130,8 @@ mod tests {
     use crate::Cli;
 
     const HOST: &str = "192.0.2.1:47800";
+    const SERVER: &str =
+        "find.example:443/5d0c1f7a9be24c638f1072ab4cd935e60f8b7a214ce35d9618a2f07be46c93d1";
 
     fn parsed(arguments: &[&str]) -> Result<HostOptions, clap::Error> {
         Cli::try_parse_from([&["cast-client"], arguments].concat()).map(|cli| cli.which)
@@ -159,7 +174,7 @@ mod tests {
         };
 
         assert_eq!(expected(&[HOST]), None);
-        known.remember(HOST, fingerprint(1)).unwrap();
+        known.remember(HOST, fingerprint(1), None).unwrap();
         assert_eq!(expected(&[HOST]), Some(fingerprint(1)));
         let other = fingerprint(2).to_string();
         let by_hand = expected(&["--fingerprint", &other, HOST]);
@@ -167,10 +182,32 @@ mod tests {
     }
 
     #[test]
+    fn a_host_is_looked_for_through_the_server_that_it_named_and_no_other_host_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let known = KnownHosts::in_directory(directory.path());
+        let other = "192.0.2.2:47800";
+        let server = Some(SERVER.to_owned());
+        known.remember(HOST, fingerprint(1), server).unwrap();
+        known.remember(other, fingerprint(2), None).unwrap();
+        let server_of = |arguments: &[&str], name| {
+            let options = parsed(arguments).unwrap();
+            let server = options.server_of(name, &known).unwrap();
+            server.map(|server| server.to_string())
+        };
+
+        assert_eq!(server_of(&[HOST], HOST).as_deref(), Some(SERVER));
+        assert_eq!(server_of(&[other], other), None);
+        // Who is named otherwise may be another one.
+        let named = fingerprint(1).to_string();
+        assert_eq!(server_of(&["--fingerprint", &named, HOST], HOST), None);
+        assert_eq!(server_of(&["--pair", "1234-5678", HOST], HOST), None);
+    }
+
+    #[test]
     fn a_program_that_lists_or_forgets_does_not_go_on_to_be_a_client() {
         let directory = tempfile::tempdir().unwrap();
         let known = KnownHosts::in_directory(directory.path());
-        known.remember(HOST, fingerprint(1)).unwrap();
+        known.remember(HOST, fingerprint(1), None).unwrap();
 
         assert!(parsed(&["--paired"]).unwrap().manage(&known).unwrap());
         assert!(!parsed(&[HOST]).unwrap().manage(&known).unwrap());
@@ -187,11 +224,12 @@ mod tests {
             address: HOST.to_owned(),
             fingerprint: fingerprint(1),
             name: Some("the desk".to_owned()),
+            server: Some(SERVER.to_owned()),
         };
 
         let list = list(&[host]);
 
-        for said in [HOST, &"01".repeat(32), "the desk"] {
+        for said in [HOST, &"01".repeat(32), "the desk", SERVER] {
             assert!(list.contains(said), "{list}");
         }
     }

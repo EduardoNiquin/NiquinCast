@@ -143,7 +143,7 @@ fn who_knows_no_computer_is_told_how_to_add_one_and_can() {
     window.type_in("Name (optional)", "Desk");
     window.press_key(Key::Enter);
     assert!(window.says("Talking to the other computer"));
-    window.machine.pairing_ends(Ok(None));
+    window.machine.pairing_ends(Ok(()));
     window.settle();
 
     assert!(window.says("Desk"));
@@ -172,6 +172,7 @@ fn a_computer_that_is_known_is_let_in_here_where_it_is_changed() {
 
     window.press("Change: Desk");
     window.press("Watch and control");
+    assert!(!window.says("saving ends its connection"));
     window.press("Save");
 
     let clients = window.machine.clients.borrow().clone();
@@ -227,36 +228,67 @@ fn a_computer_that_was_let_in_is_seen_from_here_once_the_user_says_where_it_is()
 }
 
 #[test]
-fn the_server_of_a_computer_that_is_added_is_used_here_unless_there_is_one() {
-    let adds_a_computer = |window: &mut Window| {
-        window.press("Add a computer");
-        window.type_in("Address", "192.0.2.1");
-        window.type_in("Code", "4821-7730");
-        window.press("Add");
-        let server = SERVER.parse().unwrap();
-        window.machine.pairing_ends(Ok(Some(server)));
-        window.settle();
-    };
-    let server_of = |window: &Window| window.machine.settings().unwrap().server;
-    let news = "uses the server of the one that you added";
-
-    let mut window = Window::of(Pretended::default());
-    adds_a_computer(&mut window);
-    assert_eq!(server_of(&window).unwrap().to_string(), SERVER);
-    assert!(window.says(news));
-    window.turn_to(Page::Settings);
+fn the_server_of_a_computer_is_for_that_one_until_the_user_wants_it_for_this_one_too() {
+    let mut window = Window::of(knows_a_desk());
+    window.press("Add a computer");
+    window.type_in("Address", "192.0.2.9");
+    window.type_in("Code", "4821-7730");
+    window.press("Add");
+    window.machine.pairing_names(SERVER);
     window.settle();
-    window.turn_to(Page::Computers);
-    assert!(!window.says(news));
+    let own = |window: &Window| {
+        let settings = window.machine.settings().unwrap();
+        assert_eq!(
+            settings.host_order().server,
+            settings.server.as_ref().map(ToString::to_string)
+        );
+        settings.host_order().server
+    };
+    assert_eq!(own(&window), None);
+    assert!(window.says("looked for through its server, find.example:443"));
 
-    let mut window = Window::of(Pretended::default());
-    let own = SERVER.replace("find", "own");
-    window.harness.state_mut().preferences.draft.server = own.clone();
-    window.turn_to(Page::Settings);
-    window.turn_to(Page::Computers);
-    adds_a_computer(&mut window);
-    assert_eq!(server_of(&window).unwrap().to_string(), own);
-    assert!(!window.says(news));
+    // Each is asked of the server that it named, and the other of none.
+    window.press("Connect: 192.0.2.9:47800");
+    window.press("Connect: Desk");
+    let asked: Vec<_> = {
+        let orders = window.machine.client_orders.borrow();
+        orders.iter().map(|order| order.server.clone()).collect()
+    };
+    assert_eq!(asked, [Some(SERVER.to_owned()), None]);
+
+    // It says so for as long as nobody has decided, also to who comes back.
+    let mut again = Window::of(knows_a_desk());
+    again.machine.hosts.borrow_mut()[0].server = Some(SERVER.to_owned());
+    again.settle();
+    again.turn_to(Page::Settings);
+    assert!(again.says("“Desk” is found through find.example:443"));
+    assert_eq!(own(&again), None);
+    again.press("Use it here too: find.example:443");
+    assert_eq!(own(&again).as_deref(), Some(SERVER));
+    assert!(!again.says("Use it here too"));
+}
+
+#[test]
+fn an_address_where_another_computer_is_known_is_not_taken_for_a_known_one() {
+    let machine = knows_a_desk();
+    let laptop = a_client(7, Some("Laptop"), Rights::Watch);
+    machine.clients.borrow_mut().push(laptop.clone());
+    machine.runs_a_host();
+    let before = machine.hosts.borrow().clone();
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+
+    window.press("See it from here: Laptop");
+    window.type_in("Address", "192.0.2.1");
+    window.press("Add");
+
+    assert!(window.says("You know “Desk” at that address already"));
+    assert_eq!(*window.machine.hosts.borrow(), before);
+    window.type_in("Address", "9");
+    window.press("Add");
+    assert!(window.machine.hosts.borrow().iter().any(|host| {
+        host.fingerprint == laptop.fingerprint && host.address == "192.0.2.19:47800"
+    }));
 }
 
 /// A stream that goes `by` that way, 150 ms there and back, to somebody who

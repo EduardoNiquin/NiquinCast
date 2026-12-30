@@ -49,8 +49,18 @@ pub(super) const WORDS: Words = Words {
     wrong_address: "Eso no es una dirección. Suele ser como 192.0.2.10.",
     wrong_code: "El código tiene ocho cifras.",
     save: "Guardar",
-    new_server: "Este equipo usa ahora el servidor del que has añadido, para que se encuentren \
-                 desde otras redes. Está en «Ajustes».",
+    found_through: |at| {
+        format!(
+            "Si no responde ahí, se busca a través de su servidor, {at}, que sabe entonces que lo \
+             buscas."
+        )
+    },
+    address_taken: |name| {
+        format!(
+            "En esa dirección ya conoces a «{name}», que es otro equipo. Si ha cambiado, olvida \
+             primero ese."
+        )
+    },
     may_here: "Qué puede hacer en este equipo",
     may_nothing: "Nada",
     may_here_note: "Los dos ya se conocen, así que no le hace falta un código. Para ver este desde \
@@ -156,9 +166,18 @@ pub(super) const WORDS: Words = Words {
     server: "Servidor que encuentra tus equipos (opcional)",
     server_note: "Con uno, los equipos ya emparejados se encuentran desde cualquier red. Escribe \
                   la línea que muestra cast-signal al arrancar. Quien entre con un código a partir \
-                  de entonces la recibe de este equipo; en los demás, escribe la misma.",
+                  de entonces la recibe de este equipo, y la usa solo para encontrarlo. En los \
+                  demás, escribe la misma.",
     wrong_server: "Esa no es la línea completa del servidor, así que todavía no cuenta. Es como \
                    find.example:443/ y otras 64 letras y cifras.",
+    server_of_another: |name, at| {
+        format!(
+            "«{name}» se encuentra a través de {at}, y este equipo no. Si también lo usa, tus \
+             equipos podrán encontrarlo desde otras redes, y ese servidor sabrá cuándo deja entrar \
+             y quién lo busca, y también a quién busca este."
+        )
+    },
+    use_server: "Usarlo también aquí",
     direct: "Buscar un camino directo",
     direct_note: "Por si la conexión da un rodeo, como en una VPN. Hace falta en los dos equipos, y \
                   solo se busca con los que están lejos o encuentra tu servidor: entonces este \
