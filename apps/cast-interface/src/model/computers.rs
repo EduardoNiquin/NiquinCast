@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::Watched;
+use cast_local::desk::AskId;
 use cast_rendezvous::ServerAddress;
 
 use super::this_computer::ThisComputer;
@@ -75,8 +76,17 @@ pub(crate) struct Editing {
     pub(crate) fingerprint: Fingerprint,
     /// What it may do at this computer, if it may come in.
     pub(crate) may: Option<Rights>,
+    /// The same when the user began.
+    might: Option<Rights>,
     /// Its name, as it is typed.
     pub(crate) name: String,
+    /// The same when the user began.
+    was_called: Option<String>,
+    /// What the host was asked before it lets this one control the computer,
+    /// until the desktop has answered.
+    asked: Option<AskId>,
+    /// Why the desktop does not let it.
+    pub(crate) wrong: Option<Trouble>,
     /// Whether the user is asked if they mean to forget it.
     pub(crate) is_forgetting: bool,
 }
@@ -99,6 +109,18 @@ impl Entry {
     /// What the user knows it by.
     pub(crate) fn title(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.address)
+    }
+}
+
+impl Editing {
+    /// Whether the user has chosen that it may do something else here.
+    pub(crate) fn has_other_rights(&self) -> bool {
+        self.may != self.might
+    }
+
+    /// Whether the desktop has yet to answer.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.asked.is_some()
     }
 }
 
@@ -191,7 +213,11 @@ impl Computers {
             address: entry.address.clone(),
             fingerprint: entry.fingerprint,
             may,
+            might: may,
             name: entry.name.clone().unwrap_or_default(),
+            was_called: entry.name.clone(),
+            asked: None,
+            wrong: None,
             is_forgetting: false,
         });
     }
@@ -231,15 +257,67 @@ impl Computers {
         });
     }
 
-    /// Keeps what was changed of a computer. `this` is told what it may do at
-    /// this one.
+    /// Keeps what was changed of a computer, and nothing else: what the user
+    /// left as it was may be another by now. `this` is told what it may do at
+    /// this one. Before it may control it the desktop is asked, if a host runs,
+    /// and until that says yes it may do what it could before.
     pub(crate) fn keep(&mut self, machine: &dyn Machine, this: &mut ThisComputer) {
+        let Form::Editing(editing) = &mut self.form else {
+            return;
+        };
+        if editing.is_waiting() {
+            return;
+        }
+        editing.wrong = None;
+        let address = editing.address.clone();
+        let name = name_in(&editing.name);
+        if name != editing.was_called {
+            if let Err(trouble) = machine.rename_host(&address, name.clone()) {
+                return self.settled(machine, address, Err(trouble));
+            }
+            editing.was_called = name;
+        }
+        if editing.has_other_rights() && editing.may == Some(Rights::Control) {
+            match this.ask_for_leave(machine) {
+                Ok(None) => {}
+                Ok(asked) => {
+                    editing.asked = asked;
+                    return;
+                }
+                Err(trouble) => return self.settled(machine, address, Err(trouble)),
+            }
+        }
+        self.let_in(machine, this);
+    }
+
+    /// Lets the computer that is edited do what was chosen, if that is
+    /// something else than before, and is done with it.
+    fn let_in(&mut self, machine: &dyn Machine, this: &mut ThisComputer) {
         if let Form::Editing(editing) = &self.form {
-            let name = name_in(&editing.name);
-            let let_in = this.let_in(machine, editing.fingerprint, name.clone(), editing.may);
+            let outcome = if editing.has_other_rights() {
+                let name = editing.was_called.clone();
+                this.let_in(machine, editing.fingerprint, name, editing.may)
+            } else {
+                Ok(())
+            };
             let address = editing.address.clone();
-            let outcome = let_in.and_then(|()| machine.rename_host(&address, name));
             self.settled(machine, address, outcome);
+        }
+    }
+
+    /// Goes on with the computer that waits for the desktop to say that it may
+    /// control this one, once `this` has heard.
+    pub(crate) fn hear_of_the_leave(&mut self, machine: &dyn Machine, this: &mut ThisComputer) {
+        let Form::Editing(editing) = &mut self.form else {
+            return;
+        };
+        let Some(leave) = editing.asked.as_ref().and_then(|asked| this.leave(asked)) else {
+            return;
+        };
+        editing.asked = None;
+        match leave {
+            Ok(()) => self.let_in(machine, this),
+            Err(trouble) => editing.wrong = Some(trouble),
         }
     }
 

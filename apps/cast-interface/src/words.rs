@@ -82,6 +82,9 @@ pub(crate) struct Words {
     pub(crate) may_here: &'static str,
     pub(crate) may_nothing: &'static str,
     pub(crate) may_here_note: &'static str,
+    /// It is connected, and what was chosen is something else than it may do.
+    pub(crate) saving_cuts_off: &'static str,
+    pub(crate) asking_for_leave: &'static str,
     /// Where one is that the two know each other of already.
     pub(crate) how_to_add_known: &'static str,
     pub(crate) address_known_note: &'static str,

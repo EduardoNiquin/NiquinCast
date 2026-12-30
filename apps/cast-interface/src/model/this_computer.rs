@@ -30,9 +30,6 @@ pub(crate) struct ThisComputer {
     is_stopping: bool,
     /// Whether it is to be started again once it has.
     is_restarting: bool,
-    /// What the host was asked when somebody was let control this computer
-    /// without a code, until it answers.
-    asked_for_leave: Option<AskId>,
     /// What went wrong last.
     pub(crate) trouble: Option<Trouble>,
     /// The code to be asked for, while the user fills in for whom.
@@ -133,7 +130,6 @@ impl ThisComputer {
             program: None,
             is_stopping: false,
             is_restarting: false,
-            asked_for_leave: None,
             trouble: None,
             inviting: None,
             shown: None,
@@ -193,15 +189,13 @@ impl ThisComputer {
     /// Whether a host lets others in that runs by other settings than
     /// `settings`.
     pub(crate) fn runs_otherwise(&self, settings: &Settings) -> bool {
-        let status = self.status.as_ref().ok().and_then(Option::as_ref);
-        let order = status.and_then(|status| status.order.as_ref());
+        let order = self.running().and_then(|status| status.order.as_ref());
         !self.is_stopping && order.is_some_and(|order| *order != settings.host_order())
     }
 
     /// Whether somebody is connected, whom a stop would cut off.
     pub(crate) fn has_somebody(&self) -> bool {
-        let status = self.status.as_ref().ok().and_then(Option::as_ref);
-        status.is_some_and(|status| status.client.is_some())
+        self.running().is_some_and(|status| status.client.is_some())
     }
 
     fn is_long_without_server(&self, machine: &dyn Machine) -> bool {
@@ -225,9 +219,44 @@ impl ThisComputer {
         self.known(fingerprint).map(|client| client.may)
     }
 
+    /// Whether the computer that proves `fingerprint` is connected, whom a
+    /// change of what it may do would cut off.
+    pub(crate) fn is_connected(&self, fingerprint: Fingerprint) -> bool {
+        let client = self.running().and_then(|status| status.client.as_ref());
+        client.is_some_and(|client| client.fingerprint == fingerprint)
+    }
+
+    /// Has the host that runs ask the desktop for the leave to have somebody
+    /// control this computer. There is nothing to ask for if none runs: one
+    /// that starts later asks by itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Trouble`] when it cannot be asked.
+    pub(crate) fn ask_for_leave(&self, machine: &dyn Machine) -> Result<Option<AskId>, Trouble> {
+        let asked = self.running().map(|_| machine.ask_host(&Ask::AllowControl));
+        asked.transpose()
+    }
+
+    /// What came of `asked`, once it is known. If the host is gone that is no
+    /// trouble: there is nobody to ask then.
+    pub(crate) fn leave(&self, asked: &AskId) -> Option<Result<(), Trouble>> {
+        let Some(status) = self.running() else {
+            return Some(Ok(()));
+        };
+        let answer = status.answer_to(asked)?;
+        Some(answer.trouble.map_or(Ok(()), Err))
+    }
+
+    /// What the host says that runs, if one does and is understood.
+    fn running(&self) -> Option<&Status> {
+        self.status.as_ref().ok().and_then(Option::as_ref)
+    }
+
     /// Lets the computer that proves `fingerprint` do what `may` says at this
-    /// one from now on, or lets it in no more. The two know each other, so no
-    /// code is needed. It is called `name` here, unless it has a name.
+    /// one from now on, or lets it in no more. If it is connected, the host
+    /// cuts it off. The two know each other, so no code is needed. It is called
+    /// `name` here, unless it has a name.
     ///
     /// # Errors
     ///
@@ -255,10 +284,6 @@ impl ThisComputer {
             name: called.or(name),
         })?;
         self.clients = machine.clients();
-        // One that starts later asks by itself.
-        if may == Rights::Control && matches!(self.status, Ok(Some(_))) {
-            self.asked_for_leave = Some(machine.ask_host(&Ask::AllowControl)?);
-        }
         Ok(())
     }
 
@@ -384,16 +409,10 @@ impl ThisComputer {
 
     /// Goes from what was filled in to the code, once the host has answered.
     fn hear_the_answer(&mut self) {
-        let answer = self.status.as_ref().ok().and_then(Option::as_ref);
-        let answer = answer.and_then(|status| status.answer.as_ref());
-        if let Some(answer) = answer
-            && self.asked_for_leave.as_ref() == Some(&answer.to)
-        {
-            self.asked_for_leave = None;
-            self.trouble = answer.trouble;
-        }
-        if let (Some(answer), Some(inviting)) = (answer, &mut self.inviting)
-            && inviting.asked.as_ref() == Some(&answer.to)
+        let status = self.status.as_ref().ok().and_then(Option::as_ref);
+        if let Some(inviting) = &mut self.inviting
+            && let Some(asked) = &inviting.asked
+            && let Some(answer) = status.and_then(|status| status.answer_to(asked))
         {
             self.trouble = answer.trouble;
             if answer.trouble.is_some() {

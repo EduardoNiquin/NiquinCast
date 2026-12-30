@@ -191,6 +191,9 @@ const fn in_words(refusal: Refusal) -> &'static str {
             "it shows another code; look at the host, and try again with the one it shows now. \
              If the code was right, somebody is between the two machines"
         }
+        Refusal::RightsChanged => {
+            "what this machine may do there was changed; connect again to go on"
+        }
     }
 }
 
@@ -215,6 +218,7 @@ mod tests {
             (Refusal::Unpaired, "start the host with `--pair`"),
             (Refusal::NotInviting, "start it with `--pair`"),
             (Refusal::WrongCode, "try again with the one it shows now"),
+            (Refusal::RightsChanged, "connect again"),
         ] {
             let told = SessionError::Refused(refusal).to_string();
 

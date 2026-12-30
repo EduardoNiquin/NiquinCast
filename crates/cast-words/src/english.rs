@@ -115,6 +115,9 @@ fn trouble(trouble: Trouble) -> &'static str {
              the direct path turned off, which is the only other way. Turn it on there, in \
              Settings."
         }
+        Trouble::RightsChanged => {
+            "What this computer may do there was changed. Connect again to go on."
+        }
         Trouble::CannotListen => {
             "The address that this computer listens on is not one of its own. Change it in Settings."
         }

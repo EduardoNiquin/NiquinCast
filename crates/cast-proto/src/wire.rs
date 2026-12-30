@@ -44,6 +44,7 @@ const REFUSED_REPLACED: u8 = 0x02;
 const REFUSED_UNPAIRED: u8 = 0x03;
 const REFUSED_NOT_INVITING: u8 = 0x04;
 const REFUSED_WRONG_CODE: u8 = 0x05;
+const REFUSED_RIGHTS_CHANGED: u8 = 0x06;
 
 /// Bytes before the payload: tag, sequence, the frame it is independent
 /// from, the two times, flags and codec.
@@ -260,6 +261,7 @@ const fn refusal_id(refusal: Refusal) -> u8 {
         Refusal::Unpaired => REFUSED_UNPAIRED,
         Refusal::NotInviting => REFUSED_NOT_INVITING,
         Refusal::WrongCode => REFUSED_WRONG_CODE,
+        Refusal::RightsChanged => REFUSED_RIGHTS_CHANGED,
     }
 }
 
@@ -271,6 +273,7 @@ const fn refusal_from_id(id: u8) -> Result<Refusal, ProtoError> {
         REFUSED_UNPAIRED => Ok(Refusal::Unpaired),
         REFUSED_NOT_INVITING => Ok(Refusal::NotInviting),
         REFUSED_WRONG_CODE => Ok(Refusal::WrongCode),
+        REFUSED_RIGHTS_CHANGED => Ok(Refusal::RightsChanged),
         _ => Err(ProtoError::UnknownRefusal(id)),
     }
 }
@@ -472,13 +475,14 @@ mod tests {
             (Refusal::Unpaired, 0x03),
             (Refusal::NotInviting, 0x04),
             (Refusal::WrongCode, 0x05),
+            (Refusal::RightsChanged, 0x06),
         ] {
             let message = Message::Refused(refusal);
 
             assert_eq!(encode(&message), [0x10, reason]);
             assert_eq!(decode(vec![0x10, reason]), Ok(message));
         }
-        assert_eq!(decode(vec![0x10, 6]), Err(ProtoError::UnknownRefusal(6)));
+        assert_eq!(decode(vec![0x10, 7]), Err(ProtoError::UnknownRefusal(7)));
         assert_eq!(decode(vec![0x10]), Err(ProtoError::Truncated));
         assert_eq!(decode(vec![0x10, 0, 0]), Err(ProtoError::TrailingBytes));
     }

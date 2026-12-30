@@ -107,6 +107,9 @@ troubles! {
     PathOffHere,
     /// The same, and it is the host that was told so.
     PathOffThere,
+    /// What this machine may do at the host was changed while it was
+    /// connected.
+    RightsChanged,
 }
 
 impl Trouble {

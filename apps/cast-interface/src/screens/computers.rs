@@ -92,7 +92,8 @@ fn show_entry(
     if let Form::Editing(editing) = &mut computers.form
         && editing.address == entry.address
     {
-        match edit(ui, editing, entry.title(), words) {
+        let is_connected = this_computer.is_connected(entry.fingerprint);
+        match edit(ui, editing, entry.title(), is_connected, words) {
             Done::Accept => computers.keep(scene.machine, this_computer),
             Done::Forget => computers.forget(scene.machine),
             Done::Cancel => computers.cancel(),
@@ -133,8 +134,14 @@ fn show_entry(
 }
 
 /// The computer that is to be called something else, let in to this one, or
-/// forgotten.
-fn edit(ui: &mut Ui, editing: &mut Editing, called: &str, words: &Words) -> Done {
+/// forgotten. If it `is_connected` to this one, other rights cut it off.
+fn edit(
+    ui: &mut Ui,
+    editing: &mut Editing,
+    called: &str,
+    is_connected: bool,
+    words: &Words,
+) -> Done {
     ui.add_space(4.0);
     if editing.is_forgetting {
         ui.label(RichText::new((words.forget_computer)(called)).font(strong(15.0)));
@@ -150,25 +157,38 @@ fn edit(ui: &mut Ui, editing: &mut Editing, called: &str, words: &Words) -> Done
         });
         return answer.inner;
     }
-    let name = field(ui, words.name_if_any, &mut editing.name, FIELD_WIDTH);
-    begin_in(ui, &name);
-    let was_entered = was_entered(ui, &name);
-    ui.add_space(4.0);
-    ui.label(words.may_here);
-    ui.radio_value(&mut editing.may, None, words.may_nothing);
-    for may in [Rights::Watch, Rights::Control] {
-        ui.radio_value(&mut editing.may, Some(may), (words.may)(may));
+    let is_waiting = editing.is_waiting();
+    let entered = ui.add_enabled_ui(!is_waiting, |ui| {
+        let name = field(ui, words.name_if_any, &mut editing.name, FIELD_WIDTH);
+        begin_in(ui, &name);
+        ui.add_space(4.0);
+        ui.label(words.may_here);
+        ui.radio_value(&mut editing.may, None, words.may_nothing);
+        for may in [Rights::Watch, Rights::Control] {
+            ui.radio_value(&mut editing.may, Some(may), (words.may)(may));
+        }
+        was_entered(ui, &name)
+    });
+    if is_connected && editing.has_other_rights() {
+        ui.label(words.saving_cuts_off);
+    } else {
+        note(ui, words.may_here_note);
     }
-    note(ui, words.may_here_note);
+    if let Some(trouble) = editing.wrong {
+        wrong(ui, (words.trouble)(trouble));
+    }
     ui.add_space(4.0);
     let answer = ui.horizontal(|ui| {
-        if main_button(ui, words.save).clicked() || was_entered {
+        let save = ui.add_enabled_ui(!is_waiting, |ui| main_button(ui, words.save).clicked());
+        if save.inner || entered.inner {
             return Done::Accept;
         }
         if ui.button(words.cancel).clicked() {
             return Done::Cancel;
         }
-        if ui.button(words.forget).clicked() {
+        if is_waiting {
+            ui.label(words.asking_for_leave);
+        } else if ui.button(words.forget).clicked() {
             editing.is_forgetting = true;
         }
         Done::Nothing

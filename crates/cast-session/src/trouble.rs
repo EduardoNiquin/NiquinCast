@@ -17,6 +17,7 @@ impl From<&SessionError> for Trouble {
                 Refusal::Unpaired => Self::Unpaired,
                 Refusal::NotInviting => Self::NotInviting,
                 Refusal::WrongCode => Self::WrongCode,
+                Refusal::RightsChanged => Self::RightsChanged,
             },
             SessionError::IncompatibleVersion { ours, theirs } if theirs < ours => {
                 Self::OtherIsOlder
@@ -112,6 +113,7 @@ mod tests {
             Refusal::Unpaired,
             Refusal::NotInviting,
             Refusal::WrongCode,
+            Refusal::RightsChanged,
         ]
         .map(|why| Trouble::from(&PairError::Pair(SessionError::Refused(why))))
         .into();

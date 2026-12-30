@@ -288,8 +288,8 @@ impl Reception<'_> {
             // One that is in was let in by what could be read.
             match self.guests.rights_of(client).ok()? {
                 None => Some(Refusal::Unpaired),
-                // It was paired again, on another connection.
-                Some(other) if other != may => Some(Refusal::Replaced),
+                // It was paired again, or the user of this machine said so.
+                Some(other) if other != may => Some(Refusal::RightsChanged),
                 Some(_) => None,
             }
         });

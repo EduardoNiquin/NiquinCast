@@ -1,4 +1,6 @@
 use super::*;
+use cast_local::desk::Answer;
+
 use crate::testing::{CODE, Pretended, a_client, fingerprint};
 
 /// A computer into which others may come.
@@ -326,27 +328,42 @@ fn a_computer_that_is_known_is_let_in_without_a_code_as_far_as_the_user_says() {
     }
     assert_eq!(lets(None), None);
     assert_eq!(*machine.clients.borrow(), []);
-    // There is nobody to ask while no host runs.
-    assert_eq!(*machine.asked.borrow(), []);
 }
 
 #[test]
-fn a_host_that_runs_asks_its_desktop_before_somebody_controls_it_without_a_code() {
+fn the_desktop_is_asked_for_its_leave_by_the_host_that_runs_and_by_nobody_if_none_does() {
     let (machine, mut this) = open();
-    let let_in = |this: &mut ThisComputer, may| {
-        this.let_in(&machine, fingerprint(1), None, Some(may))
-            .unwrap();
-    };
-
-    let_in(&mut this, Rights::Watch);
-    assert_eq!(*machine.asked.borrow(), []);
-    let_in(&mut this, Rights::Control);
+    let asked = this.ask_for_leave(&machine).unwrap().unwrap();
     assert_eq!(*machine.asked.borrow(), [Ask::AllowControl]);
-    // Nothing has changed, and nobody is asked again.
-    let_in(&mut this, Rights::Control);
-    assert_eq!(machine.asked.borrow().len(), 1);
+    assert_eq!(this.leave(&asked), None);
 
     machine.host_answers(Some(Trouble::NoControl));
     this.refresh(&machine, &Settings::default());
-    assert_eq!(this.trouble, Some(Trouble::NoControl));
+    assert_eq!(this.leave(&asked), Some(Err(Trouble::NoControl)));
+
+    *machine.host.borrow_mut() = None;
+    this.refresh(&machine, &Settings::default());
+    assert_eq!(this.leave(&asked), Some(Ok(())));
+    assert_eq!(this.ask_for_leave(&machine), Ok(None));
+    assert_eq!(machine.asked.borrow().len(), 1);
+}
+
+#[test]
+fn an_answer_counts_also_when_the_host_has_given_another_since() {
+    let (machine, mut this) = open();
+    invite(&mut this, &machine);
+    machine.host_answers(None);
+    let other = this.ask_for_leave(&machine).unwrap().unwrap();
+    machine.host_says(|status| {
+        status.answers_before = status.answer.take().into_iter().collect();
+        status.answer = Some(Answer {
+            to: other,
+            trouble: Some(Trouble::NoControl),
+        });
+    });
+
+    this.refresh(&machine, &Settings::default());
+
+    assert!(this.inviting.is_none(), "the form still waits");
+    assert_eq!(this.trouble, None);
 }

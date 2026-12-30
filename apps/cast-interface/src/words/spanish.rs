@@ -55,6 +55,8 @@ pub(super) const WORDS: Words = Words {
     may_nothing: "Nada",
     may_here_note: "Los dos ya se conocen, así que no le hace falta un código. Para ver este desde \
                     allí, elige «Verlo desde aquí» en su página «Este equipo».",
+    saving_cuts_off: "Ahora mismo está conectado a este equipo, y al guardar se corta su conexión.",
+    asking_for_leave: "Guardando. Puede que el escritorio te pregunte si lo permites…",
     address_known_note: "La que muestra el otro equipo en su página «Este equipo».",
     how_to_add_known: "Los dos ya se conocen, así que no te hace falta un código. En el otro equipo, \
                        ve a «Equipos», elige «Cambiar» junto a este y di qué puede hacer allí.",

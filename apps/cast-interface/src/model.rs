@@ -96,6 +96,8 @@ impl Model {
         }
         self.this_computer
             .refresh(machine, self.preferences.settings());
+        self.computers
+            .hear_of_the_leave(machine, &mut self.this_computer);
         let is_seen = self.page == Page::ThisComputer;
         self.screen.refresh(machine, is_seen);
         self.login.refresh(machine, is_seen);

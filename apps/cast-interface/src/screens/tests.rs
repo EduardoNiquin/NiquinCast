@@ -183,6 +183,29 @@ fn a_computer_that_is_known_is_let_in_here_where_it_is_changed() {
 }
 
 #[test]
+fn who_changes_what_a_connected_computer_may_do_is_told_that_it_is_cut_off() {
+    let machine = knows_a_desk();
+    machine.runs_a_host();
+    let desk = a_client(1, Some("Desk"), Rights::Watch);
+    machine.clients.borrow_mut().push(desk.clone());
+    machine.host_streams_to(&desk);
+    let mut window = Window::of(machine);
+    let warning = "saving ends its connection";
+
+    window.press("Change: Desk");
+    assert!(!window.says(warning));
+    window.press("Watch and control");
+    assert!(window.says(warning));
+    window.press("Save");
+    assert!(window.says("Your desktop may ask you"));
+    window.machine.host_answers(Some(Trouble::NoControl));
+    window.settle();
+
+    assert!(window.says("Your desktop does not let this computer be controlled"));
+    assert_eq!(*window.machine.clients.borrow(), [desk]);
+}
+
+#[test]
 fn a_computer_that_was_let_in_is_seen_from_here_once_the_user_says_where_it_is() {
     let machine = runs_a_host();
     let laptop = a_client(7, Some("Laptop"), Rights::Watch);

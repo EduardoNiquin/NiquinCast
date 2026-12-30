@@ -419,7 +419,7 @@ fn a_client_that_is_paired_again_to_do_less_does_not_keep_what_it_had() {
     let code = host.invite(Rights::Watch);
     host.pair(NEW, &code).unwrap();
 
-    assert_eq!(refusal(&mut streamed), Refusal::Replaced);
+    assert_eq!(refusal(&mut streamed), Refusal::RightsChanged);
     assert_eq!(host.door.known().all().unwrap()[0].may, Rights::Watch);
     host.serving.stopped();
 }

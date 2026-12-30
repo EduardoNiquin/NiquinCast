@@ -117,6 +117,9 @@ fn trouble(trouble: Trouble) -> &'static str {
             "Está ahí, pero tu servidor no transmite la imagen y el otro equipo tiene desactivado \
              el camino directo, que es la única otra forma. Actívalo allí, en Ajustes."
         }
+        Trouble::RightsChanged => {
+            "Allí han cambiado lo que puede hacer este equipo. Vuelve a conectarte para seguir."
+        }
         Trouble::CannotListen => {
             "La dirección en la que escucha este equipo no es suya. Cámbiala en Ajustes."
         }

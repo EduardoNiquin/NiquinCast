@@ -28,6 +28,13 @@ fn adding(computers: &mut Computers) -> &mut Adding {
     }
 }
 
+fn editing(computers: &mut Computers) -> &mut Editing {
+    match &mut computers.form {
+        Form::Editing(editing) => editing,
+        _ => panic!("no computer is being changed"),
+    }
+}
+
 /// Has the user fill in a computer and add it.
 fn fill_in(computers: &mut Computers, machine: &Pretended, address: &str, code: &str) {
     computers.begin_adding();
@@ -140,16 +147,103 @@ fn a_computer_that_could_not_be_added_can_be_tried_again_with_another_code() {
 fn a_computer_is_called_by_its_address_once_it_has_no_name() {
     let (machine, mut computers) = known();
     computers.begin_editing(&only_entry(&computers), None);
-    let Form::Editing(editing) = &mut computers.form else {
-        panic!("nothing is being edited");
-    };
-    assert_eq!(editing.name, "Desk");
-    editing.name = "  ".to_owned();
+    assert_eq!(editing(&mut computers).name, "Desk");
+    editing(&mut computers).name = "  ".to_owned();
 
     computers.keep(&machine, &mut ThisComputer::of(&machine));
 
     assert_eq!(only_entry(&computers).title(), DESK);
     assert!(matches!(computers.form, Form::None));
+}
+
+/// The rights of the only client of `machine`.
+fn rights(machine: &Pretended) -> Option<Rights> {
+    machine.clients.borrow().first().map(|client| client.may)
+}
+
+/// The desk, which is connected and may watch, while a host runs. The user
+/// has chosen that it may control this computer, and saved it.
+fn is_to_control() -> (Pretended, Computers, ThisComputer) {
+    let (machine, mut computers) = known();
+    machine.runs_a_host();
+    let desk = a_client(1, Some("Desk"), Rights::Watch);
+    machine.clients.borrow_mut().push(desk);
+    let mut this = ThisComputer::of(&machine);
+    computers.begin_editing(&only_entry(&computers), Some(Rights::Watch));
+    editing(&mut computers).may = Some(Rights::Control);
+    computers.keep(&machine, &mut this);
+    (machine, computers, this)
+}
+
+fn refresh(computers: &mut Computers, this: &mut ThisComputer, machine: &Pretended) {
+    this.refresh(machine, &Settings::default());
+    computers.hear_of_the_leave(machine, this);
+}
+
+#[test]
+fn a_computer_may_control_this_one_only_once_the_desktop_has_said_yes() {
+    let (machine, mut computers, mut this) = is_to_control();
+
+    refresh(&mut computers, &mut this, &machine);
+    // Any change would cut it off.
+    assert_eq!(rights(&machine), Some(Rights::Watch));
+    assert!(editing(&mut computers).is_waiting());
+    computers.keep(&machine, &mut this);
+    assert_eq!(machine.asked.borrow().len(), 1);
+
+    machine.host_answers(None);
+    refresh(&mut computers, &mut this, &machine);
+    assert_eq!(rights(&machine), Some(Rights::Control));
+    assert!(matches!(computers.form, Form::None));
+}
+
+#[test]
+fn a_computer_keeps_what_it_may_do_if_the_desktop_says_no_and_the_user_hears_why() {
+    let (machine, mut computers, mut this) = is_to_control();
+
+    machine.host_answers(Some(Trouble::NoControl));
+    refresh(&mut computers, &mut this, &machine);
+
+    assert_eq!(rights(&machine), Some(Rights::Watch));
+    let form = editing(&mut computers);
+    assert_eq!(form.wrong, Some(Trouble::NoControl));
+    assert!(!form.is_waiting());
+}
+
+#[test]
+fn the_desktop_is_not_waited_for_once_the_host_has_ended() {
+    let (machine, mut computers, mut this) = is_to_control();
+
+    *machine.host.borrow_mut() = None;
+    refresh(&mut computers, &mut this, &machine);
+
+    assert_eq!(rights(&machine), Some(Rights::Control));
+}
+
+#[test]
+fn what_the_user_has_not_changed_of_a_computer_stays_as_it_is_by_then() {
+    let (machine, mut computers) = known();
+    let mut this = ThisComputer::of(&machine);
+    computers.begin_editing(&only_entry(&computers), None);
+    editing(&mut computers).name = "Table".to_owned();
+    // Meanwhile somebody lets it in.
+    let desk = a_client(1, None, Rights::Watch);
+    machine.clients.borrow_mut().push(desk);
+    this.refresh(&machine, &Settings::default());
+
+    computers.keep(&machine, &mut this);
+
+    assert_eq!(only_entry(&computers).title(), "Table");
+    assert_eq!(rights(&machine), Some(Rights::Watch));
+
+    computers.begin_editing(&only_entry(&computers), Some(Rights::Watch));
+    editing(&mut computers).may = None;
+    let elsewhere = Some("Elsewhere".to_owned());
+    machine.rename_host(DESK, elsewhere).unwrap();
+    computers.keep(&machine, &mut this);
+
+    assert_eq!(only_entry(&computers).title(), "Elsewhere");
+    assert_eq!(rights(&machine), None);
 }
 
 #[test]

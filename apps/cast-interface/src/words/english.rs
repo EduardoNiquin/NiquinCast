@@ -55,6 +55,8 @@ pub(super) const WORDS: Words = Words {
     may_nothing: "Nothing",
     may_here_note: "The two know each other, so it needs no code. To see this one from there, choose \
                     “See it from here” on its page “This computer”.",
+    saving_cuts_off: "It is connected to this computer just now, and saving ends its connection.",
+    asking_for_leave: "Saving. Your desktop may ask you whether to allow it…",
     address_known_note: "The one that the other computer shows on its page “This computer”.",
     how_to_add_known: "The two know each other, so you need no code. On the other computer, go to \
                        “Computers”, choose “Change” beside this one and say what this one may do \

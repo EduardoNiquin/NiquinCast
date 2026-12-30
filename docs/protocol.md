@@ -235,10 +235,11 @@ others why not.
 |---|---|---|
 | Busy | `0x00` | Another client is streamed to |
 | No screen | `0x01` | The screen could not be opened, or could no longer be captured or encoded |
-| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one, or it may do something else from now on and has to connect again. It may come in the middle of a stream |
+| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one. It may come in the middle of a stream |
 | Unpaired | `0x03` | The host does not know the client. It may come in the middle of a stream, when the host has forgotten it |
 | Not inviting | `0x04` | The client came to [pair](#pairing), and the host has no code: it shows none, or the one it showed was used, ran out or was guessed wrong too often |
 | Wrong code | `0x05` | The client came to pair, and its proof was not the right one |
+| Rights changed | `0x06` | What the client may do was changed at the host in the middle of its stream. It may connect again at once |
 
 Any other reason, and extra bytes, are errors.
 
