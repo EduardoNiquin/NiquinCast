@@ -276,7 +276,10 @@ gave them the same code, and that nobody is between them
 5. Right after its proof, the host says through which server it is found from
    other networks, as `name:port/fingerprint`, or with nothing in the message if
    it is found through none ([ADR 0080](adr/0080-less-to-do-by-hand.md)). It is
-   said to nobody who has not shown that they have the code.
+   said to nobody who has not shown that they have the code. The name is an
+   address, one of IPv6 in brackets, or up to 253 ASCII letters, digits, `-`, `.`
+   and `_`; with anything else it is nonsense. The client asks there for this
+   host and for no other.
 6. If the proof of the host is right, the client remembers the host. It then
    reads what comes after it, closes the connection, and makes another one to be
    streamed to. The two are paired whether that is a server, nonsense, or never

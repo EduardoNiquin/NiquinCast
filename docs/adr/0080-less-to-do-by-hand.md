@@ -160,7 +160,10 @@ that it has the code.
   whom it asks for of those that named no server. The card of each computer says
   through which server it is looked for, and that this one learns of it.
 - What this trusts: a host that was let choose where its clients ask for it. It
-  cannot have another play the host, whose identity is pinned.
+  cannot have another play the host, whose identity is pinned. What it says is
+  shown to a person, so its name holds letters, digits, `-`, `.` and `_` or is an
+  address, and anything else is no server: no character that moves a cursor or
+  turns the reading round.
 - Only the host tells. A client that has a server and pairs with a host that has
   none could tell as well, but a host that is found through a server because
   somebody was let in to watch is a step that its user should take.
@@ -184,8 +187,9 @@ that it has the code.
   is stopped while it still starts, where it ends at once. For that it watches for
   Ctrl+C from before it changes the console, and what a program has to put back is
   kept in one place (`cast_core::undo`), which also a process that stops at once
-  goes through. One that crashes or is ended from outside puts nothing back. Text is selected from the menu of the console still. Windows Terminal
-  does not hold a program up, and is not changed by it.
+  goes through. One that crashes or is ended from outside puts nothing back. Text
+  is selected from the menu of the console still. Windows Terminal does not hold a
+  program up, and is not changed by it.
 - **A second computer that finds the host busy** is told that one at a time can
   be connected, that another one is, and what has to happen. The words were
   about *somebody else*, who is most often its own user at another machine.
