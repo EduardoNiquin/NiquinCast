@@ -2,6 +2,11 @@
 //! that has one:
 //! `cargo test -p cast-codec --all-features -- --ignored nvenc`.
 
+#[cfg(all(target_os = "linux", feature = "nvdec"))]
+mod motion;
+#[cfg(all(target_os = "linux", feature = "nvdec"))]
+mod quality;
+
 use super::super::testdata;
 use super::*;
 
@@ -196,12 +201,6 @@ fn a_frame_rate_other_than_the_one_a_session_was_opened_for_is_kept_to_by_the_bi
 }
 
 #[test]
-fn the_floor_on_quality_is_the_one_measured_on_the_card() {
-    // ADR 0021: a desktop is as fine at 22 as at 16, and half the size.
-    assert_eq!(FLOOR, 22);
-}
-
-#[test]
 #[ignore = "needs an NVIDIA card"]
 fn nvenc_encodes_the_video_codecs_and_not_raw_pixels() {
     let _alone = alone();
@@ -333,7 +332,7 @@ fn a_size_the_card_cannot_encode_is_an_error_and_the_encoder_goes_on_after_it() 
 
 #[test]
 #[ignore = "needs an NVIDIA card"]
-fn a_still_picture_is_refined_until_it_is_as_fine_as_the_floor_lets_it_be() {
+fn a_still_picture_is_refined_until_it_is_fine() {
     /// More than the card took at this rate when it was measured: 20 for a
     /// screen four times as large.
     const PATIENCE: u32 = 60;
@@ -553,6 +552,27 @@ fn a_lost_frame_and_those_after_it_are_left_out_of_what_the_next_one_refers_to()
 
 #[test]
 #[ignore = "needs an NVIDIA card"]
+fn the_card_is_let_make_pictures_finer_again_half_a_second_after_a_loss() {
+    let _alone = alone();
+    for codec in CODECS {
+        let mut encoder = encoder(codec, 4_000_000);
+        let floor = |encoder: &NvencEncoder| encoder.session.as_ref().unwrap().floor;
+        stream(&mut encoder, 0..10, typing);
+        assert_eq!(floor(&encoder), floor::FLOOR);
+
+        assert!(encoder.forget(pts_of(8)), "{codec:?}");
+        let mut after = stream(&mut encoder, 10..40, typing);
+        assert_eq!(floor(&encoder), FINE, "{codec:?}");
+
+        after.extend(stream(&mut encoder, 40..45, typing));
+        assert_eq!(floor(&encoder), floor::FLOOR, "{codec:?}");
+        // In the session that runs.
+        assert_eq!(keyframes_among(&after), Vec::<usize>::new(), "{codec:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs an NVIDIA card"]
 fn a_frame_is_left_out_only_while_one_before_it_is_still_referred_to() {
     let _alone = alone();
     for codec in CODECS {
@@ -594,7 +614,7 @@ fn a_keyframe_starts_what_can_be_left_out_anew() {
 
 /// The brightness a video stream holds for a pixel of a screen: BT.601 in
 /// limited range.
-#[cfg(feature = "ffmpeg")]
+#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
 fn luma_of([blue, green, red, _]: [u8; 4]) -> u8 {
     let weighted = 66 * u32::from(red) + 129 * u32::from(green) + 25 * u32::from(blue);
     u8::try_from(((weighted + 128) >> 8) + 16).unwrap()

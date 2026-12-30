@@ -1,7 +1,8 @@
 # 0034. The newest frame just before each refresh
 
 - Status: accepted; refined by 0049 (which frames say how long drawing
-  takes)
+  takes) and 0077 (how long before the refresh is learned, and a frame that
+  misses one does have others wait behind it)
 - Date: 2026-12-21
 - Refines: 0010 (client threads: when the thread that presents takes a
   frame), 0017 (decoding on the graphics card: a wait that does not hold

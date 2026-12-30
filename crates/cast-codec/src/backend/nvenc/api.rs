@@ -98,6 +98,9 @@ pub(super) const TUNING_ULTRA_LOW_LATENCY: u32 = 3;
 pub(super) const RC_VBR: u32 = 1;
 /// `NV_ENC_MULTI_PASS_DISABLED`.
 pub(super) const MULTI_PASS_DISABLED: u32 = 0;
+/// `NV_ENC_TWO_PASS_QUARTER_RESOLUTION`: each picture is first encoded at half
+/// its width and height, to find out what it will cost.
+pub(super) const MULTI_PASS_QUARTER: u32 = 1;
 /// `NV_ENC_PARAMS_FRAME_FIELD_MODE_FRAME`.
 pub(super) const FRAME_FIELD_MODE_FRAME: u32 = 1;
 /// `NVENC_INFINITE_GOPLENGTH`.

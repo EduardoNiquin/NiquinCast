@@ -19,6 +19,7 @@ pub(crate) const WORDS: Words = Words {
             decode: "descompresión",
             show: "ventana",
             screen: "pantalla",
+            desktop: "escritorio",
         },
         sound: "sonido",
         relayed: "por el servidor",

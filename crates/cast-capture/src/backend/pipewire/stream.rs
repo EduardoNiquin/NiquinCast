@@ -356,10 +356,13 @@ impl Watcher {
         // it back to PipeWire unread. A newer one that only tells of the
         // pointer does not take the place of a picture, and each is asked
         // for the pointer: how it looks is told once.
+        let mut pictures = 0_u64;
         let newest = std::iter::from_fn(|| stream.dequeue_buffer())
             .inspect(|buffer| self.follow_the_pointer(buffer))
             .filter_map(|mut buffer| holds_a_picture(&mut buffer).then_some(buffer))
+            .inspect(|_| pictures += 1)
             .last();
+        self.frames.passed_over(pictures.saturating_sub(1));
         // Nothing follows the end of a stream, so nothing is copied for it.
         if self.frames.is_over() {
             return;

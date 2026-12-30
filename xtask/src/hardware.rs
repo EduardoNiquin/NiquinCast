@@ -22,12 +22,15 @@ const TIME_LIMIT: Duration = Duration::from_mins(30);
 const REMAKES_THE_STREAMS: &str =
     "backend::nvenc::tests::the_streams_that_decoders_are_tested_with_are_made";
 
+const WRITES_THE_TABLE: &str =
+    "backend::nvenc::tests::quality::the_quality_of_a_picture_in_heavy_motion_is_written_down";
+
 const NODE: Need = Need {
     is_met: |_| is_set("CAST_PIPEWIRE_NODE"),
     missing: "CAST_PIPEWIRE_NODE names no node, by its id in `pw-cli ls Node`",
 };
 
-const GROUPS: [Group; 11] = [
+const GROUPS: [Group; 13] = [
     Group {
         name: "nvidia",
         about: "NVENC, NVDEC and CUDA, on an NVIDIA card",
@@ -37,7 +40,7 @@ const GROUPS: [Group; 11] = [
             "backend::pipewire::card::tests::",
             "backend::sdl3::cuda::tests::",
         ],
-        except: &[REMAKES_THE_STREAMS],
+        except: &[WRITES_THE_TABLE, REMAKES_THE_STREAMS],
         only_named: None,
         need: Some(Need {
             is_met: |_| answers(Command::new("nvidia-smi").arg("-L")),
@@ -54,6 +57,17 @@ const GROUPS: [Group; 11] = [
         except: &[],
         only_named: None,
         need: None,
+    },
+    Group {
+        name: "wayland",
+        about: "A window in a compositor that the test starts, without a display",
+        tests: &["backend::sdl3::wayland::tests::"],
+        except: &[],
+        only_named: None,
+        need: Some(Need {
+            is_met: |_| answers(Command::new("kwin_wayland").arg("--version")),
+            missing: "there is no kwin_wayland",
+        }),
     },
     Group {
         name: "pipewire",
@@ -126,6 +140,17 @@ const GROUPS: [Group; 11] = [
         except: &[],
         only_named: Some("only by name: plugs in a gamepad, which the desktop notices"),
         need: None,
+    },
+    Group {
+        name: "quality",
+        about: "Writes down how good a picture in heavy motion comes back from an NVIDIA card",
+        tests: &[WRITES_THE_TABLE],
+        except: &[],
+        only_named: Some("only by name: takes minutes"),
+        need: Some(Need {
+            is_met: |_| is_set("CAST_QUALITY_TABLE"),
+            missing: "CAST_QUALITY_TABLE names no file to write to",
+        }),
     },
     Group {
         name: "testdata",
@@ -273,7 +298,7 @@ mod tests {
 
     /// The groups that may run without being named, by a list kept apart
     /// from the table: moving one in there takes a second look.
-    const LEAVE_THE_PERSON_ALONE: [&str; 4] = ["nvidia", "direct3d", "pipewire", "node"];
+    const LEAVE_THE_PERSON_ALONE: [&str; 5] = ["nvidia", "direct3d", "wayland", "pipewire", "node"];
 
     fn root() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()

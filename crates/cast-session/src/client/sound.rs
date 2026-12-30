@@ -254,6 +254,7 @@ mod tests {
             decode: Duration::ZERO,
             present: Duration::ZERO,
             screen: None,
+            desktop: None,
         });
         trial.heard(40, true, |_| false).latency
     }

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use cast_frame::{Frame, FrameBuffer, PointerNews, UntoldPointer};
 
-use crate::{CaptureError, Captured};
+use crate::{CaptureError, Captured, Pictures};
 
 /// How many pictures in a row may be of no use before the stream fails: half
 /// a second of a screen that moves. One is a slip of the desktop, and a
@@ -32,6 +32,8 @@ pub(super) struct Frames {
 struct State {
     newest: Option<Frame>,
     pointer: UntoldPointer,
+    /// What became of the pictures since somebody asked.
+    pictures: Pictures,
     /// Pictures that were of no use since the last that was.
     left_out: u32,
     end: Option<End>,
@@ -69,6 +71,7 @@ impl Frames {
             state: Mutex::new(State {
                 newest: None,
                 pointer: UntoldPointer::default(),
+                pictures: Pictures::default(),
                 left_out: 0,
                 end: None,
             }),
@@ -87,12 +90,29 @@ impl Frames {
             if state.end.is_some() {
                 Some(frame)
             } else {
-                state.newest.replace(frame)
+                let replaced = state.newest.replace(frame);
+                state.pictures.shown += 1;
+                state.pictures.missed += u64::from(replaced.is_some());
+                replaced
             }
         };
         self.changed.notify_one();
         // Freed here, where nobody waits for it.
         drop(unwanted);
+    }
+
+    /// Counts `pictures` that the desktop sent and that were not copied: a
+    /// newer one had come by then.
+    pub(super) fn passed_over(&self, pictures: u64) {
+        let counted = &mut self.state().pictures;
+        counted.shown += pictures;
+        counted.missed += pictures;
+    }
+
+    /// What became of the pictures the desktop sent since this was last
+    /// asked. It sends no more than it was asked for.
+    pub(super) fn pictures(&self) -> Pictures {
+        std::mem::take(&mut self.state().pictures)
     }
 
     /// Leaves `news` of the pointer to be captured, in place of what they
@@ -140,12 +160,14 @@ impl Frames {
 
     /// Takes note of a picture that is of no use, and why. The screen goes on
     /// showing the one before, and the stream fails only when none is of use
-    /// any more.
+    /// any more. The desktop had it, and nobody gets it: it is missed.
     pub(super) fn leave_out(&self, cause: impl Into<Box<dyn Error + Send + Sync>>) {
         let cause = cause.into();
         let left_out = {
             let mut state = self.state();
             state.left_out = state.left_out.saturating_add(1);
+            state.pictures.shown += 1;
+            state.pictures.missed += 1;
             state.left_out
         };
         if left_out >= MOST_LEFT_OUT {
@@ -237,6 +259,43 @@ mod tests {
 
         assert_eq!(taken(&frames), 2);
         assert!(matches!(frames.take(NO_WAIT), Ok(Captured::TimedOut)));
+    }
+
+    #[test]
+    fn a_frame_that_was_replaced_is_counted_among_those_missed() {
+        let frames = Frames::new();
+
+        frames.put(frame(1));
+        frames.put(frame(2));
+        taken(&frames);
+        frames.passed_over(3);
+        frames.put(frame(3));
+
+        let expected = Pictures {
+            shown: 6,
+            beyond_rate: 0,
+            missed: 4,
+        };
+        assert_eq!(frames.pictures(), expected);
+        assert_eq!(frames.pictures(), Pictures::default());
+    }
+
+    #[test]
+    fn a_picture_that_is_of_no_use_is_counted_once_and_as_missed() {
+        let frames = Frames::new();
+        frames.put(frame(1));
+        taken(&frames);
+        frames.pictures();
+
+        frames.leave_out("it does not add up");
+        frames.put(frame(2));
+
+        let expected = Pictures {
+            shown: 2,
+            beyond_rate: 0,
+            missed: 1,
+        };
+        assert_eq!(frames.pictures(), expected);
     }
 
     #[test]

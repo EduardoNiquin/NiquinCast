@@ -3,6 +3,7 @@
 use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
+use cast_capture::Pictures;
 use cast_core::metrics::{self, Unit};
 
 use super::rate::Asked;
@@ -41,7 +42,12 @@ pub(crate) struct Window {
     started: Instant,
     frames: u64,
     bytes: u64,
-    skipped: u64,
+    /// Of those, a picture sent again.
+    repeated: u64,
+    /// Frames left out, by what they waited for.
+    skipped: Skipped<u64>,
+    /// What became of the pictures of the source, if it says.
+    pictures: Option<Pictures>,
     keyframes: u64,
     /// Frames sent that recovered from frames the client lost, without a
     /// keyframe.
@@ -59,15 +65,52 @@ pub(crate) struct Window {
     client_most: Option<NonZeroU16>,
 }
 
+/// Frames that were captured and left out because a newer one came before
+/// they could go, by what they waited for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Skipped<T> {
+    /// The connection, to have room.
+    pub(crate) connection: T,
+    /// The client, to be due another by what it said it decodes.
+    pub(crate) client: T,
+    /// The encoder, to be tried again after it failed.
+    pub(crate) encoder: T,
+}
+
+/// What a frame waits for before it may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitsFor {
+    Connection,
+    Client,
+    Encoder,
+}
+
+/// What became of the pictures of the source, each second. The ones that are
+/// in none of the last two were captured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Screen {
+    /// Pictures the screen had.
+    pub(crate) fps: f64,
+    /// Those the source left out for being more than it is asked for.
+    pub(crate) beyond_rate: f64,
+    /// Those a newer one had replaced by the time the host was done with the
+    /// frame before.
+    pub(crate) missed: f64,
+}
+
 /// How a stream went over one window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Report {
     /// Frames sent each second.
     pub(crate) fps: f64,
+    /// Those of them that were a picture sent again.
+    pub(crate) repeated: f64,
     /// Bits sent each second.
     pub(crate) bitrate: f64,
     /// Frames left out each second.
-    pub(crate) skipped: f64,
+    pub(crate) skipped: Skipped<f64>,
+    /// What the source had, if it says: why it gave no more frames.
+    pub(crate) screen: Option<Screen>,
     /// Keyframes sent each second.
     pub(crate) keyframes: f64,
     /// Frames sent each second that recovered from frames the client
@@ -77,6 +120,8 @@ pub(crate) struct Report {
     pub(crate) largest: Option<usize>,
     /// What each stage took on average, if any frame was sent.
     pub(crate) stages: Option<Stages>,
+    /// What the slowest frame took to encode, if any was sent.
+    pub(crate) slowest_encode: Option<Duration>,
     /// From capture to the transport: the average, and the slowest frame.
     pub(crate) latency: Option<(Duration, Duration)>,
     /// What the encoder was asked for at the end of the window, if it
@@ -94,7 +139,9 @@ impl Window {
             started: now,
             frames: 0,
             bytes: 0,
-            skipped: 0,
+            repeated: 0,
+            skipped: Skipped::default(),
+            pictures: None,
             keyframes: 0,
             recoveries: 0,
             largest: 0,
@@ -151,10 +198,30 @@ impl Window {
         recovered
     }
 
-    /// Counts a frame that was left out at `now`. Returns the report of the
-    /// window when this frame closes it.
-    pub(crate) fn skipped(&mut self, now: Instant) -> Option<Report> {
-        self.skipped += 1;
+    /// Counts a frame that is sent, with [`frame`](Self::frame), as a picture
+    /// sent again if `again` says so, and says so in turn.
+    pub(crate) fn repeated(&mut self, again: bool) -> bool {
+        self.repeated += u64::from(again);
+        again
+    }
+
+    /// Counts what became of the `pictures` of the source, if it says.
+    pub(crate) fn pictures(&mut self, pictures: Option<Pictures>) {
+        let Some(new) = pictures else { return };
+        let counted = self.pictures.get_or_insert_default();
+        counted.shown += new.shown;
+        counted.beyond_rate += new.beyond_rate;
+        counted.missed += new.missed;
+    }
+
+    /// Counts a frame that was left out at `now`, after it had waited for
+    /// `what`. Returns the report of the window when this frame closes it.
+    pub(crate) fn skipped(&mut self, what: WaitsFor, now: Instant) -> Option<Report> {
+        match what {
+            WaitsFor::Connection => self.skipped.connection += 1,
+            WaitsFor::Client => self.skipped.client += 1,
+            WaitsFor::Encoder => self.skipped.encoder += 1,
+        }
         self.close_if_due(now)
     }
 
@@ -171,14 +238,26 @@ impl Window {
                 send: self.send.mean()?,
             })
         };
+        let each_second = |count| measure::per_second(count, elapsed);
         let report = Report {
-            fps: measure::per_second(self.frames, elapsed),
-            bitrate: measure::per_second(self.bytes.saturating_mul(8), elapsed),
-            skipped: measure::per_second(self.skipped, elapsed),
-            keyframes: measure::per_second(self.keyframes, elapsed),
-            recoveries: measure::per_second(self.recoveries, elapsed),
+            fps: each_second(self.frames),
+            repeated: each_second(self.repeated),
+            bitrate: each_second(self.bytes.saturating_mul(8)),
+            skipped: Skipped {
+                connection: each_second(self.skipped.connection),
+                client: each_second(self.skipped.client),
+                encoder: each_second(self.skipped.encoder),
+            },
+            screen: self.pictures.map(|pictures| Screen {
+                fps: each_second(pictures.shown),
+                beyond_rate: each_second(pictures.beyond_rate),
+                missed: each_second(pictures.missed),
+            }),
+            keyframes: each_second(self.keyframes),
+            recoveries: each_second(self.recoveries),
             largest: (self.frames > 0).then_some(self.largest),
             stages: stages(),
+            slowest_encode: self.encode.longest(),
             latency: self.latency.mean().zip(self.latency.longest()),
             asked: self.asked,
             client_most: self.client_most,
@@ -198,7 +277,28 @@ impl Report {
     pub(crate) fn publish(&self) {
         metrics::record("host.fps", self.fps, Unit::FramesPerSecond);
         metrics::record("host.bitrate", self.bitrate, Unit::BitsPerSecond);
-        metrics::record("host.skipped", self.skipped, Unit::FramesPerSecond);
+        metrics::record("host.repeated", self.repeated, Unit::FramesPerSecond);
+        let skipped = self.skipped;
+        metrics::record(
+            "host.skipped.connection",
+            skipped.connection,
+            Unit::FramesPerSecond,
+        );
+        metrics::record("host.skipped.client", skipped.client, Unit::FramesPerSecond);
+        metrics::record(
+            "host.skipped.encoder",
+            skipped.encoder,
+            Unit::FramesPerSecond,
+        );
+        if let Some(screen) = self.screen {
+            metrics::record("host.screen.fps", screen.fps, Unit::FramesPerSecond);
+            metrics::record(
+                "host.screen.beyond_rate",
+                screen.beyond_rate,
+                Unit::FramesPerSecond,
+            );
+            metrics::record("host.screen.missed", screen.missed, Unit::FramesPerSecond);
+        }
         metrics::record("host.keyframes", self.keyframes, Unit::FramesPerSecond);
         metrics::record("host.recoveries", self.recoveries, Unit::FramesPerSecond);
         if let Some((mean, longest)) = self.latency {
@@ -209,6 +309,9 @@ impl Report {
             metrics::duration("host.latency.capture", stages.capture);
             metrics::duration("host.latency.encode", stages.encode);
             metrics::duration("host.latency.send", stages.send);
+        }
+        if let Some(slowest) = self.slowest_encode {
+            metrics::duration("host.latency.encode.max", slowest);
         }
         let target = self.asked.map(|asked| asked.target);
         let carried = self.asked.and_then(|asked| asked.carried);
@@ -229,7 +332,15 @@ impl Report {
         tracing::info!(
             fps = measure::tenths(self.fps),
             mbit = measure::tenths(self.bitrate / 1e6),
-            skipped = measure::tenths(self.skipped),
+            screen_fps = self.screen.map(|screen| measure::tenths(screen.fps)),
+            beyond_rate = self
+                .screen
+                .map(|screen| measure::tenths(screen.beyond_rate)),
+            missed = self.screen.map(|screen| measure::tenths(screen.missed)),
+            skipped_for_connection = measure::tenths(skipped.connection),
+            skipped_for_client = measure::tenths(skipped.client),
+            skipped_for_encoder = measure::tenths(skipped.encoder),
+            repeated = measure::tenths(self.repeated),
             keyframes = measure::tenths(self.keyframes),
             recoveries = measure::tenths(self.recoveries),
             largest_kb = self.largest.map(kilobytes),
@@ -240,6 +351,7 @@ impl Report {
             latency_ms = self.latency.map(|(mean, _)| measure::millis(mean)),
             capture_ms = self.stages.map(|stages| measure::millis(stages.capture)),
             encode_ms = self.stages.map(|stages| measure::millis(stages.encode)),
+            encode_max_ms = self.slowest_encode.map(measure::millis),
             send_ms = self.stages.map(|stages| measure::millis(stages.send)),
             "host stream"
         );
@@ -290,7 +402,9 @@ mod tests {
 
         let frame = stages(1, 2, 3);
         assert_eq!(window.frame(3_000, true, frame, start + 400 * MS), None);
-        assert_eq!(window.skipped(start + 600 * MS), None);
+        assert_eq!(window.skipped(WaitsFor::Connection, start + 600 * MS), None);
+        window.repeated(true);
+        window.repeated(false);
         window.recovered(true);
         window.recovered(false);
         assert_eq!(window.frame(1_000, false, frame, start + 800 * MS), None);
@@ -298,12 +412,19 @@ mod tests {
 
         let expected = Report {
             fps: 1.5,
+            repeated: 0.5,
             bitrate: 24_000.0,
-            skipped: 0.5,
+            skipped: Skipped {
+                connection: 0.5,
+                client: 0.0,
+                encoder: 0.0,
+            },
+            screen: None,
             keyframes: 0.5,
             recoveries: 0.5,
             largest: Some(3_000),
             stages: Some(stages(2, 3, 6)),
+            slowest_encode: Some(5 * MS),
             latency: Some((11 * MS, 21 * MS)),
             asked: None,
             client_most: None,
@@ -355,13 +476,31 @@ mod tests {
         let start = Instant::now();
         let mut window = Window::starting_at(start);
 
-        let report = window.skipped(start + 1_000 * MS).unwrap();
+        let report = window
+            .skipped(WaitsFor::Client, start + 1_000 * MS)
+            .unwrap();
 
         assert!(report.fps.abs() < f64::EPSILON);
-        assert!((report.skipped - 1.0).abs() < f64::EPSILON);
+        assert!((report.skipped.client - 1.0).abs() < f64::EPSILON);
+        assert!(report.skipped.encoder.abs() < f64::EPSILON);
         assert_eq!(report.stages, None);
         assert_eq!(report.latency, None);
         assert_eq!(report.largest, None);
+    }
+
+    #[test]
+    fn frames_left_out_while_the_encoder_rests_are_put_down_to_it() {
+        let start = Instant::now();
+        let mut window = Window::starting_at(start);
+
+        let report = window.skipped(WaitsFor::Encoder, start + 1_000 * MS);
+
+        let expected = Skipped {
+            connection: 0.0,
+            client: 0.0,
+            encoder: 1.0,
+        };
+        assert_eq!(report.unwrap().skipped, expected);
     }
 
     #[test]
@@ -369,7 +508,7 @@ mod tests {
         let start = Instant::now();
         let mut window = Window::starting_at(start);
         window.frame(9_999, true, stages(50, 50, 50), start + 1_000 * MS);
-        window.skipped(start + 1_500 * MS);
+        window.skipped(WaitsFor::Connection, start + 1_500 * MS);
 
         let report = window
             .frame(500, false, stages(1, 1, 1), start + 2_000 * MS)
@@ -379,9 +518,40 @@ mod tests {
         // slow one does not.
         assert!((report.fps - 1.0).abs() < f64::EPSILON);
         assert!((report.bitrate - 4_000.0).abs() < f64::EPSILON);
-        assert!((report.skipped - 1.0).abs() < f64::EPSILON);
+        assert!((report.skipped.connection - 1.0).abs() < f64::EPSILON);
         assert!(report.keyframes.abs() < f64::EPSILON);
         assert_eq!(report.largest, Some(500));
         assert_eq!(report.latency, Some((3 * MS, 3 * MS)));
+    }
+
+    #[test]
+    fn a_report_says_what_became_of_every_picture_of_the_screen() {
+        let start = Instant::now();
+        let mut window = Window::starting_at(start);
+        let had = |shown, beyond_rate, missed| {
+            Some(Pictures {
+                shown,
+                beyond_rate,
+                missed,
+            })
+        };
+        window.pictures(had(40, 10, 8));
+        window.pictures(None);
+        window.pictures(had(20, 0, 2));
+
+        let report = window
+            .frame(1, false, stages(1, 1, 1), start + 2_000 * MS)
+            .unwrap();
+        let after = window
+            .frame(1, false, stages(1, 1, 1), start + 3_000 * MS)
+            .unwrap();
+
+        let expected = Screen {
+            fps: 30.0,
+            beyond_rate: 5.0,
+            missed: 5.0,
+        };
+        assert_eq!(report.screen, Some(expected));
+        assert_eq!(after.screen, None);
     }
 }

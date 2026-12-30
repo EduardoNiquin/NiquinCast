@@ -106,6 +106,12 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["a
 # One question over HTTPS (ADR 0074): with the cryptography that everything
 # else here uses, and whom the system trusts.
 ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
+# Only to ask the compositor of a Wayland desktop, on SDL's connection to it,
+# when it showed a frame (ADR 0077). With the library of the system, which is
+# SDL's too, loaded when a program runs: a build needs no package of it.
+wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
 windows = { version = "0.101", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_System_LibraryLoader", "Win32_System_Performance"] }
 # Only to read the rules of the firewall, without unsafe code (ADR 0073).
 windows-registry = "0.101"

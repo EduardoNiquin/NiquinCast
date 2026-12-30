@@ -12,11 +12,95 @@ use std::time::{Duration, Instant};
 use sdl3::render::WindowCanvas;
 use sdl3::sys::properties::SDL_GetPointerProperty;
 use sdl3::sys::render::{SDL_GetRendererProperties, SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER};
-use windows::Win32::Graphics::Dxgi::{DXGI_FRAME_STATISTICS, IDXGISwapChain1};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_FRAME_PRESENTATION_MODE, DXGI_FRAME_PRESENTATION_MODE_COMPOSED,
+    DXGI_FRAME_PRESENTATION_MODE_OVERLAY, DXGI_FRAME_STATISTICS, DXGI_FRAME_STATISTICS_MEDIA,
+    IDXGISwapChain1, IDXGISwapChainMedia,
+};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::Interface;
 
-use super::screen::Statistics;
+use super::screen::Screen;
+use super::statistics::{Counts, Statistics};
+
+/// How often the swap chain is asked which way its frames go.
+const WAY_ASKED_EVERY: Duration = Duration::from_secs(1);
+
+/// Follows the pictures of a window to the screen by the statistics of its
+/// swap chain.
+#[derive(Debug)]
+pub(super) struct Feedback {
+    counts: Counts,
+    /// Which way the frames went when it was asked last, and when that was.
+    way: Option<DXGI_FRAME_PRESENTATION_MODE>,
+    asked: Option<Instant>,
+}
+
+#[allow(
+    clippy::unused_self,
+    reason = "other systems keep what these say themselves"
+)]
+impl Feedback {
+    /// A picture that does not wait for the display may be torn where
+    /// nothing stands between the swap chain and the display.
+    pub(super) const IS_ALWAYS_WHOLE: bool = false;
+
+    pub(super) fn of(_canvas: &WindowCanvas) -> Self {
+        Self {
+            counts: Counts::default(),
+            way: None,
+            asked: None,
+        }
+    }
+
+    /// The statistics are kept without being asked for.
+    pub(super) const fn before_present(&mut self) {}
+
+    /// The number of the picture that was handed over last, if the swap
+    /// chain numbers them.
+    pub(super) fn last_present(&self, canvas: &WindowCanvas) -> Option<u32> {
+        last_present(canvas)
+    }
+
+    /// Tells `screen` what the statistics say now.
+    pub(super) fn tell(&mut self, canvas: &WindowCanvas, screen: &mut Screen) {
+        if let Some(statistics) = statistics(canvas) {
+            self.counts.tell(statistics, screen);
+        }
+        self.follow_the_way(canvas);
+    }
+
+    /// Says in the log which way the frames go to the display, whenever that
+    /// changes: one that the desktop composes is shown a refresh later than
+    /// one that goes there directly (ADR 0077).
+    fn follow_the_way(&mut self, canvas: &WindowCanvas) {
+        let now = Instant::now();
+        let is_due = |asked| now.saturating_duration_since(asked) >= WAY_ASKED_EVERY;
+        if !self.asked.is_none_or(is_due) {
+            return;
+        }
+        self.asked = Some(now);
+        let way = way(canvas);
+        if way.is_some() && way != self.way {
+            tracing::info!(
+                way = way.map(name_of),
+                "the frames of the window go to the display"
+            );
+            self.way = way;
+        }
+    }
+}
+
+/// What the log calls a way to the display.
+const fn name_of(way: DXGI_FRAME_PRESENTATION_MODE) -> &'static str {
+    match way {
+        DXGI_FRAME_PRESENTATION_MODE_COMPOSED => "composed by the desktop",
+        DXGI_FRAME_PRESENTATION_MODE_OVERLAY => "a layer of the display",
+        // Of the others Windows says that none is specified, or that
+        // protected content failed: neither says which way.
+        _ => "not known",
+    }
+}
 
 /// The number the swap chain gave the frame it was last asked to present.
 /// None when SDL draws with something else than Direct3D 11.
@@ -24,7 +108,7 @@ use super::screen::Statistics;
     unsafe_code,
     reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
 )]
-pub(super) fn last_present(canvas: &WindowCanvas) -> Option<u32> {
+fn last_present(canvas: &WindowCanvas) -> Option<u32> {
     let raw = raw_swap_chain(canvas);
     // SAFETY: what SDL keeps under this name is a swap chain of DXGI,
     // alive while its renderer is, which the canvas borrowed shows.
@@ -33,13 +117,30 @@ pub(super) fn last_present(canvas: &WindowCanvas) -> Option<u32> {
     unsafe { swap_chain.GetLastPresentCount() }.ok()
 }
 
+/// Which way the last frame the swap chain showed went to the display.
+#[allow(
+    unsafe_code,
+    reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
+)]
+fn way(canvas: &WindowCanvas) -> Option<DXGI_FRAME_PRESENTATION_MODE> {
+    let raw = raw_swap_chain(canvas);
+    // SAFETY: as in `last_present`.
+    let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }?;
+    let media: IDXGISwapChainMedia = swap_chain.cast().ok()?;
+    let mut said = DXGI_FRAME_STATISTICS_MEDIA::default();
+    // SAFETY: a call on a swap chain that is alive; the statistics are
+    // written where they are asked for.
+    unsafe { media.GetFrameStatisticsMedia(&raw mut said) }.ok()?;
+    Some(said.CompositionMode)
+}
+
 /// What the swap chain says now of the last frame it showed. None when it
 /// says nothing now, as before its first refresh, or nothing at all.
 #[allow(
     unsafe_code,
     reason = "SDL hands out its swap chain as a raw pointer, and DXGI is reached through unsafe calls"
 )]
-pub(super) fn statistics(canvas: &WindowCanvas) -> Option<Statistics> {
+fn statistics(canvas: &WindowCanvas) -> Option<Statistics> {
     let raw = raw_swap_chain(canvas);
     // SAFETY: as in `last_present`.
     let swap_chain = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }?;
@@ -206,6 +307,14 @@ mod tests {
         let device: IDXGIDevice1 = unsafe { swap_chain.GetDevice() }.unwrap();
         // SAFETY: a call on a device that is alive.
         assert_eq!(unsafe { device.GetMaximumFrameLatency() }.unwrap(), 1);
+    }
+
+    #[test]
+    fn a_way_that_windows_does_not_specify_is_not_known() {
+        use windows::Win32::Graphics::Dxgi::DXGI_FRAME_PRESENTATION_MODE_NONE as NONE;
+
+        assert_eq!(name_of(NONE), "not known");
+        assert_ne!(name_of(DXGI_FRAME_PRESENTATION_MODE_COMPOSED), "not known");
     }
 
     #[test]

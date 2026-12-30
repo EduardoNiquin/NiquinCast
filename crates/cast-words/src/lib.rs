@@ -79,8 +79,10 @@ pub struct Stages {
     pub decode: &'static str,
     /// Until the window had it.
     pub show: &'static str,
-    /// Until it was on the screen.
+    /// Until the display refreshed next.
     pub screen: &'static str,
+    /// Refreshes after that one before the desktop showed it.
+    pub desktop: &'static str,
 }
 
 #[cfg(test)]
@@ -121,6 +123,7 @@ mod tests {
                 stages.decode,
                 stages.show,
                 stages.screen,
+                stages.desktop,
             ];
             let said = Trouble::ALL.iter().map(|&each| trouble(each)).chain(own);
             for letter in said.flat_map(str::chars) {

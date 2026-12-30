@@ -16,7 +16,17 @@ workspace = true
 # A window, drawn with SDL3. On Windows it draws with Direct3D 11, on Linux
 # with OpenGL, and shows a picture decoded on the same graphics card without
 # its leaving it, on Linux where the card is NVIDIA's.
-sdl3 = ["dep:cast-core", "dep:libloading", "dep:sdl3", "dep:tracing", "dep:windows"]
+sdl3 = [
+    "dep:cast-core",
+    "dep:libloading",
+    "dep:rustix",
+    "dep:sdl3",
+    "dep:tracing",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+    "dep:windows",
+]
 
 [dependencies]
 cast-core = { workspace = true, optional = true }
@@ -30,6 +40,12 @@ tracing = { workspace = true, optional = true }
 # without it shows what is decoded in memory (ADR 0060).
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = { workspace = true, optional = true }
+# What the compositor of a Wayland desktop says of the frames it showed, and
+# the clock it says it by (ADR 0077).
+rustix = { workspace = true, optional = true }
+wayland-backend = { workspace = true, optional = true }
+wayland-client = { workspace = true, optional = true }
+wayland-protocols = { workspace = true, optional = true }
 
 # Where SDL3 comes from depends on the system. Windows has no place for
 # shared libraries, so it is built from source and becomes part of the

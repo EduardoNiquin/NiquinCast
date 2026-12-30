@@ -289,6 +289,7 @@ impl Renderer for Delayed {
         self.shown = Some(Shown {
             frame: self.presented,
             at: Instant::now() + self.by,
+            every: None,
         });
         Ok(())
     }

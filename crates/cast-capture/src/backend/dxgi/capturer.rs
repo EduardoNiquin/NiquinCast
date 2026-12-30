@@ -7,7 +7,7 @@ use cast_frame::GpuDevice;
 use super::choice::Choice;
 use super::desktop::ChosenDisplay;
 use super::follow::Follower;
-use crate::{CaptureError, Captured, Capturer, Region};
+use crate::{CaptureError, Captured, Capturer, Pictures, Region};
 
 /// Captures one display.
 #[derive(Debug)]
@@ -48,6 +48,10 @@ impl Capturer for DxgiCapturer {
 
     fn region(&self) -> Option<Region> {
         self.display.region()
+    }
+
+    fn pictures(&mut self) -> Option<Pictures> {
+        Some(self.display.pictures())
     }
 
     fn keep_to_memory(&mut self) {

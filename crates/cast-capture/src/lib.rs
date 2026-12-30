@@ -43,6 +43,15 @@ pub trait Capturer: Send {
         None
     }
 
+    /// What became of the pictures the screen has had since this was last
+    /// asked: why fewer frames come than the screen shows pictures.
+    ///
+    /// None where the source does not know, and that is what a source says
+    /// unless it says otherwise.
+    fn pictures(&mut self) -> Option<Pictures> {
+        None
+    }
+
     /// Gives frames in memory alone from now on, for an encoder that takes
     /// none on the graphics card. A frame on the card that waits is left
     /// out, and so is any that comes before the source has changed over.
@@ -68,6 +77,20 @@ pub trait Capturer: Send {
     /// Shows the display with this `id` from now on, or the main one for as
     /// long as that is not there.
     fn show_display(&mut self, _id: &str) {}
+}
+
+/// What became of the pictures a screen had for some time. Those that are not
+/// counted as left out came as frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pictures {
+    /// How many it had.
+    pub shown: u64,
+    /// How many of them were left out because the screen has more than a
+    /// source gives.
+    pub beyond_rate: u64,
+    /// How many of them a newer one had replaced by the time anybody asked
+    /// for a frame, or were of no use.
+    pub missed: u64,
 }
 
 /// A part of a desktop, in the units in which the desktop arranges its

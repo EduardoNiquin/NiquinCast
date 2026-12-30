@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use cast_render::Shown;
+
 /// How many frames a decoder is taken to hold at most. One that is later
 /// than this is of no use to a stream that is watched as it happens.
 const HELD_AT_MOST: usize = 16;
@@ -70,27 +72,49 @@ pub(crate) struct Stages {
     /// Waiting for the renderer and inside it, until it had taken the
     /// frame.
     pub(crate) present: Duration,
-    /// From there until the refresh of the display that began to show it,
-    /// where the system says when that was.
+    /// From there until the display refreshed next, or until it was shown if
+    /// the system does not say how often that is. None where it does not say
+    /// when a frame reached the screen.
     pub(crate) screen: Option<Duration>,
+    /// The whole refreshes that went by after that one before the frame was
+    /// shown: the desktop was still putting it together with what else is on
+    /// the screen, or had other frames before it. None where the system does
+    /// not say how often the display refreshes.
+    pub(crate) desktop: Option<Duration>,
 }
 
 impl Journey {
     /// The stages of a frame that the renderer had taken at `presented`,
-    /// and that reached the screen at `screen` if that is known, if the
+    /// and that reached the screen as `shown` says if that is known, if the
     /// time it spent on the way from its host is known.
-    pub(crate) fn shown_at(&self, presented: Instant, screen: Option<Instant>) -> Option<Stages> {
+    pub(crate) fn shown_at(&self, presented: Instant, shown: Option<Shown>) -> Option<Stages> {
         let arrival = self.arrival;
         let way = arrival.way?;
+        let waited = shown.map(|shown| shown.at.saturating_duration_since(presented));
+        let every = shown.and_then(|shown| shown.every);
+        let desktop = waited
+            .zip(every)
+            .map(|(waited, every)| whole_refreshes(waited, every));
         Some(Stages {
             host: arrival.host,
             path: way.path,
             queue: way.queue,
             decode: self.decoded.saturating_duration_since(arrival.received),
             present: presented.saturating_duration_since(self.decoded),
-            screen: screen.map(|screen| screen.saturating_duration_since(presented)),
+            screen: waited.map(|waited| waited.saturating_sub(desktop.unwrap_or_default())),
+            desktop,
         })
     }
+}
+
+/// How much of `waited` was whole refreshes of a display on which one lasts
+/// `every`.
+fn whole_refreshes(waited: Duration, every: Duration) -> Duration {
+    let since_the_first = waited.as_nanos().checked_rem(every.as_nanos());
+    let since_the_first = since_the_first.and_then(|nanos| u64::try_from(nanos).ok());
+    since_the_first.map_or(Duration::ZERO, |nanos| {
+        waited.saturating_sub(Duration::from_nanos(nanos))
+    })
 }
 
 impl Stages {
@@ -103,6 +127,7 @@ impl Stages {
             + self.decode
             + self.present
             + self.screen.unwrap_or_default()
+            + self.desktop.unwrap_or_default()
     }
 }
 
@@ -157,6 +182,16 @@ mod tests {
         }
     }
 
+    /// The first frame, on the screen `at` a refresh, of which one lasts
+    /// `every`.
+    fn shown(at: Instant, every: Option<Duration>) -> Shown {
+        Shown {
+            frame: 1,
+            at,
+            every,
+        }
+    }
+
     #[test]
     fn the_stages_of_a_frame_add_up_to_its_way() {
         let received = Instant::now();
@@ -166,9 +201,8 @@ mod tests {
             decoded: received + 6 * MS,
         };
 
-        let stages = journey
-            .shown_at(received + 15 * MS, Some(received + 23 * MS))
-            .unwrap();
+        let shown = shown(received + 23 * MS, None);
+        let stages = journey.shown_at(received + 15 * MS, Some(shown)).unwrap();
 
         let expected = Stages {
             host: 4 * MS,
@@ -177,9 +211,28 @@ mod tests {
             decode: 6 * MS,
             present: 9 * MS,
             screen: Some(8 * MS),
+            desktop: None,
         };
         assert_eq!(stages, expected);
         assert_eq!(stages.total(), 57 * MS);
+    }
+
+    #[test]
+    fn whole_refreshes_that_a_frame_waited_are_the_desktops() {
+        let taken = Instant::now();
+        let journey = Journey {
+            arrival: arrival(MS, Some(Way::split(MS, 2 * MS)), taken),
+            decoded: taken,
+        };
+        for (waited, screen, desktop) in [(9, 9, 0), (12, 2, 10), (35, 5, 30)] {
+            let shown = shown(taken + waited * MS, Some(10 * MS));
+
+            let stages = journey.shown_at(taken, Some(shown)).unwrap();
+
+            assert_eq!(stages.screen, Some(screen * MS), "of {waited} ms");
+            assert_eq!(stages.desktop, Some(desktop * MS), "of {waited} ms");
+            assert_eq!(stages.total(), (2 + waited) * MS);
+        }
     }
 
     #[test]
@@ -223,7 +276,7 @@ mod tests {
         };
 
         assert_eq!(
-            journey.shown_at(received + MS, Some(received + 2 * MS)),
+            journey.shown_at(received + MS, Some(shown(received + 2 * MS, None))),
             None
         );
     }

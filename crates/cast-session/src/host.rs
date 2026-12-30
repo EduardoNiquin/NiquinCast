@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
 use cast_core::metrics;
-use cast_frame::{Codec, Frame, PadSlot};
+use cast_frame::{Codec, EncodedFrame, Frame, PadSlot};
 use cast_input::{Gamepads, Injector};
 use cast_proto::{Message, VideoPacket};
 use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
@@ -49,7 +49,7 @@ use self::pads::Pads;
 use self::pointer::ToldPointer;
 use self::rate::RateControl;
 use self::recovery::{Recovered, Recovery};
-use self::report::{Stages, Window};
+use self::report::{Stages, WaitsFor, Window};
 use self::rumbling::Rumbling;
 use self::setback::Setback;
 pub(crate) use self::setback::{PATIENCE as CARD_PATIENCE, PAUSE as CARD_PAUSE};
@@ -471,6 +471,7 @@ impl Serving<'_> {
         // a screen that then stands still would otherwise be left showing
         // an older picture for as long as it does.
         let mut held: Option<Held> = None;
+        let mut waits_for = WaitsFor::Connection;
         let ending = loop {
             let wait = patience_with_the_source(held.is_some(), &still);
             let captured = self.capturer.next_frame(wait)?;
@@ -488,6 +489,7 @@ impl Serving<'_> {
             if let Some(ending) = self.serve_client(&mut requests, &mut pace)? {
                 return Ok(ending);
             }
+            window.pictures(self.capturer.pictures());
             window.client_most(pace.settle(taken));
             if let Some(rate) = &mut rate {
                 self.follow_the_connection(rate, encoder, &mut window, pace.most());
@@ -502,7 +504,7 @@ impl Serving<'_> {
                     // again was no frame of the source, and is not counted.
                     if let Some(Held::Captured(_)) = held.replace(Held::Captured(frame)) {
                         tally.skipped += 1;
-                        if let Some(report) = window.skipped(taken) {
+                        if let Some(report) = window.skipped(waits_for, taken) {
                             report.publish();
                         }
                     }
@@ -520,13 +522,16 @@ impl Serving<'_> {
             // sent by a stream that is to end by now: serving the client may
             // have taken as long as the client liked.
             let is_to_end = until.requested().is_some();
-            if is_to_end || !self.door_is_open(&pace, &setback, last_sent, Instant::now()) {
+            let shut = self.shut_for(&setback, &pace, last_sent);
+            if is_to_end || shut.is_some() {
+                waits_for = shut.unwrap_or(waits_for);
                 held = Some(next);
                 continue;
             }
             let sequence = tally.sent;
             let answer = requests.answer(encoder);
             let Some(compressed) = setback.encode(encoder, next.frame())? else {
+                waits_for = WaitsFor::Encoder;
                 held = Some(next);
                 continue;
             };
@@ -541,18 +546,13 @@ impl Serving<'_> {
             let independent_from = requests.sent(answer, sequence, captured, keyframe, encoded_at);
             let recovered = !keyframe && independent_from < sequence;
             tally.recoveries += u64::from(window.recovered(recovered));
-            let video = VideoPacket {
-                sequence,
-                independent_from,
-                sent: self.clock.told.at(encoded_at),
-                frame: self.clock.stamped(compressed),
-            };
-            let bytes = match messaging::send(self.sender, &Message::Video(video)) {
+            let message = self.message_of(compressed, sequence, independent_from, encoded_at);
+            let bytes = match messaging::send(self.sender, &message) {
                 Ok(bytes) => bytes,
                 Err(failure) => return self.after(failure),
             };
             tally.sent += 1;
-            tally.repeated += u64::from(again);
+            tally.repeated += u64::from(window.repeated(again));
             last_sent = Instant::now();
             pace.sent(last_sent);
             let sent = Sent {
@@ -573,23 +573,31 @@ impl Serving<'_> {
         Ok(ending)
     }
 
-    /// Whether a frame may be encoded and sent at `now`: the client is due
-    /// one by `pace`, the encoder is not at rest after a `setback`, and the connection has room for it or has had none for
-    /// so long since `last_sent` that it goes anyway.
-    ///
-    /// A picture sent again, a keyframe that is asked for, and a frame that
-    /// answers frames the client lacks, wait for `pace` too: the decoder
-    /// has to decode them as it does any frame.
-    fn door_is_open(
-        &mut self,
-        pace: &Pace,
-        setback: &Setback,
-        last_sent: Instant,
-        now: Instant,
-    ) -> bool {
-        let waited_for_long = now.saturating_duration_since(last_sent) >= SKIPPING_PATIENCE;
-        let is_due = pace.allows(now) && setback.allows(now);
-        is_due && (!self.sender.is_congested() || waited_for_long)
+    /// What the next frame has to wait for now, of an encoder after a
+    /// `setback` and for a client of this `pace`, with the last one gone at
+    /// `last_sent`.
+    fn shut_for(&mut self, setback: &Setback, pace: &Pace, last_sent: Instant) -> Option<WaitsFor> {
+        let now = Instant::now();
+        let idle = now.saturating_duration_since(last_sent);
+        let is_congested = || self.sender.is_congested();
+        shut_for(setback.allows(now), pace.allows(now), idle, is_congested)
+    }
+
+    /// The message that carries the frame numbered `sequence`, `compressed` by
+    /// `encoded_at` and decoded without any before `independent_from`.
+    fn message_of(
+        &self,
+        compressed: EncodedFrame,
+        sequence: u64,
+        independent_from: u64,
+        encoded_at: Instant,
+    ) -> Message {
+        Message::Video(VideoPacket {
+            sequence,
+            independent_from,
+            sent: self.clock.told.at(encoded_at),
+            frame: self.clock.stamped(compressed),
+        })
     }
 
     /// Tells `encoder` what `rate` decides it should keep to now, by what
@@ -871,6 +879,30 @@ fn patience_with_the_source(is_one_held: bool, still: &StillPicture) -> Duration
     })
 }
 
+/// What a frame has to wait for before it is encoded and sent: until the
+/// encoder is given one again after it failed, which `is_working` says, until
+/// the client is due one, which `is_due` says, and until the connection has
+/// room for it, unless it `is_congested` while no frame has gone for so long,
+/// `idle`, that one goes anyway. None if it may go.
+///
+/// A picture sent again, a keyframe that is asked for, and a frame that
+/// answers frames the client lacks, wait for the client too: the decoder has
+/// to decode them as it does any frame.
+fn shut_for(
+    is_working: bool,
+    is_due: bool,
+    idle: Duration,
+    is_congested: impl FnOnce() -> bool,
+) -> Option<WaitsFor> {
+    if !is_working {
+        return Some(WaitsFor::Encoder);
+    }
+    if !is_due {
+        return Some(WaitsFor::Client);
+    }
+    (idle < SKIPPING_PATIENCE && is_congested()).then_some(WaitsFor::Connection)
+}
+
 /// The picture `still` holds, as a frame to send again, if it is due now
 /// by the time it stood or to answer what the client asked in `requests`:
 /// a client that lacks frames waits for the next one, which a screen that
@@ -920,6 +952,28 @@ pub(crate) struct Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_says_what_it_waits_for() {
+        let none = Duration::ZERO;
+
+        assert_eq!(shut_for(true, true, none, || false), None);
+        let congested = |is_working, is_due, idle| shut_for(is_working, is_due, idle, || true);
+        assert_eq!(congested(true, true, none), Some(WaitsFor::Connection));
+        assert_eq!(congested(true, false, none), Some(WaitsFor::Client));
+        assert_eq!(congested(false, false, none), Some(WaitsFor::Encoder));
+        // One goes now and then, however little the connection carries. But
+        // for the others there is no such hurry.
+        assert_eq!(congested(true, true, SKIPPING_PATIENCE), None);
+        assert_eq!(
+            congested(true, false, SKIPPING_PATIENCE),
+            Some(WaitsFor::Client)
+        );
+        assert_eq!(
+            congested(false, true, SKIPPING_PATIENCE),
+            Some(WaitsFor::Encoder)
+        );
+    }
 
     #[test]
     fn a_stream_starts_with_a_keyframe_and_gets_no_other_unasked() {

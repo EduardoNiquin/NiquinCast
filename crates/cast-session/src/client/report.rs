@@ -49,6 +49,7 @@ struct Window {
     present: Span,
     /// Of the frames whose time to the screen is known.
     screen: Span,
+    desktop: Span,
     latency: Span,
     /// From capture to the player, of what was heard.
     sound: Span,
@@ -149,6 +150,9 @@ impl Meter {
         if let Some(screen) = stages.screen {
             measured.window.screen.add(screen);
         }
+        if let Some(desktop) = stages.desktop {
+            measured.window.desktop.add(desktop);
+        }
         measured.window.latency.add(stages.total());
         measured.latency.add(stages.total());
     }
@@ -182,6 +186,7 @@ impl Meter {
                 decode: window.decode.mean()?,
                 present: window.present.mean()?,
                 screen: window.screen.mean(),
+                desktop: window.desktop.mean(),
             })
         };
         let skipped = replaced
@@ -238,6 +243,7 @@ impl Window {
             decode: Span::default(),
             present: Span::default(),
             screen: Span::default(),
+            desktop: Span::default(),
             latency: Span::default(),
             sound: Span::default(),
             guessed: 0,
@@ -271,6 +277,7 @@ impl Report {
                 (names.decode, Some(stages.decode)),
                 (names.show, Some(stages.present)),
                 (names.screen, stages.screen),
+                (names.desktop, stages.desktop),
             ];
             let known = known.into_iter();
             let each: Vec<_> = known
@@ -304,6 +311,9 @@ impl Report {
             if let Some(screen) = stages.screen {
                 metrics::duration("client.latency.screen", screen);
             }
+            if let Some(desktop) = stages.desktop {
+                metrics::duration("client.latency.desktop", desktop);
+            }
         }
         if let Some(round_trip) = self.round_trip {
             metrics::duration("client.round_trip", round_trip);
@@ -327,6 +337,10 @@ impl Report {
             screen_ms = self
                 .stages
                 .and_then(|stages| stages.screen)
+                .map(measure::millis),
+            desktop_ms = self
+                .stages
+                .and_then(|stages| stages.desktop)
                 .map(measure::millis),
             round_trip_ms = self.round_trip.map(measure::millis),
             sound_ms = self.sound.map(|sound| measure::millis(sound.latency)),
@@ -353,14 +367,16 @@ mod tests {
             decode: decode * MS,
             present: present * MS,
             screen: None,
+            desktop: None,
         }
     }
 
     /// Like [`stages`], on a system that said when the frame reached the
-    /// screen.
-    fn to_the_screen(stages: Stages, screen: u32) -> Stages {
+    /// screen, and how often the display refreshes.
+    fn to_the_screen(stages: Stages, screen: u32, desktop: u32) -> Stages {
         Stages {
             screen: Some(screen * MS),
+            desktop: Some(desktop * MS),
             ..stages
         }
     }
@@ -515,15 +531,17 @@ mod tests {
     fn the_time_to_the_screen_is_of_the_frames_it_is_known_of() {
         let start = Instant::now();
         let meter = Meter::starting_at(start);
-        meter.presented(Some(to_the_screen(stages(1, 1, 1, 1, 1), 6)));
-        meter.presented(Some(to_the_screen(stages(1, 1, 1, 1, 1), 10)));
+        meter.presented(Some(to_the_screen(stages(1, 1, 1, 1, 1), 6, 0)));
+        meter.presented(Some(to_the_screen(stages(1, 1, 1, 1, 1), 10, 16)));
         meter.presented(Some(stages(2, 2, 2, 2, 2)));
 
         let report = meter.report_if_due(0, start + 1_000 * MS).unwrap();
 
         let stages = report.stages.unwrap();
         assert_eq!(stages.screen, Some(8 * MS));
-        assert_eq!(report.latency, Some((12 * MS, 15 * MS)));
+        assert_eq!(stages.desktop, Some(8 * MS));
+        let latency = report.latency.unwrap();
+        assert_eq!(latency.1, 31 * MS);
     }
 
     #[test]
@@ -544,15 +562,15 @@ mod tests {
             bitrate: 2_340_000.0,
             skipped: 0.0,
             lost: 0.0,
-            stages: Some(to_the_screen(stages(9, 138, 152, 6, 7), 12)),
-            latency: Some((324 * MS, 400 * MS)),
+            stages: Some(to_the_screen(stages(9, 138, 152, 6, 7), 5, 17)),
+            latency: Some((334 * MS, 400 * MS)),
             round_trip: Some(276 * MS),
             sound: None,
         };
 
         assert_eq!(
             report.caption(&ENGLISH),
-            "60 fps \u{b7} 2.3 Mbit/s \u{b7} 324 ms (host 9 + path 138 + queue 152 + decode 6 + show 7 + screen 12)"
+            "60 fps \u{b7} 2.3 Mbit/s \u{b7} 334 ms (host 9 + path 138 + queue 152 + decode 6 + show 7 + screen 5 + desktop 17)"
         );
     }
 

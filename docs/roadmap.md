@@ -869,12 +869,27 @@ Then:
   - [x] A stream of HEVC that the card gives up on where the processor
         decodes H.264 alone, as on Fedora: the client connects again without
         HEVC ([ADR 0076](adr/0076-streams-that-go-on.md))
-- [ ] The Linux client says when a frame reached the screen and when the
+- [x] The Linux client says when a frame reached the screen and when the
       display refreshes, as the Windows one does, and so shows the newest
       frame just before each refresh: Wayland's `wp_presentation`, which
-      SDL does not use
-      ([ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
-      [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md))
+      SDL does not use, asked on SDL's own connection. On both systems it is
+      learned how long before a refresh that is, and frames no longer wait
+      behind one another after one was late. A test pattern of 1080p took 19
+      to 31 ms from capture to screen in KWin without a display, and 45 to 57
+      before ([ADR 0077](adr/0077-on-time-everywhere.md))
+  - [ ] Measured on the laptop with Windows and on a real desktop of Wayland,
+        by the procedure of [ADR 0077](adr/0077-on-time-everywhere.md): in a
+        window, in full screen, and with `--no-vsync`, with the client of
+        before and this one. Without a display, `--no-vsync` was quicker, at 15
+        to 17 ms, and nobody knows yet why
+  - [ ] The host captures at the moment that suits the display of its client:
+        half a refresh is lost on average, 8 ms at 60 Hz, because the two know
+        nothing of each other. The client would have to say when its display
+        refreshes, which the protocol has no message for
+  - [ ] On Windows, a late frame shown at once where nothing tears, as on
+        Wayland: while the desktop composes the window, which its swap chain
+        says. Windows changes that when it likes, so it has to be tried on a
+        real display first
 - [x] Run-time choice among the backends compiled in. Most of it was there:
       this step let the processor go on where a card gives up, kept H.264
       within the level its decoders know, and gave both programs `check`,
@@ -1134,7 +1149,23 @@ it is in the way, or between steps.
 - [ ] A picture in heavy motion for minutes, looked at and measured: a film or
       a game that fills the bitrate. From the Windows host the seconds with
       most motion had 21 to 43 frames of the 60 asked for: whether its
-      screen gave no more, or the capture falls short, is not known
+      screen gave no more, or the capture falls short, is not known. The line
+      `host stream` answers it now, by the procedure of
+      [ADR 0078](adr/0078-a-picture-in-heavy-motion.md)
+  - [x] What NVENC makes of it, measured with a film, a game and a document
+        made up for it, from 5 to 40 Mbit/s: a lower floor on quality gives a
+        game 2 dB more at 40 Mbit/s for no time, and a second pass gives text
+        in H.264 up to 2 dB more for half a millisecond
+        ([ADR 0078](adr/0078-a-picture-in-heavy-motion.md))
+  - [ ] Capture on Windows goes on while a frame is encoded, if the trial shows
+        that pictures are missed because of it
+  - [ ] The most a stream takes by default follows the size of the screen:
+        1440p needs one and a half times what 1080p does for the same picture,
+        and 40 Mbit/s gives a game at 1080p 2 dB more than the 20 of now. How
+        much of a connection a stream takes unasked is the user's to decide
+  - [ ] Colours at full size (4:4:4), for coloured letters: a format of its
+        own in frames, decoders and windows, and a word between client and host
+  - [ ] The floor of Media Foundation, still 22, measured as NVENC's was
 - [x] A host on Windows may not get its port: the laptop refuses those around
       47800, though `netstat` shows nobody on them; perhaps the mirrored
       network of WSL keeps them. The error says so and how to see which ones are

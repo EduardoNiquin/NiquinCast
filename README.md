@@ -293,7 +293,7 @@ and lost, and how long a frame takes, stage by stage. The client also says
 it in the title of its window:
 
 ```text
-NiquinCast · 60 fps · 12.3 Mbit/s · 20 ms (host 5 + path 1 + queue 0 + decode 6 + show 0 + screen 8) · sound 41 ms
+NiquinCast · 60 fps · 12.3 Mbit/s · 23 ms (host 5 + path 1 + queue 0 + decode 1 + show 8 + screen 8 + desktop 0) · sound 41 ms
 ```
 
 Its window speaks Spanish on a system that does, there and where it says why there
@@ -325,11 +325,13 @@ ready and `show` the time until the window had it, with the wait for the
 display: the window shows a frame at a refresh of the display, so that the
 picture is never torn, and `--no-vsync` shows each one at once, sooner but
 where the screen may tear. Where the system says when the display
-refreshes, as on Windows, the window is handed the newest frame just
-before each refresh, and `show` holds the wait for that moment. `screen` is the time from there until the
-refresh of the display that began to show it, on Windows, which says when
-that was; elsewhere the system does not say, and the caption has no
-`screen`. `sound` is how old the sound is when the system is handed it, which
+refreshes, as Windows and the desktops of Wayland do, the window is handed the
+newest frame just before each refresh, and `show` holds the wait for that
+moment. `screen` is the time from there until the display refreshed next, and
+`desktop` that of the whole refreshes after it before the frame was seen: a
+window beside others waits one there while the desktop puts the screen
+together, and one in full screen may wait none. On X11 the system does not
+say, and the caption has neither. `sound` is how old the sound is when the system is handed it, which
 takes some more time to play it; the client's line in the log says it beside
 the other (`sound_ms`, `latency_ms`), with how many pieces of 10 ms a second
 were guessed because they had not come (`sound_guessed`). The host's own line splits
@@ -338,14 +340,20 @@ sent a second, how many frames that let a client that lacked some go on
 without one (`recoveries`), and how large its largest frame was
 (`keyframes`, `largest_kb`), and says what the encoder was asked for (`asked_mbit`,
 `asked_fps`) and what the connection was found to carry (`carried_mbit`,
-once it has found a limit). When the link cannot carry
+once it has found a limit). It also says how many pictures its screen had each
+second (`screen_fps`), and what became of those it did not send: more than the
+host asks for (`beyond_rate`), replaced by a newer one while the host was busy
+(`missed`), or left out for the connection (`skipped_for_connection`),
+because the client decodes no more (`skipped_for_client`) or while an encoder
+that failed is about to be tried again (`skipped_for_encoder`). `repeated` counts
+pictures sent again, and `encode_max_ms` is the slowest frame to encode. When the link cannot carry
 every frame even so, the host skips some instead of falling behind; the
 client does the same with frames that arrive faster than it can show them,
 and leaves frames out when its decoder falls more than 100 ms behind. Both
 count as skipped; frames that never arrive count as lost. A client whose
 decoder is why it fell behind tells its host how many frames a second it
 decodes, and asks for more again once its decoder has room for them. The
-host sends it no more than that, leaves the others out as skipped, and
+host sends it no more than that, leaves the others out, and
 says in its line how many it was asked for (`client_fps`).
 
 Each program also writes everything it logs, and the same numbers as one
