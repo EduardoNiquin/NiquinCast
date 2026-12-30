@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **17**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **18**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -102,6 +102,8 @@ The first message each side sends.
 | version | `u16` | Protocol version of the sender |
 | count | `u8` | Number of codecs that follow |
 | codecs | `count` × `u8` | Codec identifiers, see [Video](#video) |
+| window | `u64`, or nothing | From a client: a number drawn by lot, the same for as long as its window is open |
+| age | time, or nothing | How long ago that window was opened |
 
 A host lists the codecs it can send, the one it wants most first. A client
 lists the codecs it can show. One that lists none comes to
@@ -113,6 +115,12 @@ version: a side that reads another version reads no further, so that the
 difference in versions is what it reports. Between sides of the same version,
 a codec identifier that is not in the table and extra bytes are errors. A
 codec listed twice counts once.
+
+The window and its age come together or not at all, and the message ends after
+them. A host sends none, nor does a client that comes to pair. Without them a
+client counts as a window that was opened just now. They tell the windows of one
+client apart, which all prove the same identity, and give none of them any
+right ([ADR 0076](adr/0076-streams-that-go-on.md)).
 
 ### What never changes
 
@@ -233,7 +241,7 @@ others why not.
 |---|---|---|
 | Busy | `0x00` | Another client is streamed to |
 | No screen | `0x01` | The screen could not be opened, or could no longer be captured or encoded |
-| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one, or it may do something else from now on and has to connect again. It may come in the middle of a stream |
+| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one, or it may do something else from now on and has to connect again. It may come in the middle of a stream. Also to a window that is back after it had lost its connection, when another one of the client that was opened later has the stream |
 | Unpaired | `0x03` | The host does not know the client. It may come in the middle of a stream, when the host has forgotten it |
 | Not inviting | `0x04` | The client came to [pair](#pairing), and the host has no code: it shows none, or the one it showed was used, ran out or was guessed wrong too often |
 | Wrong code | `0x05` | The client came to pair, and its proof was not the right one |

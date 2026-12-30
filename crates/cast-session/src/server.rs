@@ -10,6 +10,7 @@
 
 mod attendance;
 mod eviction;
+mod opened;
 mod opening;
 mod pairing;
 mod place;
@@ -27,10 +28,11 @@ use cast_proto::Refusal;
 use cast_transport::{Accepted, Connection, Listener};
 
 use self::attendance::Attendance;
+use self::opened::Opened;
 pub use self::place::Place;
-use self::place::{Claim, Held};
+use self::place::{Claim, Claimant, Held};
 use self::visit::Visit;
-use crate::handshake::{self, Outcome};
+use crate::handshake::{self, Greeting, Outcome};
 use crate::host::{self, Ending, HostStages, Until};
 use crate::stop::RequestOnDrop;
 use crate::{SessionError, StopSignal, farewell};
@@ -92,7 +94,9 @@ pub trait StageFactory: Send + Sync {
 /// busy, and one that speaks another version, that shares no codec, or that
 /// there is no screen for, is told that. A client that connects again while
 /// it is streamed to, as after a crash, takes over from its own older
-/// connection, and from nobody else's.
+/// connection, and from nobody else's. Of several windows of one client the
+/// one that was opened last is streamed to: an older one that had lost its
+/// connection and is back does not take the stream from it.
 ///
 /// A stream that fails ends for its client alone. What clients do that is
 /// none of the host's doing is logged at `debug`: anybody who reaches the
@@ -238,7 +242,7 @@ impl Reception<'_> {
         connection: &mut Connection,
         visit: &Visit,
     ) -> Result<Admission<'_>, SessionError> {
-        handshake::greet(connection, &self.codecs)?;
+        handshake::greet(connection, Greeting::with(&self.codecs))?;
         // Told before it has said a word, so that a stranger costs no more
         // than that, unless it may have come to pair.
         if let Err(why) = self.is_to_come_in(client)
@@ -247,13 +251,17 @@ impl Reception<'_> {
             return Ok(Admission::Refused(why));
         }
         let limits = handshake::PROTOCOL_LIMITS;
-        let shown = match handshake::hear_the_greeting(connection, limits, self.stop)? {
-            Outcome::Greeted(shown) => shown,
+        let Greeting {
+            codecs: shown,
+            window,
+        } = match handshake::hear_the_greeting(connection, limits, self.stop)? {
+            Outcome::Greeted(greeting) => greeting,
             Outcome::Stopped => return Ok(Admission::Stopped),
         };
         if shown.is_empty() {
             return Ok(Admission::Pairing);
         }
+        let opened = Opened::said_by(window, Instant::now());
         let may = match self.is_to_come_in(client) {
             Ok(may) => may,
             Err(why) => return Ok(Admission::Refused(why)),
@@ -262,8 +270,14 @@ impl Reception<'_> {
         // An older connection of the client may wait for the user of this
         // machine, and this one waits for it.
         visit.may_stay();
-        let (route, eviction) = (&connection.route, visit.eviction());
-        let claim = self.place.claim(client, may, route, eviction, self.stop);
+        let claimant = Claimant {
+            client,
+            may,
+            opened,
+            eviction: visit.eviction().clone(),
+            route: connection.route.clone(),
+        };
+        let claim = self.place.claim(claimant, self.stop);
         if !matches!(claim, Claim::Granted(_)) {
             visit.is_over(Instant::now());
         }

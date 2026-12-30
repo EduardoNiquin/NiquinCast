@@ -243,13 +243,18 @@ fn a_stopped_client_tells_its_host_that_it_left() {
     let greeting = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
 
     connection
         .sender
         .send(Delivery::Reliable, greeting.encode())
         .unwrap();
-    assert_eq!(next_message(&mut connection), Some(greeting));
+    let said = next_message(&mut connection);
+    assert!(
+        matches!(&said, Some(Message::Hello { codecs, .. }) if codecs == &[Codec::Raw]),
+        "it said {said:?}"
+    );
     stop.request();
 
     client.finished().unwrap();
@@ -286,6 +291,7 @@ fn a_host_takes_no_video_from_its_client() {
     let greeting = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
 
     client

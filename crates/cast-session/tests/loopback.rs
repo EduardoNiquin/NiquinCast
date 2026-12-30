@@ -426,7 +426,12 @@ fn host_outcome(messages: &[Vec<u8>], ending: Ending) -> Result<HostSummary, Ses
 /// The greeting of a peer that speaks `version` and has the raw codec.
 fn hello(version: u16) -> Vec<u8> {
     let codecs = vec![Codec::Raw];
-    Message::Hello { version, codecs }.encode()
+    Message::Hello {
+        version,
+        codecs,
+        window: None,
+    }
+    .encode()
 }
 
 fn greeting() -> Vec<u8> {
@@ -438,6 +443,7 @@ fn greeting_with(codecs: &[Codec]) -> Vec<u8> {
     Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: codecs.to_vec(),
+        window: None,
     }
     .encode()
 }
@@ -1090,6 +1096,7 @@ fn host_greets_then_sends_frames_numbered_from_zero_and_closes() {
         Message::Hello {
             version: PROTOCOL_VERSION,
             codecs: vec![Codec::Raw],
+            window: None
         }
     );
     assert_eq!(

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use cast_codec::Decoder;
 use cast_frame::{Codec, Frame};
-use cast_proto::{Message, VideoPacket};
+use cast_proto::{Message, VideoPacket, Window};
 use cast_transport::{Connection, MessageReceiver};
 
 use super::backlog::{Backlog, Waiting};
@@ -21,7 +21,7 @@ use super::verdict::Verdict;
 use super::voice::Voice;
 use super::{Ready, Shown};
 use crate::clock::ClockSync;
-use crate::handshake::{self, Outcome};
+use crate::handshake::{self, Greeting, Outcome};
 use crate::latest::Latest;
 use crate::measure;
 use crate::messaging::{self, Incoming};
@@ -40,6 +40,8 @@ pub(super) struct Reception<'a> {
     pub(super) decoders: &'a mut [Box<dyn Decoder>],
     /// Where the sound of the stream is put, if it is played.
     pub(super) hearing: Option<&'a mut Hearing>,
+    /// Which window of this machine the stream is for.
+    pub(super) window: Window,
 }
 
 /// What became of the frames of a stream that never reached the renderer.
@@ -86,14 +88,20 @@ impl Reception<'_> {
         } = stream;
         let shown: Vec<Codec> = self.decoders.iter().map(|each| each.codec()).collect();
         let limits = handshake::PROTOCOL_LIMITS;
-        let outcome = handshake::perform(&mut self.connection, &shown, limits, stop)?;
+        let greeting = Greeting {
+            codecs: shown.clone(),
+            window: Some(self.window),
+        };
+        let outcome = handshake::perform(&mut self.connection, greeting, limits, stop)?;
         let Connection {
             sender,
             mut receiver,
             ..
         } = self.connection;
         let decoder = match outcome {
-            Outcome::Greeted(offered) => {
+            Outcome::Greeted(Greeting {
+                codecs: offered, ..
+            }) => {
                 let decoder = decoder_for(self.decoders, &offered, &shown)?;
                 // It may hold a picture of the stream before.
                 decoder.begin_anew();

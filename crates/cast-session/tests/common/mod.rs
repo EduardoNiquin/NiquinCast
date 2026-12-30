@@ -482,6 +482,7 @@ impl NotingClient {
         let hello = Message::Hello {
             version: PROTOCOL_VERSION,
             codecs,
+            window: None,
         };
         host.hand(vec![(hello.encode(), Instant::now())]);
         assert!(matches!(

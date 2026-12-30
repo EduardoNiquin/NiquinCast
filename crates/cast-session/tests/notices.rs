@@ -42,7 +42,14 @@ fn say(peer: &mut Connection, message: &Message) {
 /// Greets the client at the other end of `host` as a host of `version`.
 fn greet(host: &mut Connection, version: u16) {
     let codecs = vec![Codec::Raw];
-    say(host, &Message::Hello { version, codecs });
+    say(
+        host,
+        &Message::Hello {
+            version,
+            codecs,
+            window: None,
+        },
+    );
     assert!(matches!(next_message(host), Some(Message::Hello { .. })));
 }
 

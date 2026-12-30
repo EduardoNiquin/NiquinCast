@@ -129,7 +129,15 @@ impl Host {
         let mut connection = self.address.connect(client(number));
         let codecs = codecs.to_vec();
         let version = PROTOCOL_VERSION;
-        say(&mut connection, Message::Hello { version, codecs }.encode());
+        say(
+            &mut connection,
+            Message::Hello {
+                version,
+                codecs,
+                window: None,
+            }
+            .encode(),
+        );
         connection
     }
 

@@ -35,6 +35,7 @@ mod unsaid;
 mod verdict;
 mod voice;
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,7 @@ use cast_audio::Player;
 use cast_codec::Decoder;
 use cast_core::metrics;
 use cast_frame::{Codec, Frame, PadSlot};
+use cast_proto::Window;
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits, Route};
 use cast_words::{Language, Words};
@@ -227,6 +229,9 @@ impl ClientPipeline {
             presented: 0,
             replaced: 0,
             tally: Tally::default(),
+            // Keyed by lot, and that is all it is for.
+            number: RandomState::new().build_hasher().finish(),
+            opened: started,
         };
         let mut seat = Seat { renderer, player };
         let mut next = connection;
@@ -268,7 +273,7 @@ impl ClientPipeline {
             break Err(gone);
         };
         ended?;
-        Ok(client.summary(started))
+        Ok(client.summary())
     }
 }
 
@@ -297,6 +302,9 @@ struct Client {
     /// Frames that a newer one replaced before they were.
     replaced: u64,
     tally: Tally,
+    /// What its host knows the window by, among those of this machine.
+    number: u64,
+    opened: Instant,
 }
 
 impl Client {
@@ -325,6 +333,8 @@ impl Client {
             presented,
             replaced,
             tally,
+            number,
+            opened,
         } = self;
         meter.begin_anew(Instant::now());
         if let Some(hearing) = hearing {
@@ -336,6 +346,10 @@ impl Client {
             connection,
             decoders,
             hearing: hearing.as_mut(),
+            window: Window {
+                number: *number,
+                age: opened.elapsed(),
+            },
         };
         let frames = Latest::new();
         // Raised by the thread that presents when the other one has to end:
@@ -449,14 +463,14 @@ impl Client {
         true
     }
 
-    /// Sums up what this client showed since it `started`, and says so.
-    fn summary(&self, started: Instant) -> ClientSummary {
+    /// Sums up what this client showed since it was opened, and says so.
+    fn summary(&self) -> ClientSummary {
         let summary = ClientSummary {
             frames_presented: self.presented,
             frames_skipped: self.replaced.saturating_add(self.tally.skipped),
             frames_lost: self.tally.lost,
             latency: self.meter.latency(),
-            duration: started.elapsed(),
+            duration: self.opened.elapsed(),
         };
         tracing::info!(
             frames_presented = summary.frames_presented,

@@ -56,7 +56,7 @@ use self::shown::Shown;
 pub use self::sound::HostSound;
 use self::still::{Sent, StillPicture};
 use crate::clock::StreamClock;
-use crate::handshake::{self, Outcome};
+use crate::handshake::{self, Greeting, Outcome};
 use crate::messaging::VERDICT_PATIENCE;
 use crate::rumbles::Rumbles;
 use crate::{SessionError, StopSignal, farewell, messaging};
@@ -260,8 +260,13 @@ fn greet_and_stream(
     stop: &StopSignal,
 ) -> Result<(Ending, Tally), SessionError> {
     let offered: Vec<Codec> = stages.encoders.iter().map(|e| e.codec()).collect();
-    match handshake::perform(connection, &offered, handshake::PROTOCOL_LIMITS, stop)? {
-        Outcome::Greeted(shown) => {
+    match handshake::perform(
+        connection,
+        Greeting::with(&offered),
+        handshake::PROTOCOL_LIMITS,
+        stop,
+    )? {
+        Outcome::Greeted(Greeting { codecs: shown, .. }) => {
             let epoch = stages.capturer.epoch();
             // Nobody is served here who could take its place, or would.
             let never = StopSignal::new();

@@ -172,6 +172,7 @@ fn arrivals(mut connection: Connection, started: Instant) -> Vec<Arrival> {
     let greeting = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Hevc],
+        window: None,
     };
     connection
         .sender

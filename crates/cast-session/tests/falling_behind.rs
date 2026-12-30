@@ -268,6 +268,7 @@ fn a_client_that_is_seconds_behind_when_its_host_closes_shows_the_stream_to_its_
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     };
     host.hand(vec![(hello.encode(), Instant::now())]);
     for frame in 0..4 {

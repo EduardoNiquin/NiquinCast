@@ -88,6 +88,7 @@ fn streaming(
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Hevc],
+        window: None,
     };
     let sender = &mut client.sender;
     sender.send(Delivery::Reliable, hello.encode()).unwrap();

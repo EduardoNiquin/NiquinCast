@@ -122,6 +122,7 @@ fn greet_with(host: &mut Connection, codecs: &[Codec]) -> Vec<Codec> {
     let hello = Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: codecs.to_vec(),
+        window: None,
     };
     say(host, &hello);
     match next_message(host) {
@@ -238,6 +239,45 @@ fn a_client_that_was_forgotten_meanwhile_is_told_so_and_does_not_come_back() {
 }
 
 #[test]
+fn a_client_that_is_back_says_that_it_is_the_same_window() {
+    let hears_from = |host: &mut Connection| {
+        say(
+            host,
+            &Message::Hello {
+                version: PROTOCOL_VERSION,
+                codecs: vec![Codec::Raw],
+                window: None,
+            },
+        );
+        match next_message(host) {
+            Some(Message::Hello {
+                window: Some(window),
+                ..
+            }) => window,
+            other => panic!("the client said {other:?} for a greeting"),
+        }
+    };
+    let watched = Watched::default();
+    let (client, mut host, way) = client_on(&watched);
+
+    let first = hears_from(&mut host);
+    drop(host);
+    let mut host = way.leads_to_a_host();
+    let back = hears_from(&mut host);
+    host.sender.close().unwrap();
+    client.finished().unwrap();
+
+    assert_eq!(back.number, first.number);
+    // It lost the first connection between the two.
+    assert!(back.age > first.age, "{back:?} after {first:?}");
+    // Another window is another one.
+    let (client, mut host, _way) = client_on(&Watched::default());
+    assert_ne!(hears_from(&mut host).number, first.number);
+    host.sender.close().unwrap();
+    client.finished().unwrap();
+}
+
+#[test]
 fn a_client_that_its_host_or_its_user_parts_with_does_not_come_back() {
     for refusal in [Refusal::Busy, Refusal::Replaced, Refusal::Unpaired] {
         let watched = Watched::default();
@@ -291,7 +331,14 @@ fn a_host_that_greets_and_goes_is_not_connected_to_at_once_each_time() {
         let (mut host, connection) = loopback::pair(ROOMY);
         let codecs = vec![Codec::Raw];
         let version = PROTOCOL_VERSION;
-        say(&mut host, &Message::Hello { version, codecs });
+        say(
+            &mut host,
+            &Message::Hello {
+                version,
+                codecs,
+                window: None,
+            },
+        );
         thread::spawn(move || {
             // The client says its greeting first.
             next_message(&mut host);
