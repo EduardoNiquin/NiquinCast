@@ -6,7 +6,6 @@
 //!
 //! The answer is remembered, so that the next time nobody is asked.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,13 +14,13 @@ use ashpd::desktop::screencast::{
     StartCastOptions,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, ResponseError, Session};
-use cast_core::answers;
 use cast_frame::Size;
 use futures_util::StreamExt;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use super::answer::Answer;
 use super::frames::Frames;
 use super::stream::Source;
 use crate::{CaptureError, Region};
@@ -46,14 +45,18 @@ impl Shared {
     /// Asks the desktop for a screen, which may make it ask its user, and
     /// returns where the screen is offered.
     ///
-    /// What the user answered is remembered in the file `memory`. Once the
-    /// screen is no longer shared, `frames` is told that the stream is over.
+    /// The desktop is shown the `answer` from before, if there is one, and
+    /// what it gives for it is left there. Once the screen is no longer
+    /// shared, `frames` is told that the stream is over.
     ///
     /// # Errors
     ///
     /// Returns [`CaptureError::Refused`] when the user says no, and another
     /// [`CaptureError`] when the portal cannot be reached or fails.
-    pub(super) fn ask(memory: &Path, frames: Arc<Frames>) -> Result<(Self, Source), CaptureError> {
+    pub(super) fn ask(
+        answer: &mut Answer,
+        frames: Arc<Frames>,
+    ) -> Result<(Self, Source), CaptureError> {
         // One thread is plenty: it only carries a few messages.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -66,7 +69,7 @@ impl Shared {
         // session as giving it up does.
         let (give_up, leaving) = oneshot::channel();
         let (watching, source, region) = runtime
-            .block_on(negotiate(memory, leaving, frames))
+            .block_on(negotiate(answer, leaving, frames))
             .map_err(refusal)?;
         let shared = Self {
             runtime,
@@ -104,7 +107,7 @@ impl Drop for Shared {
 /// Returns the task that holds the session, which `leaving` ends, where the
 /// screen is offered, and where it is on the desktop.
 async fn negotiate(
-    memory: &Path,
+    answer: &mut Answer,
     leaving: oneshot::Receiver<()>,
     frames: Arc<Frames>,
 ) -> Result<(JoinHandle<()>, Source, Option<Region>), ashpd::Error> {
@@ -127,23 +130,23 @@ async fn negotiate(
     let _ = watching_began.await;
 
     let cursor_mode = cursor_mode(portal.available_cursor_modes().await);
-    let remembered = answers::remembered_in(memory);
-    let wanted = SelectSourcesOptions::default()
+    let sources = SelectSourcesOptions::default()
         .set_sources(SourceType::MONITOR)
         .set_multiple(false)
         .set_cursor_mode(cursor_mode)
-        .set_restore_token(remembered.as_deref())
+        .set_restore_token(answer.shown())
         .set_persist_mode(PersistMode::ExplicitlyRevoked);
-    portal.select_sources(&*session, wanted).await?.response()?;
+    portal
+        .select_sources(&*session, sources)
+        .await?
+        .response()?;
 
     tracing::info!("asking the desktop for a screen; it may ask its user");
     let shared = portal
         .start(&*session, None, StartCastOptions::default())
         .await?
         .response()?;
-    if let Some(token) = shared.restore_token() {
-        answers::remember_in(memory, token);
-    }
+    answer.take(shared.restore_token());
     let screen = shared.streams().first().ok_or(ashpd::Error::NoResponse)?;
     let node = screen.pipe_wire_node_id();
     let region = region_of(screen.position(), screen.size());

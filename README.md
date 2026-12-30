@@ -6,8 +6,8 @@ The project is in an early stage. Host and client connect over the network
 with an encrypted QUIC transport, in which the client verifies the host. The
 host streams the screen of a Linux desktop, encoded in HEVC or H.264 on an
 NVIDIA card; with NVIDIA's own driver the screen goes from the desktop to
-the encoder without leaving the card. A host on Windows streams its primary
-display, encoded in H.264 by any graphics card whose driver brings an
+the encoder without leaving the card. A host on Windows streams one of its
+displays, encoded in H.264 by any graphics card whose driver brings an
 encoder for Media Foundation. The client decodes the stream and shows it in
 a window. On Windows, and on Linux with an NVIDIA card and its own driver, it
 decodes on the graphics card where the card takes the stream, and in software
@@ -128,7 +128,9 @@ language of the system. It starts the two others, which have to be beside it.
   and is there when it is opened again. For as long as it runs, an icon beside
   the clock says so, and who is connected; it opens the window and stops the
   host. Windows hides new icons behind the arrow there. A notification says when
-  somebody comes in. On Linux the desktop asks which screen to share.
+  somebody comes in. On Linux the desktop asks which screen to share, and does
+  so again with *Choose another*. On Windows with several displays, they are on
+  the same page to choose from.
 - **While nobody is here**, on the same page, are two switches, both off at
   first. *Allow access when I log in* has a host start by itself then, with the
   settings that were made in the window. Allow access from the window once before,
@@ -139,7 +141,11 @@ language of the system. It starts the two others, which have to be beside it.
   would take to reach a locked Windows, or to wake a machine, is in
   [ADR 0075](docs/adr/0075-access-when-nobody-is-there.md).
 - **Computers** has those that this one can show. "Add a computer" asks for
-  the address and the code; from then on one press connects.
+  the address and the code; from then on one press connects. While a computer is
+  shown, it says by which way and how late the picture is. *Change* has what it is
+  called, and what it may do at this computer: two that were paired need no
+  second code for the other direction. Choose it there, and at the other
+  computer *See it from here*, on the page *This computer*.
 - **Settings** has the server that finds your computers from other networks, the
   address to listen on, the direct path, the sound, how frames wait for the
   display, the most megabits a second, and whether to ask for newer versions.
@@ -148,7 +154,8 @@ language of the system. It starts the two others, which have to be beside it.
   what this computer can do.
 
 UDP port 47800 has to be allowed through the firewall of the computer that is
-shown. All that follows is the same on the command line, and says more of how
+shown. Windows may refuse that port to every program, for a range that Hyper-V or
+WSL keeps: the interface offers another one then, and `--listen` takes one. All that follows is the same on the command line, and says more of how
 it works.
 
 ## Trying it
@@ -161,8 +168,10 @@ cargo run --release -p cast-host -- --pair control
 ```
 
 On Linux the host streams the screen. The first time, the desktop asks which
-screen to share; the answer is remembered. On Windows it streams the primary
-display, and nobody is asked; it does not start while the desktop is locked.
+screen to share; the answer is remembered, and `cast-host displays --choose`
+has it ask again. On Windows it streams the main display, and nobody is asked;
+`cast-host displays` lists the others, by the names that `--display` takes. It
+does not start while the desktop is locked.
 Just to try the connection, it can stream a moving test pattern instead:
 
 ```bash
@@ -292,12 +301,13 @@ is no picture; the log is in English.
 
 The window takes the size of the stream when the first frame arrives, or the
 largest of its shape that the display has room for. With Ctrl, Alt and Shift
-held, three keys are the client's own, and no other key reaches the host:
+held, four keys are the client's own, and no other key reaches the host:
 
 | Keys | |
 |---|---|
 | Ctrl+Alt+Shift+F | Full screen, or back to the window. `--full-screen` starts in it |
 | Ctrl+Alt+Shift+S | Shows that line over the picture, or hides it. `--report` starts with it |
+| Ctrl+Alt+Shift+D | The next display of a Windows host with several, for a client that controls it |
 | Ctrl+Alt+Shift+Q | Closes the client |
 
 In full screen, a client that controls its host also takes the keys that its
@@ -389,16 +399,21 @@ started again at once: it takes its place back from its own old connection.
 A client whose connection is lost connects again by itself, for up to five
 minutes, by the same ways as at first. Its window stays, with the last picture,
 and says so. Close it to end the stream. If you open another window meanwhile,
-that one keeps the stream, and the first one stops. After a refusal, or once the host has
-stopped, the client does not try again
+that one keeps the stream, and the first one stops. After a refusal, or once the
+host has stopped, the client does not try again, unless what it may do was
+changed there: then it is back at once, with that
 ([ADR 0076](docs/adr/0076-streams-that-go-on.md)).
 
-If that address leads the long way round, as one of a VPN may, start both
-programs with `--direct`. They then look for a path between the public
-addresses of the two machines, through the routers of both and without
-opening a port in either, and use it if it is the faster one. Each asks a
-public STUN server for its own address. The client says which way it took.
-When that path stops working, the picture stands still for a moment and goes
+If that address leads the long way round, as one of a VPN may, the two look for
+a path between the public addresses of both machines, through the routers of
+both and without opening a port in either, and go over to it if it is the faster
+one. Each asks a public STUN server for its own address then. They do so only
+when the way by the address takes 10 ms there and back or more, or is through a
+server of yours (below), so in one house nobody is asked. The title of the window
+says which way the stream goes, and so does the interface at either machine.
+`--no-direct`, or the switch in *Settings*, turns that off, at one machine for
+both; the other says so where a path might have helped. When that path stops
+working, the picture stands still for a moment and goes
 on by the address you gave; the two look for a direct path again and take it
 once there is one.
 
@@ -412,18 +427,23 @@ cast-host --signal signal.example:443/<fingerprint of the server>
 cast-client --signal signal.example:443/<fingerprint of the server> 192.0.2.7:47800
 ```
 
-The address is the one that the host was paired at. If it does not answer there
+A host that was started with a server when it was paired has told the client of
+it. Both `cast-client` and the interface look for that host through it from then
+on, without `--signal`, and for no other host. In *Settings* the interface offers
+it for the computer itself. The address is the one that the host was paired at. If it does not answer there
 within a second, the client looks for it through the server as well, and goes by
 whichever is there first: so the same command works at home and away. Through the
-server the two connect through their routers, without an open port in either, as
-with `--direct`. The server carries what they need for that and cannot read it, sees
+server the two connect through their routers, without an open port in either.
+The server carries what they need for that and cannot read it, sees
 nothing of the stream, and is not needed once it has begun. Where the routers let
-nothing through, the client says so.
+nothing through, the client says so. With `--no-direct` at either machine they ask
+nobody for an address and tell each other none, so there is no such connection,
+and the client says that this is why.
 
 Started with `--relay`, the server passes the stream on in that case, encrypted
 between the two as ever, by UDP or, from networks that let out nothing but the web, by
 TCP. The stream then begins by the server at once and goes over to a direct path if one
-opens. The title of the window says *through the server* for as long as it does. All
+opens, or stays with the server if either machine has `--no-direct`. The title of the window says *through the server* for as long as it does. All
 of that is traffic of the server, for which there are limits. How to set it up, and
 what it costs, is in [packaging/signal](packaging/signal/README.md).
 

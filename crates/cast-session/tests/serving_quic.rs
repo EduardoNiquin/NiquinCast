@@ -166,7 +166,7 @@ fn paired(
         client: client.fingerprint(),
         host: proved,
     };
-    (proved, pair(connection, &parties, code))
+    (proved, pair(connection, &parties, code).map(drop))
 }
 
 #[test]

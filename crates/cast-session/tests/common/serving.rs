@@ -129,6 +129,18 @@ impl Capturer for Counted {
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         self.inner.next_frame(timeout)
     }
+
+    fn show_next_display(&mut self) {
+        self.inner.show_next_display();
+    }
+
+    fn display(&self) -> Option<String> {
+        self.inner.display()
+    }
+
+    fn show_display(&mut self, id: &str) {
+        self.inner.show_display(id);
+    }
 }
 
 impl Drop for Counted {

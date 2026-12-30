@@ -128,6 +128,8 @@ fn a_stream_outlives_its_direct_path_with_its_picture_and_a_key_that_is_held() {
     does.send(Input::Down(SHIFT)).unwrap();
     let held = eventually(|| desktop.actions() == [Action::Press(SHIFT)]);
 
+    // Far more than it takes to find the path: the picture.
+    let found = eventually(|| links.carried_by_the_path() > 100_000);
     links.cut_the_path();
     does.send(Input::Down(LETTER)).unwrap();
     does.send(Input::Up(LETTER)).unwrap();
@@ -141,7 +143,6 @@ fn a_stream_outlives_its_direct_path_with_its_picture_and_a_key_that_is_held() {
 
     let before = links.carried_by_the_path();
     links.mend_the_path();
-    // Far more than it takes to find the path: the picture.
     let taken_again = eventually(|| links.carried_by_the_path() > before + 100_000);
     let went_on_by_the_path = goes_on();
     does.send(Input::Up(SHIFT)).unwrap();
@@ -151,6 +152,7 @@ fn a_stream_outlives_its_direct_path_with_its_picture_and_a_key_that_is_held() {
     host.finished().unwrap();
 
     assert!(went_on && held, "the stream did not begin");
+    assert!(found, "no direct path was found");
     assert!(went_on_without_the_path, "the picture stood still");
     assert!(still_held, "the host did {:?}", desktop.actions());
     assert!(taken_again, "no direct path was taken again");

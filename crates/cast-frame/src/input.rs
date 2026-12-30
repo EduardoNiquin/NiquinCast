@@ -27,6 +27,9 @@ pub enum Input {
     /// They hold nothing down any more, whatever they did before, and their
     /// gamepads rest: what they do now is meant for something else.
     LetGo,
+    /// They asked for the next of the displays of that machine, in the place
+    /// of the one that the picture is of.
+    NextDisplay,
 }
 
 /// What is either held down or not.

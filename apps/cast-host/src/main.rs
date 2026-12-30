@@ -9,8 +9,10 @@ mod awake;
 mod check;
 mod controls;
 mod desk;
+mod displays;
 mod guests;
 mod sign;
+mod stop;
 mod trouble;
 
 use std::net::SocketAddr;
@@ -24,8 +26,8 @@ use anyhow::Context;
 use cast_audio::backend::opus::OpusEncoder;
 use cast_audio::{AudioError, backend::system_sound};
 use cast_capture::Capturer;
-use cast_capture::backend::SCREEN_FRAME_RATE;
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
+use cast_capture::backend::{SCREEN_FRAME_RATE, Wanted};
 use cast_codec::Encoder;
 use cast_codec::Target;
 use cast_codec::backend::Hardware;
@@ -33,17 +35,16 @@ use cast_codec::backend::raw::RawEncoder;
 use cast_core::{app, paths};
 use cast_frame::{Codec, GpuDevice, Size};
 use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights};
-use cast_local::HostOrder;
+use cast_local::{ClicksIgnored, HostOrder};
 use cast_rendezvous::{Presence, ServerAddress};
-use cast_session::{
-    HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory, StopSignal,
-};
+use cast_session::{HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory};
 use cast_transport::backend::quic::{Direct, QuicListener};
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
 use crate::controls::{Controls, Need};
 use crate::desk::Reachable;
 use crate::guests::GuestOptions;
+use crate::stop::Stop;
 
 /// File, inside the application's data directory, in which the screen is
 /// remembered that the user of this machine agreed to share.
@@ -62,21 +63,32 @@ struct Cli {
     #[arg(long, default_value = "127.0.0.1:47800")]
     listen: SocketAddr,
 
-    /// Help the clients that ask for it to find a shorter way to this
-    /// machine than the address they were given, between the public
-    /// addresses of both and through their routers. A public STUN server
-    /// is asked for the one of this machine.
+    /// Help no client to a shorter way to this machine than the address it was
+    /// given. By default those that are paired with this host and take more
+    /// than 10 ms there and back get help: the two look for a way between the
+    /// public addresses of both and through their routers, for which a public
+    /// STUN server is asked for the one of this machine. With this nobody is
+    /// asked and no client is told an address, also with `--signal`: a stream
+    /// stays with that server if it passes streams on, and no client comes
+    /// through one that does not.
     #[arg(long)]
-    direct: bool,
+    no_direct: bool,
 
     /// Have the clients that are paired with this host find it through this
     /// server, from any network: what `cast-signal` prints when it starts, as
     /// `name:port/fingerprint`. The two then connect through their routers,
     /// without a port opened in either, for which a public STUN server is
-    /// asked for the address of this machine. This host needs no address for
-    /// that, and `--listen` counts beside it as ever.
+    /// asked for the address of this machine, unless `--no-direct` says
+    /// otherwise. This host needs no address for that, and `--listen` counts
+    /// beside it as ever.
     #[arg(long, value_name = "SERVER")]
     signal: Option<ServerAddress>,
+
+    /// Show this display, by the name that `cast-host displays` gives it,
+    /// instead of the main one, which stands in for it while it is not there.
+    /// For Windows: on Linux the desktop asks its user.
+    #[arg(long, value_name = "NAME", conflicts_with = "test_pattern")]
+    display: Option<String>,
 
     /// Stream a moving test pattern instead of the screen.
     #[arg(long)]
@@ -129,11 +141,12 @@ impl Cli {
     fn order(&self) -> HostOrder {
         HostOrder {
             listen: self.listen,
-            direct: self.direct,
+            direct: !self.no_direct,
             server: self.signal.as_ref().map(ToString::to_string),
             sound: !self.no_sound,
             megabits: self.encoding.bitrate,
             keep_awake: self.keep_awake,
+            display: self.display.clone(),
         }
     }
 }
@@ -177,9 +190,8 @@ fn megabits(text: &str) -> Result<NonZeroU32, String> {
 /// What a host streams.
 #[derive(Debug)]
 enum Source {
-    /// The screen of this machine. What its user agreed to share is
-    /// remembered in the file.
-    Screen(PathBuf),
+    /// The screen of this machine.
+    Screen(Wanted),
     TestPattern(SyntheticConfig),
 }
 
@@ -192,7 +204,17 @@ impl Source {
                 frame_limit: cli.frames,
             }));
         }
-        Ok(Self::Screen(paths::data_dir()?.join(SCREEN_MEMORY)))
+        Ok(Self::Screen(Wanted {
+            display: cli.display.clone(),
+            memory: Self::memory()?,
+            asks_anew: false,
+        }))
+    }
+
+    /// The file in which it is remembered what the user of this machine agreed
+    /// to share.
+    fn memory() -> anyhow::Result<PathBuf> {
+        Ok(paths::data_dir()?.join(SCREEN_MEMORY))
     }
 
     /// Frames per second the source gives at most.
@@ -207,7 +229,7 @@ impl Source {
     /// where it can put them there.
     fn open(&self, device: Option<&GpuDevice>) -> anyhow::Result<Box<dyn Capturer>> {
         match self {
-            Self::Screen(memory) => cast_capture::backend::screen(memory, device).context(
+            Self::Screen(wanted) => cast_capture::backend::screen(wanted, device).context(
                 "the screen cannot be captured; `--test-pattern` streams a test pattern instead",
             ),
             Self::TestPattern(config) => {
@@ -339,14 +361,22 @@ impl StageFactory for Stages {
 }
 
 fn main() -> ExitCode {
-    let asked = check::beside(Cli::command()).get_matches();
+    let asked = command_line().get_matches();
     let body = || {
-        if let Some(asked) = asked.subcommand_matches(check::NAME) {
-            return check::report(asked);
+        if let Some(options) = asked.subcommand_matches(check::NAME) {
+            return check::report(options);
+        }
+        if let Some(options) = asked.subcommand_matches(displays::NAME) {
+            return displays::report(options);
         }
         run(&Cli::from_arg_matches(&asked)?)
     };
     app::run_naming_trouble(env!("CARGO_PKG_NAME"), body, trouble::of)
+}
+
+/// All that this program understands: a stream, or something else beside it.
+fn command_line() -> clap::Command {
+    displays::beside(check::beside(Cli::command())).args_conflicts_with_subcommands(true)
 }
 
 /// Does what the command line asks for.
@@ -361,14 +391,21 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// Serves the clients in `known`, and those that the command line lets in,
 /// until the process is asked to stop.
 fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
+    let stop = Arc::new(Stop::default());
+    app::on_interrupt({
+        let stop = Arc::clone(&stop);
+        move || stop.request()
+    })?;
+    // Not before it is known how this host ends.
+    let _console = ClicksIgnored::from_now_on();
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this host")?;
     let named = cli.guests.allow_control.clone();
-    let guests = Arc::new(Guests::new(identity.fingerprint(), known, named));
+    let guests = Guests::new(identity.fingerprint(), known, named);
+    let guests = Arc::new(guests.told_of(cli.signal.as_ref().map(ToString::to_string)));
     let source = Source::chosen_by(cli)?;
     let place = Arc::new(Place::default());
     let controls = Arc::new(Controls::of(&source));
-    let stop = StopSignal::new();
     // From here on, so that the interface sees a host that waits for its user
     // to answer the desktop.
     let desk = Reachable::begin(cli.order(), &guests, &place, &controls, &stop);
@@ -386,26 +423,24 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     controls.open_for(Need::of(&cli.guests, &guests, &source)?)?;
 
     let limits = HostPipeline::RECEIVE_LIMITS;
-    let mut listener = if cli.direct {
+    let direct = (!cli.no_direct).then(Direct::default);
+    let mut listener = if let Some(direct) = direct.clone() {
         let is_known = {
             let guests = Arc::clone(&guests);
             move |client| guests.admits(client).is_some()
         };
-        let direct = Direct::default();
         QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, direct, is_known)
     } else {
         QuicListener::bind(cli.listen, &identity, limits)
     }
-    .with_context(|| format!("could not listen on {}", cli.listen))?;
+    .map_err(|error| trouble::not_listening(cli.listen, error))?;
 
     if let Some(server) = &cli.signal {
-        desk.is_found_by(found_through(server, &listener, &identity, &guests)?);
+        desk.is_found_by(found_through(
+            server, &listener, &identity, &guests, direct,
+        )?);
     }
 
-    app::on_interrupt({
-        let stop = stop.clone();
-        move || stop.request()
-    })?;
     // The last thing before it can be used: its time runs from here.
     cli.guests.invite(&guests, listener.local_address())?;
     if guests.is_nobody()? {
@@ -413,6 +448,7 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
             "no client is paired with this host, so none is let in; `--pair` lets one in"
         );
     }
+    stop.listens();
     desk.listens_on(listener.local_address());
     let _sign = desk.sign(&guests);
     let _awake = desk.keep_awake(cli.keep_awake);
@@ -429,23 +465,25 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
         controls,
         sound: !cli.no_sound,
     });
-    cast_session::serve(&mut listener, &guests, &factory, &place, &stop);
+    cast_session::serve(&mut listener, &guests, &factory, &place, stop.signal());
     Ok(())
 }
 
 /// Has the host behind `listener`, which proves `identity`, found by its
-/// `guests` through `server`, for as long as what is returned lives.
+/// `guests` through `server`, for as long as what is returned lives, and
+/// reached by a `direct` path if one may be looked for.
 fn found_through(
     server: &ServerAddress,
     listener: &QuicListener,
     identity: &Identity,
     guests: &Arc<Guests>,
+    direct: Option<Direct>,
 ) -> anyhow::Result<Presence> {
     let is_known = {
         let guests = Arc::clone(guests);
         move |client| guests.admits(client).is_some()
     };
-    let introducer = listener.introducer(identity, Direct::default(), is_known)?;
+    let introducer = listener.introducer(identity, direct, is_known)?;
     let meet = move |client, met| introducer.introduce(client, met);
     Ok(cast_session::be_found(
         server.clone(),
@@ -457,22 +495,25 @@ fn found_through(
 
 #[cfg(test)]
 mod tests {
+    use cast_local::asked;
+
     use super::*;
 
     #[test]
     fn the_command_line_is_well_formed() {
-        check::beside(Cli::command()).debug_assert();
+        command_line().debug_assert();
     }
 
     #[test]
     fn what_the_interface_orders_is_what_this_program_does() {
         let plain = HostOrder {
             listen: "192.0.2.1:5000".parse().unwrap(),
-            direct: false,
+            direct: true,
             server: None,
             sound: true,
             megabits: NonZeroU32::new(35).unwrap(),
             keep_awake: false,
+            display: None,
         };
         let parse = |order: &HostOrder| {
             let program = ["cast-host".to_owned()].into_iter();
@@ -482,22 +523,23 @@ mod tests {
         let cli = parse(&plain);
         assert_eq!(cli.listen, plain.listen);
         assert_eq!(cli.encoding.bits().get(), 35_000_000);
-        assert!(!cli.direct && !cli.no_sound && !cli.keep_awake && cli.signal.is_none());
+        assert!(!cli.no_direct && !cli.no_sound && !cli.keep_awake && cli.signal.is_none());
 
         let server = format!("find.example:443/{}", "ab".repeat(32));
         assert_eq!(cli.order(), plain);
 
         let other = HostOrder {
             listen: "[2001:db8::1]:5000".parse().unwrap(),
-            direct: true,
+            direct: false,
             server: Some(server.clone()),
             sound: false,
             keep_awake: true,
+            display: Some("ABC1234#5&1a2b3c4d&0&UID4353".to_owned()),
             ..plain
         };
         let cli = parse(&other);
         assert_eq!(cli.order(), other);
-        assert!(cli.listen.is_ipv6() && cli.direct && cli.no_sound && cli.keep_awake);
+        assert!(cli.listen.is_ipv6() && cli.no_direct && cli.no_sound && cli.keep_awake);
         assert_eq!(cli.signal.unwrap().to_string(), server);
     }
 
@@ -511,7 +553,7 @@ mod tests {
     #[test]
     fn a_host_is_found_through_a_server_beside_all_else_it_does() {
         let server = format!("find.example:443/{}", "ab".repeat(32));
-        let arguments = ["cast-host", "--direct", "--signal", &server];
+        let arguments = ["cast-host", "--no-direct", "--signal", &server];
 
         let cli = Cli::try_parse_from(arguments).unwrap();
 
@@ -520,16 +562,29 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_is_checked_without_anything_else_on_the_command_line() {
+    fn a_machine_is_asked_without_anything_else_on_the_command_line() {
         let parse = |arguments: &[&str]| {
             let program = [&["cast-host"], arguments].concat();
-            check::beside(Cli::command()).try_get_matches_from(program)
+            command_line().try_get_matches_from(program)
         };
 
-        let asked = parse(&["check"]).unwrap();
+        for name in [check::NAME, displays::NAME] {
+            let asked = parse(&[name]).unwrap();
 
-        assert!(asked.subcommand_matches(check::NAME).is_some());
-        assert!(parse(&["check", "--direct"]).is_err());
+            assert!(asked.subcommand_matches(name).is_some());
+            assert!(parse(&[name, "--json"]).is_ok());
+            assert!(parse(&[name, "--no-direct"]).is_err());
+            assert!(parse(&["--no-direct", name]).is_err());
+        }
+    }
+
+    #[test]
+    fn what_the_interface_asks_a_host_for_to_choose_a_screen_is_understood() {
+        let program = ["cast-host"].into_iter().chain(asked::CHOOSE_SCREEN);
+
+        let asked = command_line().try_get_matches_from(program).unwrap();
+
+        assert!(asked.subcommand_matches(displays::NAME).is_some());
     }
 
     #[test]

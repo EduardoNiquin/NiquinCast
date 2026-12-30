@@ -3,9 +3,10 @@
 - Status: accepted; refined by 0065 (whom the host knows is looked up for
   every direct path, and a client is hung up on by every way), 0069 (a
   code without starting the host again, and names for hosts), 0070 (whom
-  the host knows is looked up for whoever asks for it through a server) and
+  the host knows is looked up for whoever asks for it through a server),
   0073 (a host that proves another identity is told apart from one that does
-  not answer)
+  not answer) and 0080 (the other direction needs no
+  code, and the server is handed over)
 - Date: 2026-12-28
 - Refines: 0005 (how a client gets to know the identity of its host), 0008
   (a host streams to nobody it does not know), 0012 (who may watch), 0043

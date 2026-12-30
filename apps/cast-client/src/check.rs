@@ -2,7 +2,7 @@
 //! it cannot do the rest.
 
 use cast_core::ability::Ability;
-use cast_local::check;
+use cast_local::asked;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
 /// What the user writes after the name of the program.
@@ -30,8 +30,8 @@ pub(crate) fn beside(program: Command) -> Command {
 }
 
 /// Tries what a client needs, and writes to the log what came of it, and to the
-/// output if `asked` says so.
-pub(crate) fn report(asked: &ArgMatches) -> anyhow::Result<()> {
+/// output if the `options` say so.
+pub(crate) fn report(options: &ArgMatches) -> anyhow::Result<()> {
     let (window, device) = cast_render::backend::sdl3::ability();
     let mut abilities = vec![window];
     // On the card of the window, as when a stream is shown.
@@ -44,8 +44,8 @@ pub(crate) fn report(asked: &ArgMatches) -> anyhow::Result<()> {
         "what this machine can do as a client"
     );
     abilities.iter().for_each(Ability::log);
-    if asked.get_flag(JSON) {
-        check::hand_over(&abilities)?;
+    if options.get_flag(JSON) {
+        asked::hand_over(&abilities)?;
     }
     Ok(())
 }

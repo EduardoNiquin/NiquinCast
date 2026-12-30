@@ -10,6 +10,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use cast_core::going::By;
 use cast_identity::{Fingerprint, Identity, tls as proofs};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, split};
@@ -18,21 +19,25 @@ use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::config::{INTRODUCED_CLIENTS, STALL_TIMEOUT};
-use super::direct::{self, Direct, Offer, Talk, WORD_TIMEOUT};
+use super::direct::{self, Direct, NoPath, Offer, Talk, WORD_TIMEOUT};
 use super::link::{self, Aside, Endpoint, setup_error};
 use super::tls::{self, INTRODUCED_ALPN};
 use super::waiting_room::{Client, WaitingRoom};
 use super::{SERVER_NAME, refusal_of, relayed};
-use crate::{Connection, Introduced, ReceiveLimits, TransportError};
+use crate::{Connection, Introduced, ReceiveLimits, Route, TransportError};
 
 /// Connects to a host that is given the other end of what this side was
 /// `introduced` with, and has an [`Introducer`] take it, to accept from it
 /// messages within `limits`.
 ///
-/// Through a pipe the two open a direct path, and the pipe is not needed any
+/// Through a pipe the two open a `direct` path, and the pipe is not needed any
 /// more once this returns. Through a relay they are connected at once, look
 /// for a direct path meanwhile, and go on through the relay whenever there is
 /// none.
+///
+/// Without `direct` this side looks for no path: it asks nobody for its
+/// address, and does not tell it to the host. It stays with a relay then, and
+/// a pipe leads nowhere.
 ///
 /// Whoever carries the pipe or the relay need not be trusted: the connection
 /// is refused unless the host proves the identity whose fingerprint is `host`,
@@ -42,14 +47,15 @@ use crate::{Connection, Introduced, ReceiveLimits, TransportError};
 /// # Errors
 ///
 /// Returns [`TransportError::AnotherHost`] when it is not the host that is
-/// there, [`TransportError::Connect`] when no path to it opens, and [`TransportError::Setup`] when this side cannot
-/// begin.
+/// there, [`TransportError::PathOff`] when it takes a direct path and either
+/// side looks for none, [`TransportError::Connect`] when no path to it opens,
+/// and [`TransportError::Setup`] when this side cannot begin.
 pub fn connect_introduced(
     introduced: Introduced<impl AsyncRead + AsyncWrite + Send + Unpin + 'static>,
     host: Fingerprint,
     identity: &Identity,
     limits: ReceiveLimits,
-    direct: &Direct,
+    direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
     let pipe = match introduced {
         Introduced::Pipe(pipe) => pipe,
@@ -57,6 +63,7 @@ pub fn connect_introduced(
             return relayed::connect(relay, host, identity, limits, direct);
         }
     };
+    let direct = direct.ok_or(TransportError::PathOff { by_the_host: false })?;
     let (over_it, _) = tls::client(Some(host), identity, limits, false)?;
     let (inside, refused) =
         proofs::client(Some(host), identity, &[INTRODUCED_ALPN]).map_err(setup_error)?;
@@ -82,17 +89,19 @@ pub fn connect_introduced(
     let (receive, send) = split(met);
     let mut talk = Talk::over(send, receive);
     let (endpoint, connection) = direct::connect(runtime, &mut talk, direct, || None, over_it)
-        .map_err(|why| {
-            TransportError::Connect(format!(
+        .map_err(|why| match why {
+            NoPath::Off => TransportError::PathOff { by_the_host: true },
+            why => TransportError::Connect(format!(
                 "no way between the two machines opened: {why}. An address that both can use, \
                  as one of a VPN, needs none"
-            ))
+            )),
         })?;
     Ok(link::establish(
         &endpoint,
         connection,
         limits,
         STALL_TIMEOUT,
+        Route::by(By::DirectPath),
     ))
 }
 
@@ -162,9 +171,9 @@ impl Introducer {
         let inside = proofs::server(identity, &[INTRODUCED_ALPN]).map_err(setup_error)?;
         Ok(Self {
             room: Arc::clone(room),
+            relayed: tls::server(identity, limits, offer.is_made())?,
             offer: Arc::new(offer),
             inside: Arc::new(inside),
-            relayed: tls::server(identity, limits, true)?,
             limits,
             places: Arc::new(Semaphore::new(INTRODUCED_CLIENTS)),
             met: BeingMet::default(),
@@ -248,6 +257,7 @@ fn meet(
         connection,
         endpoint: Some(Aside::keeping(endpoint)),
         moves: None,
+        route: Route::by(By::DirectPath),
     })
 }
 

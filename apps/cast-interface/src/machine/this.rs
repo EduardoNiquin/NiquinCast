@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::SystemTime;
 
+use cast_core::displays::Displays;
 use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_identity::{
@@ -14,7 +15,7 @@ use cast_identity::{
 };
 use cast_local::desk::{Ask, AskId, DeskError, Status, Visitor};
 use cast_local::login::AtLogin;
-use cast_local::{ClientOrder, HostOrder, Program, check, firewall, login};
+use cast_local::{ClientOrder, HostOrder, Program, asked, firewall, login};
 use cast_session::ClientPipeline;
 use cast_transport::backend::quic;
 use cast_updates::Known;
@@ -96,8 +97,16 @@ impl Machine for ThisMachine {
         })
     }
 
+    fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble> {
+        self.known_hosts()
+            .remember(address, fingerprint, None)
+            .map_err(files)
+    }
+
     fn connect(&self, order: &ClientOrder) -> Result<Box<dyn Running>, Trouble> {
-        started(CLIENT, &order.arguments())
+        tracing::info!(name = CLIENT, "starting a program");
+        let program = Program::start_to_watch(CLIENT, &order.arguments());
+        Ok(Box::new(program.map_err(not_started)?))
     }
 
     fn start_host(&self, order: &HostOrder) -> Result<Box<dyn Running>, Trouble> {
@@ -121,6 +130,10 @@ impl Machine for ThisMachine {
 
     fn clients(&self) -> Result<Vec<KnownClient>, Trouble> {
         self.known_clients().all().map_err(files)
+    }
+
+    fn let_in(&self, client: &KnownClient) -> Result<(), Trouble> {
+        self.known_clients().add(client.clone()).map_err(files)
     }
 
     fn forget_client(&self, client: Fingerprint) -> Result<(), Trouble> {
@@ -163,6 +176,16 @@ impl Machine for ThisMachine {
         })
     }
 
+    fn displays(&self) -> Receiver<Result<Displays, Trouble>> {
+        in_the_background("cast-displays", || {
+            asked::displays_of(HOST).map_err(not_started)
+        })
+    }
+
+    fn choose_screen(&self) -> Result<Box<dyn Running>, Trouble> {
+        started(HOST, &asked::CHOOSE_SCREEN.map(str::to_owned))
+    }
+
     fn at_login(&self) -> Receiver<Result<AtLogin, Trouble>> {
         in_the_background("cast-login", || login::state().map_err(other))
     }
@@ -198,7 +221,7 @@ impl Machine for ThisMachine {
     }
 
     fn check(&self) -> Receiver<Checked> {
-        let tried = |program| check::abilities_of(program).map_err(not_started);
+        let tried = |program| asked::abilities_of(program).map_err(not_started);
         in_the_background("cast-check", move || Checked {
             as_client: tried(CLIENT),
             as_host: tried(HOST),

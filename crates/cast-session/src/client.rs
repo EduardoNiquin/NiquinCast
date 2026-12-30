@@ -41,12 +41,14 @@ use std::time::{Duration, Instant};
 
 use cast_audio::Player;
 use cast_codec::Decoder;
+use cast_core::going::{By, Going};
 use cast_core::metrics;
+use cast_core::trouble::Trouble;
 use cast_frame::{Codec, Frame, PadSlot};
-use cast_proto::Window;
+use cast_proto::{Refusal, Window};
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits, Route};
-use cast_words::{Language, Words};
+use cast_words::{Language, Stream, Words};
 
 use self::awaiting::Awaiting;
 use self::comeback::{Back, Comeback};
@@ -87,9 +89,15 @@ pub struct ClientPipeline {
     words: &'static Words,
     /// Whether the renderer says why there is no stream, until it is closed.
     explains: bool,
+    tell: Box<Tell>,
     /// How to get back to the host, if this client may.
     comeback: Option<Comeback>,
 }
+
+/// Who is told, once a second, how the stream gets here, and how long a picture
+/// took of late from its capture to the screen, if that is known. While the
+/// connection is lost there is nothing to say of either.
+type Tell = dyn FnMut(Option<Going>, Option<Duration>);
 
 /// What a finished [`ClientPipeline`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +140,7 @@ impl ClientPipeline {
             sound: None,
             words: Language::English.words(),
             explains: true,
+            tell: Box::new(|_, _| {}),
             comeback: None,
         }
     }
@@ -148,6 +157,16 @@ impl ClientPipeline {
     #[must_use]
     pub fn without_explaining(mut self) -> Self {
         self.explains = false;
+        self
+    }
+
+    /// Has `tell` be told, about once a second while there is a stream, how it
+    /// gets here and how long a picture took of late from its capture to the
+    /// screen, if that is known; and that there is none, with nothing of either,
+    /// while the connection is lost. It must not take long: the frames wait.
+    #[must_use]
+    pub fn telling(mut self, tell: impl FnMut(Option<Going>, Option<Duration>) + 'static) -> Self {
+        self.tell = Box::new(tell);
         self
     }
 
@@ -218,6 +237,7 @@ impl ClientPipeline {
             sound,
             words,
             explains,
+            tell,
             mut comeback,
         } = self;
         let (player, hearing) = sound.and_then(sound::start).unzip();
@@ -229,6 +249,7 @@ impl ClientPipeline {
             presented: 0,
             replaced: 0,
             tally: Tally::default(),
+            tell,
             // Keyed by lot, and that is all it is for.
             number: RandomState::new().build_hasher().finish(),
             opened: started,
@@ -302,6 +323,7 @@ struct Client {
     /// Frames that a newer one replaced before they were.
     replaced: u64,
     tally: Tally,
+    tell: Box<Tell>,
     /// What its host knows the window by, among those of this machine.
     number: u64,
     opened: Instant,
@@ -333,6 +355,7 @@ impl Client {
             presented,
             replaced,
             tally,
+            tell,
             number,
             opened,
         } = self;
@@ -381,7 +404,7 @@ impl Client {
                 let _left = RequestOnDrop(&leave);
                 let mut seat = seat;
                 let renderer = seat.renderer.as_mut();
-                let shown = present(renderer, stream, presented, words, stop, &leave);
+                let shown = present(renderer, stream, presented, words, tell, stop, &leave);
                 // Kept only if it was the stream that ended.
                 let is_over = shown.is_err() || leave.is_requested();
                 (shown, (!is_over).then_some(seat))
@@ -423,20 +446,35 @@ impl Client {
         if !is_lost && !self.does_without(&error, greeted) {
             return Ok(Back::Gone(error));
         }
+        let why = match error {
+            SessionError::Refused(Refusal::RightsChanged) => {
+                (self.words.trouble)(Trouble::RightsChanged)
+            }
+            _ => self.words.stream.again,
+        };
         // There is nothing to control until the next stream says so.
         renderer.controls_host(false);
         if is_lost {
             let error = cast_core::app::chain(&error);
             tracing::warn!(error, "the stream was lost: the host is connected to again");
-            self.say_it_is_lost(renderer)?;
+            self.say_there_is_none(renderer, why)?;
         }
-        let failed = |renderer: &mut dyn Renderer| self.say_it_is_lost(renderer);
+        let failed = |renderer: &mut dyn Renderer| {
+            let again = self.words.stream.again;
+            self.say_there_is_none(renderer, again)
+        };
         comeback.connect(error, greeted.since(), renderer, stop, failed)
     }
 
-    /// Tells the user that there is no stream for now, and why.
-    fn say_it_is_lost(&self, renderer: &mut dyn Renderer) -> Result<(), SessionError> {
-        renderer.notice(self.words.stream.again)?;
+    /// Tells the user `why` there is no stream for now, and that there is none
+    /// to whoever is told how it goes.
+    fn say_there_is_none(
+        &mut self,
+        renderer: &mut dyn Renderer,
+        why: &str,
+    ) -> Result<(), SessionError> {
+        renderer.notice(why)?;
+        (self.tell)(None, None);
         Ok(())
     }
 
@@ -509,7 +547,8 @@ struct Shown<'a> {
 
 /// Presents every frame taken from the slot of `stream`, and adds how many
 /// there were to those `presented` before. What it says to the user is in
-/// `words`. It ends when no more frames will come, when the user closes what
+/// `words`, and what it reports goes to `tell` too. It ends when no more frames
+/// will come, when the user closes what
 /// the renderer shows them on, or when `stop` is requested.
 ///
 /// A renderer that says when to hand over the next frame is handed the
@@ -527,6 +566,7 @@ fn present(
     stream: Shown<'_>,
     presented: &mut u64,
     words: &'static Words,
+    tell: &mut Tell,
     stop: &StopSignal,
     leave: &StopSignal,
 ) -> Result<(), SessionError> {
@@ -582,12 +622,12 @@ fn present(
                 report.publish();
             }
             let mut caption = report.caption(&words.stream);
-            // The user pays for a server that carries the stream, and it is
-            // what makes the picture worse than it could be.
-            if route.is_relayed() {
-                caption = format!("{caption} \u{b7} {}", words.stream.relayed);
+            let going = route.now();
+            if let Some(way) = named(going, &words.stream) {
+                caption = format!("{caption} \u{b7} {way}");
             }
             renderer.caption(&caption)?;
+            tell(Some(going), report.latency.map(|(average, _)| average));
         }
 
         let taken = match renderer.next_handover(Instant::now()) {
@@ -624,6 +664,17 @@ fn present(
     Ok(())
 }
 
+/// What the user is told of how the stream gets here, if it is not simply by
+/// the address: that they pay for a server which carries it, that it found a
+/// shorter way, or what keeps it from one.
+fn named(going: Going, words: &Stream) -> Option<&'static str> {
+    match going.by {
+        By::Server => Some(words.relayed),
+        By::DirectPath => Some(words.direct_path),
+        By::Address => going.misses_a_path().then_some(words.no_path),
+    }
+}
+
 /// Says that no more frames will come when the thread that leaves them
 /// ends, however it ends: the one that takes them must not wait for it.
 struct Finished<'a>(&'a Latest<Ready>);
@@ -642,6 +693,25 @@ mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn the_user_is_told_of_the_server_of_a_path_and_of_what_keeps_the_stream_from_one() {
+        let words = &Language::English.words().stream;
+        let going = |by, is_path_declined| Going {
+            by,
+            round_trip: 150 * MS,
+            is_path_declined,
+        };
+
+        assert_eq!(named(going(By::Address, false), words), None);
+        for (going, said) in [
+            (going(By::Address, true), words.no_path),
+            (going(By::DirectPath, false), words.direct_path),
+            (going(By::Server, false), words.relayed),
+        ] {
+            assert_eq!(named(going, words), Some(said));
+        }
+    }
 
     /// A renderer whose display refreshes when the test says, and which
     /// keeps the timestamp of each frame presented and when it was.
@@ -711,7 +781,8 @@ mod tests {
         };
         let mut presented = 0;
         let words = Language::English.words();
-        present(renderer, stream, &mut presented, words, &stop, &leave).unwrap();
+        let tell = &mut |_, _| {};
+        present(renderer, stream, &mut presented, words, tell, &stop, &leave).unwrap();
         presented
     }
 

@@ -54,15 +54,17 @@ impl Comeback {
     /// may not want to.
     ///
     /// It is if the connection was lost, or the host has lost the graphics card
-    /// of its screen and asks for it. One that refuses its client for anything
-    /// else has said why, and one that breaks the protocol would do so again.
+    /// of its screen, or lets the client do something else from now on: it asks
+    /// the client to connect again then. One that refuses its client for
+    /// anything else has said why, and one that breaks the protocol would do so
+    /// again.
     pub(super) const fn is_for(&self, error: &SessionError, greeted: Option<Instant>) -> bool {
         let is_lost = matches!(
             error,
             SessionError::Transport(TransportError::Lost(_) | TransportError::Closed)
                 | SessionError::ClosedBeforeHandshake
                 | SessionError::HandshakeTimedOut(_)
-                | SessionError::Refused(Refusal::ScreenLost)
+                | SessionError::Refused(Refusal::ScreenLost | Refusal::RightsChanged)
         );
         is_lost && (greeted.is_some() || self.patience.is_some())
     }

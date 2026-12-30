@@ -11,6 +11,7 @@ const TAG_BUTTON: u8 = 0x0B;
 const TAG_KEY: u8 = 0x0C;
 const TAG_LET_GO: u8 = 0x0D;
 const TAG_MOTION: u8 = 0x0E;
+const TAG_NEXT_DISPLAY: u8 = 0x17;
 
 const BUTTON_LEFT: u8 = 0x00;
 const BUTTON_RIGHT: u8 = 0x01;
@@ -33,6 +34,7 @@ pub(super) fn encode(input: Input) -> Vec<u8> {
         Input::Up(switch) => encode_switch(switch, false),
         Input::Pad(slot, held) => pad::encode(slot, held),
         Input::LetGo => vec![TAG_LET_GO],
+        Input::NextDisplay => vec![TAG_NEXT_DISPLAY],
     }
 }
 
@@ -65,6 +67,7 @@ pub(super) fn decode(tag: u8, reader: &mut Reader<'_>) -> Result<Input, ProtoErr
         pad::TAG_PAD => return pad::decode(reader),
         pad::TAG_PAD_GONE => return pad::decode_gone(reader),
         TAG_LET_GO => return Ok(Input::LetGo),
+        TAG_NEXT_DISPLAY => return Ok(Input::NextDisplay),
         TAG_BUTTON => Switch::Button(button_from_id(reader.u8()?)?),
         TAG_KEY => Switch::Key(Key(reader.u8()?)),
         tag => return Err(ProtoError::UnknownMessage(tag)),
@@ -178,8 +181,9 @@ mod tests {
     }
 
     #[test]
-    fn letting_go_is_its_tag_and_nothing_else() {
+    fn letting_go_and_asking_for_another_display_are_their_tags_and_nothing_else() {
         travels_as(Input::LetGo, &[0x0D]);
+        travels_as(Input::NextDisplay, &[0x17]);
     }
 
     #[test]

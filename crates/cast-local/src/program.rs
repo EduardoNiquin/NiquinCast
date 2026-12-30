@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use cast_core::trouble::Trouble;
 
 use crate::backend;
+use crate::watched::{Heard, Watched};
 
 /// How often to look whether a program that is waited for has ended.
 const LOOK_INTERVAL: Duration = Duration::from_millis(20);
@@ -19,6 +20,8 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(20);
 #[derive(Debug)]
 pub struct Program {
     child: Child,
+    /// What it says of the stream that it shows, if it is asked to.
+    heard: Heard,
 }
 
 impl Program {
@@ -29,6 +32,21 @@ impl Program {
     /// Returns what the system says when it cannot be started.
     pub fn start(name: &str, arguments: &[String]) -> io::Result<Self> {
         Self::spawned(beside_this_one(name)?, arguments)
+    }
+
+    /// Like [`start`](Self::start), for a client that says how its stream
+    /// goes.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the system says when it cannot be started.
+    pub fn start_to_watch(name: &str, arguments: &[String]) -> io::Result<Self> {
+        let mut command = Command::new(beside_this_one(name)?);
+        let mut program = Self::run_into(command.args(arguments), Stdio::piped())?;
+        if let Some(output) = program.child.stdout.take() {
+            program.heard = Heard::from(output)?;
+        }
+        Ok(program)
     }
 
     /// Starts the program called `name` that lies beside this one, whose
@@ -65,12 +83,26 @@ impl Program {
     fn run(command: &mut Command) -> io::Result<Self> {
         // What it has to say is in its log. One that writes where nobody
         // reads any more would fail.
+        Self::run_into(command, Stdio::null())
+    }
+
+    fn run_into(command: &mut Command, output: Stdio) -> io::Result<Self> {
         command
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(output)
             .stderr(Stdio::null());
         let child = backend::without_a_terminal(command).spawn()?;
-        Ok(Self { child })
+        Ok(Self {
+            child,
+            heard: Heard::default(),
+        })
+    }
+
+    /// What it said last of the stream that it shows, if it was started to
+    /// [be watched](Self::start_to_watch) and has said anything.
+    #[must_use]
+    pub fn watched(&self) -> Option<Watched> {
+        self.heard.last()
     }
 
     /// Whether it has ended, and what trouble stopped it if any did.

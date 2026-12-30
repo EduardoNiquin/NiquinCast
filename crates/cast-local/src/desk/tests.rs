@@ -5,6 +5,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cast_identity::{Guests, KnownClients};
 
+use cast_core::going::By;
+
 use super::*;
 
 /// Longer than anything here takes: a test that waits it out has failed.
@@ -22,6 +24,7 @@ fn order() -> HostOrder {
         sound: false,
         megabits: std::num::NonZeroU32::MIN,
         keep_awake: true,
+        display: None,
     }
 }
 
@@ -29,7 +32,7 @@ fn order() -> HostOrder {
 #[derive(Default)]
 struct Pretended {
     client: Mutex<Option<(Fingerprint, Rights)>>,
-    is_relayed: AtomicBool,
+    going: Mutex<Option<Going>>,
     is_findable: Mutex<Option<bool>>,
     has_icon: Mutex<Option<bool>>,
     /// Whether its desktop says no.
@@ -45,8 +48,8 @@ impl Attended for Pretended {
         *self.client.lock().unwrap()
     }
 
-    fn is_relayed(&self) -> bool {
-        self.is_relayed.load(Ordering::SeqCst)
+    fn going(&self) -> Option<Going> {
+        *self.going.lock().unwrap()
     }
 
     fn is_findable(&self) -> Option<bool> {
@@ -119,13 +122,19 @@ impl Scene {
         }
     }
 
+    /// Whether the host has taken all that it was asked for.
+    fn directory_is_cleared(&self) -> bool {
+        let entries = std::fs::read_dir(self.directory.path()).unwrap();
+        entries
+            .filter_map(|entry| Some(entry.ok()?.path().extension()? == ASK_EXTENSION))
+            .all(|is_ask| !is_ask)
+    }
+
     /// What the host says once it has answered `ask`.
     fn asked(&self, ask: &Ask) -> (Status, Option<Trouble>) {
         let id = self.visitor.ask(ask).unwrap();
-        let is_answered =
-            |status: &Status| status.answer.as_ref().is_some_and(|answer| answer.to == id);
-        let status = self.says(is_answered);
-        let trouble = status.answer.as_ref().and_then(|answer| answer.trouble);
+        let status = self.says(|status| status.answer_to(&id).is_some());
+        let trouble = status.answer_to(&id).unwrap().trouble;
         (status, trouble)
     }
 }
@@ -263,6 +272,81 @@ fn a_code_to_control_the_machine_is_shown_only_if_its_desktop_agrees() {
 }
 
 #[test]
+fn the_desktop_is_asked_for_somebody_who_needs_no_code_and_none_is_shown() {
+    let scene = Scene::begun();
+    for (is_refused, wanted) in [(true, Some(Trouble::NoControl)), (false, None)] {
+        scene.host.is_refused.store(is_refused, Ordering::SeqCst);
+
+        let (_, trouble) = scene.asked(&Ask::AllowControl);
+
+        assert_eq!(trouble, wanted);
+        assert_eq!(scene.guests.invited(Instant::now()), None);
+    }
+}
+
+#[test]
+fn a_code_and_somebody_who_needs_none_wait_for_one_word_of_the_desktop_and_both_hear_it() {
+    let scene = Scene::begun();
+    for (is_refused, wanted) in [(true, Some(Trouble::NoControl)), (false, None)] {
+        let asked_before = scene.host.asked.load(Ordering::SeqCst);
+        scene.host.is_refused.store(is_refused, Ordering::SeqCst);
+        scene.host.is_waiting.store(true, Ordering::SeqCst);
+        let asks = [invite(Rights::Control), Ask::AllowControl]
+            .map(|ask| scene.visitor.ask(&ask).unwrap());
+        // Both are waiting by then.
+        while !scene.directory_is_cleared() {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        scene.host.is_waiting.store(false, Ordering::SeqCst);
+
+        let status = scene.says(|status| asks.iter().all(|ask| status.answer_to(ask).is_some()));
+        for ask in &asks {
+            assert_eq!(status.answer_to(ask).unwrap().trouble, wanted);
+        }
+        let asked = scene.host.asked.load(Ordering::SeqCst);
+        assert_eq!(asked - asked_before, 1, "the desktop was asked again");
+        assert_eq!(
+            scene.guests.invited(Instant::now()).is_some(),
+            !is_refused,
+            "a code is there if the desktop agreed"
+        );
+        // The host answers first, and shows the code a moment later.
+        scene.says(|status| status.invitation.is_some() != is_refused);
+    }
+}
+
+#[test]
+fn a_code_that_is_taken_back_leaves_who_needs_none_waiting() {
+    let scene = Scene::begun();
+    scene.host.is_waiting.store(true, Ordering::SeqCst);
+    let [_code, known] =
+        [invite(Rights::Control), Ask::AllowControl].map(|ask| scene.visitor.ask(&ask).unwrap());
+    let (_, trouble) = scene.asked(&Ask::Uninvite);
+    assert_eq!(trouble, None);
+
+    scene.host.is_waiting.store(false, Ordering::SeqCst);
+
+    let status = scene.says(|status| status.answer_to(&known).is_some());
+    assert_eq!(status.answer_to(&known).unwrap().trouble, None);
+    assert_eq!(scene.guests.invited(Instant::now()), None);
+}
+
+#[test]
+fn a_host_remembers_no_more_answers_than_somebody_looks_for() {
+    let scene = Scene::begun();
+    let first = scene.visitor.ask(&Ask::Uninvite).unwrap();
+    for _ in 0..12 {
+        scene.asked(&Ask::Uninvite);
+    }
+
+    let status = scene.says(|_| true);
+
+    assert_eq!(status.answers_before.len(), 8);
+    assert_eq!(status.answer_to(&first), None);
+}
+
+#[test]
 fn a_host_stops_when_it_is_asked_to_also_while_its_desktop_waits_for_an_answer() {
     let mut scene = Scene::begun();
     scene.host.is_waiting.store(true, Ordering::SeqCst);
@@ -298,12 +382,35 @@ fn a_host_says_whom_it_streams_to() {
         may: Rights::Watch,
     };
     assert_eq!(served, Some(expected));
-    scene.host.is_relayed.store(true, Ordering::SeqCst);
-    scene.says(|status| status.is_relayed);
-    scene.host.is_relayed.store(false, Ordering::SeqCst);
-    scene.says(|status| !status.is_relayed);
     *scene.host.client.lock().unwrap() = None;
     scene.says(|status| status.client.is_none());
+}
+
+#[test]
+fn a_host_says_how_its_stream_goes_and_anew_when_that_has_changed_for_a_person() {
+    let going = |by, millis| Going {
+        by,
+        round_trip: Duration::from_millis(millis),
+        is_path_declined: false,
+    };
+    let scene = Scene::begun();
+    let goes = |now| *scene.host.going.lock().unwrap() = Some(now);
+    goes(going(By::Server, 150));
+    scene.says(|status| status.going == Some(going(By::Server, 150)));
+
+    goes(going(By::Server, 158));
+    thread::sleep(Duration::from_millis(400));
+    let unchanged = scene.says(|_| true).going;
+    assert_eq!(unchanged, Some(going(By::Server, 150)));
+
+    for changed in [
+        going(By::Server, 90),
+        going(By::DirectPath, 90),
+        going(By::DirectPath, 8),
+    ] {
+        goes(changed);
+        scene.says(|status| status.going == Some(changed));
+    }
 }
 
 #[test]

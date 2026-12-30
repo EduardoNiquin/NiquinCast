@@ -80,6 +80,33 @@ fn a_shared_card_keeps_the_pictures_which_outlive_their_decoder() {
     }
 }
 
+#[cfg(feature = "nvenc")]
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_picture_that_is_too_small_for_the_card_is_refused_for_that() {
+    use std::num::NonZeroU32;
+
+    use super::super::{nvenc, testdata::pts_of};
+    use crate::{Encoder, Target};
+
+    let target = Target {
+        bitrate: NonZeroU32::new(2_000_000).unwrap(),
+        frame_rate: NonZeroU32::new(60).unwrap(),
+    };
+    let size = cast_frame::Size::new(160, 90);
+    let pixels = vec![0x40; 160 * 90 * 4];
+    let format = cast_frame::PixelFormat::Bgrx8;
+    let picture = Frame::from_packed(size, format, pixels, pts_of(0)).unwrap();
+    let card = nvenc::Device::open().expect("needs an NVIDIA card");
+    let mut encoder = nvenc::NvencEncoder::of(Codec::Hevc, target, card).unwrap();
+    let frame = encoder.encode(&picture).unwrap();
+
+    let refused = into_memory(Codec::Hevc).decode(frame).unwrap_err();
+
+    let why = cast_core::app::chain(&refused);
+    assert!(why.contains("the card decodes no pictures of"), "{why}");
+}
+
 #[test]
 #[ignore = "needs an NVIDIA card"]
 fn a_decoder_that_begins_anew_waits_for_the_keyframe_of_the_other_stream() {

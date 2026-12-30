@@ -1,10 +1,12 @@
 //! What the interface says in English.
 
+use cast_core::going::By;
 use cast_identity::Rights;
 use cast_local::login::Obstacle;
 use cast_words::Language;
 
 use super::{AbilityWords, Words};
+use crate::model::screen::Place;
 
 pub(super) const WORDS: Words = Words {
     computers: "Computers",
@@ -21,6 +23,14 @@ pub(super) const WORDS: Words = Words {
     name_if_any: "Name (optional)",
     trouble: Language::English.words().trouble,
 
+    goes_by: |way| match way {
+        By::Address => "The connection goes by the address of the computer.",
+        By::DirectPath => "The connection goes by a direct path between the two computers.",
+        By::Server => "The connection goes through your server.",
+    },
+    no_path: "There may be a shorter way, but the other computer has the direct path turned off. \
+              Turn it on there, in Settings.",
+
     no_computers: "No computers yet",
     how_to_add: "On the computer you want to see, open NiquinCast, go to “This computer” and \
                  choose “Let somebody in”. It gives you an address and a code.",
@@ -30,6 +40,8 @@ pub(super) const WORDS: Words = Words {
     change: "Change",
     of_computer: |what, name| format!("{what}: {name}"),
     is_open: "Open in a window of its own",
+    stream_lost: "The connection was lost, and is made again.",
+    picture_takes: |millis| format!("The picture is about {millis} ms late."),
     address: "Address",
     address_note: "The one that the other computer shows beside the code.",
     code: "Code",
@@ -38,6 +50,29 @@ pub(super) const WORDS: Words = Words {
     wrong_address: "That is not an address. It mostly looks like 192.0.2.10.",
     wrong_code: "A code has eight digits.",
     save: "Save",
+    found_through: |at| {
+        format!(
+            "If it does not answer there, it is looked for through its server, {at}, which learns \
+             then that you look for it."
+        )
+    },
+    address_taken: |name| {
+        format!(
+            "You know “{name}” at that address already, which is another computer. If that has \
+             changed, forget that one first."
+        )
+    },
+    may_here: "What it may do at this computer",
+    may_nothing: "Nothing",
+    may_here_note: "The two know each other, so it needs no code. To see this one from there, choose \
+                    “See it from here” on its page “This computer”.",
+    saving_cuts_off: "It is connected to this computer just now, and saving ends its connection. If it \
+                      may still come in, it is back in a moment.",
+    asking_for_leave: "Saving. Your desktop may ask you whether to allow it…",
+    address_known_note: "The one that the other computer shows on its page “This computer”.",
+    how_to_add_known: "The two know each other, so you need no code. On the other computer, go to \
+                       “Computers”, choose “Change” beside this one and say what this one may do \
+                       there.",
     forget_computer: |name| format!("Forget “{name}”?"),
     forget_computer_note: "To see it again you will need a new code.",
 
@@ -71,6 +106,7 @@ pub(super) const WORDS: Words = Words {
               somebody comes in.",
     nobody_connected: "Nobody is connected.",
     connected: Language::English.words().host.connected,
+    network_takes: |millis| format!("The network takes about {millis} ms there and back."),
     let_in: "Let somebody in",
     let_in_to: "What may they do?",
     may: |may| match may {
@@ -87,9 +123,31 @@ pub(super) const WORDS: Words = Words {
     code_unused: "That code is no longer good. Ask for another if you need one.",
     who_may_come_in: "Who may come in",
     nobody_may: "Nobody yet.",
+    see_from_here: "See it from here",
     forget_client: |name| format!("Forget “{name}”?"),
     forget_client_note: "It will not get in again without a new code. If it is connected, it is \
                          cut off.",
+    screen: "Which screen they see",
+    display: |number, place, (width, height)| {
+        let place = match place {
+            Place::Main => "the main one",
+            Place::Left => "on the left",
+            Place::Right => "on the right",
+            Place::Above => "above",
+            Place::Below => "below",
+        };
+        format!("{number}: {place}, {width} × {height}")
+    },
+    display_missing: "The one that you chose is not connected. The main one is seen meanwhile.",
+    display_note: "Whoever controls this computer can go to the next one while they are connected, \
+                   with Ctrl+Alt+Shift+D.",
+    screen_note: "They see the one that you chose when your desktop asked you.",
+    choose_screen: "Choose another",
+    desktop_asks: "Choose it in the window that your desktop has opened.",
+    screen_chosen: "They will see the one that you chose from the next time somebody connects.",
+    screen_kept: "You chose none, so they still see the one from before.",
+    screen_failed: "The one that you chose cannot be shown, so they still see the one from before. \
+                    Choose again, or see in the log what went wrong.",
     nobody_here: "While nobody is here",
     at_login: "Allow access when I log in",
     at_login_note: "From the next time on, with the settings that you have then, and the icon will \
@@ -111,13 +169,25 @@ pub(super) const WORDS: Words = Words {
     connection: "Connection",
     server: "Server that finds your computers (optional)",
     server_note: "With one, computers that are paired find each other from any network. Write the \
-                  line that cast-signal shows when it starts, the same one on both. They also ask \
-                  a public server for their address.",
+                  line that cast-signal shows when it starts. Whoever is let in with a code from \
+                  then on gets it from this computer, and uses it to find this one alone. On the \
+                  others, write the same one.",
     wrong_server: "That is not the whole line of the server, so it does not count yet. It looks \
                    like find.example:443/ and 64 more letters and digits.",
+    server_of_another: |name, at| {
+        format!(
+            "“{name}” is found through {at}, and this computer is not. If it uses that server too, \
+             your computers can find it from other networks, and the server learns when it allows \
+             access and who looks for it, and also whom this one looks for."
+        )
+    },
+    use_server: "Use it here too",
     direct: "Look for a direct path",
-    direct_note: "In case the address leads the long way round, as in a VPN. Turn it on at both \
-                  computers. It asks a public server for the address of this one.",
+    direct_note: "In case the connection goes the long way round, as in a VPN. Both computers have \
+                  to have it on, and it is only looked for with those that are far or that your \
+                  server finds: this one then asks a public server for its address, and tells it \
+                  to the other. Without this it does neither, and if your server does not pass \
+                  the stream on, there is no connection through it.",
     listen: "Address that this computer listens on",
     listen_note: "0.0.0.0 is the whole network; 127.0.0.1 is this computer alone.",
     wrong_listen: "That is not an address of this computer. The one before is still used.",

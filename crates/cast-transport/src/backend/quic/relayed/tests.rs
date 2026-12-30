@@ -12,7 +12,7 @@ use tokio::io::DuplexStream;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
-use super::super::direct::tests::{NOBODY, honest, stun_server_that_says};
+use super::super::direct::tests::{NOBODY, counted, honest, stun_server_that_says};
 use super::*;
 use crate::backend::quic::config::INTRODUCED_CLIENTS;
 use crate::backend::quic::{Introducer, QuicListener, connect_introduced};
@@ -100,7 +100,7 @@ struct Host {
 }
 
 impl Host {
-    fn that(knows: bool, direct: Direct) -> Self {
+    fn that(knows: bool, direct: Option<Direct>) -> Self {
         let identity = Identity::generate().unwrap();
         let listener = QuicListener::bind(LOCALHOST, &identity, LIMITS).unwrap();
         let introducer = listener.introducer(&identity, direct, move |_| knows);
@@ -126,7 +126,7 @@ fn connected(
     relay: Relay,
     host: Fingerprint,
     client: &Identity,
-    direct: &Direct,
+    direct: Option<&Direct>,
 ) -> Result<Connection, TransportError> {
     let introduced = Introduced::<DuplexStream>::Relay(relay);
     connect_introduced(introduced, host, client, LIMITS, direct)
@@ -141,7 +141,7 @@ struct Pair {
 }
 
 impl Pair {
-    fn connected(rate: u64, host: Direct, client: &Direct) -> Self {
+    fn connected(rate: u64, host: Option<Direct>, client: Option<&Direct>) -> Self {
         let mut host = Host::that(true, host);
         let (carrier, at_host, at_client) = Carrier::between_two(rate);
         let who = Identity::generate().unwrap();
@@ -161,7 +161,7 @@ impl Pair {
     /// it is seen.
     fn kept_apart(rate: u64) -> Self {
         let nowhere = Direct::within_this_machine(vec![stun_server_that_says(|_| NOBODY)], 0);
-        Self::connected(rate, honest(), &nowhere)
+        Self::connected(rate, Some(honest()), Some(&nowhere))
     }
 
     /// Two that find a direct path which takes `delay` each way, and the
@@ -190,7 +190,10 @@ impl Pair {
         let of_the_host = Direct::within_this_machine(vec![of_the_host], kept.port());
         let of_the_client = stun_server_that_says(move |_| to_client);
         let of_the_client = Direct::within_this_machine(vec![of_the_client], 0);
-        (Self::connected(PLENTY, of_the_host, &of_the_client), path)
+        (
+            Self::connected(PLENTY, Some(of_the_host), Some(&of_the_client)),
+            path,
+        )
     }
 
     /// Whether both sides say that they go by the relay, or do not.
@@ -245,6 +248,33 @@ fn two_that_nothing_but_a_relay_joins_are_connected_through_it_and_say_so() {
 }
 
 #[test]
+fn a_side_that_looks_for_no_path_asks_nobody_and_the_stream_stays_with_the_relay() {
+    let (looks, asked) = counted();
+    let looks = Some(looks);
+    for (host, client, told) in [
+        (None, looks.clone(), [true, false]),
+        (looks.clone(), None, [false, true]),
+        (None, None, [false, false]),
+    ] {
+        let mut pair = Pair::connected(PLENTY, host, client.as_ref());
+
+        pair.talks();
+        // Longer than it takes to find the path that there is.
+        thread::sleep(Duration::from_millis(500));
+        pair.talks();
+
+        assert_eq!(pair.is_relayed(), Some(true));
+        let going = [&pair.client, &pair.host].map(|end| end.route.now());
+        assert_eq!(going.map(|going| going.is_path_declined), told);
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "somebody was asked");
+    }
+
+    // Where both look, the first thing they do is to ask.
+    let _pair = Pair::connected(PLENTY, looks.clone(), looks.as_ref());
+    assert!(eventually(|| asked.load(Ordering::Relaxed) > 0));
+}
+
+#[test]
 fn a_connection_leaves_the_relay_for_a_direct_path_and_comes_back_when_that_dies() {
     let (mut pair, path) = Pair::beside_a_path(Duration::from_millis(2));
     pair.talks();
@@ -281,13 +311,13 @@ fn a_direct_path_that_takes_a_little_longer_than_the_relay_is_worth_it_and_a_lon
 
 #[test]
 fn whoever_is_at_the_other_end_of_a_relay_in_the_place_of_the_host_is_refused() {
-    let another = Host::that(true, honest());
+    let another = Host::that(true, Some(honest()));
     let expected = Identity::generate().unwrap().fingerprint();
     let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
     let client = Identity::generate().unwrap();
     another.meets(client.fingerprint(), at_host);
 
-    let refused = connected(at_client, expected, &client, &honest()).unwrap_err();
+    let refused = connected(at_client, expected, &client, Some(&honest())).unwrap_err();
 
     let proved = another.identity.fingerprint().to_string();
     assert!(refused.to_string().contains(&proved), "{refused}");
@@ -295,13 +325,18 @@ fn whoever_is_at_the_other_end_of_a_relay_in_the_place_of_the_host_is_refused() 
 
 #[test]
 fn a_client_that_the_host_does_not_know_is_not_let_in_by_a_relay() {
-    let mut host = Host::that(false, honest());
+    let mut host = Host::that(false, Some(honest()));
     let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
     let client = Identity::generate().unwrap();
     host.meets(client.fingerprint(), at_host);
 
     // It is done with the handshake before the host turns it away.
-    let met = connected(at_client, host.identity.fingerprint(), &client, &honest());
+    let met = connected(
+        at_client,
+        host.identity.fingerprint(),
+        &client,
+        Some(&honest()),
+    );
 
     assert!(host.listener.accept(A_MOMENT).is_none());
     if let Ok(mut client) = met {
@@ -312,19 +347,24 @@ fn a_client_that_the_host_does_not_know_is_not_let_in_by_a_relay() {
 
 #[test]
 fn whoever_proves_another_identity_than_was_introduced_is_not_let_in_by_a_relay() {
-    let mut host = Host::that(true, honest());
+    let mut host = Host::that(true, Some(honest()));
     let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
     host.meets(Identity::generate().unwrap().fingerprint(), at_host);
 
     let client = Identity::generate().unwrap();
-    let _met = connected(at_client, host.identity.fingerprint(), &client, &honest());
+    let _met = connected(
+        at_client,
+        host.identity.fingerprint(),
+        &client,
+        Some(&honest()),
+    );
 
     assert!(host.listener.accept(A_MOMENT).is_none());
 }
 
 #[test]
 fn a_client_that_comes_by_many_relays_and_says_nothing_keeps_no_other_out() {
-    let mut host = Host::that(true, honest());
+    let mut host = Host::that(true, Some(honest()));
     let silent = Identity::generate().unwrap().fingerprint();
     // More than there are places for clients that are being met.
     let _held: Vec<_> = (0..2 * INTRODUCED_CLIENTS)
@@ -339,14 +379,14 @@ fn a_client_that_comes_by_many_relays_and_says_nothing_keeps_no_other_out() {
     let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
     host.meets(another.fingerprint(), at_host);
     let fingerprint = host.identity.fingerprint();
-    let _client = connected(at_client, fingerprint, &another, &honest()).unwrap();
+    let _client = connected(at_client, fingerprint, &another, Some(&honest())).unwrap();
 
     assert_eq!(host.accepted().client, another.fingerprint());
 }
 
 #[test]
 fn a_client_that_leaves_the_relay_before_it_is_met_can_come_again_at_once() {
-    let mut host = Host::that(true, honest());
+    let mut host = Host::that(true, Some(honest()));
     let client = Identity::generate().unwrap();
     let (carrier, at_host, at_client) = Carrier::between_two(PLENTY);
     host.meets(client.fingerprint(), at_host);
@@ -360,7 +400,7 @@ fn a_client_that_leaves_the_relay_before_it_is_met_can_come_again_at_once() {
     thread::sleep(A_MOMENT);
     let (_carrier, at_host, at_client) = Carrier::between_two(PLENTY);
     host.meets(client.fingerprint(), at_host);
-    let _client = connected(at_client, fingerprint, &client, &honest()).unwrap();
+    let _client = connected(at_client, fingerprint, &client, Some(&honest())).unwrap();
     assert_eq!(host.accepted().client, client.fingerprint());
     assert!(left_at.elapsed() < HANDSHAKE_TIMEOUT / 2);
 }

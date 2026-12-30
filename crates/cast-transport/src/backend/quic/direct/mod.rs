@@ -25,7 +25,7 @@ use std::time::Duration;
 use cast_identity::Fingerprint;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use quinn::crypto::rustls::HandshakeData;
-use quinn::{RecvStream, SendStream, VarInt};
+use quinn::{RecvStream, SendStream};
 use tokio::runtime::Runtime;
 use tokio::time::timeout;
 
@@ -167,6 +167,8 @@ pub(super) enum NoPath {
          let out no UDP"
     )]
     Unseen,
+    #[error("the host was told to look for none")]
+    Off,
     #[error("the host gave up, or does not know at which address the internet sees it")]
     Declined,
     #[error("the routers of the two let nothing through to each other")]
@@ -230,9 +232,10 @@ async fn open_to_the_host(
         talk.say(Word::At(here.ok_or(NoPath::Unseen)?))
             .await
             .ok_or(NoPath::Declined)?;
-        let said = timeout(WORD_TIMEOUT, talk.hear()).await.ok().flatten();
-        let Some(Word::At(host)) = said else {
-            return Err(NoPath::Declined);
+        let host = match timeout(WORD_TIMEOUT, talk.hear()).await.ok().flatten() {
+            Some(Word::At(host)) => host,
+            Some(Word::Off) => return Err(NoPath::Off),
+            Some(Word::Stay) | None => return Err(NoPath::Declined),
         };
         if !direct.takes(host) {
             return Err(NoPath::Declined);
@@ -323,21 +326,6 @@ async fn checked(path: &mut Path, host: SocketAddrV4, given: Duration) -> Option
     least
 }
 
-/// The host's side of the first search, before anything else is said: waits
-/// for the client at the other end of `first` to ask, and then does as
-/// [`help_the_client`].
-///
-/// Returns `None` when the client stays with `first`. Blocks, and must not
-/// be called inside an async runtime.
-pub(super) fn to_the_client(first: &quinn::Connection, offer: &Offer) -> Option<Found> {
-    // One search at a time, for as long as the connection lasts.
-    first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
-    let runtime = Endpoint::runtime().ok()?;
-    let asked = runtime.block_on(async { timeout(WORD_TIMEOUT, first.accept_bi()).await });
-    give_back(runtime);
-    help_the_client(first, asked.ok()?.ok()?, offer)
-}
-
 /// Helps the client at the other end of `first`, which asked on `streams`,
 /// to open a direct path, if the `offer` is for it, and accepts its
 /// connection over that if it proves the identity it proved on `first`.
@@ -374,7 +362,13 @@ pub(super) fn accept(
     offer: &Offer,
     client: Fingerprint,
 ) -> Option<(Arc<Endpoint>, quinn::Connection)> {
-    let Some((path, address)) = runtime.block_on(open_to_the_client(&offer.direct, talk)) else {
+    let opened = runtime.block_on(async {
+        match &offer.direct {
+            Some(direct) => open_to_the_client(direct, talk).await,
+            None => turn_down(talk).await,
+        }
+    });
+    let Some((path, address)) = opened else {
         give_back(runtime);
         return None;
     };
@@ -407,21 +401,22 @@ pub(super) fn accept(
     None
 }
 
-/// Tells the client at the other end of `first`, which looks for a direct
-/// path, that this host does not help it to one.
-pub(super) async fn decline(first: &quinn::Connection) {
-    first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
-    let asked = timeout(WORD_TIMEOUT, first.accept_bi()).await;
-    first.set_max_concurrent_bi_streams(VarInt::from_u32(0));
-    if let Ok(Ok((send, receive))) = asked {
-        Talk::over(send, receive).say(Word::Stay).await;
-    }
-}
-
 /// Ends `runtime` without waiting for what it still does: the name of a
 /// server may take the system long to look up, or for ever.
 pub(super) fn give_back(runtime: Runtime) {
     runtime.shutdown_background();
+}
+
+/// Tells a client that asks for a path that this side was told to look for
+/// none. No server is asked for it, and no address said. Opens none.
+async fn turn_down(talk: &mut Talk) -> Option<(Path, SocketAddrV4)> {
+    timeout(WORD_TIMEOUT, talk.hear()).await.ok()??;
+    talk.say(Word::Off).await?;
+    tracing::warn!(
+        "a client was turned away: nothing but a direct path leads to it, and this host was told \
+         to look for none"
+    );
+    None
 }
 
 /// Waits until the client begins to speak QUIC over a path to an address it

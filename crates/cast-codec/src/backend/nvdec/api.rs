@@ -53,8 +53,9 @@ pub(super) struct DecodeCaps {
     max_width: c_uint,
     max_height: c_uint,
     max_macroblocks: c_uint,
-    min_width: u16,
-    min_height: u16,
+    /// The least a picture may measure, as it is coded.
+    pub(super) min_width: u16,
+    pub(super) min_height: u16,
     histogram: [u8; 4],
     statistics: [u8; 4],
     reserved3: [c_uint; 9],
@@ -302,6 +303,8 @@ mod tests {
     fn the_fields_that_are_read_and_set_lie_where_the_driver_looks() {
         assert_eq!(offset_of!(DecodeCaps, is_supported), 24);
         assert_eq!(offset_of!(DecodeCaps, output_formats), 26);
+        assert_eq!(offset_of!(DecodeCaps, min_width), 40);
+        assert_eq!(offset_of!(DecodeCaps, min_height), 42);
         assert_eq!(offset_of!(CreateInfo, display_area), 80);
         assert_eq!(offset_of!(CreateInfo, output_format), 88);
         assert_eq!(offset_of!(CreateInfo, output_surfaces), 112);

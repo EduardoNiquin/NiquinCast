@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
-use super::super::direct::tests::{NOBODY, honest, stun_server_that_says};
+use super::super::direct::tests::{NOBODY, counted, honest, stun_server_that_says};
 use super::*;
 use crate::backend::quic::QuicListener;
 use crate::testing::{PATIENCE, bounded};
@@ -36,9 +36,14 @@ struct Pair {
 impl Pair {
     /// A host that `knows` whoever comes, or not, whenever it wants to know.
     fn of_a_host_that(knows: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self::looking(Some(honest()), knows)
+    }
+
+    /// The same, whose host looks for a path as `direct` says, or for none.
+    fn looking(direct: Option<Direct>, knows: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         let [host, client] = [(); 2].map(|()| Identity::generate().unwrap());
         let listener = QuicListener::bind(LOCALHOST, &host, LIMITS).unwrap();
-        let introducer = listener.introducer(&host, honest(), move |_| knows());
+        let introducer = listener.introducer(&host, direct, move |_| knows());
         Self {
             introducer: introducer.unwrap(),
             listener,
@@ -49,13 +54,22 @@ impl Pair {
 
     /// What becomes of the client, which looks for a path as `direct` says
     /// and has `pipe`.
-    fn connect(&self, pipe: DuplexStream, direct: Direct) -> Result<Connection, TransportError> {
+    fn connect(
+        &self,
+        pipe: DuplexStream,
+        direct: Option<Direct>,
+    ) -> Result<Connection, TransportError> {
         let host = self.host.fingerprint();
         thread::scope(|threads| {
             let (done, outcome) = mpsc::channel();
             threads.spawn(move || {
-                let connected =
-                    connect_introduced(Introduced::Pipe(pipe), host, &self.client, LIMITS, &direct);
+                let connected = connect_introduced(
+                    Introduced::Pipe(pipe),
+                    host,
+                    &self.client,
+                    LIMITS,
+                    direct.as_ref(),
+                );
                 let _ = done.send(connected);
             });
             outcome.recv_timeout(PATIENCE).expect("the client hangs")
@@ -63,7 +77,7 @@ impl Pair {
     }
 
     /// Like [`connect`](Self::connect), by a pipe that leads to the host.
-    fn introduced(&self, direct: Direct) -> Result<Connection, TransportError> {
+    fn introduced(&self, direct: Option<Direct>) -> Result<Connection, TransportError> {
         let (one, other) = duplex(ROOM);
         let client = self.client.fingerprint();
         self.introducer.introduce(client, Introduced::Pipe(other));
@@ -134,10 +148,32 @@ fn carried_by(
 }
 
 #[test]
+fn where_one_of_the_two_looks_for_no_path_a_pipe_leads_nowhere_and_the_client_hears_whose_wish_it_is()
+ {
+    let (looks, asked) = counted();
+
+    let refused = Pair::of_a_host_that(|| true).introduced(None);
+    assert!(
+        matches!(refused, Err(TransportError::PathOff { by_the_host: false })),
+        "{refused:?}"
+    );
+
+    let mut pair = Pair::looking(None, || true);
+    let refused = pair.introduced(Some(looks));
+    assert!(
+        matches!(refused, Err(TransportError::PathOff { by_the_host: true })),
+        "{refused:?}"
+    );
+    assert!(pair.accepted(A_MOMENT).is_none());
+    // The client did, whose user wants a path, once for each of its two ends.
+    assert_eq!(asked.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn two_that_share_nothing_but_a_pipe_are_connected_and_do_without_it() {
     let mut pair = Pair::of_a_host_that(|| true);
 
-    let mut client = pair.introduced(honest()).unwrap();
+    let mut client = pair.introduced(Some(honest())).unwrap();
     let accepted = pair.accepted(PATIENCE).expect("no client arrived");
 
     assert_eq!(accepted.client, pair.client.fingerprint());
@@ -152,7 +188,7 @@ fn two_that_share_nothing_but_a_pipe_are_connected_and_do_without_it() {
 #[test]
 fn a_client_that_was_introduced_outlives_the_listener_and_can_be_hung_up_on() {
     let mut pair = Pair::of_a_host_that(|| true);
-    let mut client = pair.introduced(honest()).unwrap();
+    let mut client = pair.introduced(Some(honest())).unwrap();
     let mut accepted = pair.accepted(PATIENCE).expect("no client arrived");
 
     drop(pair);
@@ -173,7 +209,7 @@ fn whoever_answers_in_the_place_of_the_host_is_refused() {
         .introducer
         .introduce(client, Introduced::Pipe(other));
 
-    let refused = pair.connect(one, honest()).unwrap_err();
+    let refused = pair.connect(one, Some(honest())).unwrap_err();
 
     let proved = another.host.fingerprint().to_string();
     assert!(refused.to_string().contains(&proved), "{refused}");
@@ -183,7 +219,7 @@ fn whoever_answers_in_the_place_of_the_host_is_refused() {
 fn a_client_that_the_host_does_not_know_is_told_nothing_and_not_let_in() {
     let mut pair = Pair::of_a_host_that(|| false);
 
-    let refused = pair.introduced(honest());
+    let refused = pair.introduced(Some(honest()));
 
     assert!(matches!(refused, Err(TransportError::Connect(_))));
     assert!(pair.accepted(A_MOMENT).is_none());
@@ -196,7 +232,7 @@ fn a_client_that_is_forgotten_while_its_path_opens_is_not_let_in() {
     let mut pair = Pair::of_a_host_that(move || looked.fetch_add(1, Ordering::Relaxed) < 1);
 
     // It is done with the handshake before the host turns it away.
-    let mut client = pair.introduced(honest()).unwrap();
+    let mut client = pair.introduced(Some(honest())).unwrap();
 
     assert!(pair.accepted(A_MOMENT).is_none());
     let lost = bounded(move || client.receiver.recv(PATIENCE));
@@ -216,7 +252,7 @@ fn a_client_hears_in_words_that_no_path_opened() {
         // that has just failed.
         let mut pair = Pair::of_a_host_that(|| true);
         let direct = Direct::within_this_machine(vec![server], 0);
-        let failed = pair.introduced(direct).unwrap_err().to_string();
+        let failed = pair.introduced(Some(direct)).unwrap_err().to_string();
         assert!(failed.contains(why), "{failed}");
         assert!(pair.accepted(A_MOMENT).is_none());
     }
@@ -231,7 +267,7 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
     });
     let client = pair.client.fingerprint();
     pair.introducer.introduce(client, Introduced::Pipe(other));
-    let _client = pair.connect(one, honest()).unwrap();
+    let _client = pair.connect(one, Some(honest())).unwrap();
     assert!(pair.accepted(PATIENCE).is_some());
 
     // Every end is at this address.
@@ -258,7 +294,7 @@ fn whoever_carries_the_pipe_reads_no_address_in_it_and_can_change_none() {
         let pair = Pair::of_a_host_that(|| true);
         let client = pair.client.fingerprint();
         pair.introducer.introduce(client, Introduced::Pipe(other));
-        let outcome = pair.connect(one, honest());
+        let outcome = pair.connect(one, Some(honest()));
         if noted.try_recv().is_ok() {
             changes += 1;
             assert!(outcome.is_err(), "{changed} was changed, and it connected");
@@ -280,14 +316,14 @@ fn few_are_met_at_once_and_one_beyond_them_is_let_go_of() {
     assert_eq!(silent.len(), INTRODUCED_CLIENTS);
 
     let started = std::time::Instant::now();
-    let refused = pair.introduced(honest());
+    let refused = pair.introduced(Some(honest()));
 
     assert!(refused.is_err());
     assert!(started.elapsed() < WORD_TIMEOUT / 2);
     drop(silent);
     // The places are free again once those have left.
     let deadline = std::time::Instant::now() + PATIENCE;
-    while pair.introduced(honest()).is_err() {
+    while pair.introduced(Some(honest())).is_err() {
         assert!(std::time::Instant::now() < deadline, "no place was freed");
         thread::sleep(Duration::from_millis(10));
     }
@@ -317,7 +353,7 @@ fn a_client_that_is_being_met_takes_no_place_of_another() {
 
     // Whoever has been met can be met again.
     for _ in 0..2 {
-        let _client = pair.introduced(honest()).unwrap();
+        let _client = pair.introduced(Some(honest())).unwrap();
         let accepted = pair.accepted(PATIENCE).expect("no client arrived");
         assert_eq!(accepted.client, pair.client.fingerprint());
     }
@@ -330,7 +366,7 @@ fn whoever_proves_another_identity_than_was_introduced_is_not_let_in() {
     let another = Identity::generate().unwrap().fingerprint();
     pair.introducer.introduce(another, Introduced::Pipe(other));
 
-    let refused = pair.connect(one, honest());
+    let refused = pair.connect(one, Some(honest()));
 
     assert!(matches!(refused, Err(TransportError::Connect(_))));
     assert!(pair.accepted(A_MOMENT).is_none());

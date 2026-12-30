@@ -9,13 +9,14 @@
 mod common;
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_capture::{CaptureError, Captured, Capturer};
 use cast_codec::backend::raw::{RawDecoder, RawEncoder};
 use cast_codec::{CodecError, Decoder, Encoder, Target};
+use cast_core::going::By;
 use cast_frame::{Codec, EncodedFrame, Frame, PixelFormat};
 use cast_proto::{Message, PROTOCOL_VERSION, VideoPacket};
 use cast_render::backend::null::NullRenderer;
@@ -419,6 +420,37 @@ fn stage(caption: &str, name: &str) -> u64 {
         .and_then(|rest| rest.split(|letter: char| !letter.is_ascii_digit()).next())
         .and_then(|digits| digits.parse().ok())
         .unwrap_or_else(|| panic!("`{caption}` does not say what `{name}` took"))
+}
+
+#[test]
+fn whoever_asks_is_told_how_the_stream_goes_and_how_late_its_pictures_are() {
+    let (host, client) = loopback::pair(ROOMY);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hears = Arc::clone(&told);
+    let client = in_background(move || {
+        let renderer = Box::new(RecordingRenderer::default());
+        ClientPipeline::new(client, vec![Box::new(RawDecoder)], renderer)
+            .telling(move |going, latency| hears.lock().unwrap().push((going, latency)))
+            .run(&StopSignal::new())
+    });
+    let mut host = Host::greeting(host);
+    host.answer_a_ping_after(Duration::ZERO);
+
+    for _ in 0..13 {
+        host.send_a_frame(200 * MS, 100 * MS);
+        thread::sleep(100 * MS);
+    }
+    host.close();
+
+    client.finished().unwrap();
+    let told = told.lock().unwrap();
+    let (going, latency) = told.first().expect("nobody was told");
+    assert_eq!(going.expect("there is a stream").by, By::Address);
+    let latency = latency.expect("it is known");
+    assert!(
+        (200 * MS..200 * MS + SLACK).contains(&latency),
+        "{latency:?}"
+    );
 }
 
 #[test]

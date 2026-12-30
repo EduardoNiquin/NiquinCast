@@ -5,11 +5,22 @@ use crate::{Pairing, ProtoError};
 
 pub(super) const TAG_SHARE: u8 = 0x30;
 pub(super) const TAG_PROOF: u8 = 0x31;
+pub(super) const TAG_FOUND_THROUGH: u8 = 0x32;
+
+/// The longest that a server prints itself as, and more: a name has 253
+/// characters at the most, and a fingerprint 64.
+const LONGEST_SERVER: usize = 512;
 
 pub(super) fn encode(pairing: &Pairing) -> Vec<u8> {
     match pairing {
         Pairing::Share(share) => [&[TAG_SHARE][..], share].concat(),
         Pairing::Proof(proof) => [&[TAG_PROOF][..], proof].concat(),
+        Pairing::FoundThrough(server) => {
+            // One that is longer is none that anybody could reach.
+            let server = server.as_deref().unwrap_or_default().as_bytes();
+            let server = Some(server).filter(|text| text.len() <= LONGEST_SERVER);
+            [&[TAG_FOUND_THROUGH][..], server.unwrap_or_default()].concat()
+        }
     }
 }
 
@@ -19,6 +30,17 @@ pub(super) fn decode_share(reader: &mut Reader<'_>) -> Result<Pairing, ProtoErro
 
 pub(super) fn decode_proof(reader: &mut Reader<'_>) -> Result<Pairing, ProtoError> {
     reader.array().map(Pairing::Proof)
+}
+
+/// All that is left is the server, or nothing if there is none.
+pub(super) fn decode_found_through(reader: &mut Reader<'_>) -> Result<Pairing, ProtoError> {
+    let text = reader.rest();
+    if text.len() > LONGEST_SERVER {
+        return Err(ProtoError::NoServer);
+    }
+    let server = std::str::from_utf8(text).map_err(|_| ProtoError::NoServer)?;
+    let server = (!server.is_empty()).then(|| server.to_owned());
+    Ok(Pairing::FoundThrough(server))
 }
 
 #[cfg(test)]
@@ -52,6 +74,28 @@ mod tests {
             assert_eq!(Message::decode(short), Err(ProtoError::Truncated));
             let long = [&bytes[..], &[0]].concat();
             assert_eq!(Message::decode(long), Err(ProtoError::TrailingBytes));
+        }
+    }
+
+    #[test]
+    fn a_server_is_its_tag_and_its_text_and_none_is_the_tag_alone() {
+        let found_through = |server: Option<&str>| {
+            Message::Pairing(Pairing::FoundThrough(server.map(str::to_owned)))
+        };
+        let longest = "a".repeat(LONGEST_SERVER);
+        for server in [None, Some("find.example:443/ab"), Some(&longest)] {
+            let bytes = found_through(server).encode();
+
+            assert_eq!(bytes[0], 0x32);
+            assert_eq!(&bytes[1..], server.unwrap_or_default().as_bytes());
+            assert_eq!(Message::decode(bytes), Ok(found_through(server)));
+        }
+
+        let too_long = "a".repeat(LONGEST_SERVER + 1);
+        assert_eq!(found_through(Some(&too_long)).encode(), [0x32]);
+        for nonsense in [too_long.as_bytes(), b"\xFF"] {
+            let bytes = [&[0x32], nonsense].concat();
+            assert_eq!(Message::decode(bytes), Err(ProtoError::NoServer));
         }
     }
 }

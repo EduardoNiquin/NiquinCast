@@ -30,11 +30,13 @@ use cast_core::trouble::Trouble;
 use cast_core::{app, paths};
 use cast_frame::GpuDevice;
 use cast_identity::{Identity, KnownHosts};
+use cast_local::{Teller, Watched};
 use cast_render::Renderer;
 use cast_render::backend::null::NullRenderer;
 use cast_render::backend::sdl3::{Opening, Pacing, Sdl3Renderer};
 use cast_rendezvous::ServerAddress;
 use cast_session::{ClientPipeline, ClientSound, StopSignal};
+use cast_transport::backend::quic::Direct;
 use cast_words::Language;
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
@@ -59,19 +61,24 @@ struct Cli {
     #[command(flatten)]
     which: HostOptions,
 
-    /// Look for a shorter way to the host than the address given, between
-    /// the public addresses of both machines and through their routers. A
-    /// public STUN server is asked for the one of this machine. The host
-    /// has to be started with `--direct` too.
+    /// Look for no shorter way to the host than the address given. By default,
+    /// if that takes more than 10 ms there and back, the two look for one
+    /// between the public addresses of both machines and through their
+    /// routers, for which a public STUN server is asked for the one of this
+    /// machine. With this nobody is asked and the host is told no address, also
+    /// with `--signal`: the stream stays with that server if it passes streams
+    /// on, and there is no connection through one that does not.
     #[arg(long)]
-    direct: bool,
+    no_direct: bool,
 
     /// Find the host through this server, from any network, if it does not
     /// answer at its address within a second: what `cast-signal` prints when
     /// it starts, as `name:port/fingerprint`. The host has to be started with
     /// the same, and be paired with this machine. The two then connect through
     /// their routers, for which a public STUN server is asked for the address
-    /// of this machine.
+    /// of this machine, unless `--no-direct` says otherwise. A host that was
+    /// started with a server when the two were paired has named it, and is
+    /// looked for through that one without this.
     #[arg(long, value_name = "SERVER", conflicts_with = "pair")]
     signal: Option<ServerAddress>,
 
@@ -89,6 +96,11 @@ struct Cli {
     /// the exit code.
     #[arg(long)]
     no_explaining: bool,
+
+    /// Write to the output, once a second, how the stream goes and how long a
+    /// picture takes, for the program that started this one to read.
+    #[arg(long)]
+    tell: bool,
 
     #[command(flatten)]
     window: WindowOptions,
@@ -165,8 +177,12 @@ fn run(cli: &Cli) -> anyhow::Result<()> {
 /// closed or the process is asked to stop.
 fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     let language = Language::of_the_system();
+    let server = match &cli.signal {
+        Some(server) => Some(server.clone()),
+        None => cli.which.server_of(host, known)?,
+    };
     // With a server it need not lead anywhere from here.
-    let addresses = if cli.signal.is_some() {
+    let addresses = if server.is_some() {
         Vec::new()
     } else {
         found_at(host).with_context(|| format!("`{host}` is not a valid host address"))?
@@ -186,8 +202,8 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
     };
     let ways = Ways {
         host: host.to_owned(),
-        direct: cli.direct,
-        server: cli.signal.clone(),
+        direct: (!cli.no_direct).then(Direct::default),
+        server,
         expected,
         identity,
     };
@@ -205,6 +221,10 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
         .coming_back_by(move || ways.connect());
     if cli.no_explaining {
         client = client.without_explaining();
+    }
+    if cli.tell {
+        let teller = Teller::begin().context("could not say how the stream goes")?;
+        client = client.telling(move |going, latency| teller.tell(Watched { going, latency }));
     }
     if cli.plays_sound() {
         match sound() {
@@ -287,14 +307,14 @@ mod tests {
         let asked = parse(&["check"]).unwrap();
 
         assert!(asked.subcommand_matches(check::NAME).is_some());
-        assert!(parse(&["check", "--direct"]).is_err());
+        assert!(parse(&["check", "--no-direct"]).is_err());
     }
 
     #[test]
     fn what_the_interface_orders_is_what_this_program_does() {
         let plain = ClientOrder {
             address: "--forget:1".to_owned(),
-            direct: false,
+            direct: true,
             server: None,
             sound: true,
             vsync: true,
@@ -307,7 +327,7 @@ mod tests {
 
         let cli = parse(&plain);
         assert_eq!(cli.host.as_deref(), Some("--forget:1"));
-        assert!(cli.no_explaining && cli.plays_sound() && !cli.direct);
+        assert!(cli.no_explaining && cli.plays_sound() && cli.tell && !cli.no_direct);
         assert!(cli.signal.is_none());
         assert_eq!(
             cli.window.opening(Language::English).pacing,
@@ -317,14 +337,14 @@ mod tests {
 
         let server = format!("find.example:443/{}", "ab".repeat(32));
         let cli = parse(&ClientOrder {
-            direct: true,
+            direct: false,
             server: Some(server.clone()),
             sound: false,
             vsync: false,
             full_screen: true,
             ..plain
         });
-        assert!(cli.direct && !cli.plays_sound());
+        assert!(cli.no_direct && !cli.plays_sound());
         assert_eq!(cli.signal.unwrap().to_string(), server);
         assert_eq!(
             cli.window.opening(Language::English).pacing,
@@ -342,7 +362,7 @@ mod tests {
         };
 
         assert_eq!(parse(&[]).unwrap().signal.unwrap().to_string(), server);
-        assert!(parse(&["--direct"]).is_ok());
+        assert!(parse(&["--no-direct"]).is_ok());
         assert!(parse(&["--pair", "1234-5678"]).is_err());
     }
 

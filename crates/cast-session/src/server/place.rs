@@ -2,6 +2,7 @@
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
+use cast_core::going::Going;
 use cast_identity::{Fingerprint, Rights};
 use cast_proto::Refusal;
 use cast_transport::Route;
@@ -83,15 +84,11 @@ impl Place {
         state.holder.as_ref().map(|h| (h.is.client, h.is.may))
     }
 
-    /// Whether the stream of the client that has the place goes through the
-    /// server which introduced the two, at the cost of whoever runs that.
+    /// How the stream of the client that has the place gets to it.
     #[must_use]
-    pub fn is_relayed(&self) -> bool {
+    pub fn going(&self) -> Option<Going> {
         let state = self.state();
-        state
-            .holder
-            .as_ref()
-            .is_some_and(|h| h.is.route.is_relayed())
+        state.holder.as_ref().map(|h| h.is.route.now())
     }
 
     /// Whether a client other than `client` has the place.

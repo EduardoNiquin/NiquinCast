@@ -48,13 +48,35 @@ pub(super) fn decodes(
     let Some(codec) = number_of(codec) else {
         return Ok(false);
     };
-    let mut caps = api::DecodeCaps::asked_of(codec);
     let _current = device.current();
+    let caps = capabilities(interface, device, codec)?;
+    Ok(caps.is_supported != 0 && caps.output_formats & (1 << api::SURFACE_NV12) != 0)
+}
+
+/// What the card of `device`, whose context is current, says of the streams of
+/// `codec` that a host makes.
+fn capabilities(
+    interface: &Interface,
+    device: &Device,
+    codec: c_int,
+) -> Result<api::DecodeCaps, DeviceError> {
+    let mut caps = api::DecodeCaps::asked_of(codec);
     // SAFETY: the context of the card is current, and the structure, which
     // says what is asked and takes the answer, lives through the call.
     let asked = unsafe { (interface.functions.capabilities)(&raw mut caps) };
     device.check("asking the card what it decodes", asked)?;
-    Ok(caps.is_supported != 0 && caps.output_formats & (1 << api::SURFACE_NV12) != 0)
+    Ok(caps)
+}
+
+/// Refuses pictures that are coded as `coded` if the card, which says `caps` of
+/// their codec, takes none so small. Asked for a decoder of them it says only
+/// that a value is wrong.
+fn large_enough(coded: Size, caps: &api::DecodeCaps) -> Result<(), SessionError> {
+    let least = Size::new(caps.min_width.into(), caps.min_height.into());
+    if coded.width < least.width || coded.height < least.height {
+        return Err(SessionError::TooSmall { coded, least });
+    }
+    Ok(())
 }
 
 /// A stream being decoded, from its first frame on.
@@ -271,6 +293,8 @@ impl CardDecoder {
         format: &VideoFormat,
     ) -> Result<Self, SessionError> {
         let size = accepted(format)?;
+        let coded = Size::new(format.coded_width, format.coded_height);
+        large_enough(coded, &capabilities(interface, device, format.codec)?)?;
         let mut info = api::CreateInfo {
             width: c_ulong::from(format.coded_width),
             height: c_ulong::from(format.coded_height),
@@ -465,6 +489,12 @@ pub(in crate::backend) enum SessionError {
     /// The size of the frame or of its picture is none a stream has.
     #[error("the frame or its picture is larger than any the card takes")]
     TooLarge,
+    /// The pictures are smaller than any the card takes of their codec.
+    #[error(
+        "the card decodes no pictures of {}x{} in this codec, but from {}x{} on",
+        coded.width, coded.height, least.width, least.height
+    )]
+    TooSmall { coded: Size, least: Size },
     /// The pictures hold more than a screen is streamed with.
     #[error("the pictures are not of 8 bits a sample with colour at half the size")]
     Samples,
@@ -497,6 +527,21 @@ mod tests {
         // 1080 rows are coded as 1088.
         assert_eq!(size_of(area(0, 0, 1920, 1080)), Some(Size::new(1920, 1080)));
         assert_eq!(size_of(area(8, 2, 1288, 722)), Some(Size::new(1280, 720)));
+    }
+
+    #[test]
+    fn a_picture_smaller_than_the_card_takes_either_way_is_refused_with_the_least() {
+        let mut caps = api::DecodeCaps::asked_of(api::CODEC_HEVC);
+        // As an RTX 3060 Ti says of HEVC.
+        (caps.min_width, caps.min_height) = (144, 144);
+
+        assert!(large_enough(Size::new(144, 144), &caps).is_ok());
+        for (width, height) in [(160, 96), (96, 160)] {
+            let refused = large_enough(Size::new(width, height), &caps).unwrap_err();
+            let why = refused.to_string();
+            assert!(why.contains(&format!("{width}x{height}")), "{why}");
+            assert!(why.contains("from 144x144 on"), "{why}");
+        }
     }
 
     #[test]

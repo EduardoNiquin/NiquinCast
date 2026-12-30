@@ -53,7 +53,7 @@ Crates are created when their first real code is written.
 
 | Crate | Responsibility | Status |
 |---|---|---|
-| `cast-core` | Logging, metrics, paths, program start-up, whom a server takes for one and the same, the troubles that a program tells another by its exit code, and the form in which a layer says what a machine can do, shared by everything | exists |
+| `cast-core` | Logging, metrics, paths, program start-up, whom a server takes for one and the same, the troubles that a program tells another by its exit code, what it puts back before it ends, what is said of how a stream goes, and the form in which a layer says what a machine can do, shared by everything | exists |
 | `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, what a client may do, and how an identity is proved over TLS | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
@@ -69,7 +69,7 @@ Crates are created when their first real code is written.
 | `cast-awake` | Keeps a machine from going to sleep, with its screen or without, for as long as somebody needs it | exists: the desktop's portal (Linux), power requests (Windows) |
 | `cast-updates` | Whether there is a newer version of the program, asked of GitHub once a day at the most | exists |
 | `cast-words` | What more than one program says to its user, in English and Spanish: a sentence for each trouble, what the window of a stream says, and who is connected | exists |
-| `cast-local` | The programs of one machine: how one starts another and learns how it ended, the desk where a host that runs is seen and asked for something, and whether one starts when its user logs in | exists |
+| `cast-local` | The programs of one machine: how one starts another and learns how it ended, the desk where a host that runs is seen and asked for something, what a client says of its stream, and whether one starts when its user logs in | exists |
 | `cast-ffi` | C ABI for non-Rust front ends | planned |
 | `cast-impair` | A link made worse on purpose: a UDP relay with a chosen rate, queue, delay and loss, that can be cut either way and mended | exists; the transport's tests and `cast-link` use it |
 
@@ -167,7 +167,10 @@ the desktop has to agree first, a thread of its own asks it, so that a host
 can still be told to stop. The interface looks at the desk four times a
 second, and starts hosts and clients as programs of their own: a driver that
 crashes takes only those along, and a host goes on when the interface is
-closed. They say by their exit code what went wrong. Pairing alone is done in
+closed. They say by their exit code what went wrong. How a stream goes, by which
+way and how fast, a host says at its desk, and a client in lines of JSON on its
+output, which the interface reads
+([ADR 0080](adr/0080-less-to-do-by-hand.md)). Pairing alone is done in
 the interface, on a thread. See [ADR 0069](adr/0069-an-interface.md).
 
 From when it listens until it ends, a host shows an icon on the desktop, which
@@ -423,11 +426,13 @@ picture never waits for the sound; the sound waits for a picture that is so
 late that it would be noticed. See
 [ADR 0055](adr/0055-sound-in-the-stream.md).
 
-The address a client is given may lead to its host by a long way. When both
-were told to, they tell each other over that first connection where the
-internet sees them, open a path between those addresses with the
+The address a client is given may lead to its host by a long way. The stream
+begins there at once. If it takes 10 ms there and back or more, and neither of
+the two has that turned off, they tell each other over that first connection
+where the internet sees them, open a path between those addresses with the
 connectivity checks of ICE, and go on over it if it is the faster one. See
-[ADR 0043](adr/0043-a-direct-path.md).
+[ADR 0043](adr/0043-a-direct-path.md) and
+[ADR 0080](adr/0080-less-to-do-by-hand.md).
 
 The first connection stays open beside the path. Both sides say twenty times
 a second over each that it works; when the first goes on saying so and
@@ -756,7 +761,10 @@ These gaps are deliberate and are closed by the step that first needs them.
   refresh later. See
   [ADR 0022](adr/0022-presentation-paced-to-the-display.md) and
   [ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md).
-- **Capture on Windows:** the primary display alone, and nobody is asked.
+- **Capture on Windows:** one display, the main one or the one that the user of
+  the host chose, and nobody is asked. A client that controls the host can go
+  to the next, without being told which there are
+  ([ADR 0079](adr/0079-the-display-that-is-shown.md)).
   Nothing of it was tried on a real desktop yet. When the graphics card is lost,
   as when its driver starts anew, the client connects again and the host opens
   both on a new device; on Linux a context of CUDA that is lost ends the stream,
@@ -771,9 +779,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   colours of a display in HDR were not looked at. See
   [ADR 0057](adr/0057-the-screen-of-windows.md) and
   [ADR 0062](adr/0062-the-pointer-of-windows.md).
-- **Capture on Linux:** one screen, picked by the user of the host,
-  from a desktop that draws in BGRX or BGRA. With an NVIDIA card and its
-  driver, every frame is copied once on the card, out of the DMA-BUF the
+- **Capture on Linux:** one screen, picked by the user of the host at their
+  desktop, which no client can change. The desktop has to draw in BGRX or
+  BGRA. With an NVIDIA card and its driver, every frame is copied once on the card, out of the DMA-BUF the
   desktop lends; elsewhere, or when the desktop lends none, once out of
   the memory PipeWire lends. A desktop that offers explicit
   synchronization is not asked for it: what the card reads is what its
@@ -850,5 +858,6 @@ crates/cast-render/src/
   them and returns an `Ability` of `cast-core`: which backend works here, and
   why another does not, as `cast_capture::backend::screen_ability` does. It
   asks the user nothing. `cast-host check` and `cast-client check` log them,
-  and a program with windows can show them. See
+  and a program with windows can show them. `cast-host displays` hands over
+  the displays there are in the same way. See
   [ADR 0066](adr/0066-what-a-machine-can-do.md).

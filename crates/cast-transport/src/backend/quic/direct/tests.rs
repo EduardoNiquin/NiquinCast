@@ -2,10 +2,11 @@ mod network;
 
 use std::net::UdpSocket;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 use std::time::Instant;
 
+use cast_core::going::{By, Going};
 use cast_identity::Identity;
 use cast_impair::{Conditions, Relay};
 
@@ -60,6 +61,18 @@ pub(in super::super) fn stun_server_that_says(
         }
     });
     address.to_string()
+}
+
+/// A path of this machine to look for, and how many times anybody has asked
+/// where it leads.
+pub(in super::super) fn counted() -> (Direct, Arc<AtomicU32>) {
+    let asked = Arc::new(AtomicU32::new(0));
+    let counting = Arc::clone(&asked);
+    let server = stun_server_that_says(move |truth| {
+        counting.fetch_add(1, Ordering::Relaxed);
+        truth
+    });
+    (Direct::within_this_machine(vec![server], 0), asked)
 }
 
 pub(in super::super) fn honest() -> Direct {
@@ -143,21 +156,162 @@ impl Pair {
         };
         carried(after) - carried(before) >= u64::try_from(LONG).unwrap()
     }
+
+    /// Whether the two go over to a direct path, within reason.
+    fn finds_a_path(&mut self) -> bool {
+        let deadline = Instant::now() + PATIENCE;
+        while Instant::now() < deadline {
+            if !self.talks_by_the_slow_way() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Whether the two still go by the slow way once they had the time to find
+    /// the paths there are on one machine.
+    fn stays(&mut self) -> bool {
+        thread::sleep(Duration::from_secs(1));
+        self.talks_by_the_slow_way()
+    }
+
+    /// How the connection goes, as the client says and as the host does.
+    fn going(&self) -> [Going; 2] {
+        [&self.client, &self.host].map(|end| end.route.now())
+    }
 }
 
 #[test]
 fn both_ends_move_to_the_direct_path_they_find() {
-    // The client decides on this thread: a failure shows what it found.
-    let log = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .with_test_writer()
-        .finish();
-    let _logged = tracing::subscriber::set_default(log);
-
     let mut pair = Pair::connected(Some(honest()), Some(&honest()));
 
-    assert!(!pair.talks_by_the_slow_way());
+    assert!(pair.finds_a_path());
+    for going in pair.going() {
+        assert_eq!(going.by, By::DirectPath);
+        // The first way takes 80 ms.
+        assert!(going.round_trip < Duration::from_millis(80), "{going:?}");
+        assert!(!going.is_path_declined);
+    }
+}
+
+#[test]
+fn a_client_does_not_wait_for_a_path_and_says_how_long_the_first_way_is() {
+    // It takes some seconds to find out that these servers say nothing.
+    let nobody_says = Direct::within_this_machine(vec![NOBODY.to_string()], 0);
+    let started = Instant::now();
+
+    let mut pair = Pair::connected(Some(honest()), Some(&nobody_says));
+    assert!(pair.talks_by_the_slow_way());
+
+    let took = started.elapsed();
+    assert!(took < WORD_TIMEOUT / 2, "it took {took:?}");
+    for going in pair.going() {
+        assert_eq!(going.by, By::Address);
+        assert!(going.round_trip >= Duration::from_millis(80), "{going:?}");
+    }
+}
+
+#[test]
+fn how_long_the_way_is_is_measured_for_as_long_as_there_is_one() {
+    let mut pair = Pair::connected(Some(honest()), Some(&honest()));
+    assert!(pair.finds_a_path());
+
+    let round_trips = || pair.going().map(|going| going.round_trip);
+    let before = round_trips();
+    let deadline = Instant::now() + PATIENCE;
+
+    // No two packets take the same time to the microsecond.
+    while round_trips()
+        .iter()
+        .zip(before)
+        .any(|(&now, then)| now == then)
+    {
+        assert!(Instant::now() < deadline, "it is still {before:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// How many times a client asks where the internet sees it, by a way to its
+/// host that is held up whenever `is_slow` says so at the time since the
+/// client is connected, and that takes no time otherwise.
+fn asked_by_a_way_that(is_slow: impl Fn(Duration) -> bool) -> u32 {
+    let identity = Identity::generate().unwrap();
+    let mut listener =
+        QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
+            .unwrap();
+    let held_up = Arc::new(AtomicBool::new(true));
+    let link = Conditions {
+        bytes_per_second: NonZeroU32::new(12_500_000).unwrap(),
+        delay: Duration::ZERO,
+        queue_bytes: 1024 * 1024,
+        loss: None,
+    };
+    let holds_up = Arc::clone(&held_up);
+    let way = Relay::filtered(LOCALHOST, listener.local_address(), link, move |_, _| {
+        if holds_up.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        true
+    })
+    .unwrap();
+    let (direct, asked) = counted();
+
+    let own = Identity::generate().unwrap();
+    let host = identity.fingerprint();
+    let client = connect_directly([way.address()], host, &own, LIMITS, &direct).unwrap();
+    let connected_at = Instant::now();
+    assert!(client.route.now().round_trip >= Going::FAR);
+    let _host = listener.accept(PATIENCE).expect("no client arrived");
+
+    // The client looks at the way three times: at once, and again after a
+    // second and after two more.
+    while connected_at.elapsed() < Duration::from_secs(5) {
+        held_up.store(is_slow(connected_at.elapsed()), Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(5));
+    }
+    asked.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_short_way_that_is_held_up_now_and_then_is_no_reason_to_ask_anybody() {
+    // First for as long as it takes a machine to begin a stream, and then
+    // for a third of the time.
+    let now_and_then = |since: Duration| match since.as_millis() {
+        since @ ..600 => since < 400,
+        later => later % 300 < 100,
+    };
+
+    assert_eq!(asked_by_a_way_that(now_and_then), 0);
+    assert!(asked_by_a_way_that(|_| true) > 0, "a long one is one");
+}
+
+#[test]
+fn a_connection_that_is_let_go_of_leaves_no_search_behind() {
+    // The host helps to none, so that the client looks again and again: a
+    // second after the first time, and after two more.
+    let (direct, asked) = counted();
+    let pair = Pair::connected_to_a_host_that(|| false, Some(honest()), Some(&direct));
+    let asked = || asked.load(Ordering::Relaxed);
+    let deadline = Instant::now() + PATIENCE;
+    while asked() == 0 {
+        assert!(Instant::now() < deadline, "the client did not look");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // The host stays, as it does for a client that is back a moment later.
+    let Pair {
+        client,
+        host: _host,
+        slow_way: _way,
+    } = pair;
+    drop(client);
+    // One that has just begun may still ask.
+    thread::sleep(Duration::from_millis(500));
+    let before = asked();
+    thread::sleep(Duration::from_secs(4));
+
+    assert_eq!(asked(), before);
 }
 
 #[test]
@@ -169,7 +323,7 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
-    assert!(!pair.talks_by_the_slow_way());
+    assert!(pair.finds_a_path());
 }
 
 #[test]
@@ -187,7 +341,7 @@ fn a_path_opens_whichever_side_has_a_network_that_learns() {
 
         let mut pair = Pair::connected(Some(direct(Side::Host)), Some(&direct(Side::Client)));
 
-        assert!(!pair.talks_by_the_slow_way(), "{whose} network learns");
+        assert!(pair.finds_a_path(), "{whose} network learns");
     }
 }
 
@@ -197,7 +351,7 @@ fn the_first_connection_goes_on_where_no_path_opens() {
 
     let mut pair = Pair::connected(Some(honest()), Some(&mistaken));
 
-    assert!(pair.talks_by_the_slow_way());
+    assert!(pair.stays());
 }
 
 #[test]
@@ -207,16 +361,21 @@ fn the_first_connection_goes_on_if_either_end_does_not_know_its_address() {
     for (host, client) in [(nobody_says(), honest()), (honest(), nobody_says())] {
         let mut pair = Pair::connected(Some(host), Some(&client));
 
-        assert!(pair.talks_by_the_slow_way());
+        assert!(pair.stays());
     }
 }
 
 #[test]
-fn an_end_that_does_not_look_for_direct_paths_connects_as_ever() {
-    for (host, client) in [(None, Some(honest())), (Some(honest()), None)] {
+fn an_end_that_does_not_look_for_direct_paths_connects_as_ever_and_the_other_says_so() {
+    for (host, client, told) in [
+        (None, Some(honest()), [true, false]),
+        (Some(honest()), None, [false, true]),
+        (None, None, [false, false]),
+    ] {
         let mut pair = Pair::connected(host, client.as_ref());
 
-        assert!(pair.talks_by_the_slow_way());
+        assert!(pair.stays());
+        assert_eq!(pair.going().map(|going| going.is_path_declined), told);
     }
 }
 
@@ -229,31 +388,29 @@ fn an_address_inside_a_network_is_not_taken_from_a_peer() {
 
     let mut pair = Pair::connected(Some(careful), Some(&honest()));
 
-    assert!(pair.talks_by_the_slow_way());
+    assert!(pair.stays());
 }
 
 #[test]
 fn a_client_the_host_does_not_know_stays_where_it_is_and_costs_it_nothing() {
-    let started = Instant::now();
+    let (host, asked) = counted();
 
     // Between two that know each other this finds a path.
-    let mut pair = Pair::connected_to_a_host_that(|| false, Some(honest()), Some(&honest()));
+    let mut pair = Pair::connected_to_a_host_that(|| false, Some(host), Some(&honest()));
 
-    let took = started.elapsed();
-    assert!(took < WORD_TIMEOUT / 2, "it was let go after {took:?}");
-    assert!(pair.talks_by_the_slow_way());
+    assert!(pair.stays());
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "the host helped");
 }
 
 #[test]
 fn a_client_that_is_forgotten_while_a_path_is_looked_for_stays_where_it_is() {
-    // Known when it comes and when it asks for a path, and not once the path
-    // is there.
+    // Known when it asks for a path, and not once the path is there.
     let looked = AtomicU32::new(0);
-    let knows = move || looked.fetch_add(1, Ordering::Relaxed) < 2;
+    let knows = move || looked.fetch_add(1, Ordering::Relaxed) < 1;
 
     let mut pair = Pair::connected_to_a_host_that(knows, Some(honest()), Some(&honest()));
 
-    assert!(pair.talks_by_the_slow_way());
+    assert!(pair.stays());
 }
 
 #[test]
@@ -298,6 +455,9 @@ fn a_path_over_which_another_identity_is_proved_is_not_taken() {
         connecting.unwrap().await.unwrap()
     });
 
+    let accepted = listener.accept(PATIENCE).expect("no client arrived");
+    assert_eq!(accepted.client, asks.fingerprint());
+
     // The client has proved who it is before the host can refuse it.
     let found = to_the_host(&first, Duration::ZERO, &honest(), config(&another, false))
         .expect("no path was found");
@@ -307,12 +467,12 @@ fn a_path_over_which_another_identity_is_proved_is_not_taken() {
         .block_on(async { timeout(PATIENCE, found.connection.closed()).await });
     assert!(refused.is_ok(), "another client goes on with the stream");
     // The one that asked is served all the same.
-    let accepted = listener.accept(PATIENCE).expect("the client is gone");
-    assert_eq!(accepted.client, asks.fingerprint());
+    assert_eq!(accepted.connection.route.now().by, By::Address);
+    assert_eq!(first.close_reason(), None);
 }
 
 #[test]
-fn a_client_that_leaves_while_a_path_is_looked_for_frees_its_place() {
+fn clients_that_would_go_over_to_a_path_and_leave_free_their_places() {
     let identity = Identity::generate().unwrap();
     let mut listener =
         QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)

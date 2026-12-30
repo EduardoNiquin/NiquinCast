@@ -9,6 +9,7 @@ use cast_identity::{
     ClientExchange, Code, Fingerprint, Identity, KnownHosts, Parties, Proof, Share, StoreError,
 };
 use cast_proto::{Message, Pairing, Refusal};
+use cast_rendezvous::ServerAddress;
 use cast_transport::{Connection, TransportError};
 
 use crate::handshake::{self, Greeting, Outcome};
@@ -34,7 +35,8 @@ pub enum PairError {
 
 /// Pairs the machine that proves `own` with the host that its user calls
 /// `address`, over the `code` they read there, and remembers it among those
-/// in `known`. Returns what that host proves.
+/// in `known`, with the server through which it says that it is found from
+/// other networks, if there is one. Returns what that host proves.
 ///
 /// `meet` connects to whoever answers there, and says what they proved.
 ///
@@ -55,9 +57,15 @@ pub fn pair_with(
         client: own.fingerprint(),
         host,
     };
-    pair(connection, &parties, code).map_err(PairError::Pair)?;
-    known.remember(address, host)?;
-    tracing::info!(fingerprint = %host, "paired with the host: from now on its address is enough");
+    let server = pair(connection, &parties, code).map_err(PairError::Pair)?;
+    let server = server.map(|server| server.to_string());
+    known.remember(address, host, server.clone())?;
+    tracing::info!(
+        fingerprint = %host,
+        server,
+        "paired with the host: from now on its address is enough, and where it does not answer \
+         there it is looked for through its server, if it named one"
+    );
     Ok(host)
 }
 
@@ -70,6 +78,9 @@ pub fn pair_with(
 /// this client. The connection is over then. Blocks for some seconds at the
 /// most.
 ///
+/// Returns the server through which the host says that it is found, if there
+/// is one.
+///
 /// # Errors
 ///
 /// Returns [`SessionError::Refused`] with [`Refusal::NotInviting`] or
@@ -80,7 +91,7 @@ pub fn pair(
     mut connection: Connection,
     parties: &Parties,
     code: &Code,
-) -> Result<(), SessionError> {
+) -> Result<Option<ServerAddress>, SessionError> {
     // Every wait here is a short one.
     let stop = StopSignal::new();
     // Without a codec: this client is not to be shown anything.
@@ -100,11 +111,12 @@ pub fn pair(
     if !awaited.is(&theirs) {
         return Err(SessionError::Unproven);
     }
+    let server = server_of_the_peer(&mut connection, &stop);
     // The host waits for this side to hang up, and all is said.
     if let Err(error) = connection.sender.close() {
         tracing::debug!(%error, "the host was gone first");
     }
-    Ok(())
+    Ok(server)
 }
 
 /// Sends `step` of the exchange.
@@ -120,7 +132,7 @@ pub(crate) fn share_of_the_peer(
 ) -> Result<Share, SessionError> {
     match next_step(connection, stop)? {
         Pairing::Share(share) => Ok(share),
-        other @ Pairing::Proof(_) => Err(unexpected(&Message::Pairing(other))),
+        other => Err(unexpected(&Message::Pairing(other))),
     }
 }
 
@@ -131,8 +143,23 @@ pub(crate) fn proof_of_the_peer(
 ) -> Result<Proof, SessionError> {
     match next_step(connection, stop)? {
         Pairing::Proof(proof) => Ok(proof),
-        other @ Pairing::Share(_) => Err(unexpected(&Message::Pairing(other))),
+        other => Err(unexpected(&Message::Pairing(other))),
     }
+}
+
+/// Waits for the host to say through which server it is found. The two are
+/// paired by then: that it says nothing, or nonsense, changes nothing of it.
+fn server_of_the_peer(connection: &mut Connection, stop: &StopSignal) -> Option<ServerAddress> {
+    let said = match next_step(connection, stop) {
+        Ok(Pairing::FoundThrough(server)) => server?,
+        other => {
+            tracing::debug!(?other, "the host did not say how it is found");
+            return None;
+        }
+    };
+    said.parse()
+        .inspect_err(|error| tracing::warn!(%error, "the host named a server that is none"))
+        .ok()
 }
 
 fn next_step(connection: &mut Connection, stop: &StopSignal) -> Result<Pairing, SessionError> {

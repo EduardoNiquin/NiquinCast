@@ -23,6 +23,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use cast_core::going::Going;
 use cast_core::trouble::Trouble;
 use cast_identity::{Fingerprint, Rights};
 use serde::{Deserialize, Serialize};
@@ -57,15 +58,26 @@ pub struct Status {
     pub has_icon: Option<bool>,
     /// The client it streams to.
     pub client: Option<Served>,
-    /// Whether that stream goes through the server which introduced the two,
-    /// at the cost of whoever runs it, because they have found no way of
-    /// their own.
-    #[serde(default)]
-    pub is_relayed: bool,
+    /// How that stream gets to it. What it takes there and back is about
+    /// that much: it is said anew when it has changed for somebody who reads
+    /// it.
+    pub going: Option<Going>,
     /// The code it shows.
     pub invitation: Option<Invitation>,
     /// What came of the last thing it was asked for.
     pub answer: Option<Answer>,
+    /// The answers before that one, for whoever has not looked since. It
+    /// remembers a few.
+    pub answers_before: Vec<Answer>,
+}
+
+impl Status {
+    /// What came of `ask`, once the host has answered it.
+    #[must_use]
+    pub fn answer_to(&self, ask: &AskId) -> Option<&Answer> {
+        let answers = self.answer.iter().chain(&self.answers_before);
+        answers.into_iter().find(|answer| answer.to == *ask)
+    }
 }
 
 /// A client that a host streams to.
@@ -117,6 +129,9 @@ pub enum Ask {
         /// What to call it, if anything.
         name: Option<String>,
     },
+    /// To ask its user for the leave that a client goes by which was let in to
+    /// control this machine without a code.
+    AllowControl,
     /// To take the code back.
     Uninvite,
     /// To end.

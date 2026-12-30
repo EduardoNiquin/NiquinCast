@@ -4,6 +4,7 @@
 
 mod computers;
 mod parts;
+mod screen;
 mod settings;
 mod this_computer;
 mod unattended;

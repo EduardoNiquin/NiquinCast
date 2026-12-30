@@ -94,7 +94,8 @@ impl Unsaid {
                 | Input::Motion(_)
                 | Input::Wheel(_)
                 | Input::Down(_)
-                | Input::Up(_) => {}
+                | Input::Up(_)
+                | Input::NextDisplay => {}
             }
         }
         let known = PadSlot::ALL.into_iter().zip(pads);

@@ -14,6 +14,8 @@ pub(super) enum Word {
     /// There is no direct path: the first connection is the one, if there is
     /// one.
     Stay,
+    /// There is none and will be none: the user of this side wants none.
+    Off,
     /// The internet sees the two ends of this side at these addresses.
     At(Addresses),
 }
@@ -24,22 +26,25 @@ const ADDRESS_LEN: usize = 4 + 2;
 const WORD_LEN: usize = 1 + 2 * ADDRESS_LEN;
 const STAY: u8 = 0x00;
 const AT: u8 = 0x01;
+const OFF: u8 = 0x02;
 
 impl Word {
     fn write(self) -> [u8; WORD_LEN] {
         let mut bytes = [0; WORD_LEN];
-        if let Self::At(Addresses { kept, new }) = self {
-            bytes[0] = AT;
-            let written = |address: SocketAddrV4| {
-                let ([a, b, c, d], [p0, p1]) =
-                    (address.ip().octets(), address.port().to_le_bytes());
-                [a, b, c, d, p0, p1]
-            };
-            let (first, second) = bytes[1..].split_at_mut(ADDRESS_LEN);
-            first.copy_from_slice(&written(kept));
-            second.copy_from_slice(&written(new));
-        } else {
-            bytes[0] = STAY;
+        match self {
+            Self::Stay => bytes[0] = STAY,
+            Self::Off => bytes[0] = OFF,
+            Self::At(Addresses { kept, new }) => {
+                bytes[0] = AT;
+                let written = |address: SocketAddrV4| {
+                    let ([a, b, c, d], [p0, p1]) =
+                        (address.ip().octets(), address.port().to_le_bytes());
+                    [a, b, c, d, p0, p1]
+                };
+                let (first, second) = bytes[1..].split_at_mut(ADDRESS_LEN);
+                first.copy_from_slice(&written(kept));
+                second.copy_from_slice(&written(new));
+            }
         }
         bytes
     }
@@ -52,6 +57,7 @@ impl Word {
         let (kind, addresses) = bytes.split_first()?;
         match *kind {
             STAY => Some(Self::Stay),
+            OFF => Some(Self::Off),
             AT => {
                 let (kept, rest) = addresses.split_first_chunk()?;
                 Some(Self::At(Addresses {
@@ -117,10 +123,10 @@ mod tests {
             kept: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 9),
             new: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 47_810),
         };
-        for word in [Word::Stay, Word::At(addresses)] {
+        for word in [Word::Stay, Word::Off, Word::At(addresses)] {
             assert_eq!(Word::read(word.write()), Some(word));
         }
-        assert_eq!(Word::read([2; WORD_LEN]), None);
+        assert_eq!(Word::read([3; WORD_LEN]), None);
     }
 
     #[test]
@@ -132,7 +138,7 @@ mod tests {
                     let mut bytes = [0xFF; WORD_LEN];
                     (bytes[0], bytes[at]) = (kind, byte);
                     let word = Word::read(bytes);
-                    assert_eq!(word.is_some(), kind <= AT);
+                    assert_eq!(word.is_some(), kind <= OFF);
                     if let Some(word) = word {
                         assert_eq!(Word::read(word.write()), Some(word));
                     }

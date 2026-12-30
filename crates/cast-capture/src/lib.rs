@@ -49,6 +49,25 @@ pub trait Capturer: Send {
     ///
     /// A source that never puts a frame on the card has nothing to do.
     fn keep_to_memory(&mut self) {}
+
+    /// Shows the next of the displays of this machine from now on, and after
+    /// the last one the first. Its frames may have another size then, and it
+    /// has another [`region`](Self::region) once it has a frame of it.
+    ///
+    /// A source that has one display to show, or whose desktop asks its user
+    /// which, goes on as it is.
+    fn show_next_display(&mut self) {}
+
+    /// The [id](cast_core::displays::Display::id) of the display it shows, for
+    /// [`show_display`](Self::show_display) of another source. None where the
+    /// source cannot be told which one to show.
+    fn display(&self) -> Option<String> {
+        None
+    }
+
+    /// Shows the display with this `id` from now on, or the main one for as
+    /// long as that is not there.
+    fn show_display(&mut self, _id: &str) {}
 }
 
 /// A part of a desktop, in the units in which the desktop arranges its
@@ -78,6 +97,31 @@ pub enum Captured {
     Ended,
 }
 
+/// Waits up to `patience` for `capturer` to show a picture, for whoever wants
+/// to know that it does and has no use for the picture.
+///
+/// # Errors
+///
+/// Returns a [`CaptureError`] when the capturer fails, and when it ends or the
+/// time is up without a picture.
+pub fn wait_for_a_picture(
+    capturer: &mut dyn Capturer,
+    patience: Duration,
+) -> Result<(), CaptureError> {
+    let until = Instant::now() + patience;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match capturer.next_frame(left)? {
+            Captured::Frame(_) => return Ok(()),
+            Captured::Ended => return Err(CaptureError::Backend("the source ended".into())),
+            Captured::Pointer(_) | Captured::TimedOut if left.is_zero() => {
+                return Err(CaptureError::Backend("no picture came in time".into()));
+            }
+            Captured::Pointer(_) | Captured::TimedOut => {}
+        }
+    }
+}
+
 /// Reasons why capture can fail.
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -100,4 +144,47 @@ pub enum CaptureError {
     /// The capture backend reported a failure.
     #[error("the capture backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use super::*;
+    use crate::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
+
+    /// A source that ends after `frame_limit` frames and has its pointer move
+    /// before each.
+    fn of(frame_limit: u64) -> SyntheticCapturer {
+        let config = SyntheticConfig {
+            size: Size::new(16, 16),
+            frame_rate: NonZeroU32::new(60).unwrap(),
+            frame_limit: Some(frame_limit),
+        };
+        SyntheticCapturer::new(config).unwrap().with_pointer()
+    }
+
+    /// A source of which nothing but the pointer is ever seen.
+    struct Blank;
+
+    impl Capturer for Blank {
+        fn epoch(&self) -> Instant {
+            Instant::now()
+        }
+
+        fn next_frame(&mut self, _: Duration) -> Result<Captured, CaptureError> {
+            let place = cast_frame::Place::at(1.0, 1.0, Size::new(16, 16));
+            Ok(Captured::Pointer(PointerNews::At(place.unwrap())))
+        }
+    }
+
+    #[test]
+    fn a_source_shows_something_once_a_picture_comes_and_not_its_pointer_alone() {
+        const PATIENCE: Duration = Duration::from_secs(10);
+
+        assert!(wait_for_a_picture(&mut of(1), PATIENCE).is_ok());
+
+        assert!(wait_for_a_picture(&mut of(0), PATIENCE).is_err());
+        assert!(wait_for_a_picture(&mut Blank, Duration::from_millis(20)).is_err());
+    }
 }

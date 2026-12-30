@@ -44,6 +44,8 @@ struct StillScreen {
     /// Let go of when the source may answer again, if it is held up.
     held_up: Option<mpsc::Receiver<()>>,
     waits_left: u32,
+    /// Where the display after the one that is shown lies, if there is one.
+    next: Option<Region>,
 }
 
 impl StillScreen {
@@ -53,6 +55,7 @@ impl StillScreen {
             epoch: Instant::now(),
             held_up: None,
             waits_left: 100_000,
+            next: None,
         }
     }
 }
@@ -77,6 +80,11 @@ impl Capturer for StillScreen {
             None => std::thread::sleep(timeout),
         }
         Ok(Captured::TimedOut)
+    }
+
+    fn show_next_display(&mut self) {
+        let mut region = self.region.lock().unwrap();
+        *region = std::mem::replace(&mut self.next, *region);
     }
 }
 
@@ -214,6 +222,34 @@ fn the_pointer_follows_a_display_that_changes_its_size_and_place() {
 }
 
 #[test]
+fn a_client_that_controls_its_host_goes_to_the_next_display_and_its_pointer_with_it() {
+    let desktop = SyntheticInjector::default();
+    let stop = StopSignal::new();
+    let screen = StillScreen {
+        next: Some(Region {
+            x: 0,
+            y: 0,
+            size: Size::new(1_080, 1_920),
+        }),
+        ..StillScreen::showing(Some(SCREEN))
+    };
+    let (host, mut client) = host_of(screen, Some(Box::new(desktop.clone())), &stop);
+    let middle = seen_at(1_280.0, 720.0);
+
+    does(&mut client, Input::NextDisplay);
+    // The host learns by itself where that one lies, a little later.
+    let is_on_it = eventually(|| {
+        does(&mut client, Input::Pointer(middle));
+        std::thread::sleep(Duration::from_millis(10));
+        places(&desktop).last() == Some(&(540.0, 960.0))
+    });
+    stop.request();
+    host.finished().unwrap();
+
+    assert!(is_on_it, "moved to {:?}", places(&desktop));
+}
+
+#[test]
 fn the_pointer_moves_while_the_host_waits_for_its_screen() {
     let desktop = SyntheticInjector::default();
     let stop = StopSignal::new();
@@ -246,6 +282,7 @@ fn a_client_that_may_not_control_its_host_is_turned_away_whatever_it_does() {
         (Input::Up(SHIFT), "key"),
         (Input::Wheel(Wheel { right: 0, down: 1 }), "wheel"),
         (Input::LetGo, "let go"),
+        (Input::NextDisplay, "next display"),
     ] {
         let stop = StopSignal::new();
         let screen = StillScreen::showing(Some(SCREEN));

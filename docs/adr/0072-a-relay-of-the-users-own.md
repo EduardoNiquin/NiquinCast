@@ -1,6 +1,7 @@
 # 0072. A relay of the user's own
 
-- Status: accepted
+- Status: accepted; refined by 0080 (the interface says that a stream goes
+  through the server)
 - Date: 2026-12-29
 - Refines: 0008 (what a stranger can have of a server that passes streams on),
   0043 and 0065 (a connection that begins by a relay, and how much longer a

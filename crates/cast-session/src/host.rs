@@ -275,7 +275,7 @@ fn greet_and_stream(
                 stop,
                 evicted: &never,
             };
-            stream(stages, connection, &shown, epoch, until)
+            stream(stages, connection, &shown, epoch, until, &mut None)
         }
         Outcome::Stopped => {
             connection.sender.close()?;
@@ -316,6 +316,9 @@ impl Until<'_> {
 /// of the source if that is earlier: a client asks what the clock reads as
 /// soon as it was greeted, which may be before there is a source.
 ///
+/// However the stream ends, `display` is the one that it showed, if its source
+/// names it.
+///
 /// # Errors
 ///
 /// Those of [`HostPipeline::run`], the greeting aside.
@@ -325,6 +328,7 @@ pub(crate) fn stream(
     shown: &[Codec],
     since: Instant,
     until: Until<'_>,
+    display: &mut Option<String>,
 ) -> Result<(Ending, Tally), SessionError> {
     let HostStages {
         mut capturer,
@@ -368,8 +372,9 @@ pub(crate) fn stream(
     };
     let ending = sound::while_sending(sound, clock, until, || {
         hearing::while_listening_to(receiver.as_mut(), control, until, serve)
-    })?;
-    Ok((ending, tally))
+    });
+    *display = capturer.display();
+    Ok((ending?, tally))
 }
 
 /// Sums up a stream that began at `started` and ended with `ending`, and
@@ -637,6 +642,7 @@ impl Serving<'_> {
                 Some(Heard::KeyframeRequest) => requests.keyframes.ask(),
                 Some(Heard::Missing { since }) => requests.recovery.ask(since),
                 Some(Heard::DecodeRate { most, arrived }) => pace.asked(most, arrived),
+                Some(Heard::NextDisplay) => self.capturer.show_next_display(),
                 Some(Heard::ControlEnded) => {
                     let ending = self.tell_of_control(false)?;
                     let watched = self.pointer.only_watched();

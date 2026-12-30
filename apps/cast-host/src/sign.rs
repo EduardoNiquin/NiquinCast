@@ -162,6 +162,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use cast_core::going::Going;
     use cast_core::trouble::Trouble;
     use cast_identity::KnownClients;
 
@@ -179,8 +180,8 @@ mod tests {
             *self.client.lock().unwrap()
         }
 
-        fn is_relayed(&self) -> bool {
-            false
+        fn going(&self) -> Option<Going> {
+            None
         }
 
         fn is_findable(&self) -> Option<bool> {

@@ -45,6 +45,7 @@ const REFUSED_UNPAIRED: u8 = 0x03;
 const REFUSED_NOT_INVITING: u8 = 0x04;
 const REFUSED_WRONG_CODE: u8 = 0x05;
 const REFUSED_SCREEN_LOST: u8 = 0x06;
+const REFUSED_RIGHTS_CHANGED: u8 = 0x07;
 
 /// Bytes before the payload: tag, sequence, the frame it is independent
 /// from, the two times, flags and codec.
@@ -213,6 +214,9 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
             let proof = pairing::decode_proof(&mut reader)?;
             reader.finished(Message::Pairing(proof))
         }
+        pairing::TAG_FOUND_THROUGH => {
+            pairing::decode_found_through(&mut reader).map(Message::Pairing)
+        }
         tag if host_pointer::TAGS.contains(&tag) => {
             let pointer = host_pointer::decode(tag, &mut reader)?;
             reader.finished(Message::HostPointer(pointer))
@@ -285,6 +289,7 @@ const fn refusal_id(refusal: Refusal) -> u8 {
         Refusal::NotInviting => REFUSED_NOT_INVITING,
         Refusal::WrongCode => REFUSED_WRONG_CODE,
         Refusal::ScreenLost => REFUSED_SCREEN_LOST,
+        Refusal::RightsChanged => REFUSED_RIGHTS_CHANGED,
     }
 }
 
@@ -297,6 +302,7 @@ const fn refusal_from_id(id: u8) -> Result<Refusal, ProtoError> {
         REFUSED_NOT_INVITING => Ok(Refusal::NotInviting),
         REFUSED_WRONG_CODE => Ok(Refusal::WrongCode),
         REFUSED_SCREEN_LOST => Ok(Refusal::ScreenLost),
+        REFUSED_RIGHTS_CHANGED => Ok(Refusal::RightsChanged),
         _ => Err(ProtoError::UnknownRefusal(id)),
     }
 }
@@ -500,13 +506,14 @@ mod tests {
             (Refusal::NotInviting, 0x04),
             (Refusal::WrongCode, 0x05),
             (Refusal::ScreenLost, 0x06),
+            (Refusal::RightsChanged, 0x07),
         ] {
             let message = Message::Refused(refusal);
 
             assert_eq!(encode(&message), [0x10, reason]);
             assert_eq!(decode(vec![0x10, reason]), Ok(message));
         }
-        assert_eq!(decode(vec![0x10, 7]), Err(ProtoError::UnknownRefusal(7)));
+        assert_eq!(decode(vec![0x10, 8]), Err(ProtoError::UnknownRefusal(8)));
         assert_eq!(decode(vec![0x10]), Err(ProtoError::Truncated));
         assert_eq!(decode(vec![0x10, 0, 0]), Err(ProtoError::TrailingBytes));
     }
@@ -592,7 +599,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 18);
+        assert_eq!(PROTOCOL_VERSION, 19);
     }
 
     #[test]
@@ -613,7 +620,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x12, 0x00, // version
+            0x13, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];

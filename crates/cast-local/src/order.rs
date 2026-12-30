@@ -30,6 +30,10 @@ pub struct HostOrder {
     /// connected. A host of an earlier version does not say.
     #[serde(default)]
     pub keep_awake: bool,
+    /// The display it shows, by its id, where a program chooses that; the main
+    /// one without. A host of an earlier version does not say.
+    #[serde(default)]
+    pub display: Option<String>,
 }
 
 impl HostOrder {
@@ -40,10 +44,12 @@ impl HostOrder {
             format!("--listen={}", self.listen),
             format!("--bitrate={}", self.megabits),
         ];
-        arguments.extend(self.direct.then(|| "--direct".to_owned()));
+        arguments.extend((!self.direct).then(|| "--no-direct".to_owned()));
         arguments.extend(self.server.as_deref().map(found_through));
         arguments.extend((!self.sound).then(|| "--no-sound".to_owned()));
         arguments.extend(self.keep_awake.then(|| "--keep-awake".to_owned()));
+        let display = self.display.as_ref();
+        arguments.extend(display.map(|display| format!("--display={display}")));
         arguments
     }
 }
@@ -74,9 +80,10 @@ impl ClientOrder {
     /// What follows the name of the program.
     #[must_use]
     pub fn arguments(&self) -> Vec<String> {
-        // Whoever gives the order tells the user why there is no stream.
-        let mut arguments = vec!["--no-explaining".to_owned()];
-        arguments.extend(self.direct.then(|| "--direct".to_owned()));
+        // Whoever gives the order tells the user why there is no stream, and
+        // how it goes.
+        let mut arguments = ["--no-explaining", "--tell"].map(str::to_owned).to_vec();
+        arguments.extend((!self.direct).then(|| "--no-direct".to_owned()));
         arguments.extend(self.server.as_deref().map(found_through));
         arguments.extend((!self.sound).then(|| "--no-sound".to_owned()));
         arguments.extend((!self.vsync).then(|| "--no-vsync".to_owned()));

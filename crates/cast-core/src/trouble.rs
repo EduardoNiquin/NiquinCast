@@ -83,11 +83,11 @@ troubles! {
     Lost,
     /// No window could be opened, or it failed.
     NoWindow,
-    /// The screen of this machine cannot be captured, or its user said no.
+    /// The screen of this machine cannot be captured.
     NoScreen,
     /// This machine cannot be controlled, or its user said no.
     NoControl,
-    /// The port to listen on is taken by another program, or by the system.
+    /// The port to listen on is taken by another program.
     PortTaken,
     /// The address to listen on is none of this machine.
     CannotListen,
@@ -99,6 +99,20 @@ troubles! {
     Crashed,
     /// Anything else. The log says what.
     Other,
+    /// The system does not give out the port to listen on, though perhaps no
+    /// program has it. After the others, whose codes stay as they were.
+    PortKept,
+    /// The server that found the host passes no stream on, and this machine
+    /// was told to look for no direct path, which is the only other way.
+    PathOffHere,
+    /// The same, and it is the host that was told so.
+    PathOffThere,
+    /// What this machine may do at the host was changed while it was
+    /// connected.
+    RightsChanged,
+    /// The desktop asked the user of this machine for its screen, and they said
+    /// no.
+    ScreenRefused,
 }
 
 impl Trouble {
