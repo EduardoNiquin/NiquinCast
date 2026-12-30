@@ -88,7 +88,7 @@ pub(super) struct Follower<D: Desktop> {
     /// What the timestamps of the frames count from.
     epoch: Instant,
     pace: Pace,
-    /// When a frame was first asked for since the last one was given.
+    /// When the frame that comes next was asked for.
     wanted: Option<Instant>,
     /// What became of the pictures of the display that nobody was told of.
     pictures: Pictures,
@@ -140,7 +140,9 @@ impl<D: Desktop> Follower<D> {
             return Ok(waiting);
         }
         let started = Instant::now();
-        self.wanted.get_or_insert(started);
+        // Anew at each wait: after one that gave no frame the caller may have
+        // been busy, and what the display had meanwhile was missed.
+        self.wanted = Some(started);
         loop {
             let left = timeout.saturating_sub(started.elapsed());
             let early = self.due_in(Instant::now());
@@ -564,6 +566,27 @@ mod tests {
         };
         assert_eq!(follower.pictures(), slower);
         assert_eq!(follower.pictures(), Pictures::default());
+    }
+
+    #[test]
+    fn pictures_a_busy_host_lost_after_a_wait_without_a_frame_were_missed() {
+        let mut follower = following(&[There(8), Picture, PictureAfter(2)]).unwrap();
+        width_of_next(&mut follower);
+        follower.pictures();
+
+        // Asked for before the next is due, without one. Then the host is
+        // busy until long after.
+        let nothing = follower.next_frame(NO_WAIT).unwrap();
+        assert!(matches!(nothing, Captured::TimedOut), "got {nothing:?}");
+        thread::sleep(Duration::from_millis(40));
+        width_of_next(&mut follower);
+
+        let lost = Pictures {
+            shown: 3,
+            beyond_rate: 0,
+            missed: 2,
+        };
+        assert_eq!(follower.pictures(), lost);
     }
 
     #[test]
