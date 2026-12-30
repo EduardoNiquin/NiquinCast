@@ -83,7 +83,7 @@ troubles! {
     Lost,
     /// No window could be opened, or it failed.
     NoWindow,
-    /// The screen of this machine cannot be captured, or its user said no.
+    /// The screen of this machine cannot be captured.
     NoScreen,
     /// This machine cannot be controlled, or its user said no.
     NoControl,
@@ -110,6 +110,9 @@ troubles! {
     /// What this machine may do at the host was changed while it was
     /// connected.
     RightsChanged,
+    /// The desktop asked the user of this machine for its screen, and they said
+    /// no.
+    ScreenRefused,
 }
 
 impl Trouble {

@@ -15,8 +15,11 @@ use cast_transport::TransportError;
 pub(crate) fn of(error: &anyhow::Error) -> Trouble {
     let mut causes = error.chain();
     let named = causes.find_map(|cause| {
-        if cause.is::<CaptureError>() {
-            Some(Trouble::NoScreen)
+        if let Some(error) = cause.downcast_ref::<CaptureError>() {
+            Some(match error {
+                CaptureError::Refused => Trouble::ScreenRefused,
+                _ => Trouble::NoScreen,
+            })
         } else if cause.is::<InputError>() {
             Some(Trouble::NoControl)
         } else if let Some(error) = cause.downcast_ref::<TransportError>() {
@@ -70,6 +73,15 @@ mod tests {
     use cast_transport::backend::quic::QuicListener;
 
     use super::*;
+
+    #[test]
+    fn a_user_who_shares_no_screen_is_told_from_a_screen_that_cannot_be_shared() {
+        let because_of = |error: CaptureError| of(&anyhow::Error::new(error).context("no stream"));
+
+        assert_eq!(because_of(CaptureError::Refused), Trouble::ScreenRefused);
+        let broken = CaptureError::Backend("no PipeWire".into());
+        assert_eq!(because_of(broken), Trouble::NoScreen);
+    }
 
     #[test]
     fn a_host_whose_port_another_program_has_says_so() {

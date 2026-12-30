@@ -318,8 +318,15 @@ fn of_the_screen() -> Vec<Sight> {
             window.turn_to(Page::ThisComputer);
             window.settle();
             window.press(window.words.choose_screen);
-            let no = Err(Trouble::NoScreen);
+            let no = Err(Trouble::ScreenRefused);
             window.machine.user_answers_the_desktop(no);
+        }),
+        ("this-computer-screen-failed", at_a_desktop(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.settle();
+            window.press(window.words.choose_screen);
+            let broken = Err(Trouble::NoScreen);
+            window.machine.user_answers_the_desktop(broken);
         }),
     ]
 }

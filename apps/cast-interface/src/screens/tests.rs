@@ -269,6 +269,26 @@ fn the_server_of_a_computer_is_for_that_one_until_the_user_wants_it_for_this_one
 }
 
 #[test]
+fn a_screen_that_nobody_chose_is_told_from_one_that_cannot_be_shown() {
+    let machine = Pretended::default();
+    machine.asks_for_its_screen();
+    let mut window = Window::of(machine);
+    window.turn_to(Page::ThisComputer);
+    window.settle();
+
+    for (trouble, said) in [
+        (Trouble::ScreenRefused, "You chose none"),
+        (Trouble::NoScreen, "The one that you chose cannot be shown"),
+    ] {
+        window.press(window.words.choose_screen);
+        window.machine.user_answers_the_desktop(Err(trouble));
+        window.settle();
+        assert!(window.says(said), "{trouble}");
+        assert!(window.says("still see the one from before"), "{trouble}");
+    }
+}
+
+#[test]
 fn an_address_where_another_computer_is_known_is_not_taken_for_a_known_one() {
     let machine = knows_a_desk();
     let laptop = a_client(7, Some("Laptop"), Rights::Watch);

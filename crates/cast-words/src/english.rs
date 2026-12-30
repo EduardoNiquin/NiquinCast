@@ -95,8 +95,10 @@ fn trouble(trouble: Trouble) -> &'static str {
         Trouble::Lost => "The connection was lost.",
         Trouble::NoWindow => "The window to show it could not be opened.",
         Trouble::NoScreen => {
-            "The screen of this computer cannot be shared. If your desktop asked you, you have to \
-             say yes."
+            "The screen of this computer cannot be shared. The check in Settings may say why."
+        }
+        Trouble::ScreenRefused => {
+            "Your desktop asked which screen to share, and got none. Try again, and choose one."
         }
         Trouble::NoControl => {
             "Your desktop does not let this computer be controlled. If it asked you, you have to \

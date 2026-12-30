@@ -157,6 +157,7 @@ pub(crate) struct Words {
     pub(crate) desktop_asks: &'static str,
     pub(crate) screen_chosen: &'static str,
     pub(crate) screen_kept: &'static str,
+    pub(crate) screen_failed: &'static str,
     pub(crate) nobody_here: &'static str,
     pub(crate) at_login: &'static str,
     pub(crate) at_login_note: &'static str,

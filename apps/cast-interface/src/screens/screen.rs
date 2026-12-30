@@ -54,9 +54,10 @@ fn at_the_desktop(ui: &mut Ui, screen: &mut Screen, is_asking: bool, scene: &Sce
         Some(Ok(())) => {
             ui.label(words.screen_chosen);
         }
-        Some(Err(Trouble::NoScreen)) => {
+        Some(Err(Trouble::ScreenRefused)) => {
             ui.label(words.screen_kept);
         }
+        Some(Err(Trouble::NoScreen)) => wrong(ui, words.screen_failed),
         Some(Err(trouble)) => wrong(ui, (words.trouble)(trouble)),
         None => note(ui, words.screen_note),
     }

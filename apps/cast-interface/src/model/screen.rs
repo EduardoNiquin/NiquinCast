@@ -251,7 +251,7 @@ mod tests {
         let asking = |is_asking| Some(Choice::AtTheDesktop { is_asking });
         assert_eq!(screen.choice(None), asking(false));
 
-        for outcome in [Err(Trouble::NoScreen), Ok(())] {
+        for outcome in [Err(Trouble::ScreenRefused), Ok(())] {
             screen.choose(&machine);
             screen.refresh(&machine, true);
             assert_eq!(screen.choice(None), asking(true));

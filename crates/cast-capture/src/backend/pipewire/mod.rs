@@ -18,6 +18,7 @@
 //! card, on that card (ADR 0031). Only the newest picture waits. A second
 //! thread carries the few messages exchanged with the portal.
 
+mod answer;
 mod card;
 mod cursor;
 #[cfg(test)]
@@ -33,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use cast_frame::GpuDevice;
 
+use self::answer::Answer;
 use self::frames::Frames;
 pub(super) use self::offer::offered;
 use self::portal::Shared;
@@ -46,6 +48,8 @@ pub(super) struct PipewireCapturer {
     frames: Arc<Frames>,
     /// What the timestamps of its frames count from.
     epoch: Instant,
+    /// What the user answered when they were asked for the screen.
+    answer: Answer,
     // Declared in the order they have to end: first the thread that reads
     // the stream, then the session that feeds it.
     following: Following,
@@ -58,8 +62,9 @@ impl PipewireCapturer {
     /// otherwise.
     ///
     /// The desktop asks its user which screen to share, and this call waits
-    /// for the answer. The answer is remembered where `wanted` says, so that
-    /// the same screen is shared the next time without a question.
+    /// for the answer. Once the screen shows something the answer is
+    /// remembered where `wanted` says, so that the same one is shared the next
+    /// time without a question.
     ///
     /// # Errors
     ///
@@ -67,12 +72,14 @@ impl PipewireCapturer {
     /// [`CaptureError`] when the portal or PipeWire cannot be reached.
     pub(super) fn open(wanted: &Wanted, device: Option<&GpuDevice>) -> Result<Self, CaptureError> {
         let frames = Arc::new(Frames::new());
-        let (shared, source) = Shared::ask(wanted, Arc::clone(&frames))?;
+        let mut answer = Answer::to(wanted);
+        let (shared, source) = Shared::ask(&mut answer, Arc::clone(&frames))?;
         let epoch = Instant::now();
         let following = Following::start(source, Arc::clone(&frames), epoch, device.cloned())?;
         Ok(Self {
             frames,
             epoch,
+            answer,
             following,
             shared,
         })
@@ -85,7 +92,9 @@ impl Capturer for PipewireCapturer {
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
-        self.frames.take(timeout)
+        let captured = self.frames.take(timeout)?;
+        self.answer.hear(&captured);
+        Ok(captured)
     }
 
     fn region(&self) -> Option<Region> {

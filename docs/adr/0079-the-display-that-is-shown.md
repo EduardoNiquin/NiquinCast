@@ -47,7 +47,12 @@ is asked for after each wait, and the pointer goes by it (0061).
   the keys (`Next display`, protocol 19).
 - **Only a client that controls the host may.** Whoever watches sees what the
   user of the host has chosen. One that controls the machine can drag any
-  window from the other display anyway, so nothing is given away.
+  window from the other display anyway, so nothing is given away. Once the
+  desktop has ended the control, that client only watches, and the key does
+  nothing.
+- **The next one is the one after what is seen**, which need not be the one that
+  would be chosen now: a chosen display that is back while the main one stands
+  in for it is not taken for the one that somebody looks at.
 - It holds for that stream. The next one begins with what was chosen at the
   host, which nobody far away has changed.
 - The stream goes on: the display is let go of and another is asked for, as
@@ -65,8 +70,12 @@ is asked for after each wait, and the pointer goes by it (0061).
 - The host does not start again for that. It asks for the screen anew for each
   client, so the next one sees the new choice, and who is connected is not
   cut off.
-- Who closes the question without an answer keeps what they had: the file is
-  written when there is a new answer, and not before.
+- Who closes the question without an answer keeps what they had, and so does who
+  chooses a screen that then shows nothing: the file is written once a picture
+  has come. `--choose` waits for one, up to 5 s. The page tells the two apart, as
+  the exit code does (*screen refused*).
+- An answer that the desktop gives in place of the one it was shown is kept at
+  once. It has taken that one back, and without the new one it would ask again.
 - A client cannot change it. A Wayland desktop shows a program what its user
   picked in a window of its own, and nothing more. The portal may share
   several screens at once, of which a client could then see one after the
@@ -105,5 +114,5 @@ By hand, on Windows with two displays:
 5. Unplug the chosen display while it is streamed: the main one is seen.
 
 On Linux, *Choose another* opens the question of the desktop; what is chosen
-there is seen from the next connection on, and closing the question changes
-nothing.
+there is seen from the next connection on. Closing the question changes nothing,
+and the page says that none was chosen.

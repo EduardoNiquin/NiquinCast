@@ -144,6 +144,8 @@ pub(super) const WORDS: Words = Words {
     desktop_asks: "Choose it in the window that your desktop has opened.",
     screen_chosen: "They will see the one that you chose from the next time somebody connects.",
     screen_kept: "You chose none, so they still see the one from before.",
+    screen_failed: "The one that you chose cannot be shown, so they still see the one from before. \
+                    Choose again, or see in the log what went wrong.",
     nobody_here: "While nobody is here",
     at_login: "Allow access when I log in",
     at_login_note: "From the next time on, with the settings that you have then, and the icon will \

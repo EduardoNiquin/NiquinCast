@@ -144,6 +144,8 @@ pub(super) const WORDS: Words = Words {
     desktop_asks: "Elígela en la ventana que ha abierto tu escritorio.",
     screen_chosen: "Se verá la que has elegido desde la próxima vez que alguien se conecte.",
     screen_kept: "No has elegido ninguna, así que se sigue viendo la de antes.",
+    screen_failed: "No se ha podido mostrar la que has elegido, así que se sigue viendo la de \
+                    antes. Elige otra vez, o mira en el registro qué ha fallado.",
     nobody_here: "Cuando no haya nadie aquí delante",
     at_login: "Permitir el acceso al iniciar sesión",
     at_login_note: "Cuenta desde la próxima vez, con los ajustes que tengas entonces, y el icono \

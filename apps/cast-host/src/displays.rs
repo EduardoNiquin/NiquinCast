@@ -1,6 +1,8 @@
 //! `cast-host displays`: says which displays this machine could show, or has
 //! its desktop ask its user anew.
 
+use std::time::Duration;
+
 use cast_capture::backend::{self, Wanted};
 use cast_core::console;
 use cast_core::displays::{Display, Displays};
@@ -17,6 +19,10 @@ const JSON: &str = "json";
 
 /// The option of a user who wants the desktop to ask them.
 const CHOOSE: &str = "choose";
+
+/// How long a screen that was chosen may take to show something. A desktop
+/// sends a picture as soon as it is asked for one.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// `program`, which can also be asked for this instead of a stream.
 pub(crate) fn beside(program: Command) -> Command {
@@ -77,8 +83,10 @@ fn choose(displays: &Displays) -> anyhow::Result<()> {
         memory: Source::memory()?,
         asks_anew: true,
     };
-    // It is captured for as long as it takes to know that it can be.
-    drop(Source::Screen(wanted).open(None)?);
+    // It is captured until it shows something. What it did before is not
+    // forgotten for less.
+    let mut capturer = Source::Screen(wanted).open(None)?;
+    cast_capture::wait_for_a_picture(&mut *capturer, PATIENCE)?;
     tracing::info!("the screen that was chosen is shown from the next client on");
     Ok(())
 }

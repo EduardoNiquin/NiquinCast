@@ -96,8 +96,12 @@ fn trouble(trouble: Trouble) -> &'static str {
         Trouble::Lost => "Se perdió la conexión.",
         Trouble::NoWindow => "No se pudo abrir la ventana para verlo.",
         Trouble::NoScreen => {
-            "No se puede compartir la pantalla de este equipo. Si el escritorio te preguntó, \
-             tienes que aceptar."
+            "No se puede compartir la pantalla de este equipo. La comprobación de Ajustes quizá \
+             diga por qué."
+        }
+        Trouble::ScreenRefused => {
+            "El escritorio preguntó qué pantalla compartir y no se eligió ninguna. Prueba otra \
+             vez y elige una."
         }
         Trouble::NoControl => {
             "El escritorio no deja controlar este equipo. Si te preguntó, tienes que aceptar. \
