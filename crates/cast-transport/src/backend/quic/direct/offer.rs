@@ -9,7 +9,8 @@ use super::Direct;
 
 /// The help of a host with direct paths, for the clients it knows.
 pub(in super::super) struct Offer {
-    pub(super) direct: Direct,
+    /// None for a host that was told to look for none.
+    pub(super) direct: Option<Direct>,
     /// Whether it is for the client with this fingerprint.
     is_known: Box<dyn Fn(Fingerprint) -> bool + Send + Sync>,
     /// For the connections over those paths.
@@ -18,7 +19,7 @@ pub(in super::super) struct Offer {
 
 impl Offer {
     pub(in super::super) fn new(
-        direct: Direct,
+        direct: Option<Direct>,
         is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
         config: quinn::ServerConfig,
     ) -> Self {
@@ -27,6 +28,11 @@ impl Offer {
             is_known: Box::new(is_known),
             config,
         }
+    }
+
+    /// Whether the host looks for direct paths at all.
+    pub(in super::super) fn is_made(&self) -> bool {
+        self.direct.is_some()
     }
 
     /// Whether the offer is for the client at the other end of `connection`,

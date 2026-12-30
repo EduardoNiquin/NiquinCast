@@ -947,7 +947,7 @@ bidirectional stream, and the two sides tell each other on it where the internet
 
 | Field | Type | Meaning |
 |---|---|---|
-| kind | `u8` | `0x00` stay, `0x01` at |
+| kind | `u8` | `0x00` stay, `0x01` at, `0x02` off |
 | kept address | 4 bytes | For *at*, the IPv4 address of the kept end, in network order; otherwise zero |
 | kept port | `u16` | For *at*, its UDP port; otherwise zero |
 | new address | 4 bytes | The same of the new end |
@@ -975,7 +975,8 @@ the whole search, and one that is new in each attempt.
 
 Either side names `niquincast/6+direct` unless its user turned the direct path
 off, and so each knows whether the other did
-([ADR 0080](adr/0080-less-to-do-by-hand.md)).
+([ADR 0080](adr/0080-less-to-do-by-hand.md)). A side whose user did asks no STUN
+server and tells the other no address, by whichever way the two are connected.
 
 A host takes no address of a private network, and accepts on either of its
 ends nothing but one connection from the address that goes with it, of those
@@ -984,8 +985,11 @@ the client named last.
 Messages go by the first connection from the start, and wait for none of that.
 The client may begin a search whenever there is no direct path, each on a
 bidirectional stream of its own; one such stream may be open at a time. This
-client begins with the first one at once, and with none while the first
-connection takes less than 10 ms there and back. It waits a second after a path stopped working, and twice as long after every search
+client begins with the first one without a wait, and with none while the first
+connection takes less than 10 ms there and back. For that it measures for up to a
+second, each time before it would search, and the least counts: twenty times it
+sends two [beats](#a-connection-that-moves) 5 ms apart, of which the host
+acknowledges the second at once. It waits a second after a path stopped working, and twice as long after every search
 that finds none, up to five minutes; a path that lasted a minute has it
 begin with a second again. This host begins no more than one search a
 second.
@@ -1054,7 +1058,9 @@ nobody trusts whoever carries it:
    time.
 2. Inside, they say the words of [a direct path](#a-direct-path), in the same
    order. Any path that is answered is taken, since there is none to compare
-   it with.
+   it with. A host whose user turned the direct path off answers the first word
+   with *off*, and a client whose user did does not begin at all: there is no
+   other way for the two, and the client says which of them it was.
 3. The client opens a QUIC connection over it with the ALPN name
    `niquincast/6`, on which both prove the same identities again.
 
@@ -1069,12 +1075,15 @@ Whoever introduces the two may pass on whole datagrams between them instead, as 
 introduction of the kind above:
 
 1. The client opens a QUIC connection through the relay with the ALPN name
-   `niquincast/6+direct`, and both prove their identities on it. The host goes on
-   with a client it knows and no other.
+   `niquincast/6+direct`, or `niquincast/6` if either wants no direct path, and
+   both prove their identities on it. The host goes on with a client it knows and
+   no other.
 2. That is way 0 of [a connection that moves](#a-connection-that-moves), and
    messages go by it at once. The client looks for [a direct path](#a-direct-path)
    from then on, beginning without a wait. A path is the faster one here if it
-   takes no more than 20 ms longer, there and back, than the relay.
+   takes no more than 20 ms longer, there and back, than the relay. By
+   `niquincast/6` no path is looked for, and the connection stays with the relay
+   until it ends.
 
 Neither side sends more by the relay than the rate it was told.
 

@@ -71,7 +71,7 @@ impl QuicListener {
         is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
     ) -> Result<Self, TransportError> {
         let over_it = tls::server(identity, limits, false)?;
-        let offer = Offer::new(direct, is_known, over_it);
+        let offer = Offer::new(Some(direct), is_known, over_it);
         Self::start(address, identity, limits, STALL_TIMEOUT, Some(offer))
     }
 
@@ -113,8 +113,13 @@ impl QuicListener {
     }
 
     /// What lets in clients that reach this host by nothing but somebody else
-    /// who introduces them, over the `direct` path that the two open. It
-    /// proves `identity` to them, which is that of the listener.
+    /// who introduces them, over the `direct` path that the two open or the
+    /// relay that they are given. It proves `identity` to them, which is that
+    /// of the listener.
+    ///
+    /// Without `direct` no path is looked for: nobody is asked for the
+    /// address of this host, and no client is told it. A client that is given
+    /// a relay stays there, and another one is told why it is not let in.
     ///
     /// It meets those clients alone that `is_known` says yes to, and asks it
     /// again once their path is there.
@@ -125,7 +130,7 @@ impl QuicListener {
     pub fn introducer(
         &self,
         identity: &Identity,
-        direct: Direct,
+        direct: Option<Direct>,
         is_known: impl Fn(Fingerprint) -> bool + Send + Sync + 'static,
     ) -> Result<Introducer, TransportError> {
         let over_it = tls::server(identity, self.limits, false)?;

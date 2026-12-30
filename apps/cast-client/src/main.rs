@@ -65,7 +65,9 @@ struct Cli {
     /// if that takes more than 10 ms there and back, the two look for one
     /// between the public addresses of both machines and through their
     /// routers, for which a public STUN server is asked for the one of this
-    /// machine.
+    /// machine. With this nobody is asked and the host is told no address, also
+    /// with `--signal`: the stream stays with that server if it passes streams
+    /// on, and there is no connection through one that does not.
     #[arg(long)]
     no_direct: bool,
 
@@ -74,7 +76,7 @@ struct Cli {
     /// it starts, as `name:port/fingerprint`. The host has to be started with
     /// the same, and be paired with this machine. The two then connect through
     /// their routers, for which a public STUN server is asked for the address
-    /// of this machine.
+    /// of this machine, unless `--no-direct` says otherwise.
     #[arg(long, value_name = "SERVER", conflicts_with = "pair")]
     signal: Option<ServerAddress>,
 
@@ -237,12 +239,12 @@ fn connect(
     identity: &Identity,
 ) -> anyhow::Result<Connection> {
     let limits = ClientPipeline::RECEIVE_LIMITS;
-    let is_direct = !cli.no_direct;
-    let straight = move |addresses: Vec<SocketAddr>, identity: &Identity| {
-        if is_direct {
-            quic::connect_directly(addresses, expected, identity, limits, &Direct::default())
-        } else {
-            quic::connect(addresses, expected, identity, limits)
+    let direct = (!cli.no_direct).then(Direct::default);
+    let straight = {
+        let direct = direct.clone();
+        move |addresses: Vec<SocketAddr>, identity: &Identity| match &direct {
+            Some(direct) => quic::connect_directly(addresses, expected, identity, limits, direct),
+            None => quic::connect(addresses, expected, identity, limits),
         }
     };
     let Some(server) = cli.signal.clone() else {
@@ -261,7 +263,7 @@ fn connect(
     let identity = identity.clone();
     let through_the_server = move || {
         cast_session::find(&server, expected, &identity, |met| {
-            quic::connect_introduced(met, expected, &identity, limits, &Direct::default())
+            quic::connect_introduced(met, expected, &identity, limits, direct.as_ref())
         })
     };
     Ok(cast_session::reach_either_way(

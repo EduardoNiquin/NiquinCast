@@ -167,6 +167,8 @@ pub(super) enum NoPath {
          let out no UDP"
     )]
     Unseen,
+    #[error("the host was told to look for none")]
+    Off,
     #[error("the host gave up, or does not know at which address the internet sees it")]
     Declined,
     #[error("the routers of the two let nothing through to each other")]
@@ -230,9 +232,10 @@ async fn open_to_the_host(
         talk.say(Word::At(here.ok_or(NoPath::Unseen)?))
             .await
             .ok_or(NoPath::Declined)?;
-        let said = timeout(WORD_TIMEOUT, talk.hear()).await.ok().flatten();
-        let Some(Word::At(host)) = said else {
-            return Err(NoPath::Declined);
+        let host = match timeout(WORD_TIMEOUT, talk.hear()).await.ok().flatten() {
+            Some(Word::At(host)) => host,
+            Some(Word::Off) => return Err(NoPath::Off),
+            Some(Word::Stay) | None => return Err(NoPath::Declined),
         };
         if !direct.takes(host) {
             return Err(NoPath::Declined);
@@ -359,7 +362,13 @@ pub(super) fn accept(
     offer: &Offer,
     client: Fingerprint,
 ) -> Option<(Arc<Endpoint>, quinn::Connection)> {
-    let Some((path, address)) = runtime.block_on(open_to_the_client(&offer.direct, talk)) else {
+    let opened = runtime.block_on(async {
+        match &offer.direct {
+            Some(direct) => open_to_the_client(direct, talk).await,
+            None => turn_down(talk).await,
+        }
+    });
+    let Some((path, address)) = opened else {
         give_back(runtime);
         return None;
     };
@@ -396,6 +405,18 @@ pub(super) fn accept(
 /// server may take the system long to look up, or for ever.
 pub(super) fn give_back(runtime: Runtime) {
     runtime.shutdown_background();
+}
+
+/// Tells a client that asks for a path that this side was told to look for
+/// none. No server is asked for it, and no address said. Opens none.
+async fn turn_down(talk: &mut Talk) -> Option<(Path, SocketAddrV4)> {
+    timeout(WORD_TIMEOUT, talk.hear()).await.ok()??;
+    talk.say(Word::Off).await?;
+    tracing::warn!(
+        "a client was turned away: nothing but a direct path leads to it, and this host was told \
+         to look for none"
+    );
+    None
 }
 
 /// Waits until the client begins to speak QUIC over a path to an address it

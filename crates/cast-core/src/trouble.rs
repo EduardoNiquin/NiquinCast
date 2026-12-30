@@ -102,6 +102,11 @@ troubles! {
     /// The system does not give out the port to listen on, though perhaps no
     /// program has it. After the others, whose codes stay as they were.
     PortKept,
+    /// The server that found the host passes no stream on, and this machine
+    /// was told to look for no direct path, which is the only other way.
+    PathOffHere,
+    /// The same, and it is the host that was told so.
+    PathOffThere,
 }
 
 impl Trouble {

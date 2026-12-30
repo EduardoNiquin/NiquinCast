@@ -82,7 +82,9 @@ impl Setting {
         let listener = QuicListener::bind(LOCALHOST, &host, limits).unwrap();
         let guests = Arc::clone(&door.guests);
         let is_known = move |client| guests.admits(client).is_some();
-        let introducer = listener.introducer(&host, of_the_host, is_known).unwrap();
+        let introducer = listener
+            .introducer(&host, Some(of_the_host), is_known)
+            .unwrap();
         let meet = move |client, met| introducer.introduce(client, met);
         let address = address_of(at, &server);
         let presence = be_found(address, &host, &door.guests, meet).unwrap();
@@ -129,7 +131,7 @@ impl Setting {
         let server = address_of(self.of_the_client_at, &self.server);
         let limits = ClientPipeline::RECEIVE_LIMITS;
         find(&server, self.host, client, |met| {
-            connect_introduced(met, self.host, client, limits, &self.of_the_client)
+            connect_introduced(met, self.host, client, limits, Some(&self.of_the_client))
         })
     }
 

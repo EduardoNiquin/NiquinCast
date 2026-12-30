@@ -109,6 +109,14 @@ fn trouble(trouble: Trouble) -> &'static str {
             "El sistema se reserva el puerto en el que escucha este equipo, aunque quizá no lo \
              tenga ningún programa."
         }
+        Trouble::PathOffHere => {
+            "Está ahí, pero tu servidor no transmite la imagen y este equipo tiene desactivado el \
+             camino directo, que es la única otra forma. Actívalo en Ajustes."
+        }
+        Trouble::PathOffThere => {
+            "Está ahí, pero tu servidor no transmite la imagen y el otro equipo tiene desactivado \
+             el camino directo, que es la única otra forma. Actívalo allí, en Ajustes."
+        }
         Trouble::CannotListen => {
             "La dirección en la que escucha este equipo no es suya. Cámbiala en Ajustes."
         }

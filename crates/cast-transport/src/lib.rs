@@ -298,6 +298,16 @@ pub enum TransportError {
         /// That of the host.
         expected: Fingerprint,
     },
+    /// Nothing but a direct path would lead to the host, and one of the two
+    /// was told to look for none.
+    #[error(
+        "nothing but a direct path leads to the host, and {} was told to look for none",
+        if *.by_the_host { "it" } else { "this side" }
+    )]
+    PathOff {
+        /// Whether that was the host, and not this side.
+        by_the_host: bool,
+    },
     /// The transport itself could not be set up.
     #[error("the transport could not be set up")]
     Setup(#[source] Box<dyn std::error::Error + Send + Sync>),

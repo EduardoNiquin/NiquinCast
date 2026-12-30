@@ -29,7 +29,10 @@ seconds before the first picture where no path opened. Neither is as it was:
 - **Nobody is asked anything where it is of no use.** A client whose first
   connection takes less than 10 ms there and back looks for no path: the two
   are in one house, or as good as, and less than a frame is to be gained. So in
-  a network at home no server hears of either.
+  a network at home no server hears of either. It is the least of what comes in
+  a second that counts, each time before it would look: right after a handshake
+  a machine is busy, and one late answer said of two programs on one machine
+  that they were far from each other.
 - **A host asks only when a client it knows has asked it** (0064). A stranger
   cannot have it look for anything.
 
@@ -40,18 +43,30 @@ paired, and has mostly that address already. That is little beside 130 ms on
 every motion of the hand, and it is said where the switch is.
 
 **It is turned off at either machine**, for both: in *Settings*, or by
-`--no-direct`, which takes the place of `--direct`. A host that has it off does
-not name `niquincast/6+direct`, as before, and asks nobody. Nothing new is said
-between the two, and either may be the older version.
+`--no-direct`, which takes the place of `--direct`. Who has it off does not name
+`niquincast/6+direct`, as before, asks no STUN server and tells the other no
+address.
 
 A file of settings from before says `"direct": false` for everybody who never
 touched the switch. The setting has another name now, so that they have it on.
-Who had turned it off again after trying it has to do so once more: the file
-does not tell the two apart.
+Who had turned it off on purpose loses that with the new name, and has to turn it
+off once more: the file does not tell the two apart. That is accepted. It was off
+for all but those who had looked for it, and it is said here so that it is known
+when somebody asks.
 
-**Through a server a path is looked for all the same** (0070, 0072). Whoever
-turns the direct path off there would have no stream, or one that costs
-traffic for good, and the addresses go to the server of the user.
+**Off is off through a server too** (0070, 0072). The addresses that a search is
+about go to a public STUN server and to the other machine, and not to the server
+of the user, which reads nothing of what it carries. So a server is no reason to
+ask for them against the wish of either user:
+
+- A server that passes streams on keeps the stream, for as long as it lasts, and
+  that is traffic of its user. Both sides say so in their logs, and the one that
+  would have looked says it to its user as above.
+- Through one that does not, no connection can be made. The client says that this
+  is why, and which of the two machines has it off: *no way between the networks
+  opened*, as it says otherwise, would have its user look for the fault where it
+  is not. A host tells it by one more word in the pipe, *off*. The switch says so
+  before anybody turns it.
 
 **The side that has it on says when the other has it off**
 

@@ -154,14 +154,15 @@ pub(super) const WORDS: Words = Words {
     server: "Server that finds your computers (optional)",
     server_note: "With one, computers that are paired find each other from any network. Write the \
                   line that cast-signal shows when it starts. Whoever is let in with a code from \
-                  then on gets it from this computer; on the others, write the same one. They \
-                  also ask a public server for their address.",
+                  then on gets it from this computer; on the others, write the same one.",
     wrong_server: "That is not the whole line of the server, so it does not count yet. It looks \
                    like find.example:443/ and 64 more letters and digits.",
     direct: "Look for a direct path",
     direct_note: "In case the connection goes the long way round, as in a VPN. Both computers have \
-                  to have it on, and it is only looked for with those that are far: this one then \
-                  asks a public server for its address, and tells it to the other.",
+                  to have it on, and it is only looked for with those that are far or that your \
+                  server finds: this one then asks a public server for its address, and tells it \
+                  to the other. Without this it does neither, and if your server does not pass \
+                  the stream on, there is no connection through it.",
     listen: "Address that this computer listens on",
     listen_note: "0.0.0.0 is the whole network; 127.0.0.1 is this computer alone.",
     wrong_listen: "That is not an address of this computer. The one before is still used.",

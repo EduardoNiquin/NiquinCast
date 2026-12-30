@@ -400,8 +400,8 @@ If that address leads the long way round, as one of a VPN may, the two look for
 a path between the public addresses of both machines, through the routers of
 both and without opening a port in either, and go over to it if it is the faster
 one. Each asks a public STUN server for its own address then. They do so only
-when the way by the address takes 10 ms there and back or more, so in one house
-nobody is asked. The title of the window says which way the stream goes, and so
+when the way by the address takes 10 ms there and back or more, or is through a server
+of yours (below), so in one house nobody is asked. The title of the window says which way the stream goes, and so
 does the interface at either machine. `--no-direct`, or the switch in *Settings*,
 turns that off, at one machine for both; the other says so where a path might
 have helped. When that path stops working, the picture stands still for a moment and goes
@@ -423,15 +423,17 @@ it: the interface uses it from then on if it had none, and `cast-client` says it
 once. The address is the one that the host was paired at. If it does not answer there
 within a second, the client looks for it through the server as well, and goes by
 whichever is there first: so the same command works at home and away. Through the
-server the two connect through their routers, without an open port in either,
-whatever `--no-direct` says. The server carries what they need for that and cannot read it, sees
+server the two connect through their routers, without an open port in either.
+The server carries what they need for that and cannot read it, sees
 nothing of the stream, and is not needed once it has begun. Where the routers let
-nothing through, the client says so.
+nothing through, the client says so. With `--no-direct` at either machine they ask
+nobody for an address and tell each other none, so there is no such connection,
+and the client says that this is why.
 
 Started with `--relay`, the server passes the stream on in that case, encrypted
 between the two as ever, by UDP or, from networks that let out nothing but the web, by
 TCP. The stream then begins by the server at once and goes over to a direct path if one
-opens. The title of the window says *through the server* for as long as it does. All
+opens, or stays with the server if either machine has `--no-direct`. The title of the window says *through the server* for as long as it does. All
 of that is traffic of the server, for which there are limits. How to set it up, and
 what it costs, is in [packaging/signal](packaging/signal/README.md).
 

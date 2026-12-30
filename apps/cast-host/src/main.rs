@@ -67,7 +67,10 @@ struct Cli {
     /// given. By default those that are paired with this host and take more
     /// than 10 ms there and back get help: the two look for a way between the
     /// public addresses of both and through their routers, for which a public
-    /// STUN server is asked for the one of this machine.
+    /// STUN server is asked for the one of this machine. With this nobody is
+    /// asked and no client is told an address, also with `--signal`: a stream
+    /// stays with that server if it passes streams on, and no client comes
+    /// through one that does not.
     #[arg(long)]
     no_direct: bool,
 
@@ -75,8 +78,9 @@ struct Cli {
     /// server, from any network: what `cast-signal` prints when it starts, as
     /// `name:port/fingerprint`. The two then connect through their routers,
     /// without a port opened in either, for which a public STUN server is
-    /// asked for the address of this machine. This host needs no address for
-    /// that, and `--listen` counts beside it as ever.
+    /// asked for the address of this machine, unless `--no-direct` says
+    /// otherwise. This host needs no address for that, and `--listen` counts
+    /// beside it as ever.
     #[arg(long, value_name = "SERVER")]
     signal: Option<ServerAddress>,
 
@@ -406,20 +410,22 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     controls.open_for(Need::of(&cli.guests, &guests, &source)?)?;
 
     let limits = HostPipeline::RECEIVE_LIMITS;
-    let mut listener = if cli.no_direct {
-        QuicListener::bind(cli.listen, &identity, limits)
-    } else {
+    let direct = (!cli.no_direct).then(Direct::default);
+    let mut listener = if let Some(direct) = direct.clone() {
         let is_known = {
             let guests = Arc::clone(&guests);
             move |client| guests.admits(client).is_some()
         };
-        let direct = Direct::default();
         QuicListener::bind_with_direct_paths(cli.listen, &identity, limits, direct, is_known)
+    } else {
+        QuicListener::bind(cli.listen, &identity, limits)
     }
     .map_err(|error| trouble::not_listening(cli.listen, error))?;
 
     if let Some(server) = &cli.signal {
-        desk.is_found_by(found_through(server, &listener, &identity, &guests)?);
+        desk.is_found_by(found_through(
+            server, &listener, &identity, &guests, direct,
+        )?);
     }
 
     app::on_interrupt({
@@ -454,18 +460,20 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
 }
 
 /// Has the host behind `listener`, which proves `identity`, found by its
-/// `guests` through `server`, for as long as what is returned lives.
+/// `guests` through `server`, for as long as what is returned lives, and
+/// reached by a `direct` path if one may be looked for.
 fn found_through(
     server: &ServerAddress,
     listener: &QuicListener,
     identity: &Identity,
     guests: &Arc<Guests>,
+    direct: Option<Direct>,
 ) -> anyhow::Result<Presence> {
     let is_known = {
         let guests = Arc::clone(guests);
         move |client| guests.admits(client).is_some()
     };
-    let introducer = listener.introducer(identity, Direct::default(), is_known)?;
+    let introducer = listener.introducer(identity, direct, is_known)?;
     let meet = move |client, met| introducer.introduce(client, met);
     Ok(cast_session::be_found(
         server.clone(),

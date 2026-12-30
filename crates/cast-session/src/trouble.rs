@@ -67,6 +67,12 @@ impl From<&SearchError> for Trouble {
                 FindError::Relay(RelayError::Setup(_)) | FindError::Setup(_) => Self::Other,
             },
             SearchError::NotReached(TransportError::Connect(_)) => Self::NoPath,
+            SearchError::NotReached(TransportError::PathOff { by_the_host: false }) => {
+                Self::PathOffHere
+            }
+            SearchError::NotReached(TransportError::PathOff { by_the_host: true }) => {
+                Self::PathOffThere
+            }
             SearchError::NotReached(TransportError::AnotherHost { .. }) => Self::AnotherComputer,
             SearchError::NotReached(_) => Self::Other,
         }
@@ -136,6 +142,14 @@ mod tests {
             (unreachable(another), Trouble::AnotherServer),
             (FindError::NotThere.into(), Trouble::NotFound),
             (no_way.into(), Trouble::NoPath),
+            (
+                TransportError::PathOff { by_the_host: false }.into(),
+                Trouble::PathOffHere,
+            ),
+            (
+                TransportError::PathOff { by_the_host: true }.into(),
+                Trouble::PathOffThere,
+            ),
             (
                 FindError::Relay(RelayError::NotBothThere).into(),
                 Trouble::NoPath,

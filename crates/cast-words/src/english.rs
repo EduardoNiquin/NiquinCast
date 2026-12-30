@@ -106,6 +106,15 @@ fn trouble(trouble: Trouble) -> &'static str {
             "The system does not give out the port that this computer listens on, though perhaps \
              no program has it."
         }
+        Trouble::PathOffHere => {
+            "It is there, but your server does not pass the stream on, and this computer has the \
+             direct path turned off, which is the only other way. Turn it on in Settings."
+        }
+        Trouble::PathOffThere => {
+            "It is there, but your server does not pass the stream on, and the other computer has \
+             the direct path turned off, which is the only other way. Turn it on there, in \
+             Settings."
+        }
         Trouble::CannotListen => {
             "The address that this computer listens on is not one of its own. Change it in Settings."
         }

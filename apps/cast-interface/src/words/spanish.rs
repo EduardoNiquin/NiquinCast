@@ -154,14 +154,15 @@ pub(super) const WORDS: Words = Words {
     server: "Servidor que encuentra tus equipos (opcional)",
     server_note: "Con uno, los equipos ya emparejados se encuentran desde cualquier red. Escribe \
                   la línea que muestra cast-signal al arrancar. Quien entre con un código a partir \
-                  de entonces la recibe de este equipo; en los demás, escribe la misma. Además, \
-                  preguntan su dirección a un servidor público.",
+                  de entonces la recibe de este equipo; en los demás, escribe la misma.",
     wrong_server: "Esa no es la línea completa del servidor, así que todavía no cuenta. Es como \
                    find.example:443/ y otras 64 letras y cifras.",
     direct: "Buscar un camino directo",
     direct_note: "Por si la conexión da un rodeo, como en una VPN. Hace falta en los dos equipos, y \
-                  solo se busca con los que están lejos: entonces este pregunta a un servidor \
-                  público qué dirección tiene, y se la dice al otro.",
+                  solo se busca con los que están lejos o encuentra tu servidor: entonces este \
+                  pregunta a un servidor público qué dirección tiene, y se la dice al otro. Sin \
+                  esto no hace ninguna de las dos cosas, y si tu servidor no transmite la imagen \
+                  no hay conexión a través de él.",
     listen: "Dirección en la que escucha este equipo",
     listen_note: "0.0.0.0 es la red entera; 127.0.0.1, solo este equipo.",
     wrong_listen: "Eso no es una dirección de este equipo. Se sigue usando la anterior.",

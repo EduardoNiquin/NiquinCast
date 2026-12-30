@@ -95,7 +95,9 @@ impl Host {
 fn introducer(listener: &QuicListener, identity: &Identity, guests: &Arc<Guests>) -> Introducer {
     let guests = Arc::clone(guests);
     let is_known = move |client| guests.admits(client).is_some();
-    listener.introducer(identity, nearby(), is_known).unwrap()
+    listener
+        .introducer(identity, Some(nearby()), is_known)
+        .unwrap()
 }
 
 /// What becomes of `client`, which wants to see `host` through `server`.
@@ -106,7 +108,7 @@ fn search(
 ) -> Result<Connection, SearchError> {
     let limits = ClientPipeline::RECEIVE_LIMITS;
     find(server, host, client, |met| {
-        connect_introduced(met, host, client, limits, &nearby())
+        connect_introduced(met, host, client, limits, Some(&nearby()))
     })
 }
 
@@ -237,7 +239,9 @@ fn a_server_that_lies_about_who_is_there_does_not_pass_another_for_the_host() {
     let limits = HostPipeline::RECEIVE_LIMITS;
     let mut listener = QuicListener::bind(LOCALHOST, &theirs, limits).unwrap();
     let anybody = |_| true;
-    let another = listener.introducer(&theirs, nearby(), anybody).unwrap();
+    let another = listener
+        .introducer(&theirs, Some(nearby()), anybody)
+        .unwrap();
     let at = lying_server(&Identity::generate().unwrap(), another);
     let real = Identity::generate().unwrap().fingerprint();
 
@@ -270,7 +274,7 @@ fn a_server_that_lies_about_who_asks_does_not_get_anybody_in() {
         host.fingerprint(),
         &stranger,
         limits,
-        &nearby(),
+        Some(&nearby()),
     );
 
     assert!(matches!(refused, Err(TransportError::Connect(_))));
