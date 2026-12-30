@@ -14,8 +14,8 @@ use sdl3::sys::properties::SDL_GetPointerProperty;
 use sdl3::sys::render::{SDL_GetRendererProperties, SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_FRAME_PRESENTATION_MODE, DXGI_FRAME_PRESENTATION_MODE_COMPOSED,
-    DXGI_FRAME_PRESENTATION_MODE_NONE, DXGI_FRAME_PRESENTATION_MODE_OVERLAY, DXGI_FRAME_STATISTICS,
-    DXGI_FRAME_STATISTICS_MEDIA, IDXGISwapChain1, IDXGISwapChainMedia,
+    DXGI_FRAME_PRESENTATION_MODE_OVERLAY, DXGI_FRAME_STATISTICS, DXGI_FRAME_STATISTICS_MEDIA,
+    IDXGISwapChain1, IDXGISwapChainMedia,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::Interface;
@@ -82,15 +82,23 @@ impl Feedback {
         self.asked = Some(now);
         let way = way(canvas);
         if way.is_some() && way != self.way {
-            let said = match way {
-                Some(DXGI_FRAME_PRESENTATION_MODE_COMPOSED) => "composed by the desktop",
-                Some(DXGI_FRAME_PRESENTATION_MODE_OVERLAY) => "a layer of the display",
-                Some(DXGI_FRAME_PRESENTATION_MODE_NONE) => "directly",
-                _ => "not known",
-            };
-            tracing::info!(way = said, "the frames of the window go to the display");
+            tracing::info!(
+                way = way.map(name_of),
+                "the frames of the window go to the display"
+            );
             self.way = way;
         }
+    }
+}
+
+/// What the log calls a way to the display.
+const fn name_of(way: DXGI_FRAME_PRESENTATION_MODE) -> &'static str {
+    match way {
+        DXGI_FRAME_PRESENTATION_MODE_COMPOSED => "composed by the desktop",
+        DXGI_FRAME_PRESENTATION_MODE_OVERLAY => "a layer of the display",
+        // Of the others Windows says that none is specified, or that
+        // protected content failed: neither says which way.
+        _ => "not known",
     }
 }
 

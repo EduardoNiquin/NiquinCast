@@ -89,8 +89,9 @@ What those 26 are, by the code:
   refresh where the desktop puts the picture together, two where a frame
   waited behind another. The two add up to what `screen` was.
 - The log says which way the frames go, and again when it changes: `composed
-  by the desktop`, `a layer of the display` or `directly` on Windows,
-  `is_direct` on Wayland.
+  by the desktop` or `a layer of the display` on Windows, `is_direct` on
+  Wayland. Windows has a third answer, that no way is specified: the log calls
+  it `not known`, and `desktop_ms` tells.
 
 **Whether the refresh of the desktop can be had back**
 
@@ -153,8 +154,8 @@ and the last line `the frames of the window go to the display`:
    Expected: `composed by the desktop`, `desktop_ms` about 16.7, `screen_ms`
    a few, `present_ms` about 8 and `latency_ms` well under 43. If
    `desktop_ms` is 33, frames still wait behind one another.
-2. In full screen, with Ctrl+Alt+Shift+F: `directly` or `a layer of the
-   display`, and `desktop_ms` 0. If it stays composed, something lies over
+2. In full screen, with Ctrl+Alt+Shift+F: `desktop_ms` 0, with `a layer of the
+   display` or `not known`. If it stays composed, something lies over
    the window: a notification, the report of another program, or the scale of
    the desktop. Try without `--report`.
 3. In full screen with `--no-vsync`, to compare: about 11 before.
