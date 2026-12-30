@@ -21,6 +21,18 @@ pub(crate) struct Stages {
     pub(crate) send: Duration,
 }
 
+impl Stages {
+    /// Those of a frame that waited for `capture` before the pipeline had it
+    /// at `taken`, and was `encoded` and `sent` after that.
+    pub(crate) fn of(capture: Duration, taken: Instant, encoded: Instant, sent: Instant) -> Self {
+        Self {
+            capture,
+            encode: encoded.saturating_duration_since(taken),
+            send: sent.saturating_duration_since(encoded),
+        }
+    }
+}
+
 /// Measures a stream over one window at a time.
 ///
 /// A window closes when a frame is counted after the interval has elapsed,
@@ -32,7 +44,7 @@ pub(crate) struct Window {
     bytes: u64,
     /// Of those, a picture sent again.
     repeated: u64,
-    /// Frames left out for the connection, and for the client.
+    /// Frames left out, by what they waited for.
     skipped: Skipped<u64>,
     /// What became of the pictures of the source, if it says.
     pictures: Option<Pictures>,
@@ -57,10 +69,12 @@ pub(crate) struct Window {
 /// they could go, by what they waited for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Skipped<T> {
-    /// For the connection to have room.
-    pub(crate) for_connection: T,
-    /// For the client to be due another, by what it said it decodes.
-    pub(crate) for_client: T,
+    /// The connection, to have room.
+    pub(crate) connection: T,
+    /// The client, to be due another by what it said it decodes.
+    pub(crate) client: T,
+    /// The encoder, to be tried again after it failed.
+    pub(crate) encoder: T,
 }
 
 /// What a frame waits for before it may go.
@@ -68,6 +82,7 @@ pub(crate) struct Skipped<T> {
 pub(crate) enum WaitsFor {
     Connection,
     Client,
+    Encoder,
 }
 
 /// What became of the pictures of the source, each second. The ones that are
@@ -203,8 +218,9 @@ impl Window {
     /// `what`. Returns the report of the window when this frame closes it.
     pub(crate) fn skipped(&mut self, what: WaitsFor, now: Instant) -> Option<Report> {
         match what {
-            WaitsFor::Connection => self.skipped.for_connection += 1,
-            WaitsFor::Client => self.skipped.for_client += 1,
+            WaitsFor::Connection => self.skipped.connection += 1,
+            WaitsFor::Client => self.skipped.client += 1,
+            WaitsFor::Encoder => self.skipped.encoder += 1,
         }
         self.close_if_due(now)
     }
@@ -228,8 +244,9 @@ impl Window {
             repeated: each_second(self.repeated),
             bitrate: each_second(self.bytes.saturating_mul(8)),
             skipped: Skipped {
-                for_connection: each_second(self.skipped.for_connection),
-                for_client: each_second(self.skipped.for_client),
+                connection: each_second(self.skipped.connection),
+                client: each_second(self.skipped.client),
+                encoder: each_second(self.skipped.encoder),
             },
             screen: self.pictures.map(|pictures| Screen {
                 fps: each_second(pictures.shown),
@@ -264,12 +281,13 @@ impl Report {
         let skipped = self.skipped;
         metrics::record(
             "host.skipped.connection",
-            skipped.for_connection,
+            skipped.connection,
             Unit::FramesPerSecond,
         );
+        metrics::record("host.skipped.client", skipped.client, Unit::FramesPerSecond);
         metrics::record(
-            "host.skipped.client",
-            skipped.for_client,
+            "host.skipped.encoder",
+            skipped.encoder,
             Unit::FramesPerSecond,
         );
         if let Some(screen) = self.screen {
@@ -319,8 +337,9 @@ impl Report {
                 .screen
                 .map(|screen| measure::tenths(screen.beyond_rate)),
             missed = self.screen.map(|screen| measure::tenths(screen.missed)),
-            skipped_for_connection = measure::tenths(skipped.for_connection),
-            skipped_for_client = measure::tenths(skipped.for_client),
+            skipped_for_connection = measure::tenths(skipped.connection),
+            skipped_for_client = measure::tenths(skipped.client),
+            skipped_for_encoder = measure::tenths(skipped.encoder),
             repeated = measure::tenths(self.repeated),
             keyframes = measure::tenths(self.keyframes),
             recoveries = measure::tenths(self.recoveries),
@@ -396,8 +415,9 @@ mod tests {
             repeated: 0.5,
             bitrate: 24_000.0,
             skipped: Skipped {
-                for_connection: 0.5,
-                for_client: 0.0,
+                connection: 0.5,
+                client: 0.0,
+                encoder: 0.0,
             },
             screen: None,
             keyframes: 0.5,
@@ -461,10 +481,26 @@ mod tests {
             .unwrap();
 
         assert!(report.fps.abs() < f64::EPSILON);
-        assert!((report.skipped.for_client - 1.0).abs() < f64::EPSILON);
+        assert!((report.skipped.client - 1.0).abs() < f64::EPSILON);
+        assert!(report.skipped.encoder.abs() < f64::EPSILON);
         assert_eq!(report.stages, None);
         assert_eq!(report.latency, None);
         assert_eq!(report.largest, None);
+    }
+
+    #[test]
+    fn frames_left_out_while_the_encoder_rests_are_put_down_to_it() {
+        let start = Instant::now();
+        let mut window = Window::starting_at(start);
+
+        let report = window.skipped(WaitsFor::Encoder, start + 1_000 * MS);
+
+        let expected = Skipped {
+            connection: 0.0,
+            client: 0.0,
+            encoder: 1.0,
+        };
+        assert_eq!(report.unwrap().skipped, expected);
     }
 
     #[test]
@@ -482,7 +518,7 @@ mod tests {
         // slow one does not.
         assert!((report.fps - 1.0).abs() < f64::EPSILON);
         assert!((report.bitrate - 4_000.0).abs() < f64::EPSILON);
-        assert!((report.skipped.for_connection - 1.0).abs() < f64::EPSILON);
+        assert!((report.skipped.connection - 1.0).abs() < f64::EPSILON);
         assert!(report.keyframes.abs() < f64::EPSILON);
         assert_eq!(report.largest, Some(500));
         assert_eq!(report.latency, Some((3 * MS, 3 * MS)));

@@ -521,6 +521,32 @@ fn a_packet_that_cannot_be_decoded_is_a_packet_lost() {
 }
 
 #[test]
+fn another_stream_is_played_as_soon_as_the_first_was() {
+    let mut buffer = JitterBuffer::new(Box::new(RawDecoder));
+    let start = Instant::now();
+    let mut out = [SILENCE; PERIOD as usize];
+    // Each is numbered and stamped from 0 on, whenever it begins.
+    let mut play = |buffer: &mut JitterBuffer, begun: Instant| {
+        for number in 0..100 {
+            let now = begun + FRAME_TIME * number;
+            buffer.put(packet(number), now);
+            buffer.fill(&mut out, now + ms(3));
+        }
+        buffer.report()
+    };
+
+    let first = play(&mut buffer, start);
+    buffer.begin_anew();
+    assert_eq!(buffer.report().taken, None);
+    let both = play(&mut buffer, start + ms(20_000));
+
+    assert!(first.played > 90, "{first:?}");
+    assert_eq!(both.played, 2 * first.played);
+    assert_eq!((both.guessed, both.late), (0, 0));
+    assert!(both.held <= first.held + ms(1), "{first:?} {both:?}");
+}
+
+#[test]
 fn a_peer_that_lies_breaks_nothing_but_its_own_sound() {
     let mut noise = noise();
     let mut buffer = JitterBuffer::new(Box::new(RawDecoder));

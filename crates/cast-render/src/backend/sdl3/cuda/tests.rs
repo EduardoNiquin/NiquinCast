@@ -10,6 +10,7 @@ use cast_frame::{Frame, FrameBuffer};
 use libloading::Library;
 
 use super::super::Sdl3Renderer;
+use super::super::reset::tests::say_so;
 use super::super::tests::{Bgr, InMemory, PLAIN, SDL};
 use super::*;
 use crate::Renderer;
@@ -229,6 +230,21 @@ fn a_screen_on_the_card_which_is_for_an_encoder_is_refused() {
     let refused = window.present(&frame);
 
     assert!(matches!(refused, Err(RenderError::Backend(_))));
+}
+
+#[test]
+fn a_picture_that_cannot_be_read_is_left_out_for_a_while_after_a_reset() {
+    let mut window = InMemory::with_window(SIZE);
+    let picture = GpuPicture::new(no_card(), GpuLayout::Rgbx, 0xA000, 256, Box::new(()));
+    let frame = Frame::from_gpu(SIZE, picture, Duration::ZERO).unwrap();
+    window.present(&frame).unwrap_err();
+    let before = window.presented;
+
+    say_so(&window);
+
+    // It counts, as every frame does that the window was handed.
+    window.present(&frame).unwrap();
+    assert_eq!(window.presented, before + 1);
 }
 
 /// Its textures are none that CUDA would be told of.

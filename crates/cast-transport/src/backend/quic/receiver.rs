@@ -14,10 +14,11 @@ use super::assembly::{Assembly, MALFORMED, MOST_REQUESTS, OVERSIZED, Timing};
 use super::code;
 use super::config::{MAX_ACK_DELAY, NUMBER_LEN};
 use super::fragment::{BEAT, PROMPT, REQUEST, Request};
-use super::inbox::{End, Event, Inbox};
-use super::line::{Line, RELIABLE_STREAM, Violation};
+use super::inbox::{End, Inbox};
+use super::line::{Line, Loss, RELIABLE_STREAM, Violation};
 use super::link::Endpoint;
 use super::outgoing::Outgoing;
+use super::queue::Event;
 use super::repair::Kept;
 use crate::{MessageReceiver, ReceiveLimits, Received, TransportError};
 
@@ -34,9 +35,9 @@ pub(super) struct QuicReceiver {
     /// Keeps the connection open while this half is alive.
     _open: Arc<dyn Send + Sync>,
     events: mpsc::Receiver<Event>,
-    /// How the connection ended, once it has: in order, or lost for the
-    /// reason given. Every later call reports the same.
-    end: Option<Result<(), String>>,
+    /// How the connection ended, once it has: in order, or for the reason
+    /// given. Every later call reports the same.
+    end: Option<Result<(), Loss>>,
     /// Whose runtime times the waits. Declared last, because it is what the
     /// connection runs on.
     endpoint: Arc<Endpoint>,
@@ -63,7 +64,7 @@ impl MessageReceiver for QuicReceiver {
     fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError> {
         let event = match &self.end {
             Some(Ok(())) => return Ok(Received::Ended),
-            Some(Err(reason)) => return Err(TransportError::Lost(reason.clone())),
+            Some(Err(loss)) => return Err(loss.clone().into()),
             None if timeout.is_zero() => match self.events.try_recv() {
                 Ok(event) => Some(event),
                 // Answered from what is already here. A wait of no length
@@ -88,17 +89,17 @@ impl MessageReceiver for QuicReceiver {
         };
 
         let end = match event {
-            Some(Event::Message(message, arrived)) => {
-                return Ok(Received::Message(message, arrived));
+            Some(Event::Message(message)) => {
+                return Ok(Received::Message(message.bytes, message.arrived));
             }
             Some(Event::Ended) => Ok(()),
-            Some(Event::Lost(reason)) => Err(reason),
-            None => Err("the connection is no longer being read".to_owned()),
+            Some(Event::Lost(loss)) => Err(loss),
+            None => Err(Loss::gone("the connection is no longer being read")),
         };
         self.end = Some(end.clone());
         match end {
             Ok(()) => Ok(Received::Ended),
-            Err(reason) => Err(TransportError::Lost(reason)),
+            Err(loss) => Err(loss.into()),
         }
     }
 }
@@ -171,13 +172,12 @@ pub(super) async fn run(line: Line, inbox: Inbox, limits: ReceiveLimits, repairs
     // The frame that closes a connection travels once and may be lost. A
     // peer that finished its reliable stream was closing in an orderly way,
     // however the connection ended afterwards.
-    let finished_in_order =
-        reliable.finished.load(Ordering::Relaxed) && !line.fate.is_a_violation();
+    let finished_in_order = reliable.finished.load(Ordering::Relaxed) && !line.fate.is_given_up();
     let end = match line.fate.of(&end) {
         Ok(()) => End::InOrder,
         Err(_) if finished_in_order => End::InOrder,
-        Err(reason) if line.fate.is_for_good(&end) => End::Broken(reason),
-        Err(reason) => End::Lost(reason),
+        Err(loss) if line.fate.is_for_good(&end) => End::Broken(loss),
+        Err(loss) => End::Lost(loss),
     };
     inbox.end(end).await;
 }
@@ -210,12 +210,13 @@ async fn take(
     };
     match taken {
         Ok(None) => {}
-        // Waiting for a place in the queue bounds how many messages are
-        // held when the receiver falls behind. Meanwhile QUIC holds what
-        // else arrives, and drops the oldest of it beyond its buffer.
+        // Waiting for a place in the queue bounds how much is held when the
+        // receiver falls behind. Meanwhile QUIC holds what else arrives, and
+        // drops the oldest of it beyond its buffer.
         Ok(Some(message)) => inbox.leave(message, now).await,
         Err(violation) => {
-            line.fate.disconnect(&line.connection, violation);
+            line.fate
+                .disconnect(&line.connection, Loss::Breach(violation));
         }
     }
 }
@@ -324,7 +325,7 @@ impl Reader {
             _ => Err(UNKNOWN_KIND),
         };
         if let Err(violation) = outcome {
-            self.line.fate.disconnect(&self.line.connection, violation);
+            self.line.give_up(Loss::Breach(violation));
         }
     }
 

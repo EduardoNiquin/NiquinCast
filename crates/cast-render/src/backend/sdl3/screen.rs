@@ -81,6 +81,13 @@ impl Screen {
         self.followed.retain(|&(_, followed)| followed != number);
     }
 
+    /// Takes note that the window is another one to the system, which may
+    /// number its pictures from the start again. What it had is not shown any
+    /// more.
+    pub(super) fn is_made_anew(&mut self) {
+        self.followed.clear();
+    }
+
     /// Takes note of when the display refreshes, if the system says so now.
     pub(super) fn refreshing(&mut self, refreshes: Option<Refreshes>) {
         self.refreshes = refreshes;
@@ -175,6 +182,22 @@ mod tests {
         };
         assert_eq!((shown.frame, shown.at), (1, start));
         assert_eq!(screen.followed, [(3, 3)]);
+    }
+
+    #[test]
+    fn a_window_that_is_made_anew_is_followed_by_its_new_numbers() {
+        let start = Instant::now();
+        let mut screen = Screen::default();
+        screen.presented(1, Some(5_000));
+
+        screen.is_made_anew();
+        screen.presented(2, Some(1));
+        screen.shown(1, Some(start));
+
+        let OnScreen::Told(Some(shown)) = screen.on_screen() else {
+            panic!("no frame is known to be shown");
+        };
+        assert_eq!(shown.frame, 2);
     }
 
     #[test]

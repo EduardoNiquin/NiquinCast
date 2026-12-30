@@ -314,10 +314,10 @@ fn frames_of_another_size_start_the_stream_anew() {
 fn a_size_the_card_cannot_encode_is_an_error_and_the_encoder_goes_on_after_it() {
     let _alone = alone();
     let mut encoder = encoder(Codec::H264, 10_000_000);
-    // Wider than H.264 goes on any card.
-    let too_wide = frame(Size::new(8192, 16), 0, still);
+    // Smaller than H.264 goes on any card.
+    let too_small = frame(Size::new(16, 16), 0, still);
 
-    let error = encoder.encode(&too_wide).unwrap_err();
+    let error = encoder.encode(&too_small).unwrap_err();
     let after = encoder.encode(&frame(SIZE, 1, moving)).unwrap();
 
     let CodecError::Backend(cause) = &error else {
@@ -325,7 +325,7 @@ fn a_size_the_card_cannot_encode_is_an_error_and_the_encoder_goes_on_after_it() 
     };
     assert_eq!(
         cause.to_string(),
-        "no hardware encoder could be opened for frames of 8192x16"
+        "no hardware encoder could be opened for frames of 16x16"
     );
     assert!(after.keyframe && starts_a_stream(&after));
 }
@@ -799,6 +799,85 @@ fn on_card(
     let height = usize::try_from(size.height).unwrap();
     let picture = cuda::uploaded(device, width, height, &rgbx);
     Frame::from_gpu(size, picture, pts_of(index)).unwrap()
+}
+
+/// A picture that has no edges, whatever size it is shown at: a share of the
+/// width in blue, and one of the height in green.
+fn gradient(size: Size) -> impl Fn(u32, u32, u32) -> [u8; 4] + Copy {
+    move |x, y, _| {
+        let shade = |at, side| u8::try_from(at * 255 / side).unwrap();
+        [shade(x, size.width), shade(y, size.height), 90, 0]
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "ffmpeg"))]
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_screen_wider_than_the_card_encodes_is_shown_whole_in_a_smaller_picture() {
+    let _alone = alone();
+    let device = device();
+    let (screen, fitted) = (Size::new(5_120, 1_440), Size::new(4_096, 1_152));
+    let mut decoders = decoders();
+    let decoder = decoders.iter_mut().find(|it| it.codec() == Codec::H264);
+    let decoder = decoder.expect("needs a decoder of H.264");
+    let mut encoder = NvencEncoder::of(Codec::H264, target(20_000_000), device.clone()).unwrap();
+
+    let made: Vec<EncodedFrame> = (0..12)
+        .map(|index| {
+            let frame = if index < 6 {
+                frame(screen, index, gradient(screen))
+            } else {
+                on_card(&device, screen, index, gradient(screen))
+            };
+            encoder.encode(&frame).unwrap()
+        })
+        .collect();
+
+    // One stream: by the time it is encoded the picture is in memory.
+    assert_eq!(keyframes_among(&made), [0]);
+    let shown = made
+        .into_iter()
+        .filter_map(|frame| decoder.decode(frame).unwrap());
+    let mut count = 0;
+    for frame in shown {
+        assert_eq!(frame.size(), fitted);
+        let closeness = closeness(&frame, index_of(&frame), gradient(fitted));
+        assert!(closeness >= 40.0, "it came back {closeness:.1} dB close");
+        count += 1;
+    }
+    assert!(count >= 10, "{count} were shown");
+    // The same encoder takes a screen that fits as it is.
+    let small = encoder.encode(&frame(SIZE, 12, moving)).unwrap();
+    assert!(small.keyframe);
+}
+
+/// How long a wide screen takes to be made smaller, which says something in a
+/// build for release alone.
+#[test]
+#[ignore = "needs an NVIDIA card"]
+fn a_screen_is_made_smaller_well_within_a_frame() {
+    let _alone = alone();
+    let mut encoder = encoder(Codec::H264, 20_000_000);
+    let screen = Size::new(5_120, 1_440);
+    let frame = frame(screen, 0, gradient(screen));
+    encoder.encode(&frame).unwrap();
+
+    let mut taken: Vec<Duration> = (0..60)
+        .map(|_| {
+            let began = std::time::Instant::now();
+            encoder.shrunk(&frame).unwrap().unwrap();
+            began.elapsed()
+        })
+        .collect();
+
+    taken.sort();
+    let (median, longest) = (taken[30], taken[59]);
+    if !cfg!(debug_assertions) {
+        assert!(
+            median < Duration::from_millis(16),
+            "{median:?} in the median, {longest:?} at the most"
+        );
+    }
 }
 
 /// A picture on a card the encoder was not given: the encoder refuses it

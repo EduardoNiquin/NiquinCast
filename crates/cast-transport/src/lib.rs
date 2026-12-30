@@ -81,6 +81,9 @@ pub trait MessageSender: Send {
     /// messages that leave at once or not at all.
     fn prompt(&self) -> Box<dyn PromptSender>;
 
+    /// What ends this connection from outside, on any thread.
+    fn hang_up(&self) -> Box<dyn HangUp>;
+
     /// Ends the connection in an orderly way.
     ///
     /// Blocks until the messages already sent have been delivered, however
@@ -135,8 +138,8 @@ pub trait MessageReceiver: Send {
     /// # Errors
     ///
     /// Returns [`TransportError::Lost`] when the connection ends any way but
-    /// an orderly one: the peer vanished, timed out or broke the transport's
-    /// rules.
+    /// an orderly one: the peer vanished or timed out. When it broke the
+    /// transport's rules that is [`TransportError::BrokenRules`].
     fn recv(&mut self, timeout: Duration) -> Result<Received, TransportError>;
 }
 
@@ -162,7 +165,7 @@ pub enum Received {
 /// its peer, and the room it is given after each one it takes.
 ///
 /// A peer that sends a larger one has broken the rules of the connection,
-/// which ends as lost. What a peer can make this side hold in memory grows
+/// which ends for it. What a peer can make this side hold in memory grows
 /// with these limits, so they should be no larger than the messages that
 /// are expected from it. A limit of zero accepts no message of that class,
 /// not even an empty one.
@@ -297,6 +300,10 @@ pub enum TransportError {
     /// The connection ended without an orderly close.
     #[error("the connection was lost: {0}")]
     Lost(String),
+    /// The peer broke the rules of the transport, and this side ended the
+    /// connection for it.
+    #[error("the connection was ended: {0}")]
+    BrokenRules(&'static str),
     /// The message is larger than the transport sends.
     #[error("a message of {len} bytes exceeds the limit of {limit} bytes")]
     MessageTooLarge {

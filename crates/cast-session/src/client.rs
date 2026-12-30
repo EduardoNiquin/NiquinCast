@@ -9,15 +9,21 @@
 //! A third thread tells the host what the user does, once the host lets this
 //! client control it.
 //!
+//! When the connection is lost the two that receive and answer end with it.
+//! The one that presents stays with the window, and gets another connection to
+//! the host if it was told how (ADR 0076).
+//!
 //! The first two measure what they see of the stream. Once a second the one
 //! that presents says how the stream went: in the metrics, in a line of the
 //! log and in the caption of the renderer.
 
 mod awaiting;
 mod backlog;
+mod comeback;
 mod continuity;
 mod journey;
 mod notices;
+mod patience;
 mod pointer;
 mod reception;
 mod reorder;
@@ -29,28 +35,33 @@ mod unsaid;
 mod verdict;
 mod voice;
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use cast_audio::Player;
 use cast_codec::Decoder;
 use cast_core::metrics;
-use cast_frame::{Frame, PadSlot};
+use cast_frame::{Codec, Frame, PadSlot};
+use cast_proto::Window;
 use cast_render::{Renderer, SurfaceState};
 use cast_transport::{Connection, ReceiveLimits, Route};
 use cast_words::{Language, Words};
 
 use self::awaiting::Awaiting;
+use self::comeback::{Back, Comeback};
 use self::journey::Journey;
 pub use self::notices::explain;
 use self::notices::{Greeted, Waiting};
 use self::pointer::HeardPointer;
-use self::reception::Reception;
+use self::reception::{Reception, Tally};
 use self::report::Meter;
 pub use self::sound::ClientSound;
+use self::sound::Hearing;
 use self::steering::Steering;
 use crate::latest::{Latest, Taken};
 use crate::stop::RequestOnDrop;
-use crate::{SessionError, StopSignal, measure, messaging};
+use crate::{NoConnection, SessionError, StopSignal, measure, messaging};
 
 /// How long the renderer goes unattended while no frame arrives. Short
 /// enough for a window to answer its user without a delay that is felt.
@@ -60,6 +71,11 @@ const ATTEND_INTERVAL: Duration = Duration::from_millis(10);
 /// seen when the renderer is attended to, and what it waits until then is
 /// felt.
 const STEER_INTERVAL: Duration = Duration::from_millis(2);
+
+/// How long a client whose user has left takes to tell its host so. One that
+/// answers does it within a round trip, and the window is gone by then. One
+/// that does not is hung up on.
+const PARTING: Duration = Duration::from_secs(1);
 
 /// Presents the stream of one host.
 pub struct ClientPipeline {
@@ -71,6 +87,8 @@ pub struct ClientPipeline {
     words: &'static Words,
     /// Whether the renderer says why there is no stream, until it is closed.
     explains: bool,
+    /// How to get back to the host, if this client may.
+    comeback: Option<Comeback>,
 }
 
 /// What a finished [`ClientPipeline`] did.
@@ -114,6 +132,7 @@ impl ClientPipeline {
             sound: None,
             words: Language::English.words(),
             explains: true,
+            comeback: None,
         }
     }
 
@@ -140,6 +159,27 @@ impl ClientPipeline {
         self
     }
 
+    /// Has the pipeline connect to the host again by `way`, and go on with its
+    /// stream, when the connection is lost. Without it that is the end.
+    ///
+    /// `way` is called on a thread of its own, once for each attempt, and may
+    /// take as long as it likes. It is to lead to the same host and prove the
+    /// same identity as the connection before: that is how the host knows the
+    /// client, which it looks up anew each time.
+    ///
+    /// The client tries again and again for up to five minutes, and says so on
+    /// the renderer. It does not after a refusal, which is how a host parts
+    /// with a client that it was told to forget, nor after its host or its
+    /// user has ended the stream.
+    #[must_use]
+    pub fn coming_back_by(
+        mut self,
+        way: impl Fn() -> Result<Connection, NoConnection> + Send + Sync + 'static,
+    ) -> Self {
+        self.comeback = Some(Comeback::by(way));
+        self
+    }
+
     /// Presents frames until the host closes the connection, the user
     /// closes what the renderer shows them on, or `stop` is requested.
     ///
@@ -157,12 +197,18 @@ impl ClientPipeline {
     /// A client that the host refuses, or that shares no version or codec
     /// with it, says why on the renderer. If its user can see that, the
     /// pipeline goes on, without a connection, until they close it or `stop`
-    /// is requested, unless it is [not to](Self::without_explaining).
+    /// is requested, unless it is [not to](Self::without_explaining). So does
+    /// one that did not get [back](Self::coming_back_by) to its host.
+    ///
+    /// One that can get back also goes on when no decoder takes the codec of
+    /// the stream, if it has one of another video codec that the host sends: it
+    /// leaves, and greets its host again without the first.
     ///
     /// # Errors
     ///
     /// Returns a [`SessionError`] when the handshake is rejected, as soon as
-    /// any stage fails, or when the connection is lost instead of closed.
+    /// any stage fails, or when the connection is lost instead of closed and
+    /// is not made again.
     pub fn run(self, stop: &StopSignal) -> Result<ClientSummary, SessionError> {
         let started = Instant::now();
         let Self {
@@ -172,72 +218,259 @@ impl ClientPipeline {
             sound,
             words,
             explains,
+            mut comeback,
         } = self;
-        let (playing, hearing) = sound.and_then(sound::start).unzip();
+        let (player, hearing) = sound.and_then(sound::start).unzip();
+        let mut client = Client {
+            decoders,
+            hearing,
+            meter: Meter::starting_at(started),
+            words,
+            presented: 0,
+            replaced: 0,
+            tally: Tally::default(),
+            // Keyed by lot, and that is all it is for.
+            number: RandomState::new().build_hasher().finish(),
+            opened: started,
+        };
+        let mut seat = Seat { renderer, player };
+        let mut next = connection;
+        let ended = loop {
+            let greeted = Greeted::default();
+            let (left, ended) = client.watch(next, seat, &greeted, stop)?;
+            let Some(back) = left else {
+                // The user has left. How the connection took it is no failure
+                // of theirs.
+                if let Err(error) = ended {
+                    let error = cast_core::app::chain(&error);
+                    tracing::debug!(error, "the host did not hear that this client left");
+                }
+                break Ok(());
+            };
+            // Or the host has closed.
+            let Err(error) = ended else { break Ok(()) };
+            seat = back;
+            let renderer = seat.renderer.as_mut();
+            let gone = match client.go_back(error, &greeted, comeback.as_mut(), renderer, stop)? {
+                Back::Connected(connection) => {
+                    next = connection;
+                    continue;
+                }
+                Back::NotWanted => break Ok(()),
+                Back::Gone(why) => why,
+            };
+            // Who was told to wait for the stream is told why it does not come.
+            if explains && (comeback.is_some() || notices::is_for_the_user(&gone)) {
+                // Nothing more is to be heard.
+                drop(seat.player);
+                let renderer = seat.renderer.as_mut();
+                if let Err(failed) = notices::explain(renderer, (&gone).into(), words, stop) {
+                    // Why there is no stream matters more, and is in the log.
+                    let failed = cast_core::app::chain(&failed);
+                    tracing::warn!(error = failed, "the window could not say why");
+                }
+            }
+            break Err(gone);
+        };
+        ended?;
+        Ok(client.summary())
+    }
+}
+
+impl std::fmt::Debug for ClientPipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientPipeline").finish_non_exhaustive()
+    }
+}
+
+/// What the user sees and hears a stream on.
+struct Seat {
+    renderer: Box<dyn Renderer>,
+    /// Plays what arrives for as long as it is kept.
+    player: Option<Box<dyn Player>>,
+}
+
+/// A client from its first connection to its last.
+struct Client {
+    decoders: Vec<Box<dyn Decoder>>,
+    /// Where the sound of the stream is put, if it is played.
+    hearing: Option<Hearing>,
+    meter: Meter,
+    words: &'static Words,
+    /// Frames handed to the renderer, which counts them too.
+    presented: u64,
+    /// Frames that a newer one replaced before they were.
+    replaced: u64,
+    tally: Tally,
+    /// What its host knows the window by, among those of this machine.
+    number: u64,
+    opened: Instant,
+}
+
+impl Client {
+    /// Shows the stream that comes by `connection` to the user at `seat`,
+    /// until it ends. Returns how it did, and the seat if it was the stream
+    /// that ended and not the user who left. Who left does not wait for a host
+    /// that does not answer. When the host greeted this client
+    /// is noted in `greeted`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SessionError`] when there is nothing left to show a stream
+    /// on: that is why it ended, whatever the host then had to say.
+    fn watch(
+        &mut self,
+        connection: Connection,
+        seat: Seat,
+        greeted: &Greeted,
+        stop: &StopSignal,
+    ) -> Result<(Option<Seat>, Result<(), SessionError>), SessionError> {
+        let Self {
+            decoders,
+            hearing,
+            meter,
+            words,
+            presented,
+            replaced,
+            tally,
+            number,
+            opened,
+        } = self;
+        meter.begin_anew(Instant::now());
+        if let Some(hearing) = hearing {
+            hearing.begin_anew();
+        }
         let route = connection.route.clone();
-        let reception = Reception::new(connection, decoders, hearing);
+        let hang_up = connection.sender.hang_up();
+        let reception = Reception {
+            connection,
+            decoders,
+            hearing: hearing.as_mut(),
+            window: Window {
+                number: *number,
+                age: opened.elapsed(),
+            },
+        };
         let frames = Latest::new();
-        let meter = Meter::starting_at(started);
         // Raised by the thread that presents when the other one has to end:
         // on a request from outside, a closed window or a failure.
         let leave = StopSignal::new();
         let steering = Steering::default();
-        let greeted = Greeted::default();
         let pointer = HeardPointer::default();
 
-        let (presented, renderer, received) = thread::scope(|threads| {
+        let stream = Shown {
+            frames: &frames,
+            meter,
+            steering: &steering,
+            pointer: &pointer,
+            greeted,
+            route: &route,
+        };
+        let watched = thread::scope(|threads| {
             let receiving = thread::Builder::new()
                 .name("cast-receive".to_owned())
                 .spawn_scoped(threads, || {
                     let _finished = Finished(&frames);
-                    reception.run(&frames, &meter, &steering, &pointer, &greeted, &leave)
+                    reception.run(stream, tally, &leave)
                 })
                 .map_err(SessionError::Thread)?;
 
             // However this thread stops presenting, the other one must not
             // be left running: the scope waits for it.
-            let (presented, renderer) = {
+            let (shown, seat) = {
                 let _left = RequestOnDrop(&leave);
-                // For as long as the stream is shown.
-                let _playing = playing;
-                let mut renderer = renderer;
-                let stream = Shown {
-                    frames: &frames,
-                    meter: &meter,
-                    steering: &steering,
-                    pointer: &pointer,
-                    greeted: &greeted,
-                    route: &route,
-                };
-                let presented = present(renderer.as_mut(), stream, words, stop, &leave);
+                let mut seat = seat;
+                let renderer = seat.renderer.as_mut();
+                let shown = present(renderer, stream, presented, words, stop, &leave);
                 // Kept only if it was the stream that ended.
-                let is_over = presented.is_err() || leave.is_requested();
-                (presented, (!is_over).then_some(renderer))
+                let is_over = shown.is_err() || leave.is_requested();
+                (shown, (!is_over).then_some(seat))
             };
+            if seat.is_none() {
+                let gone_by = Instant::now() + PARTING;
+                while !receiving.is_finished() && Instant::now() < gone_by {
+                    thread::sleep(STEER_INTERVAL);
+                }
+                // Does nothing if they have parted.
+                hang_up.hang_up();
+            }
             let received = match receiving.join() {
                 Ok(received) => received,
                 Err(panic) => std::panic::resume_unwind(panic),
             };
-            Ok::<_, SessionError>((presented, renderer, received))
-        })?;
-        // A renderer that failed is why the stream ended, whatever the
-        // other thread then had to say.
-        let frames_presented = presented?;
-        if let (Some(mut renderer), Err(error)) = (renderer.filter(|_| explains), &received)
-            && let Err(failed) = notices::show_until_closed(renderer.as_mut(), error, words, stop)
-        {
-            // Why there is no stream matters more, and is in the log.
-            let failed = cast_core::app::chain(&failed);
-            tracing::warn!(error = failed, "the window could not say why");
-        }
-        let tally = received?;
+            shown.map(|()| (seat, received))
+        });
+        *replaced += frames.replaced();
+        watched
+    }
 
+    /// Has `comeback` connect this client to its host again, whose stream
+    /// ended with `error`, if that is a reason to: the connection was lost, or
+    /// no decoder took the codec of the stream and this client has another one.
+    /// The host `greeted` it for that stream, if it did.
+    fn go_back(
+        &mut self,
+        error: SessionError,
+        greeted: &Greeted,
+        comeback: Option<&mut Comeback>,
+        renderer: &mut dyn Renderer,
+        stop: &StopSignal,
+    ) -> Result<Back, SessionError> {
+        let Some(comeback) = comeback else {
+            return Ok(Back::Gone(error));
+        };
+        let is_lost = comeback.is_for(&error, greeted.since());
+        if !is_lost && !self.does_without(&error, greeted) {
+            return Ok(Back::Gone(error));
+        }
+        // There is nothing to control until the next stream says so.
+        renderer.controls_host(false);
+        if is_lost {
+            let error = cast_core::app::chain(&error);
+            tracing::warn!(error, "the stream was lost: the host is connected to again");
+            self.say_it_is_lost(renderer)?;
+        }
+        let failed = |renderer: &mut dyn Renderer| self.say_it_is_lost(renderer);
+        comeback.connect(error, greeted.since(), renderer, stop, failed)
+    }
+
+    /// Tells the user that there is no stream for now, and why.
+    fn say_it_is_lost(&self, renderer: &mut dyn Renderer) -> Result<(), SessionError> {
+        renderer.notice(self.words.stream.again)?;
+        Ok(())
+    }
+
+    /// Whether this client does without the codec of the stream that ended
+    /// with `error`, since it decodes another one that its host sends: it goes
+    /// back without the first. No decoder takes what a host streams in it, for its
+    /// size or because the card gave up.
+    fn does_without(&mut self, error: &SessionError, greeted: &Greeted) -> bool {
+        let (SessionError::Codec(_), Some((failed, sends))) = (error, greeted.codecs()) else {
+            return false;
+        };
+        // No network this is for carries uncompressed pixels.
+        let is_left = |codec| codec != failed && codec != Codec::Raw && sends.contains(&codec);
+        if !self.decoders.iter().any(|each| is_left(each.codec())) {
+            return false;
+        }
+        self.decoders.retain(|each| each.codec() != failed);
+        let error = cast_core::app::chain(error);
+        tracing::warn!(
+            error,
+            codec = ?failed,
+            "the stream cannot be decoded: the host is asked for another codec"
+        );
+        true
+    }
+
+    /// Sums up what this client showed since it was opened, and says so.
+    fn summary(&self) -> ClientSummary {
         let summary = ClientSummary {
-            frames_presented,
-            frames_skipped: frames.replaced().saturating_add(tally.skipped),
-            frames_lost: tally.lost,
-            latency: meter.latency(),
-            duration: started.elapsed(),
+            frames_presented: self.presented,
+            frames_skipped: self.replaced.saturating_add(self.tally.skipped),
+            frames_lost: self.tally.lost,
+            latency: self.meter.latency(),
+            duration: self.opened.elapsed(),
         };
         tracing::info!(
             frames_presented = summary.frames_presented,
@@ -250,13 +483,7 @@ impl ClientPipeline {
         metrics::count("client.frames_skipped", summary.frames_skipped);
         metrics::count("client.frames_lost", summary.frames_lost);
         metrics::duration("client.stream_duration", summary.duration);
-        Ok(summary)
-    }
-}
-
-impl std::fmt::Debug for ClientPipeline {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClientPipeline").finish_non_exhaustive()
+        summary
     }
 }
 
@@ -280,8 +507,9 @@ struct Shown<'a> {
     route: &'a Route,
 }
 
-/// Presents every frame taken from the slot of `stream` and returns how many there
-/// were. What it says to the user is in `words`. It ends when no more frames will come, when the user closes what
+/// Presents every frame taken from the slot of `stream`, and adds how many
+/// there were to those `presented` before. What it says to the user is in
+/// `words`. It ends when no more frames will come, when the user closes what
 /// the renderer shows them on, or when `stop` is requested.
 ///
 /// A renderer that says when to hand over the next frame is handed the
@@ -297,10 +525,11 @@ struct Shown<'a> {
 fn present(
     renderer: &mut dyn Renderer,
     stream: Shown<'_>,
+    presented: &mut u64,
     words: &'static Words,
     stop: &StopSignal,
     leave: &StopSignal,
-) -> Result<u64, SessionError> {
+) -> Result<(), SessionError> {
     let Shown {
         frames,
         meter,
@@ -310,7 +539,7 @@ fn present(
         route,
     } = stream;
     let measured = |stages| meter.presented(stages);
-    let mut presented = 0;
+    let before = *presented;
     let mut awaiting = Awaiting::default();
     let mut steers = false;
     let mut waiting = Waiting::saying(words);
@@ -330,7 +559,7 @@ fn present(
         while let Some(news) = pointer.next() {
             renderer.host_pointer(news);
         }
-        if presented == 0 {
+        if *presented == before {
             waiting.tell_if_long(renderer, greeted, Instant::now())?;
         }
         while let Some(input) = renderer.input() {
@@ -380,8 +609,8 @@ fn present(
         match taken {
             Taken::Value(ready) => {
                 renderer.present(&ready.frame)?;
-                presented += 1;
-                awaiting.presented(presented, Instant::now(), ready.journey, measured);
+                *presented += 1;
+                awaiting.presented(*presented, Instant::now(), ready.journey, measured);
                 awaiting.learn(renderer.on_screen(), measured);
             }
             Taken::Nothing => {}
@@ -392,7 +621,7 @@ fn present(
         }
     }
     awaiting.finish(measured);
-    Ok(presented)
+    Ok(())
 }
 
 /// Says that no more frames will come when the thread that leaves them
@@ -480,7 +709,10 @@ mod tests {
             greeted: &Greeted::default(),
             route: &Route::default(),
         };
-        present(renderer, stream, Language::English.words(), &stop, &leave).unwrap()
+        let mut presented = 0;
+        let words = Language::English.words();
+        present(renderer, stream, &mut presented, words, &stop, &leave).unwrap();
+        presented
     }
 
     #[test]

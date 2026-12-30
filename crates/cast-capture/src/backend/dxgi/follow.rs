@@ -63,13 +63,17 @@ pub(super) enum Failure {
     /// Something else is shown there. It may come back.
     Away(Box<dyn Error + Send + Sync>),
     /// The graphics card is gone, and all that was made on it.
-    Broken(Box<dyn Error + Send + Sync>),
+    CardLost(Box<dyn Error + Send + Sync>),
+    /// What it gives makes no picture, and would not the next time.
+    Unusable(Box<dyn Error + Send + Sync>),
 }
 
 impl From<Failure> for CaptureError {
     fn from(failure: Failure) -> Self {
-        let (Failure::Away(cause) | Failure::Broken(cause)) = failure;
-        Self::Backend(cause)
+        match failure {
+            Failure::CardLost(cause) => Self::CardLost(cause),
+            Failure::Away(cause) | Failure::Unusable(cause) => Self::Backend(cause),
+        }
     }
 }
 
@@ -220,7 +224,7 @@ impl<D: Desktop> Follower<D> {
                 self.retry_at = Some(self.asked + RETRY_AFTER);
                 Ok(())
             }
-            Err(broken @ Failure::Broken(_)) => Err(broken.into()),
+            Err(failure) => Err(failure.into()),
         }
     }
 
@@ -254,7 +258,7 @@ impl<D: Desktop> Follower<D> {
                 self.retry_at = Some(self.asked + RETRY_AFTER);
                 Ok(())
             }
-            Err(broken @ Failure::Broken(_)) => Err(broken.into()),
+            Err(failure) => Err(failure.into()),
         }
     }
 }
@@ -295,8 +299,12 @@ mod tests {
         Still,
         Away,
         Broken,
+        /// It shows what makes no picture.
+        Useless,
     }
-    use Event::{Away, Broken, Moved, Picture, PictureAfter, PictureAndMoved, Still, There};
+    use Event::{
+        Away, Broken, Moved, Picture, PictureAfter, PictureAndMoved, Still, There, Useless,
+    };
 
     /// A desktop on which `events` happen one after the other, whatever is
     /// asked, and then nothing more.
@@ -321,7 +329,8 @@ mod tests {
     fn failure(event: Event) -> Failure {
         match event {
             Away => Failure::Away("locked".into()),
-            Broken => Failure::Broken("the card fell out".into()),
+            Broken => Failure::CardLost("the card fell out".into()),
+            Useless => Failure::Unusable("too few rows".into()),
             other => panic!("{other:?} is no failure"),
         }
     }
@@ -657,10 +666,22 @@ mod tests {
             let failure = follower.next_frame(PATIENCE).unwrap_err();
 
             assert!(
-                matches!(&failure, CaptureError::Backend(cause) if cause.to_string().contains("fell out")),
+                matches!(&failure, CaptureError::CardLost(cause) if cause.to_string().contains("fell out")),
                 "got {failure:?}"
             );
         }
+    }
+
+    #[test]
+    fn what_makes_no_picture_ends_the_capture_and_is_no_loss_of_the_card() {
+        let mut follower = following(&[There(8), Useless]).unwrap();
+
+        let failure = follower.next_frame(PATIENCE).unwrap_err();
+
+        assert!(
+            matches!(&failure, CaptureError::Backend(cause) if cause.to_string() == "too few rows"),
+            "got {failure:?}"
+        );
     }
 
     #[test]

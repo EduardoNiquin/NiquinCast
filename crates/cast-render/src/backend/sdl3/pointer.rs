@@ -63,9 +63,11 @@ impl Pointer {
         });
     }
 
-    /// Takes note of whether it moves that of the host.
+    /// Takes note of whether it moves that of the host. A host that it moves
+    /// no longer has to say anew that a program holds its own.
     pub(super) fn controls_host(&mut self, controls: bool) {
         self.controls = controls;
+        self.is_held &= controls;
     }
 
     /// Takes note of what became of that of the host.
@@ -249,6 +251,18 @@ mod tests {
         pointer.host(PointerNews::At(HERE), now);
         assert!(!pointer.wants_the_mouse());
         assert_eq!(pointer.place(), Some(HERE));
+    }
+
+    #[test]
+    fn a_mouse_that_was_held_is_not_caught_again_by_the_next_control() {
+        let mut pointer = over(true, [PointerNews::Held]);
+        assert!(pointer.wants_the_mouse());
+
+        // The connection was lost, and another stream begins.
+        pointer.controls_host(false);
+        pointer.controls_host(true);
+
+        assert!(!pointer.wants_the_mouse());
     }
 
     #[test]

@@ -6,8 +6,7 @@ use cast_core::paths::NoHomeDirectory;
 use cast_core::trouble::Trouble;
 use cast_identity::{IdentityError, StoreError};
 use cast_render::RenderError;
-use cast_session::{NeitherWay, PairError, SessionError};
-use cast_transport::TransportError;
+use cast_session::{NoConnection, PairError, SessionError};
 
 use crate::hosts::NotPaired;
 
@@ -19,7 +18,7 @@ pub(crate) fn of(error: &anyhow::Error) -> Trouble {
             Some(error.into())
         } else if let Some(error) = cause.downcast_ref::<PairError>() {
             Some(error.into())
-        } else if let Some(error) = cause.downcast_ref::<NeitherWay>() {
+        } else if let Some(error) = cause.downcast_ref::<NoConnection>() {
             Some(error.into())
         } else if cause.is::<NotPaired>() {
             Some(Trouble::Unpaired)
@@ -30,11 +29,6 @@ pub(crate) fn of(error: &anyhow::Error) -> Trouble {
             || cause.is::<NoHomeDirectory>()
         {
             Some(Trouble::Files)
-        } else if let Some(TransportError::AnotherHost { .. }) = cause.downcast_ref() {
-            Some(Trouble::AnotherComputer)
-        } else if cause.is::<TransportError>() {
-            // One that breaks later is an error of the session.
-            Some(Trouble::Unreachable)
         } else if cause.is::<io::Error>() {
             // The one thing here that asks the system itself.
             Some(Trouble::BadAddress)
@@ -50,6 +44,8 @@ mod tests {
     use anyhow::Context;
     use cast_proto::Refusal;
     use cast_rendezvous::FindError;
+    use cast_session::NeitherWay;
+    use cast_transport::TransportError;
 
     use super::*;
 
@@ -57,22 +53,25 @@ mod tests {
     fn what_stops_a_client_is_told_by_the_first_cause_that_has_a_name() {
         let lost = || TransportError::Lost("gone".to_owned());
         for (error, trouble) in [
-            (anyhow::Error::new(lost()), Trouble::Unreachable),
             (
-                TransportError::AnotherHost {
+                NoConnection::AtItsAddress(lost()).into(),
+                Trouble::Unreachable,
+            ),
+            (
+                NoConnection::AtItsAddress(TransportError::AnotherHost {
                     proved: [1; 32].into(),
                     expected: [2; 32].into(),
-                }
+                })
                 .into(),
                 Trouble::AnotherComputer,
             ),
             (SessionError::Transport(lost()).into(), Trouble::Lost),
             (SessionError::Refused(Refusal::Busy).into(), Trouble::Busy),
             (
-                NeitherWay {
+                NoConnection::NeitherWay(NeitherWay {
                     at_its_address: Box::new(lost()),
                     through_the_server: FindError::NotThere.into(),
-                }
+                })
                 .into(),
                 Trouble::NotFound,
             ),

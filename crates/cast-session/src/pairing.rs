@@ -11,7 +11,7 @@ use cast_identity::{
 use cast_proto::{Message, Pairing, Refusal};
 use cast_transport::{Connection, TransportError};
 
-use crate::handshake::{self, Outcome};
+use crate::handshake::{self, Greeting, Outcome};
 use crate::messaging::{self, Incoming};
 use crate::{SessionError, StopSignal};
 
@@ -85,7 +85,9 @@ pub fn pair(
     let stop = StopSignal::new();
     // Without a codec: this client is not to be shown anything.
     let limits = handshake::PROTOCOL_LIMITS;
-    if let Outcome::Stopped = handshake::perform(&mut connection, &[], limits, &stop)? {
+    if let Outcome::Stopped =
+        handshake::perform(&mut connection, Greeting::default(), limits, &stop)?
+    {
         return Err(SessionError::ClosedWhilePairing);
     }
 

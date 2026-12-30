@@ -10,8 +10,8 @@ use std::time::Duration;
 use cast_identity::{Fingerprint, Identity};
 use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 use cast_session::{ClientPipeline, HostPipeline};
-use cast_transport::Connection;
 use cast_transport::backend::quic::{Direct, QuicListener, connect_directly};
+use cast_transport::{Connection, TransportError};
 
 const LOCALHOST: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
@@ -114,9 +114,14 @@ impl Links {
     /// Connects `client` to the host by the long link, and by the short one
     /// if the host helps.
     pub(crate) fn connect(&self, client: &Identity) -> Connection {
+        self.try_to_connect(client).unwrap()
+    }
+
+    /// The same, over links that may carry nothing.
+    pub(crate) fn try_to_connect(&self, client: &Identity) -> Result<Connection, TransportError> {
         let addresses = [self.first.address()];
         let limits = ClientPipeline::RECEIVE_LIMITS;
-        connect_directly(addresses, self.host, client, limits, &self.of_the_client).unwrap()
+        connect_directly(addresses, self.host, client, limits, &self.of_the_client)
     }
 
     /// Has the short link carry nothing.
@@ -129,6 +134,20 @@ impl Links {
     pub(crate) fn mend_the_path(&self) {
         self.path.mend(Way::ToHost);
         self.path.mend(Way::ToClient);
+    }
+
+    /// Has neither link carry anything.
+    pub(crate) fn cut(&self) {
+        self.cut_the_path();
+        self.first.cut(Way::ToHost);
+        self.first.cut(Way::ToClient);
+    }
+
+    /// Has both carry again.
+    pub(crate) fn mend(&self) {
+        self.mend_the_path();
+        self.first.mend(Way::ToHost);
+        self.first.mend(Way::ToClient);
     }
 
     /// How many bytes the short link has carried to the client.

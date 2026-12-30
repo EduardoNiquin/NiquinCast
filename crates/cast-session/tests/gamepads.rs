@@ -106,6 +106,7 @@ fn greeting() -> Message {
     Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: vec![Codec::Raw],
+        window: None,
     }
 }
 

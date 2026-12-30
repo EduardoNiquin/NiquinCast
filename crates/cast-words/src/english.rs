@@ -10,6 +10,7 @@ pub(crate) const WORDS: Words = Words {
     stream: Stream {
         waiting: "Connected. The other computer has not shown its screen yet: somebody may \
                   have to allow it there.",
+        again: "The connection was lost. Connecting again, which may take a while.",
         way_out: "Ctrl+Alt+Shift+Q closes this window.",
         stages: Stages {
             host: "host",

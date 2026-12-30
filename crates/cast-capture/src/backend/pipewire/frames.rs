@@ -13,6 +13,11 @@ use cast_frame::{Frame, FrameBuffer, PointerNews, UntoldPointer};
 
 use crate::{CaptureError, Captured, Pictures};
 
+/// How many pictures in a row may be of no use before the stream fails: half
+/// a second of a screen that moves. One is a slip of the desktop, and a
+/// desktop that never makes sense is not waited for.
+const MOST_LEFT_OUT: u32 = 30;
+
 /// The newest frame of a screen, what became of its pointer since somebody
 /// asked, and how its stream ended once it has.
 #[derive(Debug)]
@@ -29,6 +34,8 @@ struct State {
     pointer: UntoldPointer,
     /// What became of the pictures since somebody asked.
     pictures: Pictures,
+    /// Pictures that were of no use since the last that was.
+    left_out: u32,
     end: Option<End>,
 }
 
@@ -65,6 +72,7 @@ impl Frames {
                 newest: None,
                 pointer: UntoldPointer::default(),
                 pictures: Pictures::default(),
+                left_out: 0,
                 end: None,
             }),
             changed: Condvar::new(),
@@ -78,6 +86,7 @@ impl Frames {
     pub(super) fn put(&self, frame: Frame) {
         let unwanted = {
             let mut state = self.state();
+            state.left_out = 0;
             if state.end.is_some() {
                 Some(frame)
             } else {
@@ -147,6 +156,25 @@ impl Frames {
     /// Says that the stream failed, and why.
     pub(super) fn fail(&self, cause: impl Into<Box<dyn Error + Send + Sync>>) {
         self.finish(End::Failed(Failure(Arc::from(cause.into()))));
+    }
+
+    /// Takes note of a picture that is of no use, and why. The screen goes on
+    /// showing the one before, and the stream fails only when none is of use
+    /// any more. The desktop had it, and nobody gets it: it is missed.
+    pub(super) fn leave_out(&self, cause: impl Into<Box<dyn Error + Send + Sync>>) {
+        let cause = cause.into();
+        let left_out = {
+            let mut state = self.state();
+            state.left_out = state.left_out.saturating_add(1);
+            state.pictures.shown += 1;
+            state.pictures.missed += 1;
+            state.left_out
+        };
+        if left_out >= MOST_LEFT_OUT {
+            self.fail(cause);
+        } else if left_out == 1 {
+            tracing::warn!(%cause, "a picture of the screen is of no use and is left out");
+        }
     }
 
     /// Whether the stream has ended, so that a frame would be discarded.
@@ -250,6 +278,53 @@ mod tests {
         };
         assert_eq!(frames.pictures(), expected);
         assert_eq!(frames.pictures(), Pictures::default());
+    }
+
+    #[test]
+    fn a_picture_that_is_of_no_use_is_counted_once_and_as_missed() {
+        let frames = Frames::new();
+        frames.put(frame(1));
+        taken(&frames);
+        frames.pictures();
+
+        frames.leave_out("it does not add up");
+        frames.put(frame(2));
+
+        let expected = Pictures {
+            shown: 2,
+            beyond_rate: 0,
+            missed: 1,
+        };
+        assert_eq!(frames.pictures(), expected);
+    }
+
+    #[test]
+    fn a_picture_that_is_of_no_use_does_not_end_the_stream() {
+        let frames = Frames::new();
+
+        for millis in 0..u64::from(2 * MOST_LEFT_OUT) {
+            frames.leave_out("it does not add up");
+            assert!(matches!(frames.take(NO_WAIT), Ok(Captured::TimedOut)));
+            frames.put(frame(millis));
+            assert_eq!(taken(&frames), u128::from(millis));
+        }
+    }
+
+    #[test]
+    fn a_screen_whose_pictures_are_never_of_use_fails_with_the_reason() {
+        let frames = Frames::new();
+
+        for _ in 1..MOST_LEFT_OUT {
+            frames.leave_out("it does not add up");
+        }
+        assert!(!frames.is_over());
+        frames.leave_out("it does not add up");
+
+        let failed = frames.take(NO_WAIT).unwrap_err();
+        let CaptureError::Backend(cause) = &failed else {
+            panic!("it failed with {failed:?}");
+        };
+        assert_eq!(cause.to_string(), "it does not add up");
     }
 
     #[test]

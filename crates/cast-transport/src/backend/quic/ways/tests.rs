@@ -10,8 +10,6 @@ use std::time::{Duration, Instant};
 use cast_identity::Identity;
 use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 
-use tokio::sync::mpsc;
-
 use self::meddler::Meddler;
 use super::beat::Beat;
 use super::{Farewell, Ways};
@@ -19,6 +17,7 @@ use crate::backend::quic::direct::tests::{NOBODY, honest, stun_server_that_says}
 use crate::backend::quic::direct::{self, Direct, Found};
 use crate::backend::quic::line::{CLOSE_ABORTED, CLOSE_MOVED};
 use crate::backend::quic::link::{Aside, Endpoint};
+use crate::backend::quic::queue::Queue;
 use crate::backend::quic::{QuicListener, SERVER_NAME, connect_directly, tls};
 use crate::testing::{PATIENCE, bounded};
 use crate::{
@@ -770,12 +769,12 @@ fn a_path_that_ended_before_it_was_taken_is_given_up() {
     let (client, _listener) = RawClient::waiting();
     let ended = client.path.connection.clone();
     ended.close(CLOSE_MOVED, b"");
-    let (events, _received) = mpsc::channel(1);
+    let (queue, _events) = Queue::within(LIMITS);
     let ways = Ways::beginning_with(
         client.first.clone(),
         false,
         client.endpoint.runtime.handle(),
-        events,
+        queue,
         LIMITS,
         PATIENCE,
     );

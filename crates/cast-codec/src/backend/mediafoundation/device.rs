@@ -137,6 +137,13 @@ impl Device {
         self.gpu.clone()
     }
 
+    /// Whether the card is gone, as when its driver has started anew: nothing
+    /// works on this device any more, and another has to be opened.
+    pub(crate) fn is_lost(&self) -> bool {
+        // SAFETY: a call on an object that is alive.
+        unsafe { self.gpu.device().GetDeviceRemovedReason() }.is_err()
+    }
+
     /// Starts a stream of `setup` on the encoder.
     pub(super) fn session(&self, setup: &Setup) -> Result<Session<Mft>, DeviceError> {
         self.start(setup).map(|(session, _)| session)

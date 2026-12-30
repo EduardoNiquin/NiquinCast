@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **17**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **18**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -102,6 +102,8 @@ The first message each side sends.
 | version | `u16` | Protocol version of the sender |
 | count | `u8` | Number of codecs that follow |
 | codecs | `count` × `u8` | Codec identifiers, see [Video](#video) |
+| window | `u64`, or nothing | From a client: a number drawn by lot, the same for as long as its window is open |
+| age | time, or nothing | How long ago that window was opened |
 
 A host lists the codecs it can send, the one it wants most first. A client
 lists the codecs it can show. One that lists none comes to
@@ -113,6 +115,12 @@ version: a side that reads another version reads no further, so that the
 difference in versions is what it reports. Between sides of the same version,
 a codec identifier that is not in the table and extra bytes are errors. A
 codec listed twice counts once.
+
+The window and its age come together or not at all, and the message ends after
+them. A host sends none, nor does a client that comes to pair. Without them a
+client counts as a window that was opened just now. They tell the windows of one
+client apart, which all prove the same identity, and give none of them any
+right ([ADR 0076](adr/0076-streams-that-go-on.md)).
 
 ### What never changes
 
@@ -233,10 +241,11 @@ others why not.
 |---|---|---|
 | Busy | `0x00` | Another client is streamed to |
 | No screen | `0x01` | The screen could not be opened, or could no longer be captured or encoded |
-| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one, or it may do something else from now on and has to connect again. It may come in the middle of a stream |
+| Replaced | `0x02` | The same client, by the identity it proved, connected again, and that connection takes the place of this one, or it may do something else from now on and has to connect again. It may come in the middle of a stream. Also to a window that is back after it had lost its connection, when another one of the client that was opened later has the stream |
 | Unpaired | `0x03` | The host does not know the client. It may come in the middle of a stream, when the host has forgotten it |
 | Not inviting | `0x04` | The client came to [pair](#pairing), and the host has no code: it shows none, or the one it showed was used, ran out or was guessed wrong too often |
 | Wrong code | `0x05` | The client came to pair, and its proof was not the right one |
+| Screen lost | `0x06` | The graphics card that the screen was on is gone, in the middle of a stream. It may be back in a moment, and the client may connect again |
 
 Any other reason, and extra bytes, are errors.
 
@@ -386,7 +395,13 @@ were sent before its host knew. Once its decoder has room for a fifth more
 than it asked for, it asks for that; for twice as many, it asks for every
 frame again. It says nothing within a second of the last thing it said.
 
-A keyframe that cannot be decoded is an error, and ends the connection.
+A keyframe that cannot be decoded is an error, and ends the connection. A
+client that decodes another codec too may connect again, and leave the first
+out of its greeting.
+
+A client may refuse pictures of more than 8,192 by 4,352 pixels, or as many in
+another shape. A host may send a picture smaller than its screen, of the same
+shape, where its encoder takes none as large.
 
 ## Sound
 
@@ -720,7 +735,10 @@ way.
 - **Orderly close:** the stream is over. Everything sent before the close was
   given the chance to arrive.
 - **Anything else** (silence, a vanished peer): the connection was lost, and
-  the side that notices reports an error.
+  the side that notices reports an error. A client may connect again. It is a
+  client like any other then: it proves its identity, greets, and is refused if
+  its host no longer knows it, or another window of it was opened since. What it says and is sent begins anew, with the
+  first numbers ([ADR 0076](adr/0076-streams-that-go-on.md)).
 
 ## QUIC mapping
 
@@ -897,7 +915,8 @@ unreliable message closes it on any fragment, and on any prompt message.
   datagrams only while eight unreliable messages wait to leave, and that
   wait has the same limit.
 - A receiver that does not take its messages loses unreliable ones: it
-  holds eight complete messages, and what else arrives beyond its buffer
+  holds eight complete messages, or fewer that take as many bytes as the
+  largest it accepts, and what else arrives beyond its buffer
   of datagrams is dropped, the oldest first.
 
 A side closes the connection when its peer does anything else: an unknown

@@ -333,8 +333,9 @@ without one (`recoveries`), and how large its largest frame was
 once it has found a limit). It also says how many pictures its screen had each
 second (`screen_fps`), and what became of those it did not send: more than the
 host asks for (`beyond_rate`), replaced by a newer one while the host was busy
-(`missed`), or left out for the connection (`skipped_for_connection`) or
-because the client decodes no more (`skipped_for_client`). `repeated` counts
+(`missed`), or left out for the connection (`skipped_for_connection`),
+because the client decodes no more (`skipped_for_client`) or while an encoder
+that failed is about to be tried again (`skipped_for_encoder`). `repeated` counts
 pictures sent again, and `encode_max_ms` is the slowest frame to encode. When the link cannot carry
 every frame even so, the host skips some instead of falling behind; the
 client does the same with frames that arrive faster than it can show them,
@@ -392,6 +393,13 @@ which one to update. With `--no-window` it ends at once. So it does with `--no-e
 tells the user itself, by the exit code
 ([ADR 0069](docs/adr/0069-an-interface.md)). A client that crashed can be
 started again at once: it takes its place back from its own old connection.
+
+A client whose connection is lost connects again by itself, for up to five
+minutes, by the same ways as at first. Its window stays, with the last picture,
+and says so. Close it to end the stream. If you open another window meanwhile,
+that one keeps the stream, and the first one stops. After a refusal, or once the host has
+stopped, the client does not try again
+([ADR 0076](docs/adr/0076-streams-that-go-on.md)).
 
 If that address leads the long way round, as one of a VPN may, start both
 programs with `--direct`. They then look for a path between the public

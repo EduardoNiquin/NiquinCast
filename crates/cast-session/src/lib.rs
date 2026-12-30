@@ -45,7 +45,7 @@ use cast_render::RenderError;
 use cast_transport::TransportError;
 
 pub use self::client::{ClientPipeline, ClientSound, ClientSummary, explain};
-pub use self::either_way::{NeitherWay, reach_either_way};
+pub use self::either_way::{NeitherWay, NoConnection, reach_either_way};
 pub use self::finding::{SearchError, be_found, find};
 pub use self::host::{HostPipeline, HostSound, HostStages, HostSummary};
 pub use self::pairing::{PairError, pair, pair_with};
@@ -64,6 +64,10 @@ pub enum SessionError {
     /// The connection failed.
     #[error("the transport failed")]
     Transport(#[from] TransportError),
+    /// The connection to the host was lost, and it was not reached again. Why
+    /// the last attempt failed is what there is to say.
+    #[error("the connection was lost, and the host was not reached again")]
+    NotReachedAgain(#[source] NoConnection),
     /// The peer sent bytes that are not a valid message.
     #[error("the peer sent an invalid message")]
     Protocol(#[from] ProtoError),
@@ -149,6 +153,7 @@ impl SessionError {
         matches!(
             self,
             Self::Protocol(_)
+                | Self::Transport(TransportError::BrokenRules(_))
                 | Self::ClosedBeforeHandshake
                 | Self::HandshakeTimedOut(_)
                 | Self::TooMuchBeforeHandshake(_)
@@ -174,6 +179,10 @@ const fn in_words(refusal: Refusal) -> &'static str {
         Refusal::NoScreen => {
             "it has no screen to show; look at the host, whose desktop may be asking to share its \
              screen or whose user may have said no, and at its log"
+        }
+        Refusal::ScreenLost => {
+            "it lost the graphics card that its screen was on, as when the driver starts anew; \
+             try again in a moment"
         }
         Refusal::Replaced => {
             "this machine connected to it again, and the newer connection took over; close the \

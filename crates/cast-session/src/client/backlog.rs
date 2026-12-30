@@ -23,7 +23,7 @@ pub(crate) const LATE_AFTER: Duration = Duration::from_millis(100);
 const MOST_FRAMES: usize = 64;
 
 /// Bytes the frames that wait may take at once, beyond the first one.
-const MOST_BYTES: usize = 64 * 1024 * 1024;
+const MOST_BYTES: usize = 32 * 1024 * 1024;
 
 /// Stream time that has to pass between two catch-ups that cost a
 /// keyframe, at first.

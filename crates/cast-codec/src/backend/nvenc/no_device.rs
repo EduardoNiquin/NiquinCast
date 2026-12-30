@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
-use cast_frame::{GpuDevice, GpuPicture};
+use cast_frame::{GpuDevice, GpuPicture, Size};
 
 use super::session::CardResource;
 
@@ -52,6 +52,16 @@ impl Device {
 /// Nothing: no picture on the card is taken on this system.
 pub(super) const fn resource_of(_picture: &GpuPicture) -> Option<CardResource> {
     None
+}
+
+/// Fails: there is no picture on the card to read.
+pub(super) const fn read(
+    _device: &Device,
+    _picture: &GpuPicture,
+    _size: Size,
+    _to: &mut Vec<u8>,
+) -> Result<(), DeviceError> {
+    Err(DeviceError)
 }
 
 /// What keeps the device current on a thread: nothing, as there is none.

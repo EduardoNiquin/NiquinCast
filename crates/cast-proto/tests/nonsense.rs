@@ -13,7 +13,7 @@ use cast_frame::{
     PointerShape, Rumble, Size, Switch, Wheel,
 };
 use cast_proto::{
-    HostPointer, Message, PROTOCOL_VERSION, Pairing, Refusal, SoundPacket, VideoPacket,
+    HostPointer, Message, PROTOCOL_VERSION, Pairing, Refusal, SoundPacket, VideoPacket, Window,
 };
 
 /// How many messages of each kind are made up.
@@ -88,6 +88,10 @@ fn messages() -> Vec<Vec<u8>> {
         Message::Hello {
             version: PROTOCOL_VERSION,
             codecs: vec![Codec::Hevc, Codec::Raw],
+            window: Some(Window {
+                number: 7,
+                age: time,
+            }),
         },
         Message::Video(VideoPacket {
             sequence: 9,

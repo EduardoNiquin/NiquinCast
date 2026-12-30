@@ -131,6 +131,9 @@ pub(super) const PIC_FLAG_FORCE_IDR: u32 = 0x2;
 pub(super) const PIC_TYPE_I: u32 = 2;
 pub(super) const PIC_TYPE_IDR: u32 = 3;
 
+/// `NV_ENC_CAPS_WIDTH_MAX` and `NV_ENC_CAPS_HEIGHT_MAX`.
+pub(super) const CAPS_WIDTH_MAX: u32 = 16;
+pub(super) const CAPS_HEIGHT_MAX: u32 = 17;
 /// `NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION`.
 pub(super) const CAPS_REFERENCE_INVALIDATION: u32 = 28;
 

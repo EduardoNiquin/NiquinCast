@@ -67,6 +67,7 @@ mod loss;
 mod outgoing;
 mod patience;
 mod prompt;
+mod queue;
 mod queueing;
 mod receiver;
 mod relayed;

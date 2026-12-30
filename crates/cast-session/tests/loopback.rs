@@ -30,12 +30,12 @@ use cast_session::{
 };
 use cast_transport::backend::loopback;
 use cast_transport::{
-    Connection, Delivery, MessageReceiver, MessageSender, PromptSender, Received, Route,
+    Connection, Delivery, HangUp, MessageReceiver, MessageSender, PromptSender, Received, Route,
     TransportError,
 };
 
 use crate::common::{
-    Background, PATIENCE, Presented, RecordingRenderer, SIZE, assert_presented,
+    Background, OnlyGreets, PATIENCE, Presented, RecordingRenderer, SIZE, assert_presented,
     assert_shows_the_stream, eventually, in_background, messages_until_the_close, next_message,
     start_client, start_host, start_stoppable_client, synthetic_capturer, synthetic_host,
     video_message,
@@ -296,39 +296,8 @@ impl MessageSender for ScriptedLink {
         unimplemented!("there is no sound here")
     }
 
-    fn close(&mut self) -> Result<(), TransportError> {
-        Ok(())
-    }
-}
-
-/// The sending half of a client whose host hears its greeting and nothing
-/// after it: the connection fails to take the rest.
-struct OnlyGreets {
-    greeted: bool,
-}
-
-impl MessageSender for OnlyGreets {
-    fn send(&mut self, _delivery: Delivery, _message: Vec<u8>) -> Result<(), TransportError> {
-        if std::mem::replace(&mut self.greeted, true) {
-            return Err(TransportError::Lost("the peer is gone".to_owned()));
-        }
-        Ok(())
-    }
-
-    fn is_congested(&mut self) -> bool {
-        false
-    }
-
-    fn capacity(&self) -> Option<u64> {
-        None
-    }
-
-    fn was_interrupted(&mut self) -> bool {
-        false
-    }
-
-    fn prompt(&self) -> Box<dyn PromptSender> {
-        unimplemented!("there is no sound here")
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        unimplemented!("a host does not hang up itself")
     }
 
     fn close(&mut self) -> Result<(), TransportError> {
@@ -457,7 +426,12 @@ fn host_outcome(messages: &[Vec<u8>], ending: Ending) -> Result<HostSummary, Ses
 /// The greeting of a peer that speaks `version` and has the raw codec.
 fn hello(version: u16) -> Vec<u8> {
     let codecs = vec![Codec::Raw];
-    Message::Hello { version, codecs }.encode()
+    Message::Hello {
+        version,
+        codecs,
+        window: None,
+    }
+    .encode()
 }
 
 fn greeting() -> Vec<u8> {
@@ -469,6 +443,7 @@ fn greeting_with(codecs: &[Codec]) -> Vec<u8> {
     Message::Hello {
         version: PROTOCOL_VERSION,
         codecs: codecs.to_vec(),
+        window: None,
     }
     .encode()
 }
@@ -1121,6 +1096,7 @@ fn host_greets_then_sends_frames_numbered_from_zero_and_closes() {
         Message::Hello {
             version: PROTOCOL_VERSION,
             codecs: vec![Codec::Raw],
+            window: None
         }
     );
     assert_eq!(
@@ -1224,7 +1200,7 @@ fn client_learns_how_its_host_went_when_speaking_to_it_fails() {
         let (host, client) = loopback::pair(capacity_for(&messages));
         let _host = script(host, &messages, ending);
         let client = Connection {
-            sender: Box::new(OnlyGreets { greeted: false }),
+            sender: Box::new(OnlyGreets::default()),
             receiver: client.receiver,
             route: client.route,
         };
@@ -1392,6 +1368,10 @@ impl MessageSender for Interrupted {
 
     fn prompt(&self) -> Box<dyn PromptSender> {
         self.inner.prompt()
+    }
+
+    fn hang_up(&self) -> Box<dyn HangUp> {
+        self.inner.hang_up()
     }
 
     fn close(&mut self) -> Result<(), TransportError> {

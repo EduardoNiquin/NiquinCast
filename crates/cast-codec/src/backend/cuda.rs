@@ -26,9 +26,7 @@ type CuContext = *mut c_void;
 /// as FFmpeg made its contexts.
 const BLOCKING_SYNC: c_uint = 4;
 /// `CU_MEMORYTYPE_HOST` and `CU_MEMORYTYPE_DEVICE`.
-#[cfg(any(feature = "nvdec", test))]
 pub(super) const MEMORY_HOST: c_uint = 1;
-#[cfg(any(feature = "nvdec", test))]
 pub(super) const MEMORY_DEVICE: c_uint = 2;
 
 /// The graphics card through CUDA. Clones share one context, which goes
@@ -127,7 +125,6 @@ impl Device {
     /// memory of this context, into `to`, one after the other, once the
     /// work queued before on the context is done. As many bytes of each as
     /// fill `to`.
-    #[cfg(feature = "nvdec")]
     pub(super) fn read(
         &self,
         address: u64,
@@ -184,7 +181,6 @@ impl Drop for Current {
 }
 
 /// `CUDA_MEMCPY2D`: a copy of rows from one place to another.
-#[cfg(any(feature = "nvdec", test))]
 #[repr(C)]
 pub(super) struct Copy2d {
     pub(super) src_x_in_bytes: usize,
@@ -205,7 +201,6 @@ pub(super) struct Copy2d {
     pub(super) height: usize,
 }
 
-#[cfg(any(feature = "nvdec", test))]
 impl Default for Copy2d {
     /// A copy of nothing from nowhere.
     fn default() -> Self {
@@ -259,7 +254,6 @@ struct Driver {
     context_push: unsafe extern "C" fn(CuContext) -> CuResult,
     context_pop: unsafe extern "C" fn(*mut CuContext) -> CuResult,
     context_destroy: unsafe extern "C" fn(CuContext) -> CuResult,
-    #[cfg(feature = "nvdec")]
     copy: unsafe extern "C" fn(*const Copy2d) -> CuResult,
     error_name: unsafe extern "C" fn(CuResult, *mut *const c_char) -> CuResult,
     /// What the functions are in: unloaded last.
@@ -311,7 +305,6 @@ impl Driver {
             context_push: function!("cuCtxPushCurrent_v2"),
             context_pop: function!("cuCtxPopCurrent_v2"),
             context_destroy: function!("cuCtxDestroy_v2"),
-            #[cfg(feature = "nvdec")]
             copy: function!("cuMemcpy2D_v2"),
             error_name: function!("cuGetErrorName"),
             _library: library,

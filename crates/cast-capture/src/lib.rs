@@ -70,7 +70,7 @@ pub struct Pictures {
     /// source gives.
     pub beyond_rate: u64,
     /// How many of them a newer one had replaced by the time anybody asked
-    /// for a frame.
+    /// for a frame, or were of no use.
     pub missed: u64,
 }
 
@@ -116,6 +116,10 @@ pub enum CaptureError {
     /// The user did not allow the screen to be captured.
     #[error("the screen was not shared: its user said no")]
     Refused,
+    /// The graphics card is gone, as when its driver starts anew, and with it
+    /// all that was made on it. Another capturer may work.
+    #[error("the graphics card that the screen was captured on is gone")]
+    CardLost(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// The capture backend reported a failure.
     #[error("the capture backend failed")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),

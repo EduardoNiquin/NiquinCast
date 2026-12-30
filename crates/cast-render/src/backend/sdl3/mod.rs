@@ -38,8 +38,10 @@ mod no_gpu;
 mod notice;
 mod pacing;
 mod pads;
+mod planes;
 mod pointer;
 mod report;
+mod reset;
 mod scale;
 mod screen;
 #[cfg(any(target_os = "windows", test))]
@@ -84,6 +86,7 @@ use self::pacing::Handovers;
 use self::pads::Pads;
 use self::pointer::Pointer;
 use self::report::Report;
+use self::reset::Reset;
 use self::scale::Scale;
 use self::screen::Screen;
 #[cfg(target_os = "windows")]
@@ -124,6 +127,8 @@ pub struct Sdl3Renderer {
     /// canvas, whose window it is about.
     feedback: Feedback,
     canvas: WindowCanvas,
+    /// Whether the graphics card has forgotten what it held.
+    reset: Reset,
     events: EventPump,
     /// Set once the user has asked for the window to close.
     closed: bool,
@@ -281,6 +286,7 @@ impl Sdl3Renderer {
             drawn_pointer: DrawnPointer::default(),
             feedback: Feedback::of(&canvas),
             canvas,
+            reset: Reset::new(sdl.event().map_err(backend)?),
             events,
             closed: false,
             presented: 0,
@@ -322,13 +328,17 @@ impl Sdl3Renderer {
         self.canvas
             .set_logical_size(size.width, size.height, SDL_LOGICAL_PRESENTATION_LETTERBOX)
             .map_err(backend)?;
+        let made = match layout {
+            Layout::Yuv420 => planes::texture_size(size),
+            Layout::Bgrx | Layout::Nv12 => size,
+        };
         let texture = self
             .canvas
             .create_texture(
                 layout.texture_format(),
                 layout.access(),
-                size.width,
-                size.height,
+                made.width,
+                made.height,
             )
             .map_err(backend)?;
         Ok(Picture {
@@ -401,7 +411,11 @@ impl Sdl3Renderer {
         self.canvas.clear();
         if let Some(picture) = &self.picture {
             self.canvas
-                .copy(&picture.texture, None, None)
+                .copy(
+                    &picture.texture,
+                    planes::shown_of(&picture.texture, picture.size),
+                    None,
+                )
                 .map_err(backend)?;
             if let Some((shape, place)) = self.pointer.drawn() {
                 self.drawn_pointer
@@ -421,10 +435,33 @@ impl Sdl3Renderer {
             Err(backend(sdl3::get_error()))
         }
     }
-}
 
-impl Renderer for Sdl3Renderer {
-    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+    /// Counts a frame that was presented, and follows it to the screen.
+    ///
+    /// One that was not drawn, as `is_drawn` says, counts too, as whoever handed
+    /// it over counts it. But the system never had it, and what it says next is
+    /// of another.
+    fn count(&mut self, is_drawn: bool) {
+        self.presented += 1;
+        if is_drawn {
+            self.handovers.handed_over(self.presented, Instant::now());
+            self.screen
+                .presented(self.presented, self.feedback.last_present(&self.canvas));
+        }
+    }
+
+    /// Lets go of what the graphics card held for this window and has
+    /// forgotten. It is made anew when it is drawn next.
+    fn forget_what_the_card_held(&mut self) {
+        if let Some(picture) = self.picture.take() {
+            free(picture.into_texture(), &self.canvas);
+        }
+        self.drawn_pointer.forget(&self.canvas);
+        self.screen.is_made_anew();
+    }
+
+    /// Shows `frame` in place of the picture before.
+    fn show(&mut self, frame: &Frame) -> Result<(), RenderError> {
         let picture = match self.picture.take() {
             Some(picture) if picture.holds(frame) => picture,
             // The stream changed size, or this is its first frame.
@@ -443,22 +480,8 @@ impl Renderer for Sdl3Renderer {
                 .texture
                 .update(None, pixels.data(), pixels.stride())
                 .map_err(backend)?,
-            // Each plane holds its rows one after the other, so a row is
-            // as long as the plane is wide.
             FrameBuffer::Yuv420(planes) => {
-                let chroma = columns(planes.chroma_size());
-                picture
-                    .texture
-                    .update_yuv(
-                        None,
-                        planes.luma(),
-                        columns(frame.size()),
-                        planes.chroma_blue(),
-                        chroma,
-                        planes.chroma_red(),
-                        chroma,
-                    )
-                    .map_err(backend)?;
+                planes::fill(&mut picture.texture, planes, frame.size())?;
             }
             FrameBuffer::Gpu(on_card) => {
                 gpu::copy(on_card, frame.size(), &picture.texture, &mut picture.link)?;
@@ -467,16 +490,40 @@ impl Renderer for Sdl3Renderer {
 
         self.notice = None;
         self.wait_for_the_display_or_not()?;
-        self.draw()?;
-        self.presented += 1;
-        self.handovers.handed_over(self.presented, Instant::now());
-        self.screen
-            .presented(self.presented, self.feedback.last_present(&self.canvas));
+        self.draw()
+    }
+}
+
+impl Renderer for Sdl3Renderer {
+    fn present(&mut self, frame: &Frame) -> Result<(), RenderError> {
+        let started = Instant::now();
+        let mut shown = self.show(frame);
+        let present = || {
+            self.canvas.clear();
+            // What comes of it is said by an event.
+            let _ = self.canvas.present();
+        };
+        if shown.is_err() && self.reset.is_found_by(present, started) {
+            self.forget_what_the_card_held();
+            shown = self.show(frame);
+        }
+        let is_drawn = match shown {
+            // The picture may be on the card as it was before, where nobody
+            // can read it any more. Those after it are not.
+            Err(error) if self.reset.excuses(started) => {
+                let error = cast_core::app::chain(&error);
+                tracing::debug!(error, "a frame was not shown: the card was reset");
+                false
+            }
+            shown => shown.map(|()| true)?,
+        };
+        self.count(is_drawn);
         Ok(())
     }
 
     fn attend(&mut self) -> Result<SurfaceState, RenderError> {
         let mut stale = false;
+        let mut is_reset = false;
         self.doings.forget();
         for event in self.events.poll_iter() {
             match event {
@@ -491,6 +538,7 @@ impl Renderer for Sdl3Renderer {
                     win_event: WindowEvent::Exposed | WindowEvent::PixelSizeChanged(..),
                     ..
                 } => stale = true,
+                Event::RenderDeviceReset { .. } => is_reset = true,
                 event => {
                     // Once a press, however long the key is held.
                     if let Event::KeyDown {
@@ -518,6 +566,11 @@ impl Renderer for Sdl3Renderer {
                     }
                 }
             }
+        }
+        if is_reset {
+            self.reset.came(Instant::now());
+            self.forget_what_the_card_held();
+            stale = true;
         }
         if let Some(picture) = &self.picture {
             self.fit.follow(self.canvas.window_mut(), picture.size);
@@ -1146,6 +1199,21 @@ mod tests {
             .unwrap();
 
         assert_eq!(renderer.next_handover(Instant::now()), None);
+    }
+
+    #[test]
+    fn a_frame_lost_with_the_card_is_counted_and_not_looked_for_on_the_screen() {
+        let mut renderer = InMemory::with_window(Size::new(64, 36));
+        renderer.screen.presented(0, Some(7));
+
+        renderer.count(false);
+        assert_eq!(renderer.presented, 1);
+        assert_eq!(renderer.on_screen(), OnScreen::Told(None));
+
+        // One that was drawn is, and nothing numbers those in memory.
+        renderer.count(true);
+        assert_eq!(renderer.presented, 2);
+        assert_eq!(renderer.on_screen(), OnScreen::Untold);
     }
 
     /// Tells `renderer` that its display refreshes every `REFRESH`, one of

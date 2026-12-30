@@ -20,6 +20,7 @@ use cast_frame::{Codec, Size};
 use super::super::cuda::{Device, DeviceError};
 use super::api::{self, DisplayInfo, Rectangle, VideoFormat};
 use super::library::Interface;
+use crate::backend::decoding::MOST_PIXELS;
 
 /// Pictures a stream lends at a time: one on its way to the renderer, one
 /// waiting for it, one being shown, and the one just made.
@@ -269,13 +270,7 @@ impl CardDecoder {
         device: &Device,
         format: &VideoFormat,
     ) -> Result<Self, SessionError> {
-        if format.chroma_format != api::CHROMA_420
-            || format.luma_depth_minus_8 != 0
-            || format.chroma_depth_minus_8 != 0
-        {
-            return Err(SessionError::Samples);
-        }
-        let size = size_of(format.display_area).ok_or(SessionError::TooLarge)?;
+        let size = accepted(format)?;
         let mut info = api::CreateInfo {
             width: c_ulong::from(format.coded_width),
             height: c_ulong::from(format.coded_height),
@@ -418,6 +413,26 @@ impl Drop for Lent {
     }
 }
 
+/// The size of the pictures of a stream of `format`, if this side decodes it.
+fn accepted(format: &VideoFormat) -> Result<Size, SessionError> {
+    if format.chroma_format != api::CHROMA_420
+        || format.luma_depth_minus_8 != 0
+        || format.chroma_depth_minus_8 != 0
+    {
+        return Err(SessionError::Samples);
+    }
+    let shown = size_of(format.display_area).ok_or(SessionError::TooLarge)?;
+    let coded = Size::new(format.coded_width, format.coded_height);
+    // The card is asked for room for both, and a stream may say of either
+    // what it likes.
+    let is_too_large =
+        |size: Size| u64::from(size.width) * u64::from(size.height) > u64::from(MOST_PIXELS);
+    if is_too_large(coded) || is_too_large(shown) {
+        return Err(SessionError::TooLarge);
+    }
+    Ok(shown)
+}
+
 /// The size of `area`. None if it is no size a picture has.
 fn size_of(area: Rectangle) -> Option<Size> {
     let length = |from: c_int, to: c_int| {
@@ -482,6 +497,43 @@ mod tests {
         // 1080 rows are coded as 1088.
         assert_eq!(size_of(area(0, 0, 1920, 1080)), Some(Size::new(1920, 1080)));
         assert_eq!(size_of(area(8, 2, 1288, 722)), Some(Size::new(1280, 720)));
+    }
+
+    #[test]
+    fn a_stream_of_larger_pictures_than_a_decoder_is_to_make_is_refused() {
+        let accepted = |(coded_width, coded_height), display_area| {
+            accepted(&VideoFormat {
+                codec: api::CODEC_HEVC,
+                frame_rate: [60, 1],
+                progressive_sequence: 1,
+                luma_depth_minus_8: 0,
+                chroma_depth_minus_8: 0,
+                decode_surfaces: 17,
+                coded_width,
+                coded_height,
+                display_area,
+                chroma_format: api::CHROMA_420,
+                bitrate: 0,
+                aspect_ratio: [16, 9],
+                signal: [0; 4],
+                header_length: 0,
+            })
+        };
+
+        let of_8k = accepted((7_680, 4_352), area(0, 0, 7_680, 4_320));
+        assert_eq!(of_8k.unwrap(), Size::new(7_680, 4_320));
+        let beyond = [
+            accepted((16_384, 8_192), area(0, 0, 16_384, 8_192)),
+            // One that lies about the part that is shown.
+            accepted((1_920, 1_088), area(0, 0, 32_000, 32_000)),
+            accepted((c_uint::MAX, c_uint::MAX), area(0, 0, 1_920, 1_080)),
+        ];
+        for refused in beyond {
+            assert!(
+                matches!(refused, Err(SessionError::TooLarge)),
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]

@@ -136,7 +136,9 @@ roadmap, and until then `--bitrate 40` does it.
   sent, which are no more than it was asked for.
 - `beyond_rate`: left out because the screen has more than the 60 asked for.
 - `missed`: replaced by a newer one by the time the host came back for it.
-- `skipped_for_connection` and `skipped_for_client`: captured, and left out
+- `skipped_for_connection`, `skipped_for_client` and `skipped_for_encoder`, the
+  last after the encoder failed
+  ([ADR 0076](0076-streams-that-go-on.md)): captured, and left out
   because a newer one came while they waited.
 - `repeated`: sent, but a picture that was sent before.
 - `encode_max_ms`: the slowest frame to encode.
