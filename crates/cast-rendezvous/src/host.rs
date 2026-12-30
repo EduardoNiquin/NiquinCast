@@ -65,10 +65,9 @@ pub struct Strangers {
     /// Tells which invitation is open, by a number that each has for itself, if
     /// one is. It is asked for some times a second.
     pub invitation: Box<dyn Fn() -> Option<u64> + Send + Sync>,
-    /// Is given a client that asked for this host by its name, and this side's
-    /// end of a pipe to it, and has to return at once. Nobody has proved that it
-    /// is that client.
-    pub meet: Box<dyn Fn(Fingerprint, DuplexStream) + Send + Sync>,
+    /// Is given this side's end of a pipe to a client that asked for this host
+    /// by its name, and has to return at once. Who that is it has yet to prove.
+    pub meet: Box<dyn Fn(DuplexStream) + Send + Sync>,
 }
 
 impl fmt::Debug for Strangers {
@@ -160,6 +159,20 @@ impl Presence {
             .name
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The same, for whoever has just invited somebody: waits for it for as long
+    /// as `patience` lasts.
+    #[must_use]
+    pub fn name_within(&self, patience: Duration) -> Option<ShortName> {
+        let deadline = Instant::now() + patience;
+        loop {
+            let name = self.name();
+            if name.is_some() || Instant::now() >= deadline {
+                return name;
+            }
+            std::thread::sleep(LOOK_INTERVAL / 5);
+        }
     }
 }
 
@@ -328,8 +341,8 @@ impl Visits {
     /// to it.
     fn take(&mut self, message: Message, say: &mpsc::Sender<Message>) {
         match message {
-            Message::Asked(visit, client) => self.asked(visit, client, false, say),
-            Message::AskedByName(visit, client) => self.asked(visit, client, true, say),
+            Message::Asked(visit, client) => self.asked(visit, Some(client), say),
+            Message::AskedByName(visit) => self.asked(visit, None, say),
             Message::Words(visit, words) => {
                 let told = self.open.get(&visit);
                 // One that takes nothing is over.
@@ -347,24 +360,18 @@ impl Visits {
         }
     }
 
-    /// Attends to `client`, the `visit` of which the server has announced, if
-    /// there is a place for it.
-    fn asked(
-        &mut self,
-        visit: u32,
-        client: Fingerprint,
-        by_name: bool,
-        say: &mpsc::Sender<Message>,
-    ) {
+    /// Attends to `client`, or to one that asks by the name of the host if that
+    /// is none, whose `visit` the server has announced, if there is a place for
+    /// it.
+    fn asked(&mut self, visit: u32, client: Option<Fingerprint>, say: &mpsc::Sender<Message>) {
         self.open.retain(|_, told| !told.words.is_closed());
         if self.open.contains_key(&visit) {
             tracing::debug!("the server says again that a client asks");
             return;
         }
-        let places = if by_name {
-            &self.host.for_strangers
-        } else {
-            &self.host.places
+        let places = match client {
+            Some(_) => &self.host.places,
+            None => &self.host.for_strangers,
         };
         let Ok(place) = Arc::clone(places).try_acquire_owned() else {
             tracing::debug!("the server says that too many clients ask at once");
@@ -380,7 +387,6 @@ impl Visits {
         let asking = Asking {
             client,
             visit,
-            by_name,
             server: self.server,
             words: heard,
             carried_by: answer,
@@ -399,10 +405,9 @@ impl Visits {
 
 /// A client that asks for the host.
 struct Asking {
-    client: Fingerprint,
+    /// Who it is, unless it asked by the name of the host.
+    client: Option<Fingerprint>,
     visit: u32,
-    /// Whether it asked by the name of the host, which need not know it.
-    by_name: bool,
     server: SocketAddr,
     words: mpsc::Receiver<Vec<u8>>,
     carried_by: oneshot::Receiver<Option<Pass>>,
@@ -420,7 +425,6 @@ async fn attend(
     let Asking {
         client,
         visit,
-        by_name,
         server,
         words,
         carried_by,
@@ -429,10 +433,9 @@ async fn attend(
     // The place goes with the lookup, which ends when it does and not when
     // somebody stops waiting for it.
     let looked_up = tokio::task::spawn_blocking(move || {
-        let is_met = if by_name {
-            looking.invitation().is_some()
-        } else {
-            (looking.is_known)(client)
+        let is_met = match client {
+            Some(client) => (looking.is_known)(client),
+            None => looking.invitation().is_some(),
         };
         is_met.then_some(place)
     });
@@ -444,24 +447,27 @@ async fn attend(
     if say.send(Message::Answer(visit)).await.is_err() {
         return;
     }
-    match timeout(ANSWER_TIME, carried_by).await {
-        // Whom it does not know the host meets in a pipe alone.
-        Ok(Ok(Some(_))) if by_name => {}
-        Ok(Ok(Some(pass))) => match relay::enter(Arc::clone(&host.reaching), server, pass).await {
-            Ok(relayed) => (host.meet)(client, Met::Relay(relayed)),
-            Err(error) => tracing::debug!(%error, "a client did not come by the relay"),
-        },
-        Ok(Ok(None)) => {
+    match (timeout(ANSWER_TIME, carried_by).await, client) {
+        (Ok(Ok(Some(pass))), Some(client)) => {
+            match relay::enter(Arc::clone(&host.reaching), server, pass).await {
+                Ok(relayed) => (host.meet)(client, Met::Relay(relayed)),
+                Err(error) => tracing::debug!(%error, "a client did not come by the relay"),
+            }
+        }
+        (Ok(Ok(None)), client) => {
             let (pipe, other_end) = duplex(PIPE_ROOM);
-            match &host.strangers {
-                Some(strangers) if by_name => (strangers.meet)(client, other_end),
-                _ => (host.meet)(client, Met::Pipe(other_end)),
+            match (client, &host.strangers) {
+                (Some(client), _) => (host.meet)(client, Met::Pipe(other_end)),
+                (None, Some(strangers)) => (strangers.meet)(other_end),
+                (None, None) => return,
             }
             carry(pipe, visit, words, &say).await;
             let _ = say.send(Message::Over(visit)).await;
         }
-        // The client has left, or the server says nothing more of it.
-        Ok(Err(_)) | Err(_) => {}
+        // The client has left, or the server says nothing more of it. Or it
+        // has a relay for one that the host does not know, which it meets in a
+        // pipe alone.
+        _ => {}
     }
 }
 
@@ -603,7 +609,7 @@ mod tests {
         let pipes = Arc::clone(&held);
         let strangers = Strangers {
             invitation: Box::new(|| Some(1)),
-            meet: Box::new(|_, _| {}),
+            meet: Box::new(|_| {}),
         };
         let host = Arc::new(Host {
             reaching: nowhere(),

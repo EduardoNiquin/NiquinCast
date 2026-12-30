@@ -195,10 +195,7 @@ fn a_host_is_asked_for_by_its_name_until_that_is_taken_back() {
     let name = host.give_a_name().unwrap();
 
     let (_asking, mut to_client) = ask(name).unwrap();
-    assert_eq!(
-        waiting(&mut to_host).0,
-        [Message::AskedByName(0, machine(2))]
-    );
+    assert_eq!(waiting(&mut to_host).0, [Message::AskedByName(0)]);
     // Who came to pair is given a pipe, whatever the server passes on.
     let passes = |_| panic!("a relay was made for somebody who came to pair");
     assert!(host.answer(0, passes));

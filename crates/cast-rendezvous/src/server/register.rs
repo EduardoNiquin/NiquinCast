@@ -149,7 +149,7 @@ impl Register {
         }
         let visit = host.next_visit;
         let asked = if by_name {
-            Message::AskedByName(visit, client)
+            Message::AskedByName(visit)
         } else {
             Message::Asked(visit, client)
         };

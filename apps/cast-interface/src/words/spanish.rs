@@ -43,11 +43,14 @@ pub(super) const WORDS: Words = Words {
     stream_lost: "Se perdió la conexión, y se está conectando otra vez.",
     picture_takes: |millis| format!("La imagen llega con unos {millis} ms de retraso."),
     address: "Dirección",
-    address_note: "La que muestra el otro equipo junto al código.",
+    address_note: "La que muestra el otro equipo junto al código. Desde otra red, el número que \
+                   muestra para eso.",
     code: "Código",
     add: "Añadir",
     pairing: "Hablando con el otro equipo…",
     wrong_address: "Eso no es una dirección. Suele ser como 192.0.2.10.",
+    needs_a_server: "Con un número así los equipos los encuentra tu servidor, y este no tiene. \
+                     Escríbelo en Ajustes, el mismo que en el otro equipo.",
     wrong_code: "El código tiene ocho cifras.",
     save: "Guardar",
     found_through: |at| {
@@ -118,6 +121,7 @@ pub(super) const WORDS: Words = Words {
     asking_for_code: "Pidiendo el código. Puede que el escritorio te pregunte si lo permites…",
     type_this_code: "Escribe esto en el otro equipo",
     time_left: |minutes, seconds| format!("Vale durante {minutes}:{seconds:02}"),
+    elsewhere: |name| format!("Desde otra red, escribe {name} en lugar de la dirección."),
     take_code_back: "Retirar el código",
     paired: |name| format!("{name} ya puede entrar, y no volverá a necesitar un código."),
     code_unused: "Ese código ya no vale. Si hace falta, pide otro.",

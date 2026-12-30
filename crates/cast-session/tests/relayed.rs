@@ -96,7 +96,8 @@ impl Setting {
             .unwrap();
         let meet = move |client, met| introducer.introduce(client, met);
         let address = address_of(at, &server);
-        let presence = be_found(address, &host, &door.guests, meet).unwrap();
+        let nobody = |_| panic!("nobody was invited");
+        let presence = be_found(address, &host, &door.guests, meet, nobody).unwrap();
         let paired_at = listener.local_address();
         let host_serves = ServingHost::behind(&door, listener, &Factory::of_a_test_pattern());
         let setting = Self {

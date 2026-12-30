@@ -252,6 +252,9 @@ fn show_code(ui: &mut Ui, this: &mut ThisComputer, on: &On, shown: &ShownCode, s
     let words = scene.words;
     title(ui, words.type_this_code);
     show_address(ui, on, words);
+    if let Some(name) = &shown.short_name {
+        ui.label((words.elsewhere)(name));
+    }
     ui.label(RichText::new(&shown.code).font(strong(44.0)));
     let left = shown.left.as_secs();
     let time = (words.time_left)(left / 60, left % 60);

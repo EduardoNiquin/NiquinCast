@@ -120,6 +120,9 @@ fn trouble(trouble: Trouble) -> &'static str {
              the direct path turned off, which is the only other way. Turn it on there, in \
              Settings."
         }
+        Trouble::NoSuchName => {
+            "No computer of your server shows that number now. There is another with each code."
+        }
         Trouble::RightsChanged => {
             "What this computer may do there was changed. It has to connect again for that."
         }

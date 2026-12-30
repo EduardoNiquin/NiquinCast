@@ -92,8 +92,9 @@ pub(crate) enum Message {
     Uninvite,
     /// A client asks for the host that has this name now.
     AskByName(ShortName),
-    /// This client asks for the host by its name. The host need not know it.
-    AskedByName(u32, Fingerprint),
+    /// A client asks for the host by its name, which the host need not know:
+    /// it is not told who that is.
+    AskedByName(u32),
 }
 
 /// Bytes that are no message.
@@ -153,10 +154,9 @@ impl Message {
                 body.push(ASK_BY_NAME);
                 body.extend(name.number().to_le_bytes());
             }
-            Self::AskedByName(visit, client) => {
+            Self::AskedByName(visit) => {
                 body.push(ASKED_BY_NAME);
                 body.extend(visit.to_le_bytes());
-                body.extend(client.as_bytes());
             }
         }
         let len = u16::try_from(body.len() - LENGTH_LEN).expect("no message is that long");
@@ -197,8 +197,8 @@ impl Message {
             UNINVITE => nothing_after(Self::Uninvite, rest),
             ASK_BY_NAME => Ok(Self::AskByName(name(rest)?)),
             ASKED_BY_NAME => {
-                let (visit, client) = of_a_visit()?;
-                Ok(Self::AskedByName(visit, machine(client)?))
+                let (visit, rest) = of_a_visit()?;
+                nothing_after(Self::AskedByName(visit), rest)
             }
             RELAY => {
                 let (visit, pass) = of_a_visit()?;
@@ -268,7 +268,7 @@ mod tests {
             Message::Invited(name()),
             Message::Uninvite,
             Message::AskByName(name()),
-            Message::AskedByName(7, machine()),
+            Message::AskedByName(7),
         ]
     }
 
@@ -303,9 +303,10 @@ mod tests {
             Message::AskByName(name()).written(),
             [5, 0, 0x10, 1, 2, 3, 4]
         );
-        let asked = Message::AskedByName(0x0403_0201, machine()).written();
-        assert_eq!(asked[..7], [37, 0, 0x11, 1, 2, 3, 4]);
-        assert_eq!(asked[7..], [0xAB; 32]);
+        assert_eq!(
+            Message::AskedByName(0x0403_0201).written(),
+            [5, 0, 0x11, 1, 2, 3, 4]
+        );
     }
 
     #[test]

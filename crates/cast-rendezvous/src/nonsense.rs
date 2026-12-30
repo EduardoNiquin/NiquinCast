@@ -75,7 +75,7 @@ impl Numbers {
             12 => Message::Invited(self.name()),
             13 => Message::Uninvite,
             14 => Message::AskByName(self.name()),
-            15 => Message::AskedByName(visit, self.machine()),
+            15 => Message::AskedByName(visit),
             _ => Message::NotThere,
         }
     }

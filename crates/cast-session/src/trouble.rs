@@ -49,26 +49,35 @@ impl From<&PairError> for Trouble {
     fn from(error: &PairError) -> Self {
         match error {
             PairError::Reach(_) => Self::Unreachable,
+            PairError::Find(why) => of_the_search(why),
+            // The server found somebody, who then did not go on.
+            PairError::Meet(_) => Self::Lost,
             PairError::Pair(why) => why.into(),
             PairError::Keep(_) => Self::Files,
         }
     }
 }
 
+/// Which it is that a server did not find a host.
+fn of_the_search(why: &FindError) -> Trouble {
+    match why {
+        FindError::Server(ReachError::AnotherServer { .. }) => Trouble::AnotherServer,
+        FindError::Server(ReachError::Identity(_)) => Trouble::Files,
+        FindError::Server(
+            ReachError::NoAddress(_) | ReachError::NoAnswer(_) | ReachError::TurnedAway(_),
+        )
+        | FindError::HungUp(_) => Trouble::ServerUnreachable,
+        FindError::NotThere => Trouble::NotFound,
+        FindError::NoSuchName => Trouble::NoSuchName,
+        FindError::Relay(RelayError::Closed | RelayError::NotBothThere) => Trouble::NoPath,
+        FindError::Relay(RelayError::Setup(_)) | FindError::Setup(_) => Trouble::Other,
+    }
+}
+
 impl From<&SearchError> for Trouble {
     fn from(error: &SearchError) -> Self {
         match error {
-            SearchError::NotFound(why) => match why {
-                FindError::Server(ReachError::AnotherServer { .. }) => Self::AnotherServer,
-                FindError::Server(ReachError::Identity(_)) => Self::Files,
-                FindError::Server(
-                    ReachError::NoAddress(_) | ReachError::NoAnswer(_) | ReachError::TurnedAway(_),
-                )
-                | FindError::HungUp(_) => Self::ServerUnreachable,
-                FindError::NotThere => Self::NotFound,
-                FindError::Relay(RelayError::Closed | RelayError::NotBothThere) => Self::NoPath,
-                FindError::Relay(RelayError::Setup(_)) | FindError::Setup(_) => Self::Other,
-            },
+            SearchError::NotFound(why) => of_the_search(why),
             SearchError::NotReached(TransportError::Connect(_)) => Self::NoPath,
             SearchError::NotReached(TransportError::PathOff { by_the_host: false }) => {
                 Self::PathOffHere
@@ -155,6 +164,7 @@ mod tests {
             ),
             (unreachable(another), Trouble::AnotherServer),
             (FindError::NotThere.into(), Trouble::NotFound),
+            (FindError::NoSuchName.into(), Trouble::NoSuchName),
             (no_way.into(), Trouble::NoPath),
             (
                 TransportError::PathOff { by_the_host: false }.into(),

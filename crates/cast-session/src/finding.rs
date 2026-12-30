@@ -7,13 +7,17 @@
 //! the caller chose.
 
 use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
 
 use cast_identity::{Fingerprint, Guests, Identity};
 use cast_rendezvous::{
-    FindError, Introduction, Met, Presence, PresenceError, Relayed, ServerAddress,
+    FindError, Introduction, Met, Presence, PresenceError, Relayed, ServerAddress, Strangers,
 };
 use cast_transport::{Connection, Introduced, Relay, TransportError};
 use tokio::io::DuplexStream;
+
+use crate::server::pairing;
 
 /// Reasons why a client is not connected to a host through a server.
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +34,13 @@ pub enum SearchError {
 /// through `server`, for as long as what is returned lives.
 ///
 /// `meet` is given each of them that asks, and this side's end of what the
-/// server carries to it, and has the transport connect to it there. It has to return at once.
+/// server carries to it, and has the transport connect to it there. It has to
+/// return at once.
+///
+/// While the guests invite somebody the host has a name with the server, by
+/// which a client that it does not know can ask for it, to pair over the code.
+/// `speak` speaks with such a one through this side's end of a pipe, and says
+/// what they proved.
 ///
 /// # Errors
 ///
@@ -41,12 +51,30 @@ pub fn be_found(
     identity: &Identity,
     guests: &Arc<Guests>,
     meet: impl Fn(Fingerprint, Introduced<DuplexStream>) + Send + Sync + 'static,
+    speak: impl Fn(DuplexStream) -> Result<(Connection, Fingerprint), TransportError>
+    + Send
+    + Sync
+    + 'static,
 ) -> Result<Presence, PresenceError> {
-    let guests = Arc::clone(guests);
-    let is_known = move |client| guests.admits(client).is_some();
-    Presence::begin(server, identity, is_known, move |client, met| {
-        meet(client, introduced(met));
-    })
+    let [known, invited, hosts] = [(); 3].map(|()| Arc::clone(guests));
+    let speak = Arc::new(speak);
+    let strangers = Strangers {
+        invitation: Box::new(move || {
+            let open = invited.invited(Instant::now())?;
+            Some(open.number)
+        }),
+        meet: Box::new(move |pipe| {
+            let (guests, speak) = (Arc::clone(&hosts), Arc::clone(&speak));
+            // It blocks, for as long as the pipe lasts at the most.
+            thread::spawn(move || match speak(pipe) {
+                Ok((connection, client)) => pairing::attend(connection, client, &guests),
+                Err(error) => tracing::debug!(%error, "a client that came to pair did not go on"),
+            });
+        }),
+    };
+    let is_known = move |client| known.admits(client).is_some();
+    let meet = move |client, met| meet(client, introduced(met));
+    Presence::begin(server, identity, is_known, meet, Some(strangers))
 }
 
 /// Finds the host that proves `host` through `server`, as the client that

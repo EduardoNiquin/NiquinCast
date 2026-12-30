@@ -35,6 +35,7 @@ struct Pretended {
     going: Mutex<Option<Going>>,
     is_findable: Mutex<Option<bool>>,
     has_icon: Mutex<Option<bool>>,
+    short_name: Mutex<Option<String>>,
     /// Whether its desktop says no.
     is_refused: AtomicBool,
     /// Whether nobody answers its desktop.
@@ -50,6 +51,10 @@ impl Attended for Pretended {
 
     fn going(&self) -> Option<Going> {
         *self.going.lock().unwrap()
+    }
+
+    fn short_name(&self) -> Option<String> {
+        self.short_name.lock().unwrap().clone()
     }
 
     fn is_findable(&self) -> Option<bool> {
@@ -245,6 +250,19 @@ fn a_host_that_is_asked_for_a_code_shows_it_until_it_is_taken_back() {
         assert_eq!(scene.says(|_| true).invitation.as_ref(), Some(&shown));
         thread::sleep(Duration::from_millis(20));
     }
+
+    // The server gives it a name a moment later.
+    let name = Some("012-345-678".to_owned());
+    scene.host.short_name.lock().unwrap().clone_from(&name);
+    let named = |status: &Status| {
+        let shown = status.invitation.as_ref();
+        shown.is_some_and(|shown| shown.short_name.is_some())
+    };
+    let expected = Invitation {
+        short_name: name,
+        ..shown
+    };
+    assert_eq!(scene.says(named).invitation, Some(expected));
 
     scene.asked(&Ask::Uninvite);
     scene.says(|status| status.invitation.is_none());
@@ -443,6 +461,7 @@ fn something_that_a_host_does_not_know_is_answered_and_does_not_stop_it() {
 #[test]
 fn a_code_never_reaches_a_log() {
     let shown = Invitation {
+        short_name: None,
         code: "1234-5678".to_owned(),
         may: Rights::Watch,
         until: SystemTime::now(),

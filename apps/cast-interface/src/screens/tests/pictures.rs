@@ -117,6 +117,16 @@ fn of_the_computers() -> Vec<Sight> {
             window.press(window.words.add);
             window.machine.pairing_ends(Err(Trouble::WrongCode));
         }),
+        (
+            "computers-adding-without-a-server",
+            some_computers(),
+            |window| {
+                window.press(window.words.add_a_computer);
+                window.type_in(window.words.address, SHORT_NAME);
+                window.type_in(window.words.code, "4821-7731");
+                window.press(window.words.add);
+            },
+        ),
         ("computers-with-a-server", some_computers(), |window| {
             window.press(window.words.add_a_computer);
             window.type_in(window.words.address, "192.0.2.40");
@@ -264,6 +274,13 @@ fn of_this_computer() -> Vec<Sight> {
             window.machine.host_answers(None);
             let now = window.machine.now.get();
             window.machine.now.set(now + Duration::from_secs(28));
+        }),
+        ("this-computer-code-elsewhere", some_clients(), |window| {
+            window.turn_to(Page::ThisComputer);
+            window.press(window.words.let_in);
+            window.press(window.words.show_code);
+            window.machine.short_name.set(Some(SHORT_NAME));
+            window.machine.host_answers(None);
         }),
         ("this-computer-paired", some_clients(), |window| {
             window.turn_to(Page::ThisComputer);

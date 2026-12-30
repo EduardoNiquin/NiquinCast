@@ -43,11 +43,14 @@ pub(super) const WORDS: Words = Words {
     stream_lost: "The connection was lost, and is made again.",
     picture_takes: |millis| format!("The picture is about {millis} ms late."),
     address: "Address",
-    address_note: "The one that the other computer shows beside the code.",
+    address_note: "The one that the other computer shows beside the code. On another network, the \
+                   number that it shows for that.",
     code: "Code",
     add: "Add",
     pairing: "Talking to the other computer…",
     wrong_address: "That is not an address. It mostly looks like 192.0.2.10.",
+    needs_a_server: "Such a number is for your server to look up, and this computer has none. Write \
+                     it in Settings, the same as on the other computer.",
     wrong_code: "A code has eight digits.",
     save: "Save",
     found_through: |at| {
@@ -119,6 +122,7 @@ pub(super) const WORDS: Words = Words {
     type_this_code: "Type this on the other computer",
     time_left: |minutes, seconds| format!("Good for {minutes}:{seconds:02}"),
     take_code_back: "Take the code back",
+    elsewhere: |name| format!("On another network, type {name} instead of the address."),
     paired: |name| format!("{name} can come in now, and will not need a code again."),
     code_unused: "That code is no longer good. Ask for another if you need one.",
     who_may_come_in: "Who may come in",

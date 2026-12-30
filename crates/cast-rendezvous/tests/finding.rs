@@ -306,7 +306,7 @@ fn whoever_does_not_name_the_protocol_is_turned_away() {
 struct Inviting {
     presence: Presence,
     invitation: Arc<AtomicU64>,
-    pipes: mpsc::Receiver<(Fingerprint, DuplexStream)>,
+    pipes: mpsc::Receiver<DuplexStream>,
 }
 
 impl Inviting {
@@ -316,8 +316,8 @@ impl Inviting {
         let (came, pipes) = mpsc::channel();
         let strangers = Strangers {
             invitation: Box::new(move || Some(open.load(Ordering::Relaxed)).filter(|&it| it != 0)),
-            meet: Box::new(move |client, pipe| {
-                let _ = came.send((client, pipe));
+            meet: Box::new(move |pipe| {
+                let _ = came.send(pipe);
             }),
         };
         let meet = |_, _| panic!("a client is met that the host does not know");
@@ -353,9 +353,8 @@ fn a_client_finds_a_host_that_does_not_know_it_by_the_name_it_has_while_it_pairs
 
     let name = host.shows(1, None).unwrap();
     let mut found = find_by_name(&address, name, &client).unwrap();
-    let (who, mut pipe) = host.pipes.recv_timeout(PATIENCE).expect("nobody came");
+    let mut pipe = host.pipes.recv_timeout(PATIENCE).expect("nobody came");
 
-    assert_eq!(who, client.fingerprint());
     assert!(are_joined(&mut found, &mut pipe));
     // Whoever asks by the fingerprint is a stranger still.
     let by_fingerprint = find(&address, own.fingerprint(), &client);
