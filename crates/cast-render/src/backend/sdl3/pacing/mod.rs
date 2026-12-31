@@ -45,7 +45,7 @@ pub(super) struct Handovers {
     /// The last frame handed over when one was found to be late. What became
     /// of those up to it was settled before anything was done about it.
     settled: u64,
-    /// The refresh the last frame was for.
+    /// The refresh the last frame was for, or what was shown instead of one.
     taken: Option<Instant>,
     /// The moment after which refreshes are for a frame again.
     left_out_until: Option<Instant>,
@@ -54,9 +54,10 @@ pub(super) struct Handovers {
 /// Whether a window may be painted again now for something else than a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Repaint {
-    /// It is not known when the display refreshes.
+    /// It is not known when the display refreshes, or nobody asks for the
+    /// moment to hand a frame over.
     AnyTime,
-    /// A frame may still come for the next refresh.
+    /// A frame may still come for the next refresh, or was handed over for it.
     NotNow,
     /// None came for it.
     Now,
@@ -115,15 +116,16 @@ impl Handovers {
     /// Whether the window may be painted again at `now` without a frame: once
     /// the moment that was named has passed and nobody handed one over.
     pub(super) fn repaint(&self, now: Instant) -> Repaint {
-        match self.named {
-            None => Repaint::AnyTime,
-            Some(named) if now < named.handover => Repaint::NotNow,
-            Some(_) => Repaint::Now,
+        match (self.named, self.taken) {
+            (Some(named), _) if now >= named.handover => Repaint::Now,
+            (Some(_), _) => Repaint::NotNow,
+            (None, Some(taken)) if now < taken => Repaint::NotNow,
+            (None, _) => Repaint::AnyTime,
         }
     }
 
-    /// Takes note that the window was painted again without a frame, which is
-    /// what the next refresh shows.
+    /// Takes note that the window was painted again without a frame, or has
+    /// another title, which is what the refresh shows that was named.
     pub(super) fn painted(&mut self) {
         if let Some(named) = self.named.take() {
             self.taken = Some(named.refresh);
