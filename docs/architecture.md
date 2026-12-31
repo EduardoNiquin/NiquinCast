@@ -53,7 +53,7 @@ Crates are created when their first real code is written.
 
 | Crate | Responsibility | Status |
 |---|---|---|
-| `cast-core` | Logging, metrics, paths, program start-up, whom a server takes for one and the same, the troubles that a program tells another by its exit code, what it puts back before it ends, what is said of how a stream goes, and the form in which a layer says what a machine can do, shared by everything | exists |
+| `cast-core` | Logging, metrics, paths, program start-up, whom a server takes for one and the same, the troubles that a program tells another by its exit code, what it puts back before it ends, which threads a stream waits for, what is said of how a stream goes, and the form in which a layer says what a machine can do, shared by everything | exists |
 | `cast-identity` | Who a machine is and whom it knows: its certificate and fingerprint, the code and the exchange two machines pair with, the lists of paired clients and hosts, what a client may do, and how an identity is proved over TLS | exists |
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
@@ -67,6 +67,7 @@ Crates are created when their first real code is written.
 | `cast-session` | Assembles host and client pipelines, serves the clients that come to a host, pairs the two, and has them find each other | exists |
 | `cast-tray` | The icon on the desktop by which a user sees that others may come in and who is there, its menu, and the word when somebody comes | exists: `StatusNotifierItem` (Linux), the notification area (Windows) |
 | `cast-awake` | Keeps a machine from going to sleep, with its screen or without, for as long as somebody needs it | exists: the desktop's portal (Linux), power requests (Windows) |
+| `cast-priority` | Puts the threads that a stream waits for before those of other programs, as far as a user without rights may | exists: RealtimeKit (Linux), the priorities of threads (Windows) |
 | `cast-updates` | Whether there is a newer version of the program, asked of GitHub once a day at the most | exists |
 | `cast-words` | What more than one program says to its user, in English and Spanish: a sentence for each trouble, what the window of a stream says, and who is connected | exists |
 | `cast-local` | The programs of one machine: how one starts another and learns how it ended, the desk where a host that runs is seen and asked for something, what a client says of its stream, and whether one starts when its user logs in | exists |
@@ -185,6 +186,16 @@ One more thread of the host looks as often whether somebody is connected, and
 has the system keep the machine and its screen from going to sleep until they
 leave. If its user wants that, the machine is kept while nobody is connected
 too. What is held is let go of when the host ends, however it does.
+
+The threads that a frame waits for say so when they begin: the one that streams,
+the one of a QUIC endpoint, which sends and acknowledges, and those of a capturer
+and an encoder that have one. `cast-core` passes that on to whatever the program
+chose, and the host has the system put them before those of other programs, so
+that a game or a browser that takes every processor does not hold a frame up. On
+Linux RealtimeKit does it, asked on one more thread, and a thread that runs for
+100 ms without a pause is an ordinary one again. A system that refuses leaves
+them as they were, with a line in the log. See
+[ADR 0089](adr/0089-a-host-under-load.md).
 
 A host can also be started by the system when its user logs in: by a unit of
 systemd that comes with the RPM, or by the user's own list on Windows. Both run

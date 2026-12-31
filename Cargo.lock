@@ -834,6 +834,7 @@ dependencies = [
  "cast-identity",
  "cast-input",
  "cast-local",
+ "cast-priority",
  "cast-rendezvous",
  "cast-session",
  "cast-transport",
@@ -934,6 +935,19 @@ dependencies = [
  "tracing",
  "windows 0.101.0",
  "windows-registry",
+]
+
+[[package]]
+name = "cast-priority"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix 1.1.6",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows 0.101.0",
+ "zbus 6.11.0",
 ]
 
 [[package]]

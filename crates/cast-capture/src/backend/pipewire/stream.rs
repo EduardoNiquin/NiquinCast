@@ -16,6 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use cast_core::urgent;
 use cast_frame::{Frame, GpuDevice};
 
 use pipewire::buffer::Buffer;
@@ -161,6 +162,7 @@ fn follow(
         }
     });
     let _ = started.send(Ok(()));
+    urgent::this_thread_is();
     connected.main_loop.run();
 }
 

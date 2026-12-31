@@ -19,6 +19,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use cast_core::urgent;
+
 use super::follow::{Desktop, Follower};
 use crate::{CaptureError, Captured};
 
@@ -116,6 +118,7 @@ impl<D: Desktop> Drop for Ahead<D> {
 impl<D: Desktop> Shared<D> {
     /// Looks at the display whenever it is left alone, until all is over.
     fn look_ahead(&self) {
+        urgent::this_thread_is();
         let mut state = self.state();
         let mut looked: Option<Instant> = None;
         loop {

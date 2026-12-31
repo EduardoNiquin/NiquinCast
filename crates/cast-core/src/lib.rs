@@ -16,3 +16,4 @@ pub mod origin;
 pub mod paths;
 pub mod trouble;
 pub mod undo;
+pub mod urgent;
