@@ -8,6 +8,9 @@ mod ffmpeg;
 mod in_turn;
 #[cfg(all(feature = "mediafoundation", any(target_os = "windows", test)))]
 mod mediafoundation;
+#[cfg(test)]
+#[cfg(all(target_os = "linux", feature = "nvenc", feature = "nvdec"))]
+mod moving;
 #[cfg(all(target_os = "linux", feature = "nvdec"))]
 mod nvdec;
 #[cfg(feature = "nvenc")]

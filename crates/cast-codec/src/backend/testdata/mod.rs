@@ -57,6 +57,14 @@ pub(super) fn quarters(index: u32) -> [Color; 4] {
     colors
 }
 
+/// The brightness a video stream holds for a pixel of a screen: BT.601 in
+/// limited range.
+#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
+pub(super) fn luma_of([blue, green, red, _]: [u8; 4]) -> u8 {
+    let weighted = 66 * u32::from(red) + 129 * u32::from(green) + 25 * u32::from(blue);
+    u8::try_from(((weighted + 128) >> 8) + 16).unwrap()
+}
+
 /// The time of picture `index`.
 pub(super) fn pts_of(index: u32) -> Duration {
     Duration::from_millis(u64::from(index) * 16)

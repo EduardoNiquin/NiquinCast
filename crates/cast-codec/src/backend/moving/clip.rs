@@ -21,7 +21,7 @@ const SCENE: u32 = 60;
 
 /// Something that moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Clip {
+pub(in crate::backend) enum Clip {
     /// Soft pictures with grain that is new in every frame, over which the
     /// camera pans and zooms slowly, and a cut every second.
     Film,
@@ -35,7 +35,7 @@ pub(super) enum Clip {
 }
 
 impl Clip {
-    pub(super) const ALL: [Self; 3] = [Self::Film, Self::Game, Self::Text];
+    pub(in crate::backend) const ALL: [Self; 3] = [Self::Film, Self::Game, Self::Text];
 
     /// The pixels of frame `index`, blue, green, red and a byte that says
     /// nothing, of a picture of `size`.
