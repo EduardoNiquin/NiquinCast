@@ -4,7 +4,7 @@
 //!
 //! How late that is depends on how long the frame takes to draw and on how
 //! long before a refresh the system wants it. Both are learned from the
-//! frames before it (ADR 0077).
+//! frames before it (ADR 0077, ADR 0090).
 
 mod drawing;
 mod extra;
@@ -49,6 +49,9 @@ pub(super) struct Handovers {
     taken: Option<Instant>,
     /// The moment after which refreshes are for a frame again.
     left_out_until: Option<Instant>,
+    /// Whether a refresh was left out to see if frames are shown sooner then,
+    /// and none has told yet.
+    has_asked: bool,
 }
 
 /// Whether a window may be painted again now for something else than a frame.
@@ -159,21 +162,38 @@ impl Handovers {
         }
     }
 
+    /// Has no frame handed over for the refresh after the one that takes the
+    /// `last`, which the system had then.
+    ///
+    /// One that missed its refresh is still waiting when the next comes, which
+    /// then waits in its turn, and so they go on, each a refresh late. Without a
+    /// frame for one refresh, the system takes what waits.
+    fn leave_one_out(&mut self, last: Instant, refreshes: Refreshes) {
+        let taken = refreshes.first_after(last);
+        self.left_out_until = taken.map(|taken| taken + refreshes.every() * 3 / 2);
+    }
+
     /// Learns from a frame that was `handed` over and shown at `shown`.
     fn learn(&mut self, handed: Handed, shown: Instant, refreshes: Refreshes) {
         let every = refreshes.every();
         let after = refreshes.between(handed.named.refresh, shown);
+        let last = *self.handed.back().unwrap_or(&handed);
+        if self.margin.usual().is_none() {
+            self.has_asked = after > 0 && !self.has_asked;
+            if self.has_asked {
+                // Either this system shows every frame later, or they wait
+                // behind one that came before anything was known. The first
+                // after a refresh without a frame tells.
+                self.settled = last.frame;
+                self.leave_one_out(last.at, refreshes);
+                return;
+            }
+        }
         if self.margin.usual().is_some_and(|usual| after > usual) {
             self.late += 1;
-            let last = self.handed.back().unwrap_or(&handed);
             self.settled = last.frame;
             if self.late >= WAITING {
-                // One that missed its refresh was still waiting when the next
-                // came, which then waited in its turn, and so they would go
-                // on, each a refresh late. Without a frame for one refresh,
-                // the system takes what waits.
-                let taken = refreshes.first_after(last.at);
-                self.left_out_until = taken.map(|taken| taken + every * 3 / 2);
+                self.leave_one_out(last.at, refreshes);
             }
             if self.late == LATE_AT_MOST {
                 self.late = 0;
@@ -183,12 +203,14 @@ impl Handovers {
         } else {
             self.late = 0;
         }
-
-        if self.late < WAITING {
-            // A thread that woke late counts too: it takes as much time.
-            let took = handed.at.saturating_duration_since(handed.named.handover);
-            self.drawing.drew(took);
+        if self.late >= WAITING {
+            // It waited behind the one before, whatever it was given.
+            return;
         }
+
+        // A thread that woke late counts too: it takes as much time.
+        let took = handed.at.saturating_duration_since(handed.named.handover);
+        self.drawing.drew(took);
         if let Some(first) = refreshes.first_after(handed.at) {
             let margin = first.saturating_duration_since(handed.at);
             let later = refreshes.between(first, shown);

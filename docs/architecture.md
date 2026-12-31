@@ -271,7 +271,7 @@ thread that presents waits until then and takes the newest frame, and
 frames that arrive meanwhile replace one another in the slot. How long before
 the refresh that is it learns from the frames before, by when the system
 says it showed them, and it leaves a refresh out when frames wait behind one
-another. Elsewhere it
+another, as they may from the first one on. Elsewhere it
 hands over each frame as soon as it is ready, waits with the window for up
 to a refresh, and frames that arrive then replace one another. What that
 costs a frame is in the `present` stage of the report. Where the system says
@@ -280,8 +280,9 @@ display refreshed next, and `desktop` for the whole refreshes after that one,
 in which the desktop put the picture together. See
 [ADR 0022](adr/0022-presentation-paced-to-the-display.md),
 [ADR 0032](adr/0032-the-display-in-the-measured-latency.md),
-[ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md) and
-[ADR 0077](adr/0077-on-time-everywhere.md).
+[ADR 0034](adr/0034-the-newest-frame-just-before-each-refresh.md),
+[ADR 0077](adr/0077-on-time-everywhere.md) and
+[ADR 0090](adr/0090-on-time-from-the-start.md).
 
 When the connection is lost, the threads that receive and answer end with it.
 The first one keeps the window and says so there. It has the program connect
