@@ -1022,6 +1022,29 @@ Then:
         ([ADR 0065](adr/0065-a-direct-path-that-may-fail.md))
   - [ ] That tried by hand between two machines, with the port of the path
         blocked in the middle of a stream
+  - [x] A path is not given up for a standstill of the whole network, which cost
+        two streams two seconds of picture each on 2026-12-31; the first
+        connection carries pictures as soon as it is back, and another path
+        is looked for at once after one that lasted
+        ([ADR 0091](adr/0091-ways-that-come-back.md)). What is left:
+    - [ ] Seen between the two machines: a stream over the Wi-Fi of the laptop
+          for an hour, and in the log of the host no *the direct path stopped
+          working*, or how often. If it is still there, whether the way of the
+          address stood still as well, which nothing says now: the round trips
+          and losses of the ways that are not in use belong into the log
+    - [ ] Measured with all processors busy: how often a path that works is
+          given up then, and the tests of ADR 0091 twenty times beside 32 busy
+          loops
+    - [ ] A stream that finds a new path begins on it with the rate it had come
+          down to, and takes 16 seconds to be at 20 Mbit/s again. What the last
+          path carried could be where the next begins
+    - [ ] A client whose address changes while its radio is gone, between two
+          real networks: over the loopback the first connection goes on
+    - [ ] Why a search found no path for five seconds in one simulated run of
+          six, with pictures too large for the first connection
+    - [ ] The path kept and gone back to when it answers again, where it stood
+          still alone, in place of a search. It takes a word for *resting* in
+          the beat, and with it a new version of the mapping
   - [x] A direct path opens whichever of the two is on a network that takes
         the first session to an address the long way: it did only for the
         client

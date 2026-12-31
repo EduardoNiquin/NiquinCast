@@ -1,5 +1,7 @@
 mod again;
 mod meddler;
+mod router;
+mod standstill;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::num::NonZeroU32;
@@ -101,6 +103,16 @@ impl Machines {
     }
 
     fn connected_by(first: Conditions, path: Conditions) -> Self {
+        Self::connected_through(first, path, |host| host)
+    }
+
+    /// Those whose first link leads to where `to_the_host` says, which is given
+    /// the address of the host.
+    fn connected_through(
+        first: Conditions,
+        path: Conditions,
+        to_the_host: impl FnOnce(SocketAddr) -> SocketAddr,
+    ) -> Self {
         let port = port_of_its_own().unwrap();
         let between = UdpSocket::bind(LOCALHOST).unwrap();
         let beside_the_host = between.local_addr().unwrap();
@@ -141,7 +153,8 @@ impl Machines {
             is_known,
         )
         .unwrap();
-        let first = Relay::start(LOCALHOST, listener.local_address(), first).unwrap();
+        let host = to_the_host(listener.local_address());
+        let first = Relay::start(LOCALHOST, host, first).unwrap();
         let client = connect_directly(
             [first.address()],
             identity.fingerprint(),

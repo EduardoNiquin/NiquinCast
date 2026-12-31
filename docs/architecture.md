@@ -455,7 +455,10 @@ The first connection stays open beside the path. Both sides say twenty times
 a second over each that it works; when the first goes on saying so and
 nothing comes by the path any more, the path is dead, and what is said goes
 on by the first connection. A quarter of a second of that is enough,
-plus what the first connection takes longer. Reliable messages have numbers,
+plus what the first connection takes longer. When the whole network stands still,
+neither goes on, and the stream stays where it is: each side goes on sending a
+little although nobody answers, so that both ways are heard at once
+when it is back, and what was lost meanwhile does not slow either down. Reliable messages have numbers,
 so that each arrives once whichever way it went. The host is told that it was
 interrupted and sends a keyframe without being asked. The client then looks
 for a direct path again, less and less often, and both take it as soon as
@@ -599,7 +602,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0076](adr/0076-streams-that-go-on.md).
 - **Direct paths:** the picture stands still while a path that died is
   noticed. A path that carries nothing for longer than a quarter of a
-  second is taken for dead even if it would have come back. A first
+  second, while the first connection does, is taken for dead even if it would have
+  come back. A first
   connection that is lost while the path goes on is made again, but not one that
   goes through a relay. When the path dies before that, or
   both share what broke, as the network at home, the client has to connect

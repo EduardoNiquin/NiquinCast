@@ -76,6 +76,7 @@ mod reliable;
 mod repair;
 mod sender;
 mod socket;
+mod standstill;
 mod tls;
 mod waiting_room;
 mod ways;

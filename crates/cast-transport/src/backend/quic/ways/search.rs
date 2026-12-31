@@ -18,10 +18,10 @@ use super::beat::BEAT_INTERVAL;
 use super::{State, Ways};
 
 /// How long a client waits before it looks for a path again, once it has
-/// looked at the very beginning: after a path that lasted, and then twice as
-/// long after every search that found none, up to [`LONGEST_WAIT`]. What
-/// stood between the two may be gone at once, as when a router forgot them,
-/// or never.
+/// looked at once: at the very beginning, or after a path that lasted. It waits
+/// twice as long after every search that found none, up to [`LONGEST_WAIT`].
+/// What stood between the two may be gone already, as when a router forgot
+/// them, or never.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_mins(5);
 
@@ -130,6 +130,8 @@ impl Looking {
     /// each other anyway it does not, and asks nobody for its address, until
     /// that changes.
     async fn over(&mut self, ways: &Arc<Ways>, first: Searched) {
+        // Beside a path the first way is measured twenty times a second.
+        let is_long = || first.connection.rtt() >= A_LONG_WAY;
         let is_relayed = ways.begins_by == By::Server;
         let longer = if is_relayed {
             WORTH_A_RELAY
@@ -137,10 +139,12 @@ impl Looking {
             Duration::ZERO
         };
         loop {
+            let had_a_path = ways.state().direct.is_some();
             ways.until(|state: &mut State| state.direct.is_none().then_some(()))
                 .await;
             tokio::time::sleep(self.waits.next_wait()).await;
-            if !is_relayed && !is_far(ways, &first.connection).await {
+            let is_known = is_relayed || had_a_path && is_long();
+            if !is_known && !is_far(ways, &first.connection).await {
                 continue;
             }
 
@@ -233,17 +237,9 @@ pub(super) struct Waits {
     found: Option<Instant>,
 }
 
-impl Default for Waits {
-    fn default() -> Self {
-        Self {
-            next: FIRST_WAIT,
-            found: None,
-        }
-    }
-}
-
 impl Waits {
-    /// Those of a side that has not looked at all.
+    /// Those of a side that has not looked at all, or had what it looks for
+    /// until now.
     pub(super) fn from_now() -> Self {
         Self {
             next: Duration::ZERO,
@@ -258,7 +254,7 @@ impl Waits {
 
     pub(super) fn next_wait(&mut self) -> Duration {
         if self.found.take().is_some_and(|at| at.elapsed() >= LASTED) {
-            *self = Self::default();
+            *self = Self::from_now();
         }
         let wait = self.next;
         self.next = (wait * 2).clamp(FIRST_WAIT, LONGEST_WAIT);
@@ -282,19 +278,26 @@ mod tests {
 
     #[test]
     fn a_client_that_finds_no_path_looks_less_and_less_often() {
-        let mut waits = Waits::default();
+        let mut waits = Waits::from_now();
 
-        let seconds: Vec<u64> = (0..11).map(|_| waits.next_wait().as_secs()).collect();
+        let seconds: Vec<u64> = (0..12).map(|_| waits.next_wait().as_secs()).collect();
 
-        assert_eq!(seconds, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+        assert_eq!(seconds, [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
     }
 
     #[test]
-    fn a_client_looks_at_once_when_the_connection_begins() {
-        let mut waits = Waits::from_now();
+    fn a_client_looks_at_once_after_a_path_that_lasted_and_not_after_another() {
+        for (lasted, expected) in [
+            (LASTED, [0, 1]),
+            (LASTED.checked_sub(FIRST_WAIT).unwrap(), [2, 4]),
+        ] {
+            let mut waits = Waits::from_now();
+            let _ = [waits.next_wait(), waits.next_wait()];
+            waits.found = Some(Instant::now().checked_sub(lasted).unwrap());
 
-        let seconds: Vec<u64> = (0..4).map(|_| waits.next_wait().as_secs()).collect();
+            let seconds = [(); 2].map(|()| waits.next_wait().as_secs());
 
-        assert_eq!(seconds, [0, 1, 2, 4]);
+            assert_eq!(seconds, expected, "after {lasted:?}");
+        }
     }
 }

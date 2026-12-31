@@ -941,6 +941,9 @@ unreliable message closes it on any fragment, and on any prompt message.
 
 ### Pace, stalls and the end
 
+- A side that has heard no acknowledgement for a round trip and 100 ms may
+  send one packet every 50 ms although its congestion window is full
+  ([ADR 0091](adr/0091-ways-that-come-back.md)).
 - A side keeps taking and acknowledging what it is sent. It has stalled
   when, for 10 seconds, it lets no stream open or takes nothing of a
   message that waits for it on the reliable stream, or acknowledges nothing
@@ -1032,9 +1035,11 @@ connection takes less than 10 ms there and back. For that it measures for up to 
 second, each time before it would search, and the least counts: twenty times it
 sends two [beats](#a-connection-that-moves) 5 ms apart, of which the host
 acknowledges the second at once. If the least is 100 ms or more, that much and
-150 ms are enough. It waits a second after a path stopped working, and twice as long after every search
-that finds none, up to five minutes; a path that lasted a minute has it
-begin with a second again. This host begins no more than one search a
+150 ms are enough, and where there was a path until now it was measured already.
+It waits a second after a search that found none, and twice as long
+after each one more, up to five minutes. A path that stopped working before it had
+lasted a minute counts as such a search, and after one that lasted longer the client
+begins without a wait again. This host begins no more than one search a
 second.
 
 ### A connection that moves
@@ -1114,7 +1119,8 @@ address that it was given once more
 
 This client tries at once, and then after a second, two, four and so on, up to
 five minutes. One that was there for less than a minute counts as an attempt that
-failed. A connection that began by a relay is not made again so.
+failed, and after one that was there for longer it begins at once again. A
+connection that began by a relay is not made again so.
 
 ### An introduction
 
