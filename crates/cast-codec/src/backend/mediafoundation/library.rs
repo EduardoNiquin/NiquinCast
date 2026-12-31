@@ -21,8 +21,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
     MF_VERSION, MFMediaType_Video, MFSTARTUP_LITE, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264,
-    MFVideoFormat_NV12,
+    MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_REGISTER_TYPE_INFO, MFVideoFormat_NV12,
 };
 use windows::Win32::System::Com::{CoIncrementMTAUsage, CoTaskMemFree};
 use windows::core::{BOOL, GUID, HRESULT, Interface};
@@ -117,11 +116,12 @@ impl Library {
         Ok(library)
     }
 
-    /// The encoders of H.264 that take NV12 of the kinds `flags` name, most
-    /// wanted first: those of the graphics card `adapter` if one is given,
-    /// which only goes with encoders in hardware.
+    /// The encoders of the format `subtype` that take NV12 of the kinds
+    /// `flags` name, most wanted first: those of the graphics card `adapter`
+    /// if one is given, which only goes with encoders in hardware.
     pub(super) fn encoders(
         &self,
+        subtype: GUID,
         flags: MFT_ENUM_FLAG,
         adapter: Option<LUID>,
     ) -> Result<Vec<IMFActivate>, CallError> {
@@ -130,7 +130,7 @@ impl Library {
             guidMajorType: MFMediaType_Video,
             guidSubtype: subtype,
         };
-        let (input, output) = (of(MFVideoFormat_NV12), of(MFVideoFormat_H264));
+        let (input, output) = (of(MFVideoFormat_NV12), of(subtype));
         let mut found = ptr::null_mut();
         let mut count = 0;
         // SAFETY: the types and the attributes, if any, live through the

@@ -2,11 +2,11 @@
 
 use cast_frame::Size;
 
-use super::h264::Finished;
+use super::stream::Finished;
 
-/// The finest quantizer an encoder is let use: no finer than the eye can
-/// tell, as measured on NVENC (ADR 0021).
-pub(super) const FLOOR: u32 = 22;
+/// The quantizer at which a picture that does not change is fine enough: the
+/// eye can tell none finer, as measured on NVENC (ADR 0021).
+pub(super) const FINE: u32 = 22;
 
 /// The pixels of a macroblock, the piece of a picture that is encoded or
 /// left as it was.
@@ -15,14 +15,14 @@ const MACROBLOCK: u32 = 16 * 16;
 /// Whether an encoder that made `frame`, of a picture of `size`, could make
 /// the same picture finer.
 ///
-/// Not if the frame is as fine as it may be, by the quantizer it starts
+/// Not if the frame is as fine as can be seen, by the quantizer it starts
 /// with. Intel's encoder starts every frame with the same one and chooses
 /// anew in each macroblock, so by that alone it would never be done. It is
 /// when a frame costs less than a bit for each macroblock: it left nearly
 /// all of the picture as it was. While it refines, one such frame may come
 /// between others, but not two.
 pub(super) fn can_be_finer(frame: &Finished, size: Size) -> bool {
-    let is_coarse = frame.quantizer.is_some_and(|used| used > FLOOR);
+    let is_coarse = frame.quantizer.is_some_and(|used| used > FINE);
     let macroblocks = u64::from(size.width) * u64::from(size.height) / u64::from(MACROBLOCK);
     let bits = u64::try_from(frame.data.len())
         .unwrap_or(u64::MAX)
@@ -45,9 +45,9 @@ mod tests {
     }
 
     #[test]
-    fn a_coarse_frame_can_be_finer_and_one_at_the_floor_cannot() {
-        assert!(can_be_finer(&frame(10_000, Some(FLOOR + 1)), SIZE));
-        assert!(!can_be_finer(&frame(10_000, Some(FLOOR)), SIZE));
+    fn a_coarse_frame_can_be_finer_and_one_that_is_fine_cannot() {
+        assert!(can_be_finer(&frame(10_000, Some(FINE + 1)), SIZE));
+        assert!(!can_be_finer(&frame(10_000, Some(FINE)), SIZE));
         // Taken for fine: sent again without end, it would never be found
         // to be.
         assert!(!can_be_finer(&frame(10_000, None), SIZE));

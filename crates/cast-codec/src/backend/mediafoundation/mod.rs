@@ -20,7 +20,6 @@ mod encoder;
 #[cfg(target_os = "windows")]
 mod events;
 mod fineness;
-mod h264;
 #[cfg(target_os = "windows")]
 mod library;
 mod nv12;
@@ -31,6 +30,9 @@ mod prompt;
 mod rate;
 mod references;
 mod session;
+#[cfg(target_os = "windows")]
+mod settings;
+mod stream;
 #[cfg(target_os = "windows")]
 mod transform;
 mod turns;

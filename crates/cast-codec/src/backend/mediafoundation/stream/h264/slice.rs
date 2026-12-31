@@ -1,6 +1,7 @@
 //! The header of a slice of H.264, read for how fine its picture is.
 
-use super::bits::{BitReader, Malformed, unescaped};
+use super::super::bits::{BitReader, Malformed, unescaped};
+use super::HEADER;
 use super::parameter_sets::{Coding, Order, Picture, Sequence};
 
 /// Bytes at the start of a slice that hold its header, with room to
@@ -16,7 +17,7 @@ pub(super) const KEYFRAME: u8 = 5;
 /// parameter set.
 pub(super) fn picture_set_of(slice: &[u8]) -> Result<u32, Malformed> {
     let payload = unescaped(start_of(slice));
-    let mut bits = BitReader::after_header(&payload);
+    let mut bits = BitReader::after(HEADER, &payload);
     // Its first block and its type.
     bits.exp_golomb()?;
     bits.exp_golomb()?;
@@ -34,7 +35,7 @@ pub(super) fn quantizer_of(
     let is_keyframe = header & 0x1F == KEYFRAME;
     let is_referred_to = header & 0x60 != 0;
     let payload = unescaped(start_of(slice));
-    let mut bits = BitReader::after_header(&payload);
+    let mut bits = BitReader::after(HEADER, &payload);
     bits.exp_golomb()?;
     // The types from five on say that the whole picture is of that type.
     let refers_to_others = match bits.exp_golomb()? % 5 {
@@ -135,7 +136,7 @@ fn start_of(slice: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::super::bits::{BitWriter, escaped};
+    use super::super::super::bits::{BitWriter, escaped};
     use super::*;
 
     const SEQUENCE: Sequence = Sequence {

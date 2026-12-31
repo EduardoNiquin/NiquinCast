@@ -79,8 +79,10 @@ impl Hardware {
             let device = nvenc::Device::open().inspect_err(|failure| {
                 tracing::info!(%failure, "this machine has no graphics card that NVENC encodes on");
             });
-            let (tried, codecs) = tried.with("NVENC", "on an NVIDIA card", |codec| match &device {
-                Ok(device) => nvenc::try_out(device, codec).map_err(|failure| app::chain(&failure)),
+            let (tried, codecs) = tried.with("NVENC", |codec| match &device {
+                Ok(device) => nvenc::try_out(device, codec)
+                    .map(|()| "on an NVIDIA card".to_owned())
+                    .map_err(|failure| app::chain(&failure)),
                 Err(failure) => Err(app::chain(failure)),
             });
             // A card that encodes nothing is not held.
@@ -94,10 +96,10 @@ impl Hardware {
             let device = mediafoundation::Device::open().inspect_err(|failure| {
                 tracing::info!(%failure, "this machine has no graphics card that Media Foundation encodes on");
             });
-            let how = device.as_ref().map_or("", mediafoundation::Device::name);
-            let (tried, codecs) = tried.with("Media Foundation", how, |codec| match &device {
-                Ok(_) if codec == Codec::H264 => Ok(()),
-                Ok(_) => Err("it is asked for H.264 alone".to_owned()),
+            let (tried, codecs) = tried.with("Media Foundation", |codec| match &device {
+                Ok(device) => device.name(codec).map(str::to_owned).ok_or_else(|| {
+                    "the driver of the card that is used brings no encoder that works".to_owned()
+                }),
                 Err(failure) => Err(app::chain(failure)),
             });
             if let Ok(device) = device {
@@ -121,17 +123,23 @@ impl Hardware {
     /// Foundation. Not every decoder takes a stream that has them (ADR
     /// 0058), so they keep none unless this is called. Others do as they
     /// did.
+    ///
+    /// Windows describes them for H.264 alone, so such a card encodes nothing
+    /// else from then on, if it encodes that.
     #[must_use]
     pub fn with_long_term_references(self) -> Self {
-        let card = match self.card {
+        match self.card {
             #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
-            Card::MediaFoundation { device, .. } => Card::MediaFoundation {
-                device,
-                long_term: true,
+            Card::MediaFoundation { device, .. } => Self {
+                codecs: with_references(self.codecs),
+                card: Card::MediaFoundation {
+                    device,
+                    long_term: true,
+                },
+                ..self
             },
-            card => card,
-        };
-        Self { card, ..self }
+            card => Self { card, ..self },
+        }
     }
 
     /// Finds the graphics card anew if it was lost, as when its driver has
@@ -158,20 +166,21 @@ impl Hardware {
     /// Goes on with what was `found` in the place of this, and as this was
     /// told to.
     fn regain_from(&mut self, found: Self) -> Result<(), CardNotBack> {
-        // Clients were told of these codecs.
-        if found.codecs != self.codecs {
-            return Err(CardNotBack);
-        }
         let long_term = match &self.card {
             #[cfg(all(feature = "mediafoundation", target_os = "windows"))]
             Card::MediaFoundation { long_term, .. } => *long_term,
             _ => false,
         };
-        *self = if long_term {
+        let found = if long_term {
             found.with_long_term_references()
         } else {
             found
         };
+        // Clients were told of these codecs.
+        if found.codecs != self.codecs {
+            return Err(CardNotBack);
+        }
+        *self = found;
         Ok(())
     }
 
@@ -211,8 +220,9 @@ impl Hardware {
                 Card::MediaFoundation { device, long_term } => {
                     let encoder = mediafoundation::MediaFoundationEncoder::new(
                         device.clone(),
+                        *codec,
                         target,
-                        *long_term,
+                        *long_term && *codec == Codec::H264,
                     );
                     Some(Box::new(encoder))
                 }
@@ -245,8 +255,8 @@ impl Default for Tried {
 }
 
 impl Tried {
-    /// Tries `backend`, which works as `how` says, with each codec, and
-    /// also returns those it encodes.
+    /// Tries `backend` with each codec, which `outcome_of` says how it encodes
+    /// or why it does not, and also returns those it encodes.
     #[cfg(any(
         feature = "nvenc",
         all(feature = "mediafoundation", target_os = "windows")
@@ -254,8 +264,7 @@ impl Tried {
     fn with(
         mut self,
         backend: &'static str,
-        how: &str,
-        mut outcome_of: impl FnMut(Codec) -> Result<(), String>,
+        mut outcome_of: impl FnMut(Codec) -> Result<String, String>,
     ) -> (Self, Vec<Codec>) {
         let mut works = Vec::new();
         for (codec, ability) in ENCODED.into_iter().zip(&mut self.0) {
@@ -263,7 +272,6 @@ impl Tried {
             if outcome.is_ok() {
                 works.push(codec);
             }
-            let outcome = outcome.map(|()| how.to_owned());
             ability.ways.push(Way {
                 backend: backend.into(),
                 outcome,
@@ -280,6 +288,16 @@ impl Tried {
             abilities: self.0,
         }
     }
+}
+
+/// Those of `codecs` that a card of Media Foundation encodes when it is to
+/// keep long-term references: H.264 alone, if it is among them.
+#[cfg(any(all(feature = "mediafoundation", target_os = "windows"), test))]
+fn with_references(mut codecs: Vec<Codec>) -> Vec<Codec> {
+    if codecs.contains(&Codec::H264) {
+        codecs.retain(|codec| *codec == Codec::H264);
+    }
+    codecs
 }
 
 /// What people call `codec`.
@@ -345,13 +363,23 @@ mod tests {
         assert_eq!(hardware.codecs(), [Codec::H264]);
     }
 
+    #[test]
+    fn a_card_that_is_to_keep_long_term_references_encodes_h264_if_it_can() {
+        let kept = |codecs: &[Codec]| with_references(codecs.to_vec());
+
+        assert_eq!(kept(&[Codec::Hevc, Codec::H264]), [Codec::H264]);
+        assert_eq!(kept(&[Codec::Hevc]), [Codec::Hevc]);
+    }
+
     #[cfg(feature = "nvenc")]
     #[test]
     fn a_backend_is_noted_with_each_codec_whether_or_not_it_encodes_it() {
-        let (tried, first) = Tried::default().with("one", "well", |_| Err("no card".to_owned()));
-        let (tried, second) = tried.with("two", "well", |codec| {
+        let (tried, first) = Tried::default().with("one", |_| Err("no card".to_owned()));
+        let (tried, second) = tried.with("two", |codec| {
             let encodes = codec == Codec::H264;
-            encodes.then_some(()).ok_or_else(|| "not it".to_owned())
+            encodes
+                .then(|| "well".to_owned())
+                .ok_or_else(|| "not it".to_owned())
         });
         let hardware = tried.found(second, Card::None);
 

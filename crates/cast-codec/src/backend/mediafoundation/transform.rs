@@ -1,5 +1,4 @@
-//! An encoder of Media Foundation (an `IMFTransform`), set up for a stream
-//! of H.264.
+//! An encoder of Media Foundation (an `IMFTransform`), set up for a stream.
 
 #![allow(
     unsafe_code,
@@ -10,7 +9,7 @@ use std::mem::ManuallyDrop;
 use std::num::NonZeroU32;
 use std::sync::mpsc::{self, Receiver};
 
-use cast_frame::{Frame, GpuDevice, Size};
+use cast_frame::{Codec, Frame, GpuDevice, Size};
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonMaxBitRate,
     CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQualityVsSpeed,
@@ -25,28 +24,26 @@ use windows::Win32::Media::MediaFoundation::{
     MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
-    MFVideoFormat_NV12, MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_CBR,
-    eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncH264VProfile_High,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+    eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
+    eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
 
 use super::call::{CallError, called};
 use super::events;
-use super::fineness::FLOOR;
 use super::library::Library;
 use super::pictures::{self, Pictures};
-use super::rate::Rate;
+use super::rate::{CAPPED, Rate};
 use super::references::{Order, PLACES};
 use super::session::Transform;
+use super::settings::{Control, Settings};
 use super::turns::Event;
 
 /// Frames from one keyframe to the next that nobody asked for: the most
 /// that every encoder can count to, 18 minutes at 60 frames a second.
 const GROUP: u32 = 65_535;
-
-/// The fastest an encoder works, at the least it can make of its bits.
-const FASTEST: u32 = 0;
 
 /// The one way long-term references are kept that there is: they may be
 /// referred to until the encoder is told otherwise. Beside the number of
@@ -59,9 +56,11 @@ const TICKS_A_SECOND: u32 = 10_000_000;
 /// What an encoder is set up for.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Setup {
+    pub(super) codec: Codec,
     pub(super) size: Size,
     pub(super) frame_rate: NonZeroU32,
     pub(super) rate: Rate,
+    pub(super) settings: Settings,
     /// Whether to keep long-term references, where the encoder can.
     pub(super) long_term: bool,
 }
@@ -189,15 +188,15 @@ impl Mft {
     /// and whether it holds pictures back shows with the first one.
     fn configure(&mut self, setup: &Setup) {
         let Rate { bitrate, buffer } = setup.rate;
-        // Capped, not constant: at a constant rate an encoder may fill a
-        // picture that does not change with padding up to the rate.
-        let capped = eAVEncCommonRateControlMode_PeakConstrainedVBR
-            .0
-            .cast_unsigned();
-        let constant = eAVEncCommonRateControlMode_CBR.0.cast_unsigned();
-        let mode = &CODECAPI_AVEncCommonRateControlMode;
-        if !self.wish("a capped rate", mode, capped) {
-            self.wish("a constant rate", mode, constant);
+        let Settings {
+            control,
+            floor,
+            effort,
+        } = setup.settings;
+        // Not constant: at a constant rate an encoder may fill a picture that
+        // does not change with padding up to the rate.
+        if !self.wish_control(control) {
+            self.wish_control(Control::Constant);
         }
         self.wish("a bitrate", &CODECAPI_AVEncCommonMeanBitRate, bitrate);
         // It stays when the bitrate changes, so it is above any that comes.
@@ -211,9 +210,12 @@ impl Mft {
             0_u32,
         );
         self.wish("few keyframes", &CODECAPI_AVEncMPVGOPSize, GROUP);
-        self.wish("speed", &CODECAPI_AVEncCommonQualityVsSpeed, FASTEST);
-        self.wish("a floor on quality", &CODECAPI_AVEncVideoMinQP, FLOOR);
-        self.wish("CABAC", &CODECAPI_AVEncH264CABACEnable, true);
+        self.wish("speed", &CODECAPI_AVEncCommonQualityVsSpeed, effort);
+        self.wish("a floor on quality", &CODECAPI_AVEncVideoMinQP, floor);
+        // HEVC has no other way.
+        if setup.codec == Codec::H264 {
+            self.wish("CABAC", &CODECAPI_AVEncH264CABACEnable, true);
+        }
         if setup.long_term {
             self.wish(
                 LONG_TERM,
@@ -229,22 +231,22 @@ impl Mft {
         }
     }
 
+    /// Asks for a rate that is kept to as `control` says, and returns whether
+    /// it is.
+    fn wish_control(&mut self, control: Control) -> bool {
+        let (what, mode) = match control {
+            Control::Capped => (CAPPED, eAVEncCommonRateControlMode_PeakConstrainedVBR),
+            Control::Constant => ("a constant rate", eAVEncCommonRateControlMode_CBR),
+        };
+        let mode = mode.0.cast_unsigned();
+        self.wish(what, &CODECAPI_AVEncCommonRateControlMode, mode)
+    }
+
     /// Says what the frames and the pictures are.
     fn set_types(&mut self, setup: &Setup) -> Result<(), MftError> {
         let (input, output) = self.streams;
-        let frames = self.type_of(MFVideoFormat_H264, setup)?;
-        let high = eAVEncH264VProfile_High.0.cast_unsigned();
-        // SAFETY: calls on an object that is alive.
-        unsafe {
-            called(
-                "SetUINT32(MF_MT_AVG_BITRATE)",
-                frames.SetUINT32(&MF_MT_AVG_BITRATE, setup.rate.bitrate),
-            )?;
-            called(
-                "SetUINT32(MF_MT_MPEG2_PROFILE)",
-                frames.SetUINT32(&MF_MT_MPEG2_PROFILE, high),
-            )?;
-        }
+        let size = self.pictures.size;
+        let frames = self.type_of_frames(setup, size)?;
         // SAFETY: calls on objects that are alive; the encoder takes
         // references to the types.
         unsafe {
@@ -252,7 +254,7 @@ impl Mft {
                 "IMFTransform::SetOutputType",
                 self.transform.SetOutputType(output, &frames, 0),
             )?;
-            let pictures = self.type_of(MFVideoFormat_NV12, setup)?;
+            let pictures = self.type_of(MFVideoFormat_NV12, setup, size)?;
             called(
                 "IMFTransform::SetInputType",
                 self.transform.SetInputType(input, &pictures, 0),
@@ -261,8 +263,30 @@ impl Mft {
         self.make_room()
     }
 
-    /// What a stream of `setup` is, of the format `subtype`.
-    fn type_of(&self, subtype: GUID, setup: &Setup) -> Result<IMFMediaType, CallError> {
+    /// What the frames of pictures of `size` are in a stream of `setup`.
+    fn type_of_frames(&self, setup: &Setup, size: Size) -> Result<IMFMediaType, CallError> {
+        let frames = self.type_of(format_of(setup.codec), setup, size)?;
+        let profile = match setup.codec {
+            Codec::Hevc => eAVEncH265VProfile_Main_420_8.0,
+            Codec::H264 | Codec::Raw => eAVEncH264VProfile_High.0,
+        };
+        // SAFETY: calls on an object that is alive.
+        unsafe {
+            called(
+                "SetUINT32(MF_MT_AVG_BITRATE)",
+                frames.SetUINT32(&MF_MT_AVG_BITRATE, setup.rate.bitrate),
+            )?;
+            called(
+                "SetUINT32(MF_MT_MPEG2_PROFILE)",
+                frames.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.cast_unsigned()),
+            )?;
+        }
+        Ok(frames)
+    }
+
+    /// What a stream of `setup` with pictures of `size` is, of the format
+    /// `subtype`.
+    fn type_of(&self, subtype: GUID, setup: &Setup, size: Size) -> Result<IMFMediaType, CallError> {
         let two = |high: u32, low: u32| (u64::from(high) << 32) | u64::from(low);
         let progressive = MFVideoInterlace_Progressive.0.cast_unsigned();
         let made = self.library.media_type()?;
@@ -278,7 +302,7 @@ impl Mft {
             )?;
             called(
                 "SetUINT64(MF_MT_FRAME_SIZE)",
-                made.SetUINT64(&MF_MT_FRAME_SIZE, two(setup.size.width, setup.size.height)),
+                made.SetUINT64(&MF_MT_FRAME_SIZE, two(size.width, size.height)),
             )?;
             called(
                 "SetUINT64(MF_MT_FRAME_RATE)",
@@ -389,6 +413,14 @@ impl Mft {
             )?;
         }
         self.make_room()
+    }
+}
+
+/// What Media Foundation calls the format of `codec`, which is one of video.
+pub(super) const fn format_of(codec: Codec) -> GUID {
+    match codec {
+        Codec::Hevc => MFVideoFormat_HEVC,
+        Codec::H264 | Codec::Raw => MFVideoFormat_H264,
     }
 }
 
