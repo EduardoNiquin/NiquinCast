@@ -14,13 +14,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_frame::Codec;
-use cast_identity::{
-    Code, Fingerprint, Guests, Identity, KnownHost, KnownHosts, Parties, Rights, tls,
-};
+use cast_identity::{Code, Fingerprint, Guests, Identity, KnownHost, KnownHosts, Rights, tls};
 use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
 use cast_rendezvous::{FindError, Presence, Server, ServerAddress, ShortName};
 use cast_session::{
-    ClientPipeline, HostPipeline, PairError, SearchError, SessionError, be_found, find, pair,
+    ClientPipeline, HostPipeline, PairError, SearchError, SessionError, be_found, find,
     pair_through,
 };
 use cast_transport::backend::pipe;
@@ -433,6 +431,30 @@ fn whoever_guesses_codes_through_the_server_has_as_many_tries_as_anybody() {
 }
 
 #[test]
+fn a_name_is_over_when_the_time_of_its_code_is() {
+    let (_server, at) = server(&Identity::generate().unwrap());
+    let host = Host::found_through(&at);
+    let client = NewClient::new();
+    assert!(eventually(|| host.presence.is_connected()));
+    let lasting = Duration::from_secs(3);
+    let code = host.door.guests.invite(Rights::Watch, None, lasting);
+    let name = host.presence.name_within(PATIENCE).expect("it has no name");
+
+    assert!(eventually(|| host.presence.name().is_none()));
+    let paired = client.pairs(&at, name, &code.unwrap());
+
+    // The server may hear of it a moment after the user of the host.
+    assert!(
+        matches!(
+            paired,
+            Err(PairError::Find(FindError::NoSuchName)
+                | PairError::Pair(SessionError::Refused(Refusal::NotInviting)))
+        ),
+        "{paired:?}"
+    );
+}
+
+#[test]
 fn whoever_puts_themselves_between_the_two_is_not_paired_with_either() {
     let (_server, at) = server(&Identity::generate().unwrap());
     let host = Host::found_through(&at);
@@ -464,20 +486,22 @@ fn whoever_puts_themselves_between_the_two_is_not_paired_with_either() {
         });
     });
 
-    let (connection, met) = pipe::connect(near, &client.identity).unwrap();
-    assert_eq!(met, middle.fingerprint());
-    let parties = Parties {
-        client: client.identity.fingerprint(),
-        host: met,
-    };
-    let paired = pair(connection, &parties, &code);
+    let (own, known) = (&client.identity, &client.known);
+    let paired = pair_through(&at, name, &code, own, known, |found| {
+        // The server gives the client the pipe of the other instead.
+        drop(found);
+        let met = pipe::connect(near, own)?;
+        assert_eq!(met.1, middle.fingerprint());
+        Ok(met)
+    });
     between.join().unwrap();
 
     // The right code, and it is of no use to whoever is between.
-    assert!(
-        matches!(paired, Err(SessionError::Refused(Refusal::WrongCode))),
-        "{paired:?}"
-    );
+    let Err(PairError::Pair(SessionError::Refused(why))) = paired else {
+        panic!("{paired:?}");
+    };
+    assert_eq!(why, Refusal::WrongCode);
+    assert_eq!(client.known.all().unwrap(), []);
     for who in [&middle, &client.identity] {
         assert!(host.door.guests.admits(who.fingerprint()).is_none());
     }
