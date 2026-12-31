@@ -32,8 +32,8 @@ must not: the server would have what lets it in.
   in two by the program, would be shorter to explain. It would also be typed where
   the server has another line or none, and be sent there as a name with the code in
   it if the two programs were ever to disagree on where to cut.
-- **It is as public as an address.** Whoever has it can knock, and nothing else:
-  what lets them in is the code.
+- **It is as public as an address.** Whoever has it can knock, and learns the
+  fingerprint that the host proves to them. What lets them in is the code.
 - Letters would make it shorter. Digits are on every keyboard, and are read out
   over a telephone in any language. It has one digit more than a code, so that
   neither program takes one for the other.
@@ -55,11 +55,12 @@ must not: the server would have what lets it in.
 
 ### What a host without an address is called
 
-The client knows its hosts by address. One that was paired so is kept under the
-first eight digits of its fingerprint, which lead nowhere by themselves. The name
-that its user gives it stands before that in the interface. One that was known at an
-address before keeps it, and its name. Of two that begin alike the one paired last
-is kept; the other does not hand its name on, since such a fingerprint can be made.
+The client knows its hosts by address. One that was paired so is kept under the first
+eight digits of its fingerprint, which lead nowhere by themselves. The name that its
+user gives it stands before that in the interface. One that was known at an address
+before keeps it, and its name, and one that is paired again at an address is known
+there from then on. Of two that begin alike the one paired last is kept; the other
+does not hand its name on, since such a fingerprint can be made.
 
 ### How often a name can be tried
 
@@ -76,9 +77,12 @@ same three seconds what they hear of one that nobody has. They do not learn that
 were too fast, nor of a right one that it was right.
 
 One address tries 35 names while a code is good: one chance in 28 million for each
-host that shows one just then. With all 512 connections of the server, from as many
-addresses, it is about one in 20,000. What they have then is the right to guess a
-code of eight digits three times.
+host that shows one just then. For IPv6 that is a network of 64 bits, of which it is no
+trouble to have thousands. The server keeps count in 4,096 places, though, which all
+addresses share, so nobody tries more than 143,360 names in that time, whatever they
+have: one chance in 7,000. What they have then is the right to guess a code of eight
+digits three times. Who tries that many takes the names from everybody else meanwhile,
+who can pair at an address still.
 
 ## Threat model
 
@@ -110,11 +114,12 @@ is said, and when, looks like a pairing.
 
 Tested are: that the right code pairs through the server, and that a stream then
 comes about; that three wrong ones are the end of the code and of the name; that
-somebody in the middle who has both numbers is paired with neither; that who comes by
-the name to watch is refused, and is not told which codecs there are; that a name is
-good for one code, and gone with it and with the connection of its host; that a name
-is not looked up for who has tried too many; and that messages that are none leave
-nothing behind, at the server and at the host.
+somebody in the middle who has both numbers is paired with neither, and the client
+keeps nobody; that who comes by the name to watch is refused, and is not told which
+codecs there are; that a name is good for one code, and gone with it, with its time and
+with the connection of its host; that a name is not looked up for who has tried too
+many, and how many all addresses together can try; and that messages that are none
+leave nothing behind, at the server and at the host.
 
 ## Consequences
 
@@ -123,5 +128,8 @@ nothing behind, at the server and at the host.
   from the host as before once the two are paired.
 - Both machines and the server have to be of this version. An older server ends the
   connection of a newer host at the handshake, and the log says so.
+- A computer that was let in here can be shown here without a code, by its address
+  alone. One that shares no network with this one has none to type, and is paired with a
+  code, though the server could find it by the fingerprint that is known.
 - Left out: a server that everybody uses, which would make the line unnecessary, and
   which somebody would have to run and to trust with who asks for whom.

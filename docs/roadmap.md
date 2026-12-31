@@ -954,6 +954,9 @@ Then:
         of the code and cannot be guessed in the time there is
         ([ADR 0085](adr/0085-paired-from-another-network.md))
   - [ ] That tried by hand between two networks, in the interface of both
+  - [ ] A computer that was let in to this one shown here without a code and without
+        an address, where both have the same server: it is known by its fingerprint,
+        which is all that the server takes
   - [x] The interface: where to enter the server, the option in the orders of
         `cast-local`, and troubles of their own for a server that is not there,
         a host that is not, and no way between the two
