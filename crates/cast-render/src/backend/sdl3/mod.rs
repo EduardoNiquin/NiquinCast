@@ -49,10 +49,12 @@ mod statistics;
 #[cfg(target_os = "windows")]
 mod swap_chain;
 mod text;
+mod title;
 #[cfg(target_os = "linux")]
 mod wayland;
 
 use std::error::Error;
+use std::ffi::CString;
 use std::fmt;
 use std::time::Instant;
 
@@ -82,7 +84,7 @@ use self::no_feedback::Feedback;
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 use self::no_gpu as gpu;
 use self::notice::Notice;
-use self::pacing::Handovers;
+use self::pacing::{Handovers, Repaint};
 use self::pads::Pads;
 use self::pointer::Pointer;
 use self::report::Report;
@@ -91,6 +93,7 @@ use self::scale::Scale;
 use self::screen::Screen;
 #[cfg(target_os = "windows")]
 use self::swap_chain::Feedback;
+use self::title::Title;
 #[cfg(target_os = "linux")]
 use self::wayland::Feedback;
 use crate::{OnScreen, RenderError, Renderer, SurfaceState};
@@ -114,8 +117,8 @@ const SURROUND: Color = Color::RGB(0, 0, 0);
 /// display or no longer, S shows the caption over the picture or hides it,
 /// and Q closes it.
 pub struct Sdl3Renderer {
-    /// What the title bar says before any caption.
-    title: String,
+    /// What the title bar says.
+    title: Title,
     /// What the system draws where the pointer is. Declared before what
     /// keeps SDL running, which it has to go before.
     cursor: Cursor,
@@ -280,7 +283,7 @@ impl Sdl3Renderer {
         );
 
         let mut renderer = Self {
-            title: title.to_owned(),
+            title: Title::new(title),
             cursor: Cursor::new(sdl.mouse()),
             picture: None,
             drawn_pointer: DrawnPointer::default(),
@@ -426,6 +429,7 @@ impl Sdl3Renderer {
             Some(notice) => notice.draw(&mut self.canvas)?,
             None => self.report.draw(&mut self.canvas)?,
         }
+        self.say_title()?;
         self.feedback.before_present();
         if self.canvas.present() {
             self.pointer.is_drawn();
@@ -434,6 +438,36 @@ impl Sdl3Renderer {
         } else {
             Err(backend(sdl3::get_error()))
         }
+    }
+
+    /// Has the title bar say what it has to by now, if that is something new.
+    fn say_title(&mut self) -> Result<(), RenderError> {
+        if let Some(title) = self.title.take() {
+            self.canvas.window().set_title(&title).map_err(backend)?;
+        }
+        Ok(())
+    }
+
+    /// Paints the window again for the pointer of the host and the report, and
+    /// changes its title, where no frame has come at `now` for them to go with.
+    ///
+    /// Where the system says when the display refreshes, that is once a
+    /// refresh goes without a frame, and at the moment that a frame would have
+    /// been handed over. At any other the desktop would begin to put its picture
+    /// together too soon for the next frame.
+    fn catch_up_without_a_frame(&mut self, now: Instant) -> Result<(), RenderError> {
+        let is_to_be_painted = match self.handovers.repaint(now) {
+            Repaint::NotNow => return Ok(()),
+            Repaint::Now => self.pointer.is_outdated() || self.report.is_outdated(),
+            Repaint::AnyTime => self.pointer.is_overdue(now) || self.report.is_overdue(now),
+        };
+        if is_to_be_painted {
+            self.draw()?;
+            self.handovers.painted();
+        } else if self.title.is_overdue(now) {
+            self.say_title()?;
+        }
+        Ok(())
     }
 
     /// Counts a frame that was presented, and follows it to the screen.
@@ -581,10 +615,10 @@ impl Renderer for Sdl3Renderer {
         self.system_keys.follow(self.canvas.window_mut());
         self.hold_the_mouse();
         self.show_pointer();
-        let now = Instant::now();
-        if stale || self.pointer.is_overdue(now) || self.report.is_overdue(now) {
+        if stale {
             self.draw()?;
         }
+        self.catch_up_without_a_frame(Instant::now())?;
 
         Ok(if self.closed {
             SurfaceState::Closed
@@ -594,9 +628,11 @@ impl Renderer for Sdl3Renderer {
     }
 
     fn caption(&mut self, caption: &str) -> Result<(), RenderError> {
-        let title = format!("{} \u{b7} {caption}", self.title);
-        self.canvas.window().set_title(&title).map_err(backend)?;
-        self.report.say(caption, Instant::now());
+        // No title bar holds one with a zero in it.
+        CString::new(caption).map_err(backend)?;
+        let now = Instant::now();
+        self.title.say(caption, now);
+        self.report.say(caption, now);
         Ok(())
     }
 
@@ -759,6 +795,7 @@ mod tests {
     use cast_frame::{PixelFormat, Place, PointerShape};
     use sdl3::keyboard::{Keycode, Mod, Scancode};
 
+    use super::pacing::Refreshes;
     use super::*;
 
     /// One blue, green, red pixel.
@@ -954,11 +991,84 @@ mod tests {
         let title = |renderer: &InMemory| renderer.canvas.window().title();
         assert_eq!(title(&renderer), "test");
 
+        let before = Instant::now();
         renderer.caption("60 fps").unwrap();
+        renderer.catch_up_without_a_frame(before).unwrap();
+        assert_eq!(title(&renderer), "test", "it goes with a frame");
+        let red = quarters(Size::new(16, 9), [RED; 4], 0);
+        renderer.present(&red).unwrap();
         assert_eq!(title(&renderer), "test \u{b7} 60 fps");
 
+        // Without one it does not wait for long.
         renderer.caption("59 fps").unwrap();
+        let later = Instant::now() + Duration::from_millis(100);
+        renderer.catch_up_without_a_frame(later).unwrap();
         assert_eq!(title(&renderer), "test \u{b7} 59 fps");
+    }
+
+    /// Has the display of `renderer` refresh from `start` on, and says when a
+    /// frame is best handed over next.
+    fn refreshing_from(renderer: &mut InMemory, start: Instant) -> Instant {
+        let refreshes = Refreshes::new(start, 2 * REFRESH);
+        renderer.screen.refreshing(refreshes);
+        renderer.next_handover(start).unwrap()
+    }
+
+    #[test]
+    fn a_window_waits_for_the_next_frame_before_it_is_painted_without_one() {
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Display);
+        renderer.report.switch(Instant::now());
+        renderer.caption("60 fps").unwrap();
+        let title = |renderer: &InMemory| renderer.canvas.window().title();
+        // By then all of it has waited for longer than it has patience.
+        let start = Instant::now() + Duration::from_secs(1);
+        let handover = refreshing_from(&mut renderer, start);
+
+        let just_before = handover.checked_sub(Duration::from_nanos(1)).unwrap();
+        renderer.catch_up_without_a_frame(just_before).unwrap();
+        assert!(renderer.report.is_outdated());
+        assert_eq!(title(&renderer), "test");
+
+        renderer.catch_up_without_a_frame(handover).unwrap();
+        assert!(!renderer.report.is_outdated());
+        assert_eq!(title(&renderer), "test \u{b7} 60 fps");
+        // The next refresh is taken: a frame has to be for the one after.
+        assert!(renderer.next_handover(handover).unwrap() > handover);
+    }
+
+    #[test]
+    fn a_window_that_no_frame_comes_for_is_painted_for_what_has_just_changed() {
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Display);
+        // What is said from here on is said after the moment that is named.
+        let start = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        let handover = refreshing_from(&mut renderer, start);
+        renderer.report.switch(Instant::now());
+        renderer.catch_up_without_a_frame(handover).unwrap();
+        assert!(!renderer.report.is_outdated());
+
+        let handover = renderer.next_handover(handover).unwrap();
+        let shape = PointerShape::new(Size::new(1, 1), (0, 0), vec![255; 4]).unwrap();
+        renderer.host_pointer(PointerNews::Looks(shape));
+        renderer.host_pointer(PointerNews::At(Place { x: 1, y: 2 }));
+        assert!(renderer.pointer.is_outdated());
+        renderer.catch_up_without_a_frame(handover).unwrap();
+        assert!(!renderer.pointer.is_outdated());
+    }
+
+    #[test]
+    fn a_title_alone_changes_once_no_frame_came_for_a_refresh() {
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Display);
+        renderer.caption("60 fps").unwrap();
+        let title = |renderer: &InMemory| renderer.canvas.window().title();
+        let start = Instant::now() + Duration::from_secs(1);
+        let handover = refreshing_from(&mut renderer, start);
+
+        let just_before = handover.checked_sub(Duration::from_nanos(1)).unwrap();
+        renderer.catch_up_without_a_frame(just_before).unwrap();
+        assert_eq!(title(&renderer), "test");
+
+        renderer.catch_up_without_a_frame(handover).unwrap();
+        assert_eq!(title(&renderer), "test \u{b7} 60 fps");
     }
 
     #[test]

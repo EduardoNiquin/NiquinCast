@@ -287,11 +287,16 @@ window meanwhile, and starts the other two anew once there is a connection. The
 decoders, emptied, the player and the counts of the stream go on. See
 [ADR 0076](adr/0076-streams-that-go-on.md).
 
-The report drawn over the picture is drawn with each frame. The window is
-painted again without one when the system lost what it showed, and when the
-report has changed and no frame came for 100 ms; such a picture is not
-counted as a frame. See
-[ADR 0049](adr/0049-the-window-over-the-whole-display.md).
+The report drawn over the picture is drawn with each frame, and the title of
+the window changes with one. The window is painted again without a frame when
+the system lost what it showed, and when the report has changed and no frame
+came for it. Where the system says when the display refreshes, that is once the
+moment named for a frame has passed without one: sooner, the desktop would begin
+to put its picture together before the next frame is there, and show that frame a
+refresh late. Elsewhere it is after 100 ms. A title waits as long, and then for
+that moment too. Such a picture is not counted as a frame. See
+[ADR 0049](adr/0049-the-window-over-the-whole-display.md) and
+[ADR 0083](adr/0083-nothing-just-before-a-frame.md).
 
 The pointer of the host comes beside the picture where its desktop can leave
 it out. The capturer wakes the thread that streams with what became of it,
@@ -302,7 +307,8 @@ the system of the client draws it, with the shape it has on the host, where
 the hand is. The host does not tell the client those places: it knows them
 from what its listening thread was asked for in the last second. A pointer
 that something else moves, or that a client only watches, is drawn over the
-picture, with the next frame or after 20 ms without one. See
+picture, with the next frame or without one, as the report is, but after 20 ms
+where nobody knows when the display refreshes. See
 [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
 
 A pointer that is not to be seen, and that the client moves to a place
