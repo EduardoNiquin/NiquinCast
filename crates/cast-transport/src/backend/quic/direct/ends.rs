@@ -8,9 +8,15 @@
 //! for a network in front of the other, and opens another end for each
 //! attempt, for one in front of itself. The kept end of each side goes with
 //! the new one of the other (ADR 0065).
+//!
+//! What such a network learns it learns from a session that it sees for a
+//! while, and nobody knows for how long. So an end whose attempt is over goes
+//! on for the rest of a second beside those of the next (ADR 0091).
 
 use std::io;
 use std::net::SocketAddrV4;
+
+use tokio::task::JoinSet;
 
 use super::path::Path;
 
@@ -34,6 +40,8 @@ pub(super) struct Ends {
     kept: Path,
     kept_at: Option<SocketAddrV4>,
     new: Path,
+    /// Those of the attempts before, while they go on.
+    before: JoinSet<()>,
 }
 
 impl Ends {
@@ -45,19 +53,26 @@ impl Ends {
             kept: Path::from_port(port)?,
             kept_at: None,
             new: Path::from_port(0)?,
+            before: JoinSet::new(),
         })
     }
 
-    /// Opens another end in place of the one of the last attempt.
-    pub(super) fn renew(&mut self) -> io::Result<()> {
-        self.new = Path::from_port(0)?;
+    /// Opens another end in place of the one of the last attempt, which was
+    /// one to find `peer`.
+    pub(super) fn renew(&mut self, peer: Addresses) -> io::Result<()> {
+        let before = std::mem::replace(&mut self.new, Path::from_port(0)?);
+        // Those that are over give back what they held.
+        while self.before.try_join_next().is_some() {}
+        self.before.spawn(before.last_out(peer.kept));
         Ok(())
     }
 
     /// Where the internet sees both, as `servers` say. That of the kept end
     /// is asked for once.
     pub(super) async fn addresses(&mut self, servers: &[String]) -> Option<Addresses> {
-        let Self { kept, kept_at, new } = self;
+        let Self {
+            kept, kept_at, new, ..
+        } = self;
         let kept_address = async {
             match *kept_at {
                 Some(address) => Some(address),
@@ -80,7 +95,7 @@ impl Ends {
         ]
     }
 
-    /// The end `end`, for QUIC to go on with. The other is closed.
+    /// The end `end`, for QUIC to go on with. All others are closed.
     pub(super) fn into_path(self, end: End) -> Path {
         match end {
             End::Kept => self.kept,

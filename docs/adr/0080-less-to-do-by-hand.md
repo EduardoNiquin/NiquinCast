@@ -1,6 +1,7 @@
 # 0080. Less to do by hand
 
-- Status: accepted
+- Status: accepted; refined by 0091 (a first connection that takes long is
+  measured for less than a second)
 - Date: 2026-12-29
 - Refines: 0043 and 0065 (a direct path is looked for unless somebody turned
   that off, once the stream has begun), 0069 (the interface says how a stream

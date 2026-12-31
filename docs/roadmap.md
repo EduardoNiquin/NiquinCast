@@ -1036,6 +1036,29 @@ Then:
         ([ADR 0065](adr/0065-a-direct-path-that-may-fail.md))
   - [ ] That tried by hand between two machines, with the port of the path
         blocked in the middle of a stream
+  - [x] A path is not given up for a standstill of the whole network, which cost
+        two streams two seconds of picture each on 2026-12-31; the first
+        connection carries pictures as soon as it is back, and another path
+        is looked for at once after one that lasted
+        ([ADR 0091](adr/0091-ways-that-come-back.md)). What is left:
+    - [ ] Seen between the two machines: a stream over the Wi-Fi of the laptop
+          for an hour, and in the log of the host no *the direct path stopped
+          working*, or how often. If it is still there, whether the way of the
+          address stood still as well, which nothing says now: the round trips
+          and losses of the ways that are not in use belong into the log
+    - [ ] Measured with all processors busy: how often a path that works is
+          given up then, and the tests of ADR 0091 twenty times beside 32 busy
+          loops
+    - [ ] A stream that finds a new path begins on it with the rate it had come
+          down to, and takes 16 seconds to be at 20 Mbit/s again. What the last
+          path carried could be where the next begins
+    - [ ] A client whose address changes while its radio is gone, between two
+          real networks: over the loopback the first connection goes on
+    - [ ] Why a search found no path for five seconds in one simulated run of
+          six, with pictures too large for the first connection
+    - [ ] The path kept and gone back to when it answers again, where it stood
+          still alone, in place of a search. It takes a word for *resting* in
+          the beat, and with it a new version of the mapping
   - [x] A direct path opens whichever of the two is on a network that takes
         the first session to an address the long way: it did only for the
         client
@@ -1044,13 +1067,21 @@ Then:
         2026-12-29: the path opened in three runs of three, at the second
         attempt, with 5 to 13 ms there and back in place of 280 to 299, and
         the whole latency went from 160 to 185 ms down to 21 to 36
-  - [ ] The second attempt sooner, since the first never works towards such a
-        network. An attempt lasts a second, and an answer that takes longer
-        than the first connection is of no use: it could end after little
-        more than that. How long the network takes to learn is not known,
-        and has to be tried between the two machines
-  - [ ] The first connection made again when it is lost while the stream
+  - [x] The second attempt sooner, since the first never works towards such a
+        network: half a second after the first where it was 1.3
+        ([ADR 0091](adr/0091-ways-that-come-back.md)). What is left:
+    - [ ] That tried between the two machines: at which attempt the path opens,
+          which the log of the client says, and how long after the start. If it
+          is the fourth, the network takes longer to learn than was hoped
+  - [x] The first connection made again when it is lost while the stream
         goes by the direct path: until then nothing is left to go back to
+        ([ADR 0091](adr/0091-ways-that-come-back.md)). What is left:
+    - [ ] The same for one that goes through a relay, whose server was away for
+          longer than five seconds: the server has to introduce the two anew,
+          and the transport to be told how to ask it
+    - [ ] That tried between two machines: the VPN of one off for ten seconds
+          while the stream goes by the path and on again, and the port of the
+          path blocked a while later
   - [x] Without being asked, unless it is turned off at either machine; the
         stream begins at once and goes over when a path is there, and where
         one side has it off the other says so

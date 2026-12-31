@@ -4,7 +4,6 @@ use std::net::UdpSocket;
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
-use std::time::Instant;
 
 use cast_core::going::{By, Going};
 use cast_identity::Identity;
@@ -330,8 +329,8 @@ fn a_path_that_opens_at_the_second_attempt_is_found() {
 fn a_path_opens_whichever_side_has_a_network_that_learns() {
     let networks = [
         Internet::default(),
-        Internet::learning_in_front_of(Side::Client),
-        Internet::learning_in_front_of(Side::Host),
+        Internet::learning_in_front_of(Side::Client, 1),
+        Internet::learning_in_front_of(Side::Host, 1),
     ];
     for (internet, whose) in networks
         .iter()
@@ -343,6 +342,90 @@ fn a_path_opens_whichever_side_has_a_network_that_learns() {
 
         assert!(pair.finds_a_path(), "{whose} network learns");
     }
+}
+
+#[test]
+fn a_network_sees_as_much_of_a_session_whose_attempt_is_over_as_it_did() {
+    for side in [Side::Client, Side::Host] {
+        // More than one hasty attempt sends, and fewer than those of a second.
+        let internet = Internet::learning_in_front_of(side, 14);
+        let direct = |side| Direct::within_this_machine(vec![internet.server_for(side)], 0);
+
+        let mut pair = Pair::connected(Some(direct(Side::Host)), Some(&direct(Side::Client)));
+
+        assert!(pair.finds_a_path(), "{side:?}");
+        // The kept end, and a new one for each attempt: the first that is in no
+        // haste is the first by which a session may have lasted so long.
+        let ends = internet.sockets_of(Side::Client);
+        assert!(ends <= 1 + HASTY_ATTEMPTS + 1, "{side:?}: {ends} ends");
+    }
+}
+
+#[test]
+fn the_first_attempts_are_hasty_and_the_last_have_time_for_a_distant_peer() {
+    let ms = Duration::from_millis;
+    let silences = |asked| (1..=ATTEMPTS).map(move |attempt| silence_of(attempt, asked));
+
+    assert!(silences(None).eq([200, 200, 200, 1_000, 1_000].map(ms)));
+    // Two that have nothing but a pipe.
+    assert!(silences(Some(ms(300))).eq([300, 300, 300, 1_000, 1_000].map(ms)));
+    assert!(silences(Some(ms(5))).eq([200, 200, 200, 1_000, 1_000].map(ms)));
+    assert!(silences(Some(ms(4_000))).eq([ms(1_000); 5]));
+}
+
+#[test]
+fn an_attempt_that_nobody_answers_is_over_in_a_moment_and_one_that_somebody_does_is_not() {
+    let runtime = Endpoint::runtime().unwrap();
+    let mut path = runtime.block_on(async { Path::from_port(0) }).unwrap();
+    let started = Instant::now();
+    let none = runtime.block_on(checked(&mut path, NOBODY, ATTEMPT_TIMEOUT, HASTE));
+    let took = started.elapsed();
+    assert_eq!(none, None);
+    assert!(took >= HASTE && took < ATTEMPT_TIMEOUT, "it took {took:?}");
+
+    // Every answer takes 100 ms, and one of them could have been late.
+    let started = Instant::now();
+    let least = checked_with_late_answers(usize::MAX, HASTE).unwrap();
+    assert!(least >= Duration::from_millis(100), "{least:?}");
+    assert!(started.elapsed() >= ATTEMPT_TIMEOUT);
+}
+
+#[test]
+fn a_path_that_takes_longer_than_a_moment_is_found_by_an_attempt_in_no_haste() {
+    let runtime = Endpoint::runtime().unwrap();
+    let far = HASTE + Duration::from_millis(100);
+
+    let hasty = checked_with_answers_after(far, HASTE, &runtime);
+    let patient = checked_with_answers_after(far, ATTEMPT_TIMEOUT, &runtime);
+
+    assert_eq!(hasty, None);
+    assert!(patient.unwrap() >= far);
+}
+
+#[test]
+fn an_end_whose_attempt_is_over_goes_on_for_a_second_and_no_longer() {
+    let runtime = Endpoint::runtime().unwrap();
+    let peer = UdpSocket::bind(LOCALHOST).unwrap();
+    let SocketAddr::V4(at) = peer.local_addr().unwrap() else {
+        unreachable!("the peer is on IPv4");
+    };
+    let checks = || {
+        peer.set_nonblocking(true).unwrap();
+        std::iter::from_fn(|| peer.recv_from(&mut [0; 512]).ok()).count()
+    };
+    let mut path = runtime.block_on(async { Path::from_port(0) }).unwrap();
+    runtime.block_on(checked(&mut path, at, Duration::MAX, HASTE));
+    let by_the_attempt = checks();
+
+    runtime.block_on(async { timeout(PATIENCE, path.last_out(at)).await.unwrap() });
+
+    // One every 50 ms, and fewer on a machine that has much else to do.
+    let afterwards = checks();
+    assert!(afterwards > 0);
+    assert!(
+        by_the_attempt + afterwards <= 21,
+        "{by_the_attempt}, {afterwards}"
+    );
 }
 
 #[test]
@@ -459,8 +542,13 @@ fn a_path_over_which_another_identity_is_proved_is_not_taken() {
     assert_eq!(accepted.client, asks.fingerprint());
 
     // The client has proved who it is before the host can refuse it.
-    let found = to_the_host(&first, Duration::ZERO, &honest(), config(&another, false))
-        .expect("no path was found");
+    let found = to_the_host(
+        &Searched::from_the_start(first.clone()),
+        Duration::ZERO,
+        &honest(),
+        config(&another, false),
+    )
+    .expect("no path was found");
 
     let refused = endpoint
         .runtime
@@ -521,9 +609,29 @@ fn only_addresses_of_the_internet_are_public() {
 
 /// The least that a path took there and back, checked against a first
 /// connection of 60 ms, to a peer that answers the first `late` checks
-/// 100 ms late and the others at once.
-fn checked_with_late_answers(late: usize) -> Option<Duration> {
+/// 100 ms late and the others at once, by an attempt that ends after `silence`.
+fn checked_with_late_answers(late: usize, silence: Duration) -> Option<Duration> {
     let runtime = Endpoint::runtime().unwrap();
+    let wait = move |answered| Duration::from_millis(if answered < late { 100 } else { 0 });
+    checked_with_answers(wait, silence, &runtime)
+}
+
+/// The same with a peer that waits `long` before each answer.
+fn checked_with_answers_after(
+    long: Duration,
+    silence: Duration,
+    runtime: &Runtime,
+) -> Option<Duration> {
+    checked_with_answers(move |_| long, silence, runtime)
+}
+
+/// The same with a peer that waits before each answer as `waits` says, which is
+/// told how many there were before.
+fn checked_with_answers(
+    waits: impl Fn(usize) -> Duration + Send + 'static,
+    silence: Duration,
+    runtime: &Runtime,
+) -> Option<Duration> {
     let mut path = runtime.block_on(async { Path::from_port(0) }).unwrap();
     let peer = UdpSocket::bind(LOCALHOST).unwrap();
     let SocketAddr::V4(at) = peer.local_addr().unwrap() else {
@@ -541,7 +649,7 @@ fn checked_with_late_answers(late: usize) -> Option<Duration> {
             };
             let answer = Message::Answer(transaction, at).write();
             let peer = peer.try_clone().unwrap();
-            let wait = Duration::from_millis(if answered < late { 100 } else { 0 });
+            let wait = waits(answered);
             answered += 1;
             thread::spawn(move || {
                 thread::sleep(wait);
@@ -550,7 +658,7 @@ fn checked_with_late_answers(late: usize) -> Option<Duration> {
         }
     });
 
-    let least = runtime.block_on(checked(&mut path, at, Duration::from_millis(60)));
+    let least = runtime.block_on(checked(&mut path, at, Duration::from_millis(60), silence));
     drop(path);
     answering.join().unwrap();
     least
@@ -558,14 +666,14 @@ fn checked_with_late_answers(late: usize) -> Option<Duration> {
 
 #[test]
 fn a_path_is_not_given_up_for_an_answer_that_was_late() {
-    let least = checked_with_late_answers(4).unwrap();
+    let least = checked_with_late_answers(4, ATTEMPT_TIMEOUT).unwrap();
 
     assert!(least < Duration::from_millis(60), "{least:?}");
 }
 
 #[test]
 fn a_path_whose_every_answer_is_late_is_the_slower_one() {
-    let least = checked_with_late_answers(usize::MAX).unwrap();
+    let least = checked_with_late_answers(usize::MAX, ATTEMPT_TIMEOUT).unwrap();
 
     assert!(least >= Duration::from_millis(100), "{least:?}");
 }

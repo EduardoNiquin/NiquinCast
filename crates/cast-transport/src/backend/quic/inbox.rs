@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::assembly::MALFORMED;
 use super::line::{Loss, Violation};
 use super::queue::{Event, Queue};
-use super::ways::Ways;
+use super::ways::{Ways, Which};
 
 /// How a QUIC connection ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,9 +26,9 @@ pub(super) enum End {
 pub(super) enum Inbox {
     /// With whoever receives: the connection is all there is.
     Alone(Queue),
-    /// With the others that carry the same messages, by the number of this
-    /// one among them.
-    OneOf(Arc<Ways>, u32),
+    /// With the others that carry the same messages, by which of them this
+    /// one is.
+    OneOf(Arc<Ways>, Which),
 }
 
 impl Inbox {
@@ -79,7 +79,7 @@ impl Inbox {
     pub(super) fn beat(&self, bytes: &[u8]) -> Result<(), Violation> {
         match self {
             Self::Alone(_) => Err(MALFORMED),
-            Self::OneOf(ways, number) => ways.heard(*number, bytes),
+            Self::OneOf(ways, which) => ways.heard(*which, bytes),
         }
     }
 
@@ -93,7 +93,7 @@ impl Inbox {
                 };
                 queue.say(event).await;
             }
-            Self::OneOf(ways, number) => ways.ended(*number, end).await,
+            Self::OneOf(ways, which) => ways.ended(*which, end).await,
         }
     }
 }

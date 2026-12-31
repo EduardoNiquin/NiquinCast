@@ -34,33 +34,54 @@ struct Known {
     sockets: Vec<Seen>,
     /// The side with the network that learns, if one has.
     learning: Option<Side>,
-    /// The sockets of that side that sent something, and to where, in the
-    /// order they began to.
-    sessions: Vec<(SocketAddrV4, SocketAddrV4)>,
+    /// How many packets of a session it has to see for that.
+    sees: usize,
+    sessions: Vec<Session>,
+}
+
+/// What a socket of the side with that network sends to one address.
+struct Session {
+    from: SocketAddrV4,
+    to: SocketAddrV4,
+    packets: usize,
+    /// Whether the network had learned of that address when it began.
+    is_short: bool,
 }
 
 impl Known {
     /// Whether what `from` sends to `to` arrives. The network that learns
-    /// sends the first session to an address and port the long way, for as
-    /// long as it lasts, and nothing of it arrives, nor what answers it. It
-    /// lets in what answers the others, and nothing else.
+    /// sends the sessions to an address and port the long way that begin before
+    /// it has learned of that, for as long as they last, and nothing of them
+    /// arrives, nor what answers them. It lets in what answers the others, and
+    /// nothing else.
     fn lets_through(&mut self, from: &Seen, to: &Seen) -> bool {
         if self.learning == Some(from.side) {
-            let session = (from.socket, to.at);
-            if !self.sessions.contains(&session) {
-                self.sessions.push(session);
-            }
-            self.is_learned(session)
+            self.sent(from.socket, to.at)
         } else if self.learning == Some(to.side) {
-            self.is_learned((to.socket, from.at))
+            let answered = |one: &Session| (one.from, one.to) == (to.socket, from.at);
+            let mut sessions = self.sessions.iter();
+            sessions.any(|one| answered(one) && one.is_short)
         } else {
             true
         }
     }
 
-    fn is_learned(&self, session: (SocketAddrV4, SocketAddrV4)) -> bool {
-        let mut alike = self.sessions.iter().filter(|(_, to)| *to == session.1);
-        alike.next().is_some_and(|first| *first != session) && alike.any(|one| *one == session)
+    /// Takes note of a packet, and says whether it goes the short way.
+    fn sent(&mut self, from: SocketAddrV4, to: SocketAddrV4) -> bool {
+        let known = |one: &Session| (one.from, one.to) == (from, to);
+        if let Some(session) = self.sessions.iter_mut().find(|one| known(one)) {
+            session.packets += 1;
+            return session.is_short;
+        }
+        let mut before = self.sessions.iter().filter(|one| one.to == to);
+        let is_short = before.any(|one| one.packets >= self.sees);
+        self.sessions.push(Session {
+            from,
+            to,
+            packets: 1,
+            is_short,
+        });
+        is_short
     }
 }
 
@@ -68,11 +89,26 @@ impl Known {
 pub(super) struct Internet(Arc<Mutex<Known>>);
 
 impl Internet {
-    /// An internet with a network in front of `side` that learns.
-    pub(super) fn learning_in_front_of(side: Side) -> Self {
+    /// An internet with a network in front of `side` that learns of an address
+    /// from a session of which it `sees` so many packets.
+    pub(super) fn learning_in_front_of(side: Side, sees: usize) -> Self {
         let internet = Self::default();
-        internet.0.lock().unwrap().learning = Some(side);
+        {
+            let mut known = internet.0.lock().unwrap();
+            known.learning = Some(side);
+            known.sees = sees;
+        }
         internet
+    }
+
+    /// How many sockets of `side` have asked where they are seen.
+    pub(super) fn sockets_of(&self, side: Side) -> usize {
+        let known = self.0.lock().unwrap();
+        known
+            .sockets
+            .iter()
+            .filter(|seen| seen.side == side)
+            .count()
     }
 
     /// A STUN server for the sockets of `side`.

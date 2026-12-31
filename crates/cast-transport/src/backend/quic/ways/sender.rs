@@ -1,6 +1,7 @@
 //! The sending half of a connection that has more than one way.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -8,7 +9,7 @@ use super::super::line::Loss;
 use super::super::patience::{NOT_TAKING, while_acknowledging};
 use super::super::prompt;
 use super::super::sender::length_of;
-use super::{Farewell, Owner, State, Way, Ways, WaysHangUp};
+use super::{Farewell, Owner, State, Way, Ways, WaysHangUp, Which};
 use crate::{Delivery, HangUp, MessageSender, PromptSender, TransportError};
 
 pub(super) struct WaysSender {
@@ -54,7 +55,15 @@ impl MessageSender for WaysSender {
 
     fn capacity(&self) -> Option<u64> {
         let way = self.owner.ways.current().ok()?;
-        way.datagrams.blocking_lock().capacity()
+        let found = way.datagrams.blocking_lock().capacity();
+        // Whoever sends would take a way of which nothing is known for one that
+        // carries all it did before, and begin with a picture that takes this
+        // one seconds.
+        found.or_else(|| {
+            let went_back =
+                self.owner.ways.state().over > 0 && matches!(way.which, Which::First(_));
+            went_back.then(|| let_through(&way.line.connection))
+        })
     }
 
     fn was_interrupted(&mut self) -> bool {
@@ -78,6 +87,15 @@ impl MessageSender for WaysSender {
         ways.finish(Ok(()));
         Ok(())
     }
+}
+
+/// Bits a second that `connection` lets through while it has not found what
+/// it carries. Its window is twice what leaves in a round trip.
+fn let_through(connection: &quinn::Connection) -> u64 {
+    let window = connection.congestion_state().window();
+    let round_trip = connection.rtt().max(Duration::from_millis(1));
+    let millis = u64::try_from(round_trip.as_millis()).unwrap_or(u64::MAX);
+    window.saturating_mul(8 * 1_000 / 2) / millis
 }
 
 impl Drop for WaysSender {
@@ -146,7 +164,7 @@ impl Ways {
         }
         self.until(|state| match state.error() {
             Some(error) => Some(Err(error)),
-            None => (!state.goes_by(way.number)).then_some(Ok(())),
+            None => (!state.goes_by(way.which)).then_some(Ok(())),
         })
         .await
     }
@@ -162,8 +180,7 @@ impl Ways {
             while_acknowledging(&way.line, drained).await?;
             self.state().farewell.say();
             self.tell();
-            let done =
-                self.until(|state| (over(state) || !state.goes_by(way.number)).then_some(()));
+            let done = self.until(|state| (over(state) || !state.goes_by(way.which)).then_some(()));
             while_acknowledging(&way.line, done).await?;
         }
         match self.state().ended.clone() {

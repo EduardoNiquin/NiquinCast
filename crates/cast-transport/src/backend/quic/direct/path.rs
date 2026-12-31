@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::net::{UdpSocket, lookup_host};
-use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, timeout, timeout_at};
 
 use super::stun::{Message, Transaction, is_stun};
 use crate::backend::quic::socket::{Buffers, Drops, Sizes, Socket};
@@ -22,6 +22,12 @@ use crate::backend::quic::socket::{Buffers, Drops, Sizes, Socket};
 /// Between two checks of a path: often enough that one or two lost at the
 /// start cost little, for a second or two of small packets.
 const CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How long a session of a path that nobody uses any more goes on, counted from
+/// its first check. A network that learns what a session is while it lasts has
+/// to see enough of one, and only the sessions that begin after that go the
+/// short way.
+const SESSION: Duration = Duration::from_secs(1);
 
 /// Checks whose answers are still told apart: those of a few seconds.
 const REMEMBERED_CHECKS: usize = 64;
@@ -56,6 +62,8 @@ pub(super) struct Path {
     checks: Interval,
     /// The last checks sent and when, oldest first.
     sent: VecDeque<(Transaction, Instant)>,
+    /// When the first was.
+    began: Option<Instant>,
 }
 
 impl Path {
@@ -77,6 +85,7 @@ impl Path {
             drops,
             checks,
             sent: VecDeque::new(),
+            began: None,
         })
     }
 
@@ -179,6 +188,19 @@ impl Path {
         }
     }
 
+    /// Goes on checking the path to `peer`, of which nothing is expected any
+    /// more, until its [`SESSION`] has lasted long enough.
+    pub(super) async fn last_out(mut self, peer: SocketAddrV4) {
+        let Some(began) = self.began else { return };
+        let _ = timeout_at(began + SESSION, async {
+            loop {
+                self.checks.tick().await;
+                self.check(peer.into()).await;
+            }
+        })
+        .await;
+    }
+
     /// The socket, for QUIC to take over.
     pub(super) fn into_socket(self) -> io::Result<Socket> {
         Ok(Socket {
@@ -200,7 +222,9 @@ impl Path {
         if self.sent.len() >= REMEMBERED_CHECKS {
             self.sent.pop_front();
         }
-        self.sent.push_back((transaction, Instant::now()));
+        let now = Instant::now();
+        self.began.get_or_insert(now);
+        self.sent.push_back((transaction, now));
         self.send(Message::Request(transaction), peer).await;
     }
 

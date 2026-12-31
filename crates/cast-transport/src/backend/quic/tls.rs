@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use cast_identity::tls::{self, RefusedIdentity};
 use cast_identity::{Fingerprint, Identity};
-use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn::crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::CertificateDer;
 
 use super::config::transport;
@@ -25,6 +25,10 @@ pub(super) const DIRECT_ALPN: &[u8] = b"niquincast/6+direct";
 /// them, to open a direct path for a connection of [`ALPN`].
 pub(super) const INTRODUCED_ALPN: &[u8] = b"niquincast/6+introduced";
 
+/// The same protocol, over a connection that takes the place of the first of a
+/// stream that goes on. What is said on it first says of which.
+const AGAIN_ALPN: &[u8] = b"niquincast/6+again";
+
 /// The names an end offers or takes, the one it wants most first.
 const fn protocols(direct: bool) -> &'static [&'static [u8]] {
     if direct {
@@ -42,7 +46,24 @@ pub(super) fn server(
     limits: ReceiveLimits,
     direct: bool,
 ) -> Result<quinn::ServerConfig, TransportError> {
-    let tls = tls::server(identity, protocols(direct)).map_err(setup_error)?;
+    accepting(identity, limits, protocols(direct))
+}
+
+/// The same for the end of a host where its clients first come, and where those
+/// that go on by a direct path may come again.
+pub(super) fn listener(
+    identity: &Identity,
+    limits: ReceiveLimits,
+) -> Result<quinn::ServerConfig, TransportError> {
+    accepting(identity, limits, &[DIRECT_ALPN, ALPN, AGAIN_ALPN])
+}
+
+fn accepting(
+    identity: &Identity,
+    limits: ReceiveLimits,
+    protocols: &[&[u8]],
+) -> Result<quinn::ServerConfig, TransportError> {
+    let tls = tls::server(identity, protocols).map_err(setup_error)?;
     let crypto = QuicServerConfig::try_from(tls).map_err(setup_error)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
     config.transport_config(transport(limits));
@@ -61,6 +82,30 @@ pub(super) fn client(
 ) -> Result<(quinn::ClientConfig, RefusedIdentity), TransportError> {
     let (tls, refused) = tls::client(host, identity, protocols(direct)).map_err(setup_error)?;
     Ok((over_quic(tls, limits)?, refused))
+}
+
+/// The same for a client that is back at the host with the fingerprint `host`,
+/// for a stream that goes on.
+pub(super) fn client_again(
+    host: Fingerprint,
+    identity: &Identity,
+    limits: ReceiveLimits,
+) -> Result<quinn::ClientConfig, TransportError> {
+    let (tls, _) = tls::client(Some(host), identity, &[AGAIN_ALPN]).map_err(setup_error)?;
+    over_quic(tls, limits)
+}
+
+/// Whether the client at the other end of `connection` says that it is back.
+pub(super) fn is_back(connection: &quinn::Connection) -> bool {
+    speaks(connection, AGAIN_ALPN)
+}
+
+/// Whether what both ends of `connection` named in the handshake is `protocol`.
+pub(super) fn speaks(connection: &quinn::Connection, protocol: &[u8]) -> bool {
+    connection
+        .handshake_data()
+        .and_then(|data| data.downcast::<HandshakeData>().ok())
+        .is_some_and(|data| data.protocol.as_deref() == Some(protocol))
 }
 
 /// `tls` as the settings of a connection over QUIC.
