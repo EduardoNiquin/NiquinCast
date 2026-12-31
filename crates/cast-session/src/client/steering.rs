@@ -268,6 +268,8 @@ mod tests {
         let steering = Steering::default();
         let told = |refreshes| Some(Message::DisplayRate { refreshes });
         let (slow, fast) = (NonZeroU16::new(60), NonZeroU16::new(144));
+        // So that nothing to tell is told, and not waited for.
+        steering.finish();
 
         // A host that lets nobody control it is told as well.
         steering.sees(slow);
@@ -281,7 +283,6 @@ mod tests {
         // Back before it was told: there is nothing to say.
         steering.sees(slow);
         steering.sees(None);
-        steering.finish();
         assert_eq!(steering.next(), None);
     }
 }
