@@ -627,8 +627,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   it, and whether the connection is congested goes by the round trip of
   the newest packet acknowledged, until less is in flight than the path
   holds without a queue, so a link that narrows under a stream
-  costs it frames for a round trip or two, not seconds
-  ([ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md),
+  costs it frames for a round trip or two, not seconds. On a short path a
+  packet is acknowledged long after the shortest round trip, and the window
+  and what may be in flight allow for it, so one large frame does not hold
+  back those after it. What came through a queue halves the rate at the most
+  for each 25 ms it took, and a sender that uses little of its rate is not
+  slowed down by a late packet, so a screen that stands still keeps what its
+  path was found to carry ([ADR 0086](adr/0086-a-rate-that-holds.md),
+  [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md),
   [ADR 0041](adr/0041-a-start-judged-by-what-came-through.md),
   [ADR 0052](adr/0052-a-queue-that-has-drained.md)). A frame that loses a packet waits a round trip for its
   retransmission, and the frames after it wait with it: the picture stands

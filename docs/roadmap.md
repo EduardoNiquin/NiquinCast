@@ -464,13 +464,17 @@ Then:
         processor taken twice over; the test also started before the queue
         had drained, and streamed 97% of its link. 0 of 30 now
         ([ADR 0041](adr/0041-a-start-judged-by-what-came-through.md)) (#36)
-  - [ ] The congestion controller while a queue drains, and at a start
-        that jitters: it comes down by 15% in each round trip in which the
-        smoothed round trip is 30 ms above the shortest, four or five times
-        over after one burst, to half of what it measured the path to
-        carry each time; and one such round trip that carried a few
-        hundred bytes ends the doubling of the start, at 850 kbit/s
-        (ADR 0041). On 2026-12-28, with every processor taken twice over, 5
+  - [x] A late round trip that carried a few hundred bytes ended the
+        doubling of the start, at 850 kbit/s (ADR 0041). One says nothing
+        now unless the sender uses half the rate, its window is full, or
+        enough came through a queue to tell
+        ([ADR 0086](adr/0086-a-rate-that-holds.md))
+  - [ ] The congestion controller while a queue drains: it comes down by
+        15% in each round trip in which the smoothed round trip is 30 ms
+        above the shortest, four or five times over after one burst, to
+        half of what it measured the path to carry each time (ADR 0041).
+        Stopping once the newest packet meets no queue, or at 85% of what
+        was measured, left out more frames on narrow links (ADR 0086). On 2026-12-28, with every processor taken twice over, 5
         runs of 60 of a stream of 4.3 Mbit/s over 100 ms sent in four
         seconds a quarter to a half of what the others did, as they do when
         the start is made to end there
@@ -729,6 +733,35 @@ Then:
         reads there at 1080p, on 2026-12-23, by the client's log: 25 to
         33 ms with the display waited for, 22 to 27 with `--no-vsync`, in
         the median second
+- [x] A stream keeps its rate and its frames on a path that carries them.
+      On a direct path of 5 ms and more than 100 Mbit/s a large frame held
+      back those after it, the rate fell to a tenth for a moment's delay, and
+      that of a screen that stood still faded from 80 Mbit/s to 0.3. In a
+      simulation of such a path a desktop left out 64 frames of 3000, and
+      none now; over 10 Mbit/s and 5 ms, 431 and 40
+      ([ADR 0086](adr/0086-a-rate-that-holds.md))
+  - [ ] Measured end to end, before and after, with NVENC and `cast-link`:
+        2.5 Mbit/s at 260 ms losing one in 50 and at 30 ms in bursts, 20
+        that narrow to 2.5 and widen again, and 20 at 100 ms, as in
+        [ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md). The
+        machine was in use when this was built
+  - [ ] Looked at in a real trial: a film and a game at full screen, a
+        desktop left alone for half an hour and then used, and what the log
+        says at `the rate comes down to what came through a queue`
+  - [ ] The rate grows back while a stream uses less than half of it. After a
+        real fall that of a desktop stays where it fell to, and its next
+        large frame takes as long as that rate says
+  - [ ] The threads that capture, encode and send go ahead of others on a
+        host whose processors are taken. With a browser on ten of sixteen
+        threads the screen gave 34 pictures a second in the median and
+        encoding took 9 ms instead of 3. The frames left out there were the
+        window's, not the threads' (ADR 0086), so it is to be measured again
+        first. In the simulation a host held up for 60 ms every two seconds
+        still loses a frame each time
+- [ ] A stream of more than 60 frames a second, for a client whose display
+      refreshes faster. `SCREEN_FRAME_RATE` in `cast-capture` is a constant
+      of 60, for PipeWire and for DXGI alike, and the encoder and the rate
+      control are told so from the start
 - [ ] A capture dated by the desktop: KWin writes into the header of each
       PipeWire buffer the refresh at which it recorded the picture, a
       little before the capturer has it. With zero-copy capture, which
@@ -1292,7 +1325,9 @@ it is in the way, or between steps.
       five seconds
 - [ ] A congestion controller that tells a machine that pauses from a
       queue: one that pauses for more than 30 ms, often, slows its stream
-      down. The shortest round trip of a round, instead of the smoothed
+      down while the stream uses half of its rate or more. One that uses
+      less is left alone
+      ([ADR 0086](adr/0086-a-rate-that-holds.md)). The shortest round trip of a round, instead of the smoothed
       one, kept the rate of a distant link but lost the queue of a narrow
       one ([ADR 0024](adr/0024-a-link-on-time-and-a-machine-that-pauses.md))
 - [ ] The relay on Windows with a delay that varies: it waits on a channel

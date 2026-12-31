@@ -1,10 +1,11 @@
 # 0037. A connection that keeps to its path
 
 - Status: accepted; refined by 0041 (what the rate falls to when the start
-  ends, and the test of a queue that drained), 0052 (what the newest
-  round trip says once a queue has drained, and when a path was busy),
-  0055 (how much QUIC holds of what is to leave) and 0072 (the window where
-  the rate has a ceiling)
+  ends, and the test of a queue that drained), 0052 (what the newest round
+  trip says once a queue has drained, and when a path was busy), 0055 (how
+  much QUIC holds of what is to leave), 0072 (the window where the rate has
+  a ceiling) and 0086 (how far a queue brings the rate down, and what may be
+  in flight)
 - Date: 2026-12-22
 - Refines: 0019 (how far the rate comes down on a queue, the start
   included), 0024 (acknowledgements that a pause held up), 0027 (what a
