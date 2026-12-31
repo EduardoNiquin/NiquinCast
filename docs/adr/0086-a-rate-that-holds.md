@@ -63,6 +63,27 @@ late, the rate came down by 15% for every 50 ms until the smoothed round trip
 had recovered. A rate only grows while a sender uses half of it, so nothing
 brought it up again.
 
+**A second trial**, with all that is decided below but the rule on a path that
+stood still, held 60 frames a second at 1440p. In 68 minutes there were 23
+seconds with a frame left out for the connection. But the rate still fell far
+within half a second, with six packets lost at the most:
+
+| At | Rate, Mbit/s | Round trip | Shortest | Asked for, at the least | Back at 20 after |
+|---|---|---|---|---|---|
+| 14:54:59 | 124, 62, 31, 20 | 73 to 188 ms | 5 ms | 14.1 | 5 s |
+| 14:55:05 | 36, 22 | 55 ms | 5 ms | 20 | |
+| 15:08:46 | 114, 57, 14, 10.8 | 98 to 172 ms | 4 ms | 7.1 | 38 s |
+| 15:10:11, a new direct path | 64, 32, 21 | 41 to 57 ms | 6 ms | 14.1 | 3 s |
+| 15:10:27 | 74, 37, then 31, 18 | 46 to 87 ms | 4 ms | 11.9 | 4 s |
+
+At 15:08:46 the stream took 3 Mbit/s. A packet that waited for 164 ms in a
+queue that leaves at 10.8 Mbit/s had 221 kB ahead of it, and the stream sent
+some 60 kB in that time. So it was no queue. A radio that signs on to
+its network again lets nothing through for a second or two, and the client's
+did at 15:10:07. For 15:08:46 its log has no such thing, and what stood still
+then is not known. It took 38 seconds to be back because the stream used less
+than half of the rate, which then does not grow.
+
 ## Decision
 
 **The window holds what the rate carries in the round trip there is.** It is
@@ -84,6 +105,16 @@ trip, as before. A short one that is slow for a moment loses half.
 **A sender that uses less than half the rate did not make a queue by it.** Its
 rate stays, unless enough came through a queue to say what the path carries, or
 many packets were lost. The start goes on too.
+
+**What came late without a queue to explain it says nothing of the path.** A
+packet that waited in a queue had ahead of it what leaves the queue in that
+time, and all of that is acknowledged between when it was sent and when its own
+acknowledgement comes. If less than three quarters of it was, the path or a
+machine stood still, and handed out late what had come meanwhile. The rate at
+which it did does not bring the held one down. A packet that waited for more
+than 250 ms was in a queue, whatever came: where a link gets narrower, a rate
+measured too high explains nothing either, and without this limit such a link
+kept a queue of 0.9 s.
 
 **The controller is tested on a clock of its own.** Both ends of QUIC, the
 controller and the judgement that holds frames back are the real ones; time,
@@ -116,6 +147,19 @@ five runs with other sizes and pauses:
 - *Counting gaps between acknowledgements of up to 25 ms* where the round trip
   is shorter. Narrow links near by are found sooner, and a host whose
   processors are taken looks like one: its rate fell to 1.4 Mbit/s.
+- *Letting the rate grow while a stream uses little of it.* Each way tried makes
+  a queue on a narrow link or does nothing where it is wanted:
+  - *Always*: a film over 2.5 Mbit/s and 5 ms leaves out 154 frames instead of
+    13 and frames of one size 457 instead of 26, some of them 0.9 s old.
+  - *Back to what it was before it fell*: a desktop over the same link has
+    frames 175 ms old instead of 71.
+  - *Up to what was seen to come through in the last 30 seconds, by packets sent
+    one after another for 20 ms, forgotten when the rate falls*: the best of
+    them. After ten seconds at 2.5 Mbit/s a desktop over 100 ms is back at 20
+    in 26 seconds instead of 45. Over 2.5 Mbit/s and 260 ms its frames are
+    165 ms old instead of 150, and a film leaves out 11 frames instead of 4.
+    And a stream of small frames, as the one of 15:08:46, never sends for 20 ms
+    and so gains nothing.
 - *A higher priority for the threads that encode and send.* Not needed for
   what is above, by the table of the shortest round trip. A host that is held
   up for longer than a frame lasts still loses that frame. In the roadmap.
@@ -126,12 +170,18 @@ five runs with other sizes and pauses:
   larger than that. What is behind it waits as long.
 - A short path that really becomes ten times narrower is followed in two or
   three rounds of 50 ms instead of one.
-- A path that is slow for 200 ms still lowers the rate, and the host goes up
-  by a step a second from there.
+- A path that is slow for 200 ms still lowers the rate of a film, which has
+  large frames in such a spell, and the host goes up by a step a second from
+  there.
+- A path near by that becomes ten times narrower at once has a longer queue in
+  the first second: one frame in 200 of a film was 0.65 s old where it was
+  0.08, if the path is itself again after three seconds.
 - A screen that stands still keeps a rate that may be old. If the path has
   become narrower meanwhile, its first large frame finds out, with a queue.
 - After a real fall, the rate of a stream that uses less than half of it still
-  does not grow.
+  does not grow. What that costs is little while the stream takes little: its
+  frames are small, and once it takes more the rate grows by 5% each round
+  trip and the host by a step a second.
 - The rate control of the host is copied into the simulation in a few lines,
   since `cast-transport` cannot use `cast-session`.
 
@@ -154,10 +204,10 @@ Mbit/s, and how old 19 frames in 20 were at the most on arrival, in ms.
 | Near, a host held up for 15 ms every 25 | frames of one size | 0, 0 s, 20.0, 26 | 0, 0 s, 20.0, 24 |
 | Near, 8 Mbit/s for 80 ms every 4 s | a film | 39, 43 s, 5.2, 52 | 0, 0 s, 20.0, 23 |
 | Near, 8 Mbit/s for 80 ms every 4 s | a desktop | 107, 11 s, 6.2, 17 | 0, 0 s, 20.0, 17 |
-| Near, 8 Mbit/s for 80 ms every 4 s | frames of one size | 239, 47 s, 5.2, 30 | 2, 5 s, 14.0, 20 |
-| Near, 8 Mbit/s for 200 ms every 5 s | a film | 42, 44 s, 4.4, 60 | 16, 40 s, 5.8, 61 |
-| Near, 8 Mbit/s for 200 ms every 5 s | a desktop | 188, 35 s, 6.0, 18 | 102, 41 s, 6.1, 22 |
-| Near, 8 Mbit/s for 200 ms every 5 s | frames of one size | 226, 46 s, 5.7, 33 | 51, 44 s, 5.8, 26 |
+| Near, 8 Mbit/s for 80 ms every 4 s | frames of one size | 239, 47 s, 5.2, 30 | 1, 5 s, 14.5, 20 |
+| Near, 8 Mbit/s for 200 ms every 5 s | a film | 42, 44 s, 4.4, 60 | 19, 40 s, 5.8, 62 |
+| Near, 8 Mbit/s for 200 ms every 5 s | a desktop | 188, 35 s, 6.0, 18 | 0, 0 s, 20.0, 17 |
+| Near, 8 Mbit/s for 200 ms every 5 s | frames of one size | 226, 46 s, 5.7, 33 | 56, 44 s, 4.9, 28 |
 | 50 Mbit/s, 4 ms, room for 32 kB | a film | 28, 0 s, 20.0, 49 | 0, 0 s, 20.0, 36 |
 | 50 Mbit/s, 4 ms, room for 32 kB | a desktop | 104, 4 s, 13.7, 9 | 0, 0 s, 20.0, 9 |
 | 50 Mbit/s, 4 ms, room for 32 kB | frames of one size | 258, 0 s, 20.0, 28 | 0, 0 s, 20.0, 15 |
@@ -174,6 +224,27 @@ Mbit/s, and how old 19 frames in 20 were at the most on arrival, in ms.
 | 2.5 Mbit/s, 260 ms | a desktop | 0, 50 s, 1.5, 150 | 0, 50 s, 1.5, 150 |
 | 2.5 Mbit/s, 260 ms | frames of one size | 123, 50 s, 1.2, 248 | 78, 50 s, 1.2, 245 |
 
+**A path that stands still**, 5 ms and otherwise as near, about every ten
+seconds for 120 or 60 ms and every 15 for 1.5 s, and carries 8 Mbit/s for the
+50 ms after it. "Window" is a film in a window, 3 Mbit/s however much is asked
+for. The first column has the controller of before, the second all of this
+decision but the rule for such paths. In the last number it is 199 frames in
+200 here.
+
+| Stands still for | Stream | Before | Without the rule | Now |
+|---|---|---|---|---|
+| 120 ms | a window | 2, 36 s, 7.8, 129 | 2, 25 s, 7.2, 129 | 0, 0 s, 20.0, 129 |
+| 120 ms | a desktop | 100, 17 s, 6.4, 128 | 0, 0 s, 20.0, 132 | 0, 0 s, 20.0, 124 |
+| 120 ms | frames of one size | 105, 23 s, 6.4, 155 | 21, 1 s, 18.9, 35 | 20, 1 s, 18.9, 40 |
+| 60 ms | a window | 0, 0 s, 20.0, 56 | 0, 31 s, 12.8, 55 | 0, 0 s, 20.0, 55 |
+| 1.5 s | a window | 310, 28 s, 5.4, 1419 | 254, 18 s, 13.4, 1403 | 254, 18 s, 13.4, 1403 |
+| 1.5 s | a desktop | 329, 18 s, 5.8, 2069 | 206, 0 s, 20.0, 1730 | 192, 0 s, 20.0, 1803 |
+
+On the links of 10 and 2.5 Mbit/s of the table above, and at 100 ms and with
+30 ms of jitter, the rule changes nothing. Where a path near by gets narrower
+for good, to 8 Mbit/s, frames of one size leave out 56 instead of 43 of 3000,
+and a film 30 instead of 41 of 1200.
+
 A film that is stopped after ten seconds, on a host that pauses for 400 ms
 every one or two seconds: 278 left out, 24 s, 0.2 Mbit/s before; 0 seconds and
 20 Mbit/s after.
@@ -188,7 +259,73 @@ with what may be in flight alone as it was, 67%.
 
 Each rule was taken out in turn, and tests failed for each.
 
-**Not measured yet**: a host with NVENC, `cast-link` and a client end to end,
-as in [ADR 0039](0039-an-encoder-that-keeps-to-its-rate.md). The two tests of
+The rule on a path that stood still was: without it two simulated tests and one
+of the controller fail, and without its limit of 250 ms another one.
+
+**Not measured yet**, because the machine was in use: a host with NVENC,
+`cast-link` and a client end to end, as in
+[ADR 0039](0039-an-encoder-that-keeps-to-its-rate.md), and the test on real
+sockets with every processor taken twice over. What is said above of narrow
+links comes from the simulation. The two tests of
 [ADR 0019](0019-congestion-control-for-video.md) over a distant link and a
 narrow one pass as they did.
+
+### How to measure what is left
+
+Both sides are built once, `before` from commit 949e091 and `after` from this
+one, on a machine on which nobody works or streams:
+
+```sh
+cargo build --release --locked -p cast-host -p cast-client -p cast-link
+```
+
+The programs run away from the desktop and from the user's own settings, each
+with a home of its own, and the two are paired once:
+
+```sh
+T=$(mktemp -d); mkdir "$T"/{host,client,link}
+apart() { home=$T/$1; shift; env -i PATH="$PATH" LANG=C.UTF-8 HOME="$home" \
+  XDG_RUNTIME_DIR="$home" DBUS_SESSION_BUS_ADDRESS= RUST_LOG=debug "$@"; }
+
+apart host ./cast-host --listen 127.0.0.1:48511 --test-pattern --no-sound --no-direct --pair
+apart client ./cast-client --pair CODE 127.0.0.1:48511 --no-window --no-direct
+```
+
+A run is these three, the client for 32 seconds, with the fingerprint that the
+host prints:
+
+```sh
+apart host ./cast-host --listen 127.0.0.1:48511 --test-pattern --width 1920 --height 1080 \
+  --no-sound --no-direct --bitrate 20
+apart link ./cast-link --listen 127.0.0.1:48512 --host 127.0.0.1:48511 LINK
+apart client timeout -s INT 32 ./cast-client 127.0.0.1:48512 --fingerprint FINGERPRINT \
+  --no-window --no-direct
+```
+
+`LINK` is one of these. The third takes `--bitrate 8` at the host:
+
+```sh
+--rate 2.5 --delay 130 --lose-one-in 50
+--rate 2.5 --delay 15 --lose-one-in 50 --in-bursts-of 5
+--rate 20 --delay 130 --rate-at 10=2.5 --rate-at 20=20
+--rate 20 --delay 50
+```
+
+Three runs a side, the sides in turn. The logs in the homes have a line
+`client stream` a second (`fps`, `latency_ms`), `client stream finished`
+(`frames_presented`), `host stream` (`mbit`, `asked_mbit`,
+`skipped_for_connection`) and one for each `the encoder is asked for another
+rate`: the columns of the table of ADR 0039. The pairing was tried like this,
+the runs were not.
+
+The test on real sockets, twenty times beside 32 busy loops:
+
+```sh
+cargo test --release --locked -p cast-transport --lib --no-run
+for i in $(seq 32); do (while :; do :; done) & done
+for i in $(seq 20); do
+  cargo test --release --locked -p cast-transport --lib -- \
+    a_stream_over_a_short_link_leaves_out_no_frame_that_the_link_carries
+done
+kill $(jobs -p)
+```

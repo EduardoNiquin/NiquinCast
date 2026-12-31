@@ -744,13 +744,24 @@ Then:
         2.5 Mbit/s at 260 ms losing one in 50 and at 30 ms in bursts, 20
         that narrow to 2.5 and widen again, and 20 at 100 ms, as in
         [ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md). The
-        machine was in use when this was built
-  - [ ] Looked at in a real trial: a film and a game at full screen, a
-        desktop left alone for half an hour and then used, and what the log
-        says at `the rate comes down to what came through a queue`
-  - [ ] The rate grows back while a stream uses less than half of it. After a
-        real fall that of a desktop stays where it fell to, and its next
-        large frame takes as long as that rate says
+        machine was in use when this was built. The commands are at the end
+        of ADR 0086
+  - [ ] `a_stream_over_a_short_link_leaves_out_no_frame_that_the_link_carries`
+        twenty times with every processor taken twice over, by the commands
+        at the end of ADR 0086
+  - [x] A path or a machine that stood still for a moment is not taken for a
+        queue. In a real trial that took the rate from 114 to 10.8 Mbit/s
+        in 0.3 s, and the stream, which used 3, needed 38 s to be asked for
+        20 again
+  - [ ] Looked at in a real trial with that: a film and a game at full
+        screen, a desktop left alone for half an hour and then used, and what
+        the log says at `the rate comes down to what came through a queue`.
+        What stood still in the trial of 2026-12-31 at 15:08:46 is not known
+  - [ ] The rate grows back while a stream uses less than half of it, without
+        a queue on narrow links. After a real fall that of a desktop stays
+        where it fell to. Growing up to what was seen to come through lately
+        came closest, and made frames over 2.5 Mbit/s and 260 ms 15 ms older
+        (ADR 0086)
   - [ ] The threads that capture, encode and send go ahead of others on a
         host whose processors are taken. With a browser on ten of sixteen
         threads the screen gave 34 pictures a second in the median and

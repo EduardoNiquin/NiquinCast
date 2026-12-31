@@ -645,7 +645,9 @@ These gaps are deliberate and are closed by the step that first needs them.
   back those after it. What came through a queue halves the rate at the most
   for each 25 ms it took, and a sender that uses little of its rate is not
   slowed down by a late packet, so a screen that stands still keeps what its
-  path was found to carry ([ADR 0086](adr/0086-a-rate-that-holds.md),
+  path was found to carry. What comes late with too little ahead of it to
+  have been a queue, after a path or a machine stood still, slows nobody
+  down ([ADR 0086](adr/0086-a-rate-that-holds.md),
   [ADR 0037](adr/0037-a-connection-that-keeps-to-its-path.md),
   [ADR 0041](adr/0041-a-start-judged-by-what-came-through.md),
   [ADR 0052](adr/0052-a-queue-that-has-drained.md)). A frame that loses a packet waits a round trip for its
