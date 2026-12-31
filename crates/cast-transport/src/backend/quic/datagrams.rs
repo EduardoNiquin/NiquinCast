@@ -5,14 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use quinn::congestion::Controller;
 
 use super::code::{self, Encoder, Shape};
 use super::config::MAX_ACK_DELAY;
 use super::congestion::RealTimeController;
 use super::fragment::HEADER_LEN;
 use super::line::Line;
-use super::loss::{Counts, LossEstimate, Losses, Told};
+use super::loss::{Counts, LossEstimate, Losses};
 use super::outgoing::Outgoing;
 use super::patience::while_acknowledging;
 use super::queueing::{PathState, Queueing};
@@ -22,6 +21,13 @@ use crate::TransportError;
 /// How often the state of the path is written to the log, while somebody
 /// asks whether the connection is congested.
 const PATH_LOG_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How soon what waits for QUIC has to have left for the next message not to
+/// be held back for it. A host looks again at a connection that was
+/// congested after 5 ms, and takes some more to encode the frame it held:
+/// one that is let go now reaches a sender that has nothing left to send
+/// (ADR 0086).
+const SOON: Duration = Duration::from_millis(8);
 
 /// How often a close looks whether every datagram has left.
 const DRAIN_INTERVAL: Duration = Duration::from_millis(2);
@@ -82,7 +88,7 @@ impl Datagrams {
         let counts = Counts {
             sent: path.sent_packets,
             lost: path.lost_packets,
-            told: told(line.connection.congestion_state()).unwrap_or_default(),
+            told: controller_of(&line.connection).map_or_default(|controller| controller.told()),
         };
         let losses = self.loss.observe(counts, Instant::now());
         self.losses = losses;
@@ -125,25 +131,14 @@ impl Datagrams {
 
         let now = Instant::now();
         let path = self.line.connection.stats().path;
-        // The round trip of the last packet acknowledged, not the smoothed
-        // one: a host that holds its frames back while packets queue sends
-        // little, and the smoothed round trip, which only moves as packets
-        // are acknowledged, would keep a queue that has drained for seconds
-        // (ADR 0037).
-        let round_trip = newest_round_trip(&self.line.connection).unwrap_or(path.rtt);
         // What QUIC holds back for a moment as it paces its packets is not
-        // counted: the window holds back what is more than it allows in
-        // flight, which `in_flight` says.
+        // counted: `in_flight` says when it is more than the path takes.
         let waiting = self.outgoing.waiting();
-        // What left less than a round trip ago, and the time a peer may
-        // wait before it acknowledges, may not have been acknowledged.
-        let in_flight = self.outgoing.in_flight(now, round_trip + MAX_ACK_DELAY);
-        let state = PathState {
-            waiting,
-            in_flight,
-            congestion_window: path.cwnd,
-            round_trip,
+        let in_flight = |on_its_way| self.outgoing.in_flight(now, on_its_way);
+        let Some(controller) = controller_of(&self.line.connection) else {
+            return false;
         };
+        let state = state_of(&controller, path.rtt, waiting, in_flight);
         let backed_up = self.queueing.is_backed_up(state, now);
         // What the path is like explains most of what a stream does on it,
         // and it is the sending side that knows.
@@ -151,9 +146,11 @@ impl Datagrams {
             self.path_logged = now;
             tracing::debug!(
                 round_trip_ms = path.rtt.as_millis(),
-                newest_round_trip_ms = round_trip.as_millis(),
+                newest_round_trip_ms = state.round_trip.as_millis(),
                 congestion_window = path.cwnd,
                 waiting,
+                in_flight = state.in_flight,
+                may_be_in_flight = state.may_be_in_flight,
                 backed_up,
                 lost_packets = path.lost_packets,
                 sent_packets = path.sent_packets,
@@ -170,7 +167,8 @@ impl Datagrams {
     /// What the congestion controller of the connection found the path to
     /// carry, less what the parity and the headers of datagrams take of it.
     pub(super) fn capacity(&self) -> Option<u64> {
-        messages_carried(self.line.connection.congestion_state(), &self.carried)
+        let controller = controller_of(&self.line.connection)?;
+        messages_carried(&controller, &self.carried)
     }
 
     /// Waits until every datagram has left, or the connection has ended.
@@ -238,35 +236,47 @@ impl Carried {
     }
 }
 
+/// The state of a path for [`Queueing`], as `controller` found it: with a
+/// smoothed round trip of `smoothed`, `waiting` bytes that QUIC has yet to
+/// take, and what `in_flight` says of the bytes that left within a time.
+pub(super) fn state_of(
+    controller: &RealTimeController,
+    smoothed: Duration,
+    waiting: u64,
+    in_flight: impl FnOnce(Duration) -> u64,
+) -> PathState {
+    // The round trip of the last packet acknowledged, not the smoothed one: a
+    // host that holds its frames back while packets queue sends little, and
+    // the smoothed round trip, which only moves as packets are acknowledged,
+    // would keep a queue that has drained for seconds (ADR 0037).
+    let round_trip = controller.newest_round_trip().unwrap_or(smoothed);
+    PathState {
+        waiting,
+        leaves_soon: controller.carries_in(SOON),
+        // What left less than a round trip ago, and the time a peer may wait
+        // before it acknowledges, may not have been acknowledged.
+        in_flight: in_flight(round_trip + MAX_ACK_DELAY),
+        may_be_in_flight: controller.may_be_unacknowledged(),
+        round_trip,
+    }
+}
+
 /// What a connection whose congestion controller is `controller` carries of
 /// messages, when `carried` says how much of its bytes were messages.
-fn messages_carried(controller: Box<dyn Controller>, carried: &Carried) -> Option<u64> {
-    // Every connection of this transport is given this controller.
-    let controller = controller
-        .into_any()
-        .downcast::<RealTimeController>()
-        .ok()?;
+fn messages_carried(controller: &RealTimeController, carried: &Carried) -> Option<u64> {
     controller.carried().map(|bits| carried.of(bits))
 }
 
 /// The round trip of the last packet acknowledged on `connection`. The time
 /// that the peer let pass before it said so is part of it.
 pub(super) fn newest_round_trip(connection: &quinn::Connection) -> Option<Duration> {
-    let controller = connection
-        .congestion_state()
-        .into_any()
-        .downcast::<RealTimeController>()
-        .ok()?;
-    controller.newest_round_trip()
+    controller_of(connection)?.newest_round_trip()
 }
 
-/// What `controller` was told of the packets lost and acknowledged.
-fn told(controller: Box<dyn Controller>) -> Option<Told> {
-    let controller = controller
-        .into_any()
-        .downcast::<RealTimeController>()
-        .ok()?;
-    Some(controller.told())
+/// The congestion controller of `connection` as it is now. Every connection
+/// of this transport is given one of these.
+fn controller_of(connection: &quinn::Connection) -> Option<Box<RealTimeController>> {
+    connection.congestion_state().into_any().downcast().ok()
 }
 
 #[cfg(test)]
@@ -299,10 +309,14 @@ mod tests {
         }
         let found = RealTimeController::found(1_000_000);
         let starting = Arc::new(RealTimeControllers::default()).build(Instant::now(), 1_200);
+        let starting = starting
+            .into_any()
+            .downcast::<RealTimeController>()
+            .unwrap();
 
-        let messages = messages_carried(Box::new(found), &carried).unwrap();
+        let messages = messages_carried(&found, &carried).unwrap();
 
         assert!((3_990_000..=4_010_000).contains(&messages), "{messages}");
-        assert_eq!(messages_carried(starting, &carried), None);
+        assert_eq!(messages_carried(&starting, &carried), None);
     }
 }

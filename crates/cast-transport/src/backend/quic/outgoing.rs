@@ -60,9 +60,35 @@ struct Counters {
     waiting: AtomicU64,
     /// Bytes of datagrams sent again since the sending half last asked.
     repaired: AtomicU64,
-    /// When the last datagram of each message was given to QUIC, and the
-    /// bytes of its datagrams, the oldest first.
-    given: Mutex<VecDeque<(Instant, u64)>>,
+    given: Mutex<Given>,
+}
+
+/// When the last datagram of each message was given to QUIC, and the bytes
+/// of its datagrams, the oldest first.
+#[derive(Debug, Default)]
+pub(super) struct Given(VecDeque<(Instant, u64)>);
+
+impl Given {
+    /// Takes note that `bytes` of datagrams left at `now`.
+    pub(super) fn left(&mut self, bytes: u64, now: Instant) {
+        if self.0.len() >= REMEMBERED {
+            self.0.pop_front();
+        }
+        self.0.push_back((now, bytes));
+    }
+
+    /// Bytes of the messages that left less than `on_its_way` before `now`,
+    /// and forgets the others.
+    pub(super) fn in_flight(&mut self, now: Instant, on_its_way: Duration) -> u64 {
+        while self
+            .0
+            .front()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= on_its_way)
+        {
+            self.0.pop_front();
+        }
+        self.0.iter().map(|(_, bytes)| bytes).sum()
+    }
 }
 
 /// The connection ended, and with it the task that sent its datagrams.
@@ -154,14 +180,7 @@ impl Outgoing {
     /// Bytes of the messages whose last datagram QUIC was given less than
     /// `on_its_way` before `now`: what may not have been acknowledged yet.
     pub(super) fn in_flight(&self, now: Instant, on_its_way: Duration) -> u64 {
-        let mut given = self.counters.lock();
-        while given
-            .front()
-            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= on_its_way)
-        {
-            given.pop_front();
-        }
-        given.iter().map(|(_, bytes)| bytes).sum()
+        self.counters.lock().in_flight(now, on_its_way)
     }
 }
 
@@ -263,14 +282,10 @@ fn stop(queues: &mut Queues, counters: &Counters) {
 impl Counters {
     /// Takes note that `bytes` of datagrams left now.
     fn left(&self, bytes: u64) {
-        let mut given = self.lock();
-        if given.len() >= REMEMBERED {
-            given.pop_front();
-        }
-        given.push_back((Instant::now(), bytes));
+        self.lock().left(bytes, Instant::now());
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, u64)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Given> {
         self.given.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

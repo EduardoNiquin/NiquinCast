@@ -4,11 +4,13 @@
 //! Two things show that messages are being produced faster than the
 //! connection carries them:
 //!
-//! - **More in flight than the congestion window, or datagrams that wait
-//!   for QUIC to take them.** QUIC sends what the window allows; the rest
+//! - **More in flight than the path holds, or datagrams that wait for QUIC
+//!   to take them.** QUIC sends what the congestion window allows; the rest
 //!   waits at the sender, and a message sent now would wait behind it. A
 //!   message counts as in flight for a round trip after it left, until it
-//!   may have been acknowledged.
+//!   may have been acknowledged. What waits and leaves within a moment does
+//!   not count: a large message on its way over a fast path is no queue
+//!   (ADR 0086).
 //! - **A round trip well above the shortest seen.** Packets are waiting in a
 //!   queue somewhere along the path.
 
@@ -29,11 +31,13 @@ pub(super) struct PathState {
     /// Bytes of datagrams handed to the connection that wait for QUIC to
     /// take them, behind more than it holds.
     pub(super) waiting: u64,
+    /// How many bytes may wait and still have left within a moment.
+    pub(super) leaves_soon: u64,
     /// Bytes of the messages that left less than a round trip ago, which
     /// may not have been acknowledged yet.
     pub(super) in_flight: u64,
-    /// Bytes QUIC allows on the network at once.
-    pub(super) congestion_window: u64,
+    /// How many may be in flight, counted so, before any waits.
+    pub(super) may_be_in_flight: u64,
     /// The round trip of the packet sent last of those acknowledged: what
     /// the path takes now, which a smoothed round trip says only after many
     /// more packets.
@@ -51,7 +55,7 @@ impl Queueing {
     /// whose path is in the state `path` at `now`.
     pub(super) fn is_backed_up(&mut self, path: PathState, now: Instant) -> bool {
         let floor = self.round_trip.observe(path.round_trip, now);
-        if path.waiting > 0 {
+        if path.waiting > path.leaves_soon {
             return true;
         }
         // With nothing in flight nothing of ours is queueing, whatever the
@@ -59,7 +63,7 @@ impl Queueing {
         if path.in_flight == 0 {
             return false;
         }
-        let waiting_to_be_sent = path.in_flight > path.congestion_window;
+        let waiting_to_be_sent = path.in_flight > path.may_be_in_flight;
         let queued_on_the_path = path.round_trip > floor + floor / 4 + ROUND_TRIP_SLACK;
         waiting_to_be_sent || queued_on_the_path
     }
@@ -101,8 +105,9 @@ mod tests {
 
     const CALM: PathState = PathState {
         waiting: 0,
+        leaves_soon: 1_000,
         in_flight: 1_000,
-        congestion_window: 10_000,
+        may_be_in_flight: 10_000,
         round_trip: Duration::from_millis(100),
     };
 
@@ -116,7 +121,7 @@ mod tests {
         };
         let slow = PathState {
             round_trip: CALM.round_trip * 10,
-            congestion_window: 0,
+            may_be_in_flight: 0,
             ..idle
         };
 
@@ -138,7 +143,17 @@ mod tests {
     }
 
     #[test]
-    fn more_in_flight_than_the_congestion_window_is_a_queue() {
+    fn datagrams_that_will_have_left_in_a_moment_are_no_queue() {
+        let waiting = PathState {
+            waiting: CALM.leaves_soon,
+            ..CALM
+        };
+
+        assert!(!Queueing::default().is_backed_up(waiting, Instant::now()));
+    }
+
+    #[test]
+    fn more_in_flight_than_there_may_be_is_a_queue() {
         let mut queueing = Queueing::default();
         let now = Instant::now();
         let full = PathState {

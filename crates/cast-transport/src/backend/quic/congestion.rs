@@ -7,13 +7,16 @@
 //! keeps a stream far below what the path carries (ADR 0019).
 //!
 //! This one goes by delay instead. It holds a rate, and allows in flight
-//! twice what that rate carries in the shortest round trip. A lost packet
+//! twice what that rate carries in the shortest round trip, or what it
+//! carries in the round trip there is where that is longer. A lost packet
 //! alone does not lower it: it goes down once per round trip while packets
 //! queue, or while many are lost, by a little or to what came through the
 //! queue, and it goes up while the window is what holds the sender back, or
-//! while the sender uses half the rate or more. A sender that follows the
+//! while the sender uses half the rate or more. While the sender uses less,
+//! a round trip that took long says nothing. A sender that follows the
 //! rate, as a host does, never fills the window, and finds out that the
-//! path carries more by using what it is given (ADR 0027, ADR 0037).
+//! path carries more by using what it is given (ADR 0027, ADR 0037). The
+//! tests in `tests/simulated.rs` run it on paths of many kinds (ADR 0086).
 
 use std::any::Any;
 use std::sync::Arc;
@@ -83,6 +86,14 @@ const SHORTEST_ROUND: Duration = Duration::from_millis(50);
 /// QUIC sends. Fewer are a keyframe's last packets, or a round trip that
 /// jittered, and say nothing of the path.
 const LEAST_QUEUED: u64 = 4 * 1_200;
+
+/// How long packets have to have come through a queue for the rate that they
+/// came at to halve the one that is held: twice as long to come down to a
+/// quarter. A path that carries a tenth for 50 ms, as a radio does now and
+/// then, looks like one that got ten times narrower until those are over. On
+/// a path whose round trip is long one round trip tells them apart (ADR
+/// 0086).
+const TO_HALVE: Duration = Duration::from_millis(25);
 
 /// The bytes acknowledged together that say how long the path was busy have
 /// to be more than these: one packet. A peer acknowledges every second
@@ -191,6 +202,14 @@ impl Estimate {
     }
 
     /// The bytes that may be in flight, for packets of `mtu` bytes.
+    ///
+    /// The shortest round trip is one that nothing held up. On a short path
+    /// what is acknowledged takes several times as long, for the radio, the
+    /// two machines and the time a peer lets pass, and a window for the
+    /// shortest one lets through a fraction of the rate (ADR 0086). So it
+    /// also holds what the rate carries in the round trip there is, up to
+    /// what [`unacknowledged_for`](Self::unacknowledged_for) says: a queue
+    /// it makes then stays below [`QUEUE_LIMIT`].
     fn window(&self, mtu: u64) -> u64 {
         // The rate cannot grow past a ceiling to make the window of a short
         // path hold what waits to be acknowledged. That is all the time there.
@@ -199,7 +218,14 @@ impl Estimate {
         } else {
             self.floor
         };
-        window(self.rate, round_trip, mtu)
+        let there_is = self.round_trip.min(self.unacknowledged_for());
+        window(self.rate, round_trip, mtu).max(carried_in(there_is, self.rate))
+    }
+
+    /// How long a packet may go unacknowledged on a path without a queue:
+    /// the shortest round trip, and the time a peer may let pass.
+    fn unacknowledged_for(&self) -> Duration {
+        self.floor + MAX_ACK_DELAY
     }
 
     /// Takes note of `bytes` acknowledged at `now`, of a packet sent at
@@ -331,16 +357,32 @@ impl Estimate {
                     .saturating_mul(LOSS_LIMIT.0);
         let used = per_second(acknowledged, lasted).saturating_mul(USED_TO_GROW.1)
             >= self.rate.saturating_mul(USED_TO_GROW.0);
+        // Packets that waited in a queue left it at the rate the path
+        // carries. A rate far above it, as one that grew while the sender
+        // used half of it, or doubled at the start, or one that the path
+        // narrowed under, comes down to it at once instead of a little each
+        // round trip while the queue fills.
+        let carried = through_a_queue
+            .and_then(|queued| queued.lowers(self.rate))
+            .filter(|&carried| carried < self.rate);
+        // A sender that leaves most of the rate unused did not make a queue
+        // by it. Unless enough came through one to tell, what held its few
+        // packets up is something else, and nothing would ever bring the rate
+        // of a screen that stands still up again (ADR 0086).
+        let queued = queued && (used || held_back || carried.is_some());
         if queued || losing || marked {
             let mut rate = scale(self.rate, BACK_OFF);
-            // Packets that waited in a queue left it at the rate the path
-            // carries. A rate far above it, as one that grew while the
-            // sender used half of it, or doubled at the start, or one that
-            // the path narrowed under, comes down to it at once instead of
-            // a little each round trip while the queue fills.
-            let carried = through_a_queue.and_then(Queued::rate);
-            if let Some(carried) = carried {
-                rate = rate.min(carried);
+            if let Some(carried) = carried
+                && carried < rate
+            {
+                tracing::debug!(
+                    from = self.rate,
+                    to = carried,
+                    round_trip_ms = self.round_trip.as_millis(),
+                    floor_ms = self.floor.as_millis(),
+                    "the rate comes down to what came through a queue"
+                );
+                rate = carried;
             }
             // A rate that doubled until the window it gave was too much for
             // the path is far above what the path carries. On a path that
@@ -416,6 +458,15 @@ impl Round {
 }
 
 impl Queued {
+    /// What a rate of `held` comes down to by what came through the queue, if
+    /// enough did to tell: no further than by half for each [`TO_HALVE`].
+    fn lowers(self, held: u64) -> Option<u64> {
+        let halvings = self.busy.as_millis() / TO_HALVE.as_millis();
+        let halvings = u32::try_from(halvings).unwrap_or(u32::MAX);
+        let lowest = held.checked_shr(halvings).unwrap_or(0);
+        self.rate().map(|carried| carried.max(lowest))
+    }
+
     /// Bytes a second that came through the queue, if enough did to tell.
     fn rate(self) -> Option<u64> {
         (self.bytes >= LEAST_QUEUED && !self.busy.is_zero())
@@ -493,6 +544,19 @@ impl RealTimeController {
     /// drained. None before the first acknowledgement.
     pub(super) fn newest_round_trip(&self) -> Option<Duration> {
         self.estimate.newest()
+    }
+
+    /// The bytes that may be unacknowledged without any of them waiting at
+    /// this end, counted for as long as a peer may take to say that they
+    /// came: what the window lets out, or what the rate carries in that time.
+    pub(super) fn may_be_unacknowledged(&self) -> u64 {
+        self.window()
+            .max(self.carries_in(self.estimate.unacknowledged_for()))
+    }
+
+    /// The bytes the path is believed to carry in `time`.
+    pub(super) fn carries_in(&self, time: Duration) -> u64 {
+        carried_in(time, self.estimate.rate)
     }
 
     /// What it was told of the packets lost and acknowledged so far.
@@ -673,6 +737,36 @@ mod tests {
         assert_eq!(path.estimate.window(MTU), 125_000);
         path.estimate.floor = FAR;
         assert_eq!(path.estimate.window(MTU), 1_350_000);
+    }
+
+    #[test]
+    fn a_window_on_a_short_path_holds_what_its_round_trip_takes_now_but_no_queue() {
+        let mut path = Path::new(5 * MS);
+        path.estimate.rate = 2_500_000;
+        assert_eq!(path.estimate.window(MTU), 25_000);
+
+        // What two machines and a radio add to the shortest round trip.
+        path.estimate.round_trip = 15 * MS;
+        assert_eq!(path.estimate.window(MTU), 37_500);
+        path.estimate.round_trip = 200 * MS;
+        assert_eq!(path.estimate.window(MTU), 75_000);
+    }
+
+    #[test]
+    fn a_path_that_was_slow_for_a_moment_halves_the_rate_at_the_most() {
+        let mut path = Path::new(FAR);
+        found_at_four_megabits(&mut path);
+
+        // 48 ms of a queue at 100 kB a second, a fifth of the rate.
+        for _ in 0..2 {
+            path.now += 24 * MS;
+            path.acknowledge(2 * MTU, FAR + 100 * MS);
+        }
+        path.now += FAR + 100 * MS;
+        path.acknowledge(0, FAR + 100 * MS);
+        path.estimate.end_round_if_due(path.now);
+
+        assert_eq!(path.rate(), 2 * INITIAL_RATE);
     }
 
     #[test]
@@ -899,12 +993,13 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_met_a_queue_it_did_not_fill_only_slows_down() {
+    fn a_late_round_trip_that_carried_little_neither_slows_a_stream_nor_ends_its_start() {
         let mut path = Path::new(FAR);
 
         path.round(10_000, FAR + 40 * MS, false);
 
-        assert_eq!(path.rate(), INITIAL_RATE * 85 / 100);
+        assert_eq!(path.rate(), INITIAL_RATE);
+        assert!(path.estimate.starting);
     }
 
     /// The packets of 2 Mbit/s, one every 4.8 ms, that waited `waited` in
@@ -1013,7 +1108,7 @@ mod tests {
         }
         path.estimate.end_round_if_due(path.now);
 
-        assert_eq!(path.rate(), 4 * INITIAL_RATE * 85 / 100);
+        assert_eq!(path.rate(), 4 * INITIAL_RATE);
     }
 
     #[test]
@@ -1031,7 +1126,7 @@ mod tests {
         path.estimate.batch_ended(path.now);
         path.estimate.end_round_if_due(path.now);
 
-        assert_eq!(path.rate(), 4 * INITIAL_RATE * 85 / 100);
+        assert_eq!(path.rate(), 4 * INITIAL_RATE);
     }
 
     #[test]
@@ -1150,10 +1245,9 @@ mod tests {
     fn the_rate_never_falls_below_the_least() {
         let mut path = Path::new(FAR);
 
-        // Long enough for the shortest round trip to be forgotten, from
-        // a sender that uses too little of the rate to make it grow then.
         for _ in 0..100 {
-            path.round(1_000, FAR + 100 * MS, false);
+            path.estimate.lost(12_000);
+            path.round(1_000, FAR, true);
         }
 
         assert_eq!(path.rate(), LEAST_RATE);
