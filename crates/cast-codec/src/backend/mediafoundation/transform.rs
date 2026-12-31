@@ -29,6 +29,10 @@ use windows::Win32::Media::MediaFoundation::{
     eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncH264VProfile_High,
     eAVEncH265VProfile_Main_420_8,
 };
+#[cfg(all(test, feature = "ffmpeg"))]
+use windows::Win32::Media::MediaFoundation::{
+    eAVEncCommonRateControlMode_LowDelayVBR, eAVEncCommonRateControlMode_UnconstrainedVBR,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
 
@@ -240,6 +244,16 @@ impl Mft {
         let (what, mode) = match control {
             Control::Capped => (CAPPED, eAVEncCommonRateControlMode_PeakConstrainedVBR),
             Control::Constant => ("a constant rate", eAVEncCommonRateControlMode_CBR),
+            #[cfg(all(test, feature = "ffmpeg"))]
+            Control::Mean => (
+                "a rate with a mean alone",
+                eAVEncCommonRateControlMode_UnconstrainedVBR,
+            ),
+            #[cfg(all(test, feature = "ffmpeg"))]
+            Control::ShortDelay => (
+                "a rate for a short delay",
+                eAVEncCommonRateControlMode_LowDelayVBR,
+            ),
         };
         let mode = mode.0.cast_unsigned();
         self.wish(what, &CODECAPI_AVEncCommonRateControlMode, mode)

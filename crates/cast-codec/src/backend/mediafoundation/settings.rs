@@ -1,8 +1,9 @@
 //! What an encoder is asked for besides its rate: what makes a picture finer
 //! or a frame sooner.
 //!
-//! These are what a trial on a card may change, and [`Settings::of`] is the one
-//! place to put what it finds.
+//! These are what a trial on a card may change. The table of
+//! `tests/quality.rs` says what each is worth, for those here and for some
+//! others, and [`Settings::of`] is the one place to put what it finds.
 
 use cast_frame::Codec;
 
@@ -13,6 +14,12 @@ pub(super) enum Control {
     Capped,
     /// To the same all the time.
     Constant,
+    /// To a mean alone.
+    #[cfg(all(test, feature = "ffmpeg"))]
+    Mean,
+    /// To a mean, in the way that is there for a short delay.
+    #[cfg(all(test, feature = "ffmpeg"))]
+    ShortDelay,
 }
 
 /// What an encoder is asked for.

@@ -7,6 +7,9 @@
 //! `cargo test -p cast-codec --all-features -- --ignored mediafoundation`,
 //! or the program that builds, with `--ignored mediafoundation`.
 
+#[cfg(feature = "ffmpeg")]
+mod quality;
+
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};

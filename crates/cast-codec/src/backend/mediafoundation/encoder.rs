@@ -63,6 +63,13 @@ impl MediaFoundationEncoder {
         }
     }
 
+    /// The same encoder with other `settings`, to find out what they do.
+    #[cfg(all(test, feature = "ffmpeg"))]
+    pub(super) const fn with(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self
+    }
+
     /// The stream for frames of `size`: the one that runs if it is for that
     /// size, a new one otherwise.
     fn session_for(&mut self, size: Size) -> Result<&mut Session<Mft>, Failure> {
