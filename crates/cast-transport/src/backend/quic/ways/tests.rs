@@ -1,3 +1,4 @@
+mod again;
 mod meddler;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -8,14 +9,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cast_core::going::By;
-use cast_identity::Identity;
+use cast_identity::{Fingerprint, Identity};
 use cast_impair::{Conditions, Relay, Way, port_of_its_own};
 
 use self::meddler::Meddler;
 use super::beat::Beat;
 use super::{Farewell, Ways};
 use crate::backend::quic::direct::tests::{NOBODY, honest, stun_server_that_says};
-use crate::backend::quic::direct::{self, Direct, Found};
+use crate::backend::quic::direct::{self, Direct, Found, Searched};
 use crate::backend::quic::line::{CLOSE_ABORTED, CLOSE_MOVED};
 use crate::backend::quic::link::{Aside, Endpoint};
 use crate::backend::quic::queue::Queue;
@@ -80,6 +81,8 @@ struct Machines {
     known: Arc<AtomicBool>,
     /// How often each side asked where the internet sees it.
     asked: Asked,
+    /// Where the client may come again.
+    listener: QuicListener,
 }
 
 /// How often the host and the client asked their STUN servers.
@@ -157,6 +160,7 @@ impl Machines {
             hang_up: host.hang_up,
             known,
             asked,
+            listener,
         };
         assert!(machines.go_by_the_path(), "no direct path was found");
         machines
@@ -245,6 +249,7 @@ fn count_while(machines: Machines, happens: impl FnOnce(&Machines)) -> Machines 
         hang_up,
         known,
         asked,
+        listener,
     } = machines;
     let (from_host, from_client) = (Counting::on(host.sender), Counting::on(client.sender));
     // Taken at once, so that nobody waits for whoever is to hear.
@@ -271,6 +276,7 @@ fn count_while(machines: Machines, happens: impl FnOnce(&Machines)) -> Machines 
         hang_up,
         known,
         asked,
+        listener,
     };
     thread::sleep(Duration::from_millis(100));
     happens(&machines);
@@ -666,14 +672,26 @@ struct RawClient {
     first: quinn::Connection,
     path: Found,
     endpoint: Arc<Endpoint>,
+    identity: Identity,
+    /// Which host it has, and where that listens.
+    host: Fingerprint,
+    address: SocketAddr,
+    listener: QuicListener,
+    /// Whether the host knows it.
+    known: Arc<AtomicBool>,
 }
 
 impl RawClient {
     /// The client, and what its host makes of it.
     fn connected() -> (Self, Connection) {
         let identity = Identity::generate().unwrap();
+        let known = Arc::new(AtomicBool::new(true));
+        let is_known = {
+            let known = Arc::clone(&known);
+            move |_| known.load(Ordering::Relaxed)
+        };
         let mut listener =
-            QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), |_| true)
+            QuicListener::bind_with_direct_paths(LOCALHOST, &identity, LIMITS, honest(), is_known)
                 .unwrap();
         let address = listener.local_address();
         let own = Identity::generate().unwrap();
@@ -689,12 +707,22 @@ impl RawClient {
             connecting.unwrap().await.unwrap()
         });
         let host = listener.accept(PATIENCE).expect("no client arrived");
-        let path = direct::to_the_host(&first, Duration::ZERO, &honest(), config(false))
-            .expect("no path opened");
+        let path = direct::to_the_host(
+            &Searched::from_the_start(first.clone()),
+            Duration::ZERO,
+            &honest(),
+            config(false),
+        )
+        .expect("no path opened");
         let client = Self {
             first,
             path,
             endpoint,
+            identity: own,
+            host: identity.fingerprint(),
+            address,
+            listener,
+            known,
         };
         (client, host.connection)
     }

@@ -24,7 +24,6 @@ use std::time::Duration;
 
 use cast_identity::Fingerprint;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use quinn::crypto::rustls::HandshakeData;
 use quinn::{RecvStream, SendStream};
 use tokio::runtime::Runtime;
 use tokio::time::timeout;
@@ -106,8 +105,8 @@ impl Direct {
 /// A direct path that was found, and the connection over it.
 #[derive(Debug)]
 pub(super) struct Found {
-    /// Which search over the first connection found it, from 1: both sides
-    /// count alike, by the streams they talk on.
+    /// Which search found it, from 1: both sides count alike, by the streams
+    /// they talk on.
     pub(super) number: u32,
     pub(super) connection: quinn::Connection,
     /// What the connection runs on. Declared after it so that it outlives it
@@ -116,13 +115,34 @@ pub(super) struct Found {
     pub(super) endpoint: Aside,
 }
 
+/// A first connection that searches are made over, after those `before` it.
+#[derive(Debug, Clone)]
+pub(super) struct Searched {
+    pub(super) connection: quinn::Connection,
+    /// How many searches there were before the first on this one.
+    pub(super) before: u32,
+}
+
+impl Searched {
+    /// The connection that everything begins with.
+    pub(super) fn from_the_start(connection: quinn::Connection) -> Self {
+        Self {
+            connection,
+            before: 0,
+        }
+    }
+
+    /// Which search the one on this stream of the connection is, from 1.
+    pub(super) fn number_of(&self, stream: &SendStream) -> Option<u32> {
+        let on_this_one = u32::try_from(stream.id().index()).ok()?.checked_add(1)?;
+        self.before.checked_add(on_this_one)
+    }
+}
+
 /// Whether both ends of `connection` look for a direct path: each says so
 /// in the handshake.
 pub(super) fn is_wanted_by_both(connection: &quinn::Connection) -> bool {
-    connection
-        .handshake_data()
-        .and_then(|data| data.downcast::<HandshakeData>().ok())
-        .is_some_and(|data| data.protocol.as_deref() == Some(DIRECT_ALPN))
+    tls::speaks(connection, DIRECT_ALPN)
 }
 
 /// The client's side: looks for a direct path to the host at the other end
@@ -132,29 +152,27 @@ pub(super) fn is_wanted_by_both(connection: &quinn::Connection) -> bool {
 /// than `first` and `longer`; `first` is then as good as before. Blocks, and
 /// must not be called inside an async runtime.
 pub(super) fn to_the_host(
-    first: &quinn::Connection,
+    first: &Searched,
     longer: Duration,
     direct: &Direct,
     config: quinn::ClientConfig,
 ) -> Option<Found> {
     let runtime = Endpoint::runtime().ok()?;
-    let (send, receive) =
-        runtime.block_on(async { timeout(WORD_TIMEOUT, first.open_bi()).await.ok()?.ok() })?;
-    let number = number_of(&send)?;
+    let (send, receive) = runtime.block_on(async {
+        timeout(WORD_TIMEOUT, first.connection.open_bi())
+            .await
+            .ok()?
+            .ok()
+    })?;
+    let number = first.number_of(&send)?;
     let mut talk = Talk::over(send, receive);
-    let given = || Some(first.rtt() + longer);
+    let given = || Some(first.connection.rtt() + longer);
     let (endpoint, connection) = connect(runtime, &mut talk, direct, given, config).ok()?;
     Some(Found {
         number,
         connection,
         endpoint: Aside::keeping(endpoint),
     })
-}
-
-/// Which search the one on this stream is, from 1.
-fn number_of(stream: &SendStream) -> Option<u32> {
-    let before = u32::try_from(stream.id().index()).ok()?;
-    before.checked_add(1)
 }
 
 /// Why a client goes on by no direct path.
@@ -333,12 +351,13 @@ async fn checked(path: &mut Path, host: SocketAddrV4, given: Duration) -> Option
 /// Returns `None` when the client stays with `first`. Blocks, and must not
 /// be called inside an async runtime.
 pub(super) fn help_the_client(
-    first: &quinn::Connection,
+    first: &Searched,
     (send, receive): (SendStream, RecvStream),
     offer: &Offer,
 ) -> Option<Found> {
     let runtime = Endpoint::runtime().ok()?;
-    let number = number_of(&send)?;
+    let number = first.number_of(&send)?;
+    let first = &first.connection;
     let mut talk = Talk::over(send, receive);
     if !offer.is_for(first) {
         runtime.block_on(talk.say(Word::Stay));

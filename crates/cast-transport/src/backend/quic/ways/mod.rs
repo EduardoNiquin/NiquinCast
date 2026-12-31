@@ -18,10 +18,13 @@
 //! - Reliable messages have [numbers](unconfirmed), the same by every way.
 //!   Those the peer has not confirmed go again by the way that is taken
 //!   next, and the side that receives leaves out what it has.
+//! - A first way that is lost while there is a direct path is made
+//!   [again], so that there is something to go back to when that dies too.
 //!
 //! No task keeps a [`Way`] or the endpoint one runs on: letting go of an
 //! endpoint waits for its last packets, which nothing on a runtime may.
 
+mod again;
 mod beat;
 mod carrier;
 mod search;
@@ -43,6 +46,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch as signal};
 use tokio::time::{MissedTickBehavior, interval};
 
+pub(super) use self::again::{Again, Streams};
 use self::beat::{BEAT_INTERVAL, Beat};
 pub(super) use self::search::Search;
 use self::sender::WaysSender;
@@ -63,8 +67,15 @@ const NO_BEAT: Violation = "the peer sent a malformed beat";
 const DROPPED: &str = "this side dropped the connection";
 const SKIPPED: Violation = "the peer left out a reliable message";
 
-/// The number of the first way. Direct paths count from 1.
-const FIRST: u32 = 0;
+/// Which of the ways of a connection one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Which {
+    /// The one it began with, or the last that was made in its place. They
+    /// count from 0.
+    First(u32),
+    /// The direct path that the search of this number found, from 1.
+    Path(u32),
+}
 
 /// The connection that two begin with, and go back to.
 #[derive(Debug)]
@@ -102,6 +113,10 @@ struct State {
     /// The direct path in use, if there is one.
     direct: Option<Arc<Way>>,
     watch: Watch,
+    /// How many first ways there were beside the one it began with.
+    firsts: u32,
+    /// How many searches for a direct path there were.
+    searches: u32,
     /// The last direct path that this side, or its peer, gave up.
     over: u32,
     /// Whether a path was given up since the sender last asked.
@@ -140,7 +155,7 @@ impl Farewell {
 
 /// One of the ways of a connection.
 struct Way {
-    number: u32,
+    which: Which,
     line: Line,
     /// Locked by nobody but the sending half, which waits while it sends.
     datagrams: tokio::sync::Mutex<Datagrams>,
@@ -235,6 +250,8 @@ impl Ways {
                 first: None,
                 direct: None,
                 watch: Watch::default(),
+                firsts: 0,
+                searches: 0,
                 over: 0,
                 interrupted: false,
                 unconfirmed: Unconfirmed::default(),
@@ -247,12 +264,12 @@ impl Ways {
             say_now: Notify::new(),
         });
         let mut state = ways.state();
-        state.first = Some(Arc::new(ways.open(FIRST, first, runtime, None)));
+        state.first = Some(Arc::new(ways.open(Which::First(0), first, runtime, None)));
         drop(state);
         ways
     }
 
-    /// Starts to read and to write the way `number`, which is `connection`,
+    /// Starts to read and to write `connection`, the way that `which` says,
     /// on `runtime`. It keeps the endpoint that it is given.
     ///
     /// Whoever opens a way holds the state until the way is in its place there.
@@ -260,17 +277,17 @@ impl Ways {
     /// the way there to say so: one that is put there later would never end.
     fn open(
         self: &Arc<Self>,
-        number: u32,
+        which: Which,
         connection: quinn::Connection,
         runtime: &Handle,
         endpoint: Option<Aside>,
     ) -> Way {
         let line = Line::of(connection, self.stall_timeout);
-        let inbox = Inbox::OneOf(Arc::clone(self), number);
+        let inbox = Inbox::OneOf(Arc::clone(self), which);
         let (datagrams, outgoing) = link::speak(&line, inbox, self.limits, runtime);
-        runtime.spawn(carrier::carry(Arc::clone(self), number, line.clone()));
+        runtime.spawn(carrier::carry(Arc::clone(self), which, line.clone()));
         Way {
-            number,
+            which,
             line,
             datagrams: tokio::sync::Mutex::new(datagrams),
             outgoing,
@@ -292,7 +309,7 @@ impl Ways {
         let round_trip = connection.rtt();
         let runtime = endpoint.runtime.clone();
         let mut state = self.state();
-        let way = self.open(number, connection, &runtime, Some(endpoint));
+        let way = self.open(Which::Path(number), connection, &runtime, Some(endpoint));
         if state.ended.is_some() || number <= state.over {
             drop(state);
             way.leave();
@@ -326,7 +343,10 @@ impl Ways {
         if state.ended.is_some() {
             return;
         }
-        let Some(path) = state.direct.take_if(|path| path.number == number) else {
+        let Some(path) = state
+            .direct
+            .take_if(|path| path.which == Which::Path(number))
+        else {
             return;
         };
         state.over = state.over.max(number);
@@ -391,7 +411,7 @@ impl Ways {
     }
 }
 
-// What the tasks that read tell, by the number of their way.
+// What the tasks that read tell, by which way is theirs.
 impl Ways {
     /// Where unreliable messages are left: they need no order, and those of
     /// a way that is no longer in use still count.
@@ -425,17 +445,17 @@ impl Ways {
         Ok(())
     }
 
-    /// Takes the beat in `bytes`, which came by the way `number`.
+    /// Takes the beat in `bytes`, which came by the way that `which` says.
     ///
     /// # Errors
     ///
     /// Returns the violation of a peer whose beat is none, or says that it
     /// took what it was never sent.
-    pub(super) fn heard(&self, number: u32, bytes: &[u8]) -> Result<(), Violation> {
+    pub(super) fn heard(&self, which: Which, bytes: &[u8]) -> Result<(), Violation> {
         let beat = Beat::read(bytes).ok_or(NO_BEAT)?;
         let mut state = self.state();
         let confirmed = state.unconfirmed.confirm(beat.taken)?;
-        let gone = state.path_that_is_gone(number, beat);
+        let gone = state.path_that_is_gone(which, beat);
         // Said in this side's beats too from now on. A path that was found
         // here meanwhile, and that the peer let go of, is not taken.
         state.over = state.over.max(beat.over);
@@ -449,17 +469,19 @@ impl Ways {
         Ok(())
     }
 
-    /// Takes note that the way `number` ended and that all that came by it was
+    /// Takes note that the way of `which` ended and that all that came by it was
     /// taken. If the whole connection has ended with it, closes the others,
     /// and tells the receiving half once they are read out too: what came by
     /// them came before the end.
-    pub(super) async fn ended(&self, number: u32, end: End) {
-        self.state().read_out(number);
+    pub(super) async fn ended(&self, which: Which, end: End) {
+        self.state().read_out(which);
         match end {
             End::InOrder => self.finish(Ok(())),
             End::Broken(loss) => self.finish(Err(loss)),
-            End::Lost(loss) if number == FIRST => self.first_way_ended(loss),
-            End::Lost(loss) => self.give_up(number, &loss.to_string()),
+            End::Lost(loss) => match which {
+                Which::First(_) => self.first_way_ended(which, loss),
+                Which::Path(number) => self.give_up(number, &loss.to_string()),
+            },
         }
         let told = {
             let mut state = self.state();
@@ -471,16 +493,24 @@ impl Ways {
         }
     }
 
-    /// The first way ended as `loss` says: the connection goes on for as long
-    /// as the direct path works, if there is one.
-    fn first_way_ended(&self, loss: Loss) {
+    /// The first way, of `which`, ended as `loss` says: the connection goes on
+    /// for as long as the direct path works, if there is one.
+    fn first_way_ended(&self, which: Which, loss: Loss) {
         let mut state = self.state();
+        // One that another has the place of already is missed by nobody.
+        if state
+            .first
+            .as_ref()
+            .is_none_or(|first| first.which != which)
+        {
+            return;
+        }
         if state.direct.is_none() {
             state.end(Err(loss));
         } else if state.ended.is_none() {
             tracing::warn!(
                 reason = %loss,
-                "the first way is gone: if the direct path stops working too, the connection ends"
+                "the first way is gone: until it is there again, the connection ends with the direct path"
             );
         }
         drop(state);
@@ -494,28 +524,38 @@ impl State {
         self.direct.as_ref().or(self.first.as_ref())
     }
 
-    /// Whether messages go by the way `number` now.
-    fn goes_by(&self, number: u32) -> bool {
-        self.current().is_some_and(|way| way.number == number)
+    /// Whether messages go by the way of `which` now.
+    fn goes_by(&self, which: Which) -> bool {
+        self.current().is_some_and(|way| way.which == which)
     }
 
     /// The direct path that is to be given up by what `beat` says, which
-    /// came by the way `number`, and why.
-    fn path_that_is_gone(&mut self, number: u32, beat: Beat) -> Option<(u32, &'static str)> {
+    /// came by the way of `which`, and why.
+    fn path_that_is_gone(&mut self, which: Which, beat: Beat) -> Option<(u32, &'static str)> {
         let path = self.direct.as_ref()?;
-        if beat.over >= path.number {
-            return Some((path.number, "the peer gave it up"));
+        let Which::Path(number) = path.which else {
+            return None;
+        };
+        if beat.over >= number {
+            return Some((number, "the peer gave it up"));
         }
-        if number == path.number {
-            self.watch.path_brought(beat.number);
-        } else if number == FIRST {
-            let heard = path.line.heard();
-            let dead = self.watch.first_brought(beat.number, heard, Instant::now());
-            if dead {
-                return Some((path.number, "nothing comes by it any more"));
+        match which {
+            Which::Path(by) if by == number => self.watch.path_brought(beat.number),
+            Which::Path(_) => {}
+            Which::First(_) => {
+                let heard = path.line.heard();
+                let dead = self.watch.first_brought(beat.number, heard, Instant::now());
+                if dead {
+                    return Some((number, "nothing comes by it any more"));
+                }
             }
         }
         None
+    }
+
+    /// Something once the connection has ended.
+    fn is_over(&mut self) -> Option<()> {
+        self.ended.is_some().then_some(())
     }
 
     fn end(&mut self, end: Result<(), Loss>) {
@@ -526,9 +566,9 @@ impl State {
         [&self.first, &self.direct].into_iter().flatten()
     }
 
-    /// Takes note that all that came by the way `number` was taken.
-    fn read_out(&self, number: u32) {
-        for way in self.ways().filter(|way| way.number == number) {
+    /// Takes note that all that came by the way of `which` was taken.
+    fn read_out(&self, which: Which) {
+        for way in self.ways().filter(|way| way.which == which) {
             way.read_out.store(true, Ordering::Relaxed);
         }
     }
@@ -570,8 +610,8 @@ impl State {
 }
 
 impl Way {
-    /// Closes a direct path that is not to be used, or no more. The peer goes
-    /// on by the first way at once if it can still be told by this one.
+    /// Closes a way that is not to be used, or no more. The peer goes on by
+    /// another at once if it can still be told by this one.
     fn leave(&self) {
         let close = &self.line.connection;
         close.close(CLOSE_MOVED, b"the path is given up");
@@ -591,7 +631,7 @@ impl Way {
 impl fmt::Debug for Way {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Way")
-            .field("number", &self.number)
+            .field("which", &self.which)
             .field("line", &self.line)
             .finish_non_exhaustive()
     }

@@ -1035,8 +1035,15 @@ Then:
         than the first connection is of no use: it could end after little
         more than that. How long the network takes to learn is not known,
         and has to be tried between the two machines
-  - [ ] The first connection made again when it is lost while the stream
+  - [x] The first connection made again when it is lost while the stream
         goes by the direct path: until then nothing is left to go back to
+        ([ADR 0091](adr/0091-ways-that-come-back.md)). What is left:
+    - [ ] The same for one that goes through a relay, whose server was away for
+          longer than five seconds: the server has to introduce the two anew,
+          and the transport to be told how to ask it
+    - [ ] That tried between two machines: the VPN of one off for ten seconds
+          while the stream goes by the path and on again, and the port of the
+          path blocked a while later
   - [x] Without being asked, unless it is turned off at either machine; the
         stream begins at once and goes over when a path is there, and where
         one side has it off the other says so

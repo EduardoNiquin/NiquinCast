@@ -34,7 +34,8 @@
 //! public addresses, through the routers of both, as [`Direct`] says and
 //! ADR 0043 explains. When it stops working the connection goes on by the
 //! address it was given, and by another direct path once one opens (ADR
-//! 0065). Whoever sends and receives sees none of it but messages that were
+//! 0065). If it is the way by that address that is lost, that one is made
+//! again (ADR 0091). Whoever sends and receives sees none of it but messages that were
 //! lost, as unreliable ones may be.
 //!
 //! Two that share no address at all open such a path with the help of
@@ -92,7 +93,7 @@ pub use self::direct::Direct;
 pub use self::introduced::{Introducer, connect_introduced};
 use self::link::Endpoint;
 pub use self::listener::QuicListener;
-use self::ways::{First, Search};
+use self::ways::{Again, First, Search};
 use crate::{Connection, ReceiveLimits, Route, TransportError};
 
 /// Name sent in the TLS handshake. Hosts are recognized by fingerprint, so it
@@ -246,10 +247,13 @@ fn connect_to(
     if let Some(direct) = direct {
         if direct::is_wanted_by_both(&connection) {
             let over_it = tls::client(Some(host), identity, limits, false)?.0;
+            let again = tls::client_again(host, identity, limits)?;
+            let quic = endpoint.quic.clone();
+            let again = Again::for_one_that_began(&connection, quic, address, again);
             let (connection, _) = ways::establish(
                 &endpoint,
                 First::Given(connection),
-                Search::Client(direct.clone(), Box::new(over_it)),
+                Search::by_the_client(direct.clone(), over_it, again),
                 limits,
                 config::STALL_TIMEOUT,
             );

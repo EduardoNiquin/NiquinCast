@@ -459,9 +459,12 @@ plus what the first connection takes longer. Reliable messages have numbers,
 so that each arrives once whichever way it went. The host is told that it was
 interrupted and sends a keyframe without being asked. The client then looks
 for a direct path again, less and less often, and both take it as soon as
-there is one. Nothing above the transport knows of any of it but the host's
+there is one. If it is the first connection that is lost while the path works,
+the client makes it again, by the same address, so that there is something to go
+back to. Nothing above the transport knows of any of it but the host's
 keyframe. See
-[ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
+[ADR 0065](adr/0065-a-direct-path-that-may-fail.md) and
+[ADR 0091](adr/0091-ways-that-come-back.md).
 
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
@@ -596,15 +599,17 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0076](adr/0076-streams-that-go-on.md).
 - **Direct paths:** the picture stands still while a path that died is
   noticed. A path that carries nothing for longer than a quarter of a
-  second is taken for dead even if it would have come back. The first
-  connection is not made again while the path goes on: when that dies too, or
+  second is taken for dead even if it would have come back. A first
+  connection that is lost while the path goes on is made again, but not one that
+  goes through a relay. When the path dies before that, or
   both share what broke, as the network at home, the client has to connect
   again. A path that loses nearly
   everything but not all of it is kept. Where a network that has to learn of
   a session before it takes it the short way is in front of both sides, no
   path opens. Until the first connection has shown
   what it carries, the frames that go by it are small or few. See
-  [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
+  [ADR 0065](adr/0065-a-direct-path-that-may-fail.md) and
+  [ADR 0091](adr/0091-ways-that-come-back.md).
 - **Found through a server:** unless the server passes streams on, a connection
   that began so has no other way: the client has to connect again when its path
   dies, and where no path opens there is no stream. Two machines behind one

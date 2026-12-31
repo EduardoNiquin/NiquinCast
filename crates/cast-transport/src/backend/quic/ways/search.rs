@@ -12,14 +12,16 @@ use cast_core::going::{By, Going};
 use tokio::sync::oneshot;
 
 use super::super::datagrams::newest_round_trip;
-use super::super::direct::{self, Direct, Found, Offer};
+use super::super::direct::{self, Direct, Found, Offer, Searched};
+use super::again::{Again, Streams};
 use super::beat::BEAT_INTERVAL;
 use super::{State, Ways};
 
 /// How long a client waits before it looks for a path again, once it has
 /// looked at the very beginning: after a path that lasted, and then twice as
-/// long after every search that found none, up to [`LONGEST_WAIT`]. What stood between the two may be gone at once,
-/// as when a router forgot them, or never.
+/// long after every search that found none, up to [`LONGEST_WAIT`]. What
+/// stood between the two may be gone at once, as when a router forgot them,
+/// or never.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_mins(5);
 
@@ -45,65 +47,104 @@ const WORTH_A_RELAY: Duration = Duration::from_millis(20);
 /// What a side needs to find another path.
 #[derive(Debug)]
 pub(in super::super) enum Search {
-    /// A client looks for one, and connects over it with this.
-    Client(Direct, Box<quinn::ClientConfig>),
-    /// A host helps its client, if this is for it.
-    Host(Arc<Offer>),
+    /// A client looks for one.
+    Client(Box<Looking>),
+    /// A host helps its client, if this is for it, and has the client among
+    /// these for when it makes its first way again.
+    Host(Arc<Offer>, Option<Streams>),
 }
 
 impl Search {
+    /// That of a client which looks as `direct` says and connects over what it
+    /// finds with `config`. It makes the first way `again` once that is lost,
+    /// if it can.
+    pub(in super::super) fn by_the_client(
+        direct: Direct,
+        config: quinn::ClientConfig,
+        again: Option<Again>,
+    ) -> Self {
+        Self::Client(Box::new(Looking {
+            direct,
+            config,
+            // Without a wait: the stream goes on meanwhile.
+            waits: Waits::from_now(),
+            again,
+        }))
+    }
+
     /// Looks for a path for `ways`, whose first connection is `first`,
-    /// whenever they have none, until either has ended.
+    /// whenever they have none, until they have ended.
     pub(super) async fn run(self, ways: Arc<Ways>, first: quinn::Connection) {
-        let looking = async {
-            match self {
-                Self::Client(direct, config) => look(&ways, &first, direct, *config).await,
-                Self::Host(offer) => help(&ways, &first, &offer).await,
+        let first = Searched::from_the_start(first);
+        match self {
+            Self::Client(mut looking) => {
+                let over = ways.until(State::is_over);
+                tokio::select! {
+                    () = looking.run(&ways, first) => {}
+                    () = over => {}
+                }
             }
-        };
-        let over = ways.until(|state| state.ended.is_some().then_some(()));
-        tokio::select! {
-            () = looking => {}
-            () = over => {}
-            _ = first.closed() => {}
+            Self::Host(offer, streams) => {
+                if let Some(streams) = streams {
+                    streams.enter(&ways, &first.connection);
+                }
+                help_over(ways, first, offer).await;
+            }
         }
     }
 }
 
-/// The client's side. Where the two are near each other anyway it does not
-/// look, and asks nobody for its address, until that changes.
-async fn look(
-    ways: &Arc<Ways>,
-    first: &quinn::Connection,
+/// The client's side of all the searches of a connection.
+#[derive(Debug)]
+pub(in super::super) struct Looking {
     direct: Direct,
+    /// What it connects over a path with.
     config: quinn::ClientConfig,
-) {
-    let is_relayed = ways.begins_by == By::Server;
-    let longer = if is_relayed {
-        WORTH_A_RELAY
-    } else {
-        Duration::ZERO
-    };
-    // Without a wait: the stream goes on meanwhile.
-    let mut waits = Waits::from_now();
-    let mut found_at: Option<Instant> = None;
-    loop {
-        ways.until(|state: &mut State| state.direct.is_none().then_some(()))
-            .await;
-        if found_at.take().is_some_and(|at| at.elapsed() >= LASTED) {
-            waits = Waits::default();
-        }
-        tokio::time::sleep(waits.next_wait()).await;
-        if !is_relayed && !is_far(ways, first).await {
-            continue;
-        }
+    waits: Waits,
+    again: Option<Again>,
+}
 
-        let (first, direct, config) = (first.clone(), direct.clone(), config.clone());
-        let search = move || direct::to_the_host(&first, longer, &direct, config);
-        if let Some(path) = on_a_thread(search).await
-            && ways.adopt(path)
-        {
-            found_at = Some(Instant::now());
+impl Looking {
+    /// Looks over `first`, and over each that is made in its place, until
+    /// there is none.
+    async fn run(&mut self, ways: &Arc<Ways>, mut first: Searched) {
+        loop {
+            let lost = first.connection.clone();
+            tokio::select! {
+                () = self.over(ways, first) => {}
+                _ = lost.closed() => {}
+            }
+            let Some(again) = &mut self.again else { return };
+            first = again.begin(ways).await;
+        }
+    }
+
+    /// Looks over `first` whenever there is no path. Where the two are near
+    /// each other anyway it does not, and asks nobody for its address, until
+    /// that changes.
+    async fn over(&mut self, ways: &Arc<Ways>, first: Searched) {
+        let is_relayed = ways.begins_by == By::Server;
+        let longer = if is_relayed {
+            WORTH_A_RELAY
+        } else {
+            Duration::ZERO
+        };
+        loop {
+            ways.until(|state: &mut State| state.direct.is_none().then_some(()))
+                .await;
+            tokio::time::sleep(self.waits.next_wait()).await;
+            if !is_relayed && !is_far(ways, &first.connection).await {
+                continue;
+            }
+
+            ways.state().searches += 1;
+            let (first, direct, config) = (first.clone(), self.direct.clone(), self.config.clone());
+            let search = move || direct::to_the_host(&first, longer, &direct, config);
+            if let Some(path) = on_a_thread(search).await
+                && ways.adopt(path)
+            {
+                self.waits.it_is_there();
+            }
         }
     }
 }
@@ -123,11 +164,24 @@ async fn is_far(ways: &Ways, first: &quinn::Connection) -> bool {
     tokio::time::timeout(MEASURED, is_near).await.is_err()
 }
 
-/// The host's side. A client is helped no more often than it has any reason
-/// to ask, and only while the host knows it.
-async fn help(ways: &Arc<Ways>, first: &quinn::Connection, offer: &Arc<Offer>) {
-    while let Ok(streams) = first.accept_bi().await {
+/// The host's side, over `first` for as long as that lasts, and `ways` do. A
+/// client is helped no more often than it has any reason to ask, and only
+/// while the host knows it.
+pub(super) async fn help_over(ways: Arc<Ways>, first: Searched, offer: Arc<Offer>) {
+    let over = ways.until(State::is_over);
+    tokio::select! {
+        () = help(&ways, &first, &offer) => {}
+        () = over => {}
+        _ = first.connection.closed() => {}
+    }
+}
+
+async fn help(ways: &Arc<Ways>, first: &Searched, offer: &Arc<Offer>) {
+    while let Ok(streams) = first.connection.accept_bi().await {
         let next = tokio::time::Instant::now() + FIRST_WAIT;
+        if let Some(number) = first.number_of(&streams.0) {
+            ways.state().searches = number;
+        }
         let (first, offer) = (first.clone(), Arc::clone(offer));
         let search = move || direct::help_the_client(&first, streams, &offer);
         if let Some(path) = on_a_thread(search).await {
@@ -147,27 +201,42 @@ async fn on_a_thread(search: impl FnOnce() -> Option<Found> + Send + 'static) ->
     found.await.ok()?
 }
 
-/// How long to wait before each search.
+/// How long to wait before each time that something is looked for which may be
+/// found, and lost again.
 #[derive(Debug)]
-struct Waits {
+pub(super) struct Waits {
     next: Duration,
+    /// Since when it is there, if it was found.
+    found: Option<Instant>,
 }
 
 impl Default for Waits {
     fn default() -> Self {
-        Self { next: FIRST_WAIT }
+        Self {
+            next: FIRST_WAIT,
+            found: None,
+        }
     }
 }
 
 impl Waits {
     /// Those of a side that has not looked at all.
-    fn from_now() -> Self {
+    pub(super) fn from_now() -> Self {
         Self {
             next: Duration::ZERO,
+            found: None,
         }
     }
 
-    fn next_wait(&mut self) -> Duration {
+    /// Takes note that what was looked for was found.
+    pub(super) fn it_is_there(&mut self) {
+        self.found = Some(Instant::now());
+    }
+
+    pub(super) fn next_wait(&mut self) -> Duration {
+        if self.found.take().is_some_and(|at| at.elapsed() >= LASTED) {
+            *self = Self::default();
+        }
         let wait = self.next;
         self.next = (wait * 2).clamp(FIRST_WAIT, LONGEST_WAIT);
         wait

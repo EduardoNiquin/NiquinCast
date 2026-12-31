@@ -5,8 +5,9 @@
   path stops working, a path is looked for again, and each side has two ends
   while it is, so that it opens whichever side is behind a network that
   learns), 0070 (a path opens without a first connection), 0072 (a path is
-  taken that is a little slower than a relay) and 0080 (it is looked for
-  without being asked, once the stream has begun)
+  taken that is a little slower than a relay), 0080 (it is looked for
+  without being asked, once the stream has begun) and 0091 (an attempt that
+  nobody answers is given up sooner)
 - Date: 2026-12-23
 - Refines: 0005 (a host may be reached by a second connection, which
   proves the same identity) and 0008 (what a client can make a host send,

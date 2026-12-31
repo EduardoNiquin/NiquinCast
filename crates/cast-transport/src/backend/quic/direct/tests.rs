@@ -459,8 +459,13 @@ fn a_path_over_which_another_identity_is_proved_is_not_taken() {
     assert_eq!(accepted.client, asks.fingerprint());
 
     // The client has proved who it is before the host can refuse it.
-    let found = to_the_host(&first, Duration::ZERO, &honest(), config(&another, false))
-        .expect("no path was found");
+    let found = to_the_host(
+        &Searched::from_the_start(first.clone()),
+        Duration::ZERO,
+        &honest(),
+        config(&another, false),
+    )
+    .expect("no path was found");
 
     let refused = endpoint
         .runtime

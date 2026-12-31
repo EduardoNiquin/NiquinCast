@@ -146,7 +146,7 @@ impl Ways {
         }
         self.until(|state| match state.error() {
             Some(error) => Some(Err(error)),
-            None => (!state.goes_by(way.number)).then_some(Ok(())),
+            None => (!state.goes_by(way.which)).then_some(Ok(())),
         })
         .await
     }
@@ -162,8 +162,7 @@ impl Ways {
             while_acknowledging(&way.line, drained).await?;
             self.state().farewell.say();
             self.tell();
-            let done =
-                self.until(|state| (over(state) || !state.goes_by(way.number)).then_some(()));
+            let done = self.until(|state| (over(state) || !state.goes_by(way.which)).then_some(()));
             while_acknowledging(&way.line, done).await?;
         }
         match self.state().ended.clone() {

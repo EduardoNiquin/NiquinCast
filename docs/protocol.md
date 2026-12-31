@@ -781,13 +781,15 @@ tests pin what follows. See [ADR 0004](adr/0004-transport-contract.md),
 [ADR 0044](adr/0044-a-client-proves-who-it-is.md),
 [ADR 0055](adr/0055-sound-in-the-stream.md),
 [ADR 0065](adr/0065-a-direct-path-that-may-fail.md),
-[ADR 0070](adr/0070-found-through-a-server.md) and
-[ADR 0072](adr/0072-a-relay-of-the-users-own.md).
+[ADR 0070](adr/0070-found-through-a-server.md),
+[ADR 0072](adr/0072-a-relay-of-the-users-own.md) and
+[ADR 0091](adr/0091-ways-that-come-back.md).
 
 The connection uses TLS 1.3 with the ALPN name `niquincast/6`, where the
 number is the version of this mapping. A side that looks for a
 [direct path](#a-direct-path) offers or takes `niquincast/6+direct` too,
-and prefers it. The host proves an identity that the
+and prefers it. A client that is
+[back](#a-first-connection-made-again) offers `niquincast/6+again` alone. The host proves an identity that the
 client recognizes by its fingerprint
 ([ADR 0005](adr/0005-host-identity.md)). The client proves an identity of the
 same kind: the host asks for its certificate in the handshake, and turns away
@@ -961,7 +963,7 @@ fragment, or a stall.
 | 1 | Orderly close, after delivering every message |
 | 2 | The connection was dropped without being closed |
 | 3 | The peer broke the rules above |
-| 4 | This direct path is given up, or was never taken. What it carried goes on by the first connection |
+| 4 | This way is given up, or was never taken. What it carried goes on by another |
 
 A host answers the first packet from an address with a QUIC Retry, and goes
 on only with a client that proves it receives there. It lets a few clients
@@ -1035,7 +1037,8 @@ second.
 Where both sides named `niquincast/6+direct`, what this document calls the
 connection may go by more than one QUIC connection, its ways
 ([ADR 0065](adr/0065-a-direct-path-that-may-fail.md)). The first connection
-is way 0, and stays open until the end. The direct path that the `n`th
+is way 0, and stays open until the end, or is
+[made again](#a-first-connection-made-again). The direct path that the `n`th
 search found is way `n`, counted from 1 by the streams the searches ran on.
 Messages go by the direct path while there is one, and by way 0 otherwise.
 
@@ -1077,6 +1080,36 @@ reliable stream of the way in use, and closes every way once that is
 acknowledged; if the way fails before, it does so on way 0. The connection
 is lost when no way is left. If way 0 is, the connection goes on by the
 direct path for as long as that works.
+
+### A first connection made again
+
+When way 0 is lost while there is a direct path, the client connects to the
+address that it was given once more
+([ADR 0091](adr/0091-ways-that-come-back.md)):
+
+1. It opens a QUIC connection there with the ALPN name `niquincast/6+again`, and
+   both prove the identities that they proved on the first one. A host that does
+   not know the name refuses the handshake, and the connection goes on as it was.
+2. The client opens a bidirectional stream, says the 36 bytes below, and
+   finishes it:
+
+   | Field | Type | Meaning |
+   |---|---|---|
+   | key | 32 bytes | What TLS exports from the first of all the connections, with the label `EXPORTER-niquincast-again` and an empty context |
+   | searches | `u32` | How many searches for a direct path the client has begun, at least 1 |
+
+3. The host answers with one byte, `0x01`, and finishes the stream too, if it has
+   a connection with that key which began with a client of the same identity, that
+   has not ended, that saw no more searches than that, and whose client it
+   still knows. If not, it closes the new connection with code 4.
+4. The new connection is way 0 from then on, in place of the one before, which
+   either side closes with code 4 if it had not noticed that it is gone. This
+   stream counts as the last search. So the next stream is one search more, and
+   no number of a path comes twice.
+
+This client tries at once, and then after a second, two, four and so on, up to
+five minutes. One that was there for less than a minute counts as an attempt that
+failed. A connection that began by a relay is not made again so.
 
 ### An introduction
 
