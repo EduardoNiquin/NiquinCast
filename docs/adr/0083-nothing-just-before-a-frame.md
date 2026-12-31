@@ -1,6 +1,7 @@
 # 0083. Nothing just before a frame
 
-- Status: accepted
+- Status: accepted; refined by 0090 (a title has a refresh to itself: with a
+  frame, it still made that late)
 - Date: 2026-12-31
 - Refines: 0049 (when the window is painted again for the report), 0053 (and
   for the pointer of the host) and 0077 (what makes a frame miss its refresh,
@@ -79,12 +80,28 @@ Not chosen:
 
 ## Consequences
 
-- **What it wins is not established.** One pair of runs, before and after, was
-  made on a quiet machine, with what a frame is given learned as it is in use, at
-  the place where the two rows above differ: 29.8 ms before and 15.9 after, at 57
-  frames a second in both. In the first ten seconds 271 frames were late before,
-  and 87 after. Over the whole run as many were left out, 58 and 57. The runs at other places were made while the machine was busy and
-  say nothing. The roadmap has what is left to measure.
+- **What it wins is known in part.** Before and after in turns, with the lead
+  learned as it is in use, 21 seconds a run, at four places within a refresh.
+  Three rounds were made, and the runs left out in which the machine was busy.
+  Of each run that is left, how many of 600 refreshes showed a new frame, and
+  the latency in milliseconds, on average in the first ten seconds and in the
+  median second of the next ten:
+
+  | Ready at | | New frames, 0 to 10 s | 10 to 20 s | Latency, 0 to 10 s | 10 to 20 s |
+  |---|---|---|---|---|---|
+  | 2 ms | before | 570, 571, 580 | 576, 555, 493 | 27.0, 30.1, 29.8 | 31.1, 31.0, 26.4 |
+  | | after | 587, 587 | 583, 593 | 20.3, 22.1 | 25.1, 15.2 |
+  | 6 ms | before | 582 | 597 | 39.6 | 27.3 |
+  | | after | 587, 589 | 594, 591 | 21.6, 22.7 | 27.3, 26.6 |
+  | 10 ms | before | 576, 576 | 600, 585 | 25.1, 25.1 | 23.3, 23.3 |
+  | | after | 587 | 593 | 25.3 | 23.3 |
+  | 14 ms | before | 582, 573 | 600, 581 | 26.8, 24.5 | 19.3, 19.3 |
+  | | after | 582, 585 | 590, 593 | 23.9, 24.2 | 20.4, 19.3 |
+
+  It was quicker at 2 ms, and in the first ten seconds at 6. Elsewhere there is
+  no difference to be seen, and with so few runs a small one would not be. After
+  it no run had all 600, where two had before: the title still cost frames, which
+  [ADR 0090](0090-on-time-from-the-start.md) is about.
 - The pointer of the host, moved by somebody else over a screen that stands
   still, is drawn at the next refresh instead of after 20 ms, for as long as the
   refreshes are known: a second after the last frame shown.
@@ -104,11 +121,10 @@ The client of before and this one in turns, on a machine that does nothing
 else, for 20 seconds each and at least three times, leaving out the first eight
 seconds:
 
-1. In `kwin_wayland --virtual`, a test pattern of 1080p at 60 frames a second
-   from a host on the same machine. The place of the stream within a refresh is
-   by chance, so make many runs or keep it fixed. Compare `latency_ms`,
-   `desktop_ms` and the frames skipped. A `host_ms` above 6 where 4 is usual
-   says that the machine was busy: leave that run out.
+1. By the commands of [ADR 0090](0090-on-time-from-the-start.md), with `503366c`
+   as before and `949e091` as after: a test pattern of 1080p at 60 frames a
+   second in `kwin_wayland --virtual`, from a host on the same machine. Compare
+   `latency_ms`, `desktop_ms` and the frames skipped.
 2. On a real desktop of Wayland and on Windows, by the procedure of
    [ADR 0077](0077-on-time-everywhere.md).
 3. With `--report`, and with a pointer that somebody moves at the host over a

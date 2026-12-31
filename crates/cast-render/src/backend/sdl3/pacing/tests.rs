@@ -297,9 +297,12 @@ fn a_window_is_painted_again_once_no_frame_came_for_a_refresh() {
     assert_eq!(handovers.repaint(just_before), Repaint::NotNow);
     assert_eq!(handovers.repaint(handover), Repaint::Now);
 
-    // The refresh has its frame, and none is named for the next one yet.
+    // The refresh has its frame. Once it is over, nobody seems to ask when to
+    // hand over the next.
+    let refresh = handovers.named.unwrap().refresh;
     handovers.handed_over(1, handover);
-    assert_eq!(handovers.repaint(handover), Repaint::AnyTime);
+    assert_eq!(handovers.repaint(handover), Repaint::NotNow);
+    assert_eq!(handovers.repaint(refresh), Repaint::AnyTime);
 }
 
 #[test]
