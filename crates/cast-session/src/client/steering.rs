@@ -1,10 +1,11 @@
-//! What the user of a client does, on its way to the host, and what they are
-//! to feel of it in their hands.
+//! What the user of a client does and what they see it on, on its way to the
+//! host, and what they are to feel of it in their hands.
 //!
 //! The thread that presents learns what the user does, and must not wait
 //! for the connection; the one that receives may be decoding. So a third
 //! one sends, in the order it was done.
 
+use std::num::NonZeroU16;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use cast_frame::Input;
@@ -14,7 +15,8 @@ use super::unsaid::Unsaid;
 use super::voice::Voice;
 use crate::rumbles::Rumbles;
 
-/// What the user does, until the host is told.
+/// What the user does and how often their display refreshes, until the host is
+/// told.
 #[derive(Default)]
 pub(super) struct Steering {
     state: Mutex<State>,
@@ -30,7 +32,34 @@ struct State {
     /// Whether the host lets this client control it.
     allowed: bool,
     unsaid: Unsaid,
+    display: Display,
     finished: bool,
+}
+
+/// How often the display that the user looks at refreshes a second, if that is
+/// known. A host that was told nothing takes it to be unknown.
+#[derive(Default)]
+struct Display {
+    refreshes: Option<NonZeroU16>,
+    told: Option<NonZeroU16>,
+}
+
+impl State {
+    /// What the host is to be told next, if anything.
+    fn next(&mut self) -> Option<Message> {
+        let Display { refreshes, told } = &mut self.display;
+        if refreshes != told {
+            *told = *refreshes;
+            return Some(Message::DisplayRate {
+                refreshes: *refreshes,
+            });
+        }
+        self.unsaid.next().map(Message::Input)
+    }
+
+    fn is_all_said(&self) -> bool {
+        self.unsaid.is_empty() && self.display.refreshes == self.display.told
+    }
 }
 
 impl Steering {
@@ -58,13 +87,25 @@ impl Steering {
         }
     }
 
-    /// Tells the host through `voice` what the user does, until this is
-    /// finished and all was told, or the connection has ended.
+    /// Takes note that the display the user looks at `refreshes` so many times
+    /// a second, if that is known.
+    pub(super) fn sees(&self, refreshes: Option<NonZeroU16>) {
+        let mut state = self.state();
+        if state.display.refreshes != refreshes {
+            state.display.refreshes = refreshes;
+            drop(state);
+            self.changed.notify_one();
+        }
+    }
+
+    /// Tells the host through `voice` what the user does and how often their
+    /// display refreshes, until this is finished and all was told, or the
+    /// connection has ended.
     pub(super) fn tell(&self, voice: &Voice) {
-        while let Some(input) = self.next() {
+        while let Some(message) = self.next() {
             // The thread that receives learns how the connection ended, and
             // says so.
-            if voice.say(&Message::Input(input)).is_err() {
+            if voice.say(&message).is_err() {
                 return;
             }
         }
@@ -78,13 +119,10 @@ impl Steering {
 
     /// Waits for what the host is to be told next, or none once there will
     /// be nothing more.
-    fn next(&self) -> Option<Input> {
+    fn next(&self) -> Option<Message> {
         self.changed
-            .wait_while(self.state(), |state| {
-                state.unsaid.is_empty() && !state.finished
-            })
+            .wait_while(self.state(), |state| state.is_all_said() && !state.finished)
             .unwrap_or_else(PoisonError::into_inner)
-            .unsaid
             .next()
     }
 
@@ -222,6 +260,29 @@ mod tests {
         steering.did(at(3));
         steering.finish();
 
+        assert_eq!(steering.next(), None);
+    }
+
+    #[test]
+    fn a_host_is_told_how_often_the_display_refreshes_only_when_that_changes() {
+        let steering = Steering::default();
+        let told = |refreshes| Some(Message::DisplayRate { refreshes });
+        let (slow, fast) = (NonZeroU16::new(60), NonZeroU16::new(144));
+        // So that nothing to tell is told, and not waited for.
+        steering.finish();
+
+        // A host that lets nobody control it is told as well.
+        steering.sees(slow);
+        assert_eq!(steering.next(), told(slow));
+        steering.sees(slow);
+        steering.sees(fast);
+        assert_eq!(steering.next(), told(fast));
+        steering.sees(None);
+        assert_eq!(steering.next(), told(None));
+
+        // Back before it was told: there is nothing to say.
+        steering.sees(slow);
+        steering.sees(None);
         assert_eq!(steering.next(), None);
     }
 }

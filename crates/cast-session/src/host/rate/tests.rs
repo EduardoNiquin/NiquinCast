@@ -37,6 +37,10 @@ struct Host {
     next_frame: Instant,
     /// How many times what it is asked to the encoder spends on a frame.
     overspent: u32,
+    /// The bits a frame takes at its finest.
+    needs: u32,
+    /// The most frames a second the source gives, if it knows.
+    source: Option<NonZeroU32>,
     /// The most frames a second the client is sent, if it said so.
     client_most: Option<NonZeroU16>,
 }
@@ -56,6 +60,8 @@ impl Host {
             frame_rate: most.frame_rate.get(),
             next_frame: now,
             overspent: 1,
+            needs: u32::MAX,
+            source: None,
             client_most: None,
         }
     }
@@ -68,11 +74,15 @@ impl Host {
             self.now += MS;
             if self.frame_rate > 0 && self.now >= self.next_frame {
                 let budget = self.rate.current.bitrate.get() / self.rate.current.frame_rate;
-                let bytes = usize::try_from(budget / 8 * self.overspent).unwrap();
+                let spent = (budget * self.overspent).min(self.needs);
+                let bytes = usize::try_from(spent / 8).unwrap();
                 self.rate.encoded(SCREEN, bytes, false, self.now);
                 self.next_frame += Duration::from_secs(1) / self.frame_rate;
             }
-            if let Some(target) = self.rate.decide(self.now, carried, self.client_most) {
+            if let Some(target) = self
+                .rate
+                .decide(self.now, carried, self.source, self.client_most)
+            {
                 self.told.push((self.now - self.start, target));
             }
         }
@@ -334,9 +344,9 @@ fn a_source_slower_than_it_was_told_of_is_told_so_once_it_keeps_to_it() {
     host.run(2_000 * MS, None);
 
     host.source_at(25);
-    // The count of a second falls to 30 in 857 ms, and stays there for
-    // two seconds.
-    host.run(2_800 * MS, None);
+    // The count of a second falls to 33, for which 30 is told, in 771 ms, and
+    // stays below for two seconds.
+    host.run(2_700 * MS, None);
     assert_eq!(host.frame_rate(), 60);
     host.run(100 * MS, None);
 
@@ -444,7 +454,7 @@ fn a_rate_is_told_in_halves_and_doubles_of_what_the_source_was_asked_for() {
         .map(|counted| frame_rate_for(counted, sixty).get())
         .collect();
 
-    assert_eq!(rates, [30, 30, 30, 30, 60, 60, 120, 240, 240, 1_920]);
+    assert_eq!(rates, [30, 30, 30, 30, 30, 60, 60, 120, 240, 960]);
     let ten = NonZeroU32::new(10).unwrap();
     assert_eq!(frame_rate_for(3, ten).get(), 10);
 }
@@ -501,4 +511,169 @@ fn keyframes_do_not_count_as_spending_more() {
     }
 
     assert_eq!(rate.overspending(now + 960 * MS), (1, 1));
+}
+
+/// A host whose source gives 144 frames a second to somebody who sees all of
+/// them, of which each takes `needs` bits, or what the bitrate of 20 Mbit/s
+/// gives it.
+fn fast(needs: u32) -> Host {
+    let mut host = Host::new();
+    host.source = NonZeroU32::new(144);
+    host.source_at(144);
+    host.needs = needs;
+    host
+}
+
+/// The bits of a frame when 144 a second take that `percent` of 20 Mbit/s.
+fn taking(percent: u32) -> u32 {
+    20_000_000 / 144 * percent / 100
+}
+
+#[test]
+fn a_source_that_gives_more_when_it_is_asked_for_more_is_followed_once_it_does() {
+    let mut host = Host::new();
+    host.needs = taking(40);
+    host.run(2_000 * MS, None);
+
+    // The display of the client shows 144, and what the screen shows has 60.
+    host.source = NonZeroU32::new(144);
+    host.run(3_000 * MS, None);
+    assert!(host.told.is_empty(), "told {:?}", host.told);
+
+    host.source_at(144);
+    host.run(500 * MS, None);
+    assert_eq!(host.frame_rate(), 144);
+    assert_eq!(host.rate.affordable(), None);
+
+    // Back on a display of 60: told so at once, and nothing else after it.
+    host.told.clear();
+    host.source = NonZeroU32::new(60);
+    host.source_at(60);
+    host.run(3_000 * MS, None);
+    let told: Vec<Target> = host.told.iter().map(|(_, target)| *target).collect();
+    assert_eq!(told, [target(20 * MBIT, 60)]);
+}
+
+#[test]
+fn a_video_on_a_fast_display_gets_as_much_of_the_bitrate_for_a_frame_as_on_a_slow_one() {
+    for (shown, told) in [(60, 60), (30, 30), (25, 30), (72, 72)] {
+        let mut host = fast(taking(40));
+        host.run(2_000 * MS, None);
+
+        host.source_at(shown);
+        host.run(5_000 * MS, None);
+
+        assert_eq!(host.frame_rate(), told, "for a video of {shown}");
+    }
+}
+
+#[test]
+fn a_stream_has_more_than_60_frames_a_second_while_they_leave_some_of_the_bitrate() {
+    let mut host = fast(taking(70));
+
+    host.run(3_000 * MS, None);
+
+    assert_eq!(host.rate.affordable(), None);
+    assert_eq!(host.frame_rate(), 144);
+}
+
+#[test]
+fn a_stream_whose_frames_get_coarser_for_one_another_has_60_a_second_soon() {
+    let mut host = fast(taking(40));
+    host.run(3_000 * MS, None);
+    assert_eq!(host.frame_rate(), 144);
+
+    // Motion begins, and every frame takes all it is given.
+    host.needs = u32::MAX;
+    host.run(260 * MS, None);
+
+    assert_eq!(host.rate.affordable(), NonZeroU16::new(60));
+    assert_eq!(host.rate.current, target(20 * MBIT, 60));
+    host.source_at(60);
+    host.run(5_000 * MS, None);
+    assert_eq!(host.rate.current, target(20 * MBIT, 60));
+}
+
+#[test]
+fn a_stream_has_every_frame_again_once_they_would_leave_half_of_the_bitrate() {
+    let mut host = fast(u32::MAX);
+    host.run(1_000 * MS, None);
+    assert_eq!(host.rate.affordable(), NonZeroU16::new(60));
+    // It is sent no more from now on.
+    host.source_at(60);
+
+    // Few enough to have gone on with, and not to begin again.
+    host.needs = taking(60);
+    host.run(5_000 * MS, None);
+    assert_eq!(host.rate.affordable(), NonZeroU16::new(60));
+
+    host.needs = taking(45);
+    host.run(1_100 * MS, None);
+    assert_eq!(host.rate.affordable(), None);
+}
+
+#[test]
+fn a_stream_that_has_begun_to_have_fewer_frames_does_so_for_a_second() {
+    let mut host = fast(u32::MAX);
+    while host.rate.affordable().is_none() {
+        host.run(MS, None);
+    }
+    host.source_at(60);
+    host.needs = 800;
+
+    host.run(990 * MS, None);
+    assert_eq!(host.rate.affordable(), NonZeroU16::new(60));
+    host.run(20 * MS, None);
+    assert_eq!(host.rate.affordable(), None);
+}
+
+#[test]
+fn a_connection_that_carries_little_is_sent_what_it_was_before_there_were_faster_displays() {
+    let mut slow = Host::new();
+    let mut fast = fast(u32::MAX);
+    fast.run(1_000 * MS, None);
+    slow.run(1_000 * MS, None);
+    fast.source_at(60);
+
+    for carried in [6 * MBIT, 2 * MBIT, 100_000] {
+        slow.run(2_000 * MS, Some(carried));
+        fast.run(2_000 * MS, Some(carried));
+
+        assert_eq!(fast.rate.current, slow.rate.current, "at {carried}");
+        assert_eq!(fast.rate.affordable(), NonZeroU16::new(60));
+    }
+}
+
+#[test]
+fn a_connection_that_carries_little_is_not_asked_for_more_because_there_are_more_frames() {
+    let mut fast = fast(taking(1));
+
+    fast.run(3_000 * MS, Some(100_000));
+
+    // The floor of 60 frames a second, though it has 144.
+    assert_eq!(fast.rate.current, target(972_000, 144));
+}
+
+#[test]
+fn a_source_of_no_more_than_60_has_all_of_its_frames_whatever_they_take() {
+    let mut host = Host::new();
+    host.source = NonZeroU32::new(60);
+
+    for carried in [20 * MBIT, 100_000] {
+        host.run(3_000 * MS, Some(carried));
+        assert_eq!(host.rate.affordable(), None);
+        assert_eq!(host.frame_rate(), 60);
+    }
+}
+
+#[test]
+fn a_source_is_told_its_own_rate_halved_down_to_60_and_what_60_is_halved_to() {
+    let rates = |most| rates(NonZeroU32::new(most).unwrap()).collect::<Vec<_>>();
+
+    assert_eq!(rates(60), [60, 30]);
+    assert_eq!(rates(144), [144, 72, 60, 30]);
+    assert_eq!(rates(165), [165, 82, 60, 30]);
+    assert_eq!(rates(240), [240, 120, 60, 30]);
+    assert_eq!(rates(24), [24]);
+    assert_eq!(rates(1), [1]);
 }

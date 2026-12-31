@@ -915,6 +915,24 @@ Then:
         video of 24 frames a second the log went between the two, and
         `desktop_ms` was 18 in the median and 33 in the 95th percentile over
         81 s, on 2026-12-31
+  - [x] A stream has as many frames a second as the display of its client
+        shows, and no longer 60 at the most: the client says how often it
+        refreshes (protocol version 20). More than 60 only while they take
+        nothing from the picture
+        ([ADR 0087](adr/0087-as-many-frames-as-the-display-shows.md))
+  - [ ] What frames above 60 a second cost the picture on an NVIDIA card, by
+        `CAST_QUALITY_TABLE=<file> cargo xtask hardware rates`, and then
+        whether a stream may have them however much of the bitrate they take
+  - [ ] Whether NVENC keeps up with 165 frames a second of 1440p, and passes
+        `cargo xtask hardware nvidia`; and that H.264 of that is taken by the
+        decoder of Fedora
+  - [ ] A narrow link at 120 frames a second beside one at 60, with
+        `cast-link --rate 5`, `10` and `40`, and `--lose-one-in 50`, by the
+        procedure of
+        [ADR 0087](adr/0087-as-many-frames-as-the-display-shows.md)
+  - [ ] How long the picture stands still when a real desktop is asked for
+        another frame rate, and what mutter does with a limit below the rate
+        of its screen
   - [ ] The host captures at the moment that suits the display of its client:
         half a refresh is lost on average, 8 ms at 60 Hz, because the two know
         nothing of each other. The client would have to say when its display

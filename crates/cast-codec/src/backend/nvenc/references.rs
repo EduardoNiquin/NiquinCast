@@ -8,29 +8,21 @@
 
 use cast_frame::{Codec, Size};
 
+use crate::backend::level;
+
 /// The most pictures a stream of either codec may refer back to.
 const MOST: u32 = 16;
 
 /// The macroblocks that a decoder of H.264 keeps at level 5.2 (table A-1 of
-/// the standard). Level 6 came years later, and a decoder may refuse it
-/// before it looks at a picture: `OpenH264`, which decodes for clients on
-/// Fedora, knows no level above 5.2 (ADR 0066).
+/// the standard), the highest a stream may call for ([`level`]).
 const KEPT_MACROBLOCKS: u32 = 184_320;
-
-/// The side of a macroblock.
-const MACROBLOCK: u32 = 16;
 
 /// The pictures of `size` that a session of `codec` keeps.
 pub(super) fn kept(codec: Codec, size: Size) -> u32 {
     if codec != Codec::H264 {
         return MOST;
     }
-    let macroblocks = size
-        .width
-        .div_ceil(MACROBLOCK)
-        .saturating_mul(size.height.div_ceil(MACROBLOCK))
-        .max(1);
-    (KEPT_MACROBLOCKS / macroblocks).clamp(1, MOST)
+    (KEPT_MACROBLOCKS / level::macroblocks(size)).clamp(1, MOST)
 }
 
 #[cfg(test)]

@@ -26,6 +26,12 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// The sides of its screen.
 const SIDE: u32 = 64;
 
+/// How often its screen refreshes, as `KWin` says it.
+const REFRESHES: Fraction = Fraction {
+    num: 164_997,
+    denom: 1000,
+};
+
 /// The room `KWin` lends for its pointer, by its source.
 const ROOM: usize = 28 + 20 + 256 * 256 * 4;
 
@@ -160,8 +166,12 @@ fn screen() -> Vec<u8> {
         ),
         pod::property!(
             FormatProperties::VideoMaxFramerate,
+            Choice,
+            Range,
             Fraction,
-            Fraction { num: 60, denom: 1 }
+            REFRESHES,
+            Fraction { num: 0, denom: 1 },
+            REFRESHES
         ),
     ))
     .unwrap()

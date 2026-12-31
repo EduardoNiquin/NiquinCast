@@ -40,6 +40,7 @@ mod pacing;
 mod pads;
 mod planes;
 mod pointer;
+mod refresh_rate;
 mod report;
 mod reset;
 mod scale;
@@ -56,6 +57,7 @@ mod wayland;
 use std::error::Error;
 use std::ffi::CString;
 use std::fmt;
+use std::num::NonZeroU16;
 use std::time::Instant;
 
 use cast_frame::{Frame, FrameBuffer, GpuDevice, Input, PadSlot, PointerNews, Rumble, Size};
@@ -700,6 +702,10 @@ impl Renderer for Sdl3Renderer {
         }
         self.handovers.painted();
         self.handovers.next(now, refreshes)
+    }
+
+    fn refresh_rate(&self) -> Option<NonZeroU16> {
+        refresh_rate::of(self.canvas.window())
     }
 }
 

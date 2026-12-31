@@ -1,6 +1,6 @@
 # Protocol
 
-Version: **19**. Implemented by `cast-proto`; its tests pin the layouts below.
+Version: **20**. Implemented by `cast-proto`; its tests pin the layouts below.
 `cast-session` implements the connection flow.
 
 Host and client exchange messages over a transport that delivers each message
@@ -35,7 +35,7 @@ provides:
 | Keyframe request | Reliable | The stream cannot go on without its answer |
 | Missing | Reliable | The stream cannot go on without its answer |
 | Ping, Pong | Reliable | A client waits for the answer to one ping before it sends the next |
-| Decode rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
+| Decode rate, Display rate | Reliable | It holds until the client says otherwise, so it has to arrive, after what the client said before |
 | Control | Reliable | It holds until the host says otherwise |
 | Pointer, Motion, Wheel, Button, Key, Let go, Next display | Reliable | A button that goes down has to come up, where the pointer was by then |
 | Pad, Pad gone, Rumble | Reliable | Each holds until the next one |
@@ -82,6 +82,7 @@ it receives a larger one:
 | `0x15` | Pad gone |
 | `0x16` | Rumble |
 | `0x17` | Next display |
+| `0x18` | Display rate |
 | `0x20` | Pointer unseen |
 | `0x21` | Pointer look |
 | `0x22` | Pointer shape |
@@ -371,6 +372,14 @@ frame that answers Missing among them. What a client says takes effect at
 once, and after that no more often than every second: what it says
 meanwhile takes effect, the newest of it, a second after the last change.
 
+A client that has said its [display rate](#display-rate) is sent as many
+frames a second as its display shows and the screen of the host has. One that
+has said none is sent 60 at the most. Where more than 60 a second would take
+bits from one another, the host sends 60, leaving the others out as it does for
+a decode rate
+([ADR 0087](adr/0087-as-many-frames-as-the-display-shows.md)). The decode rate
+holds beside it: the lower of the two counts.
+
 ## Receiving video
 
 Unreliable delivery means frames can go missing or arrive out of order. The
@@ -492,6 +501,22 @@ sends: how many frames a second it is to be sent at the most.
 Extra bytes are an error. Any number is taken as it is: one above what the
 host has changes nothing, and one below what the decoder decodes costs the
 client its own frames. It holds until the client says another one.
+
+## Display rate
+
+Sent by a client that shows its frames on a display: how often that refreshes.
+A client says it once it knows, and again when the number changes, as when its
+window goes to another display or the display changes its mode.
+
+| Field | Type | Meaning |
+|---|---|---|
+| refreshes | `u16` | Refreshes a second, to the nearest whole number; 0 when the client no longer knows |
+
+Extra bytes are an error. A host takes any number but 0 for one between 24 and
+500, and gives no more frames than its screen has. A client that never says it,
+as one that shows no window, and one that says 0 get 60 at the most. What a
+client says takes effect as a decode rate does: at once, and after that no more
+often than every second, with the newest it said.
 
 ## Control
 
@@ -914,7 +939,7 @@ It also gives up a message when 64 others are being put together, or when
 the fragments of incomplete messages would hold more than twice the
 largest unreliable message it accepts, the oldest first.
 
-A sender keeps the datagrams of the last 64 messages it sent, of 8 MiB in
+A sender keeps the datagrams of the last 256 messages it sent, of 8 MiB in
 all at the most, each for seven retry times by its own round trip after the
 last of its fragments left. It answers a request for a message it keeps
 with those of the fragments named that have left already, at most six times

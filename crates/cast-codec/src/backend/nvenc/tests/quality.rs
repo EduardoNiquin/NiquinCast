@@ -41,7 +41,7 @@ impl Seen {
 fn frames_of(clip: Clip, size: Size) -> Vec<Frame> {
     (0..FRAMES)
         .map(|index| {
-            let pixels = clip.pixels(size, index);
+            let pixels = clip.pixels(size, index, FRAME_RATE);
             Frame::from_packed(size, cast_frame::PixelFormat::Bgrx8, pixels, pts_of(index)).unwrap()
         })
         .collect()
@@ -246,6 +246,67 @@ fn the_quality_of_a_picture_in_heavy_motion_is_written_down() {
                         below(&seen.kilobytes, 100),
                         below(&seen.encoding, 50),
                         below(&seen.encoding, 95),
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    fs::write(path, table).unwrap();
+}
+
+/// What the frames of a higher rate lose at the same bitrate, for the table of
+/// ADR 0087: the same second of motion, at each rate.
+///
+/// ```text
+/// CAST_QUALITY_TABLE=<file> cargo xtask hardware rates
+/// ```
+#[test]
+#[ignore = "needs an NVIDIA card and minutes, and CAST_QUALITY_TABLE to name the file to write"]
+fn the_quality_at_higher_rates_is_written_down() {
+    let _alone = alone();
+    let path = std::env::var_os("CAST_QUALITY_TABLE").expect("CAST_QUALITY_TABLE is not set");
+    let card = nvdec::Card::open(None).expect("needs an NVIDIA card");
+    let mut table = "rows\tclip\tasked\trate\tbits a pixel\tMbit/s\tdB\tSSIM\n".to_owned();
+    for size in [Size::new(1920, 1080), Size::new(2560, 1440)] {
+        for clip in [Clip::Game, Clip::Text] {
+            for asked in [2, 4, 8, 16, 32] {
+                for rate in [60, 120, 165] {
+                    let bitrate = asked * 1_000_000;
+                    let target = Target {
+                        frame_rate: NonZeroU32::new(rate).unwrap(),
+                        ..target(bitrate)
+                    };
+                    let mut encoder = NvencEncoder::of(Codec::Hevc, target, device()).unwrap();
+                    let mut decoder = card.decoder(Codec::Hevc).unwrap();
+                    let (mut closeness, mut alike, mut bits) = (vec![], vec![], 0.0);
+                    for index in 0..rate {
+                        let pixels = clip.pixels(size, index, rate);
+                        let pts = Duration::from_secs(1) * index / rate;
+                        let format = cast_frame::PixelFormat::Bgrx8;
+                        let frame = Frame::from_packed(size, format, pixels, pts).unwrap();
+                        let packet = encoder.encode(&frame).unwrap();
+                        // Once the first frame is paid for.
+                        let is_counted = index >= rate / 4;
+                        if is_counted {
+                            bits += f64::from(u32::try_from(packet.data.len()).unwrap()) * 8.0;
+                        }
+                        let picture = decoder.decode(packet).unwrap().unwrap();
+                        if is_counted {
+                            let (close, like) = compared(&frame, &picture);
+                            closeness.push(close);
+                            alike.push(like);
+                        }
+                    }
+                    let pixels = f64::from(size.width * size.height);
+                    writeln!(
+                        table,
+                        "{}\t{clip:?}\t{asked}\t{rate}\t1/{:.0}\t{:.1}\t{:.2}\t{:.4}",
+                        size.height,
+                        pixels * f64::from(rate) / f64::from(bitrate),
+                        bits / 0.75 / 1e6,
+                        mean(&closeness),
+                        mean(&alike),
                     )
                     .unwrap();
                 }

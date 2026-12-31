@@ -37,6 +37,7 @@ use self::floor::{FINE, Floor};
 #[cfg(not(target_os = "linux"))]
 use self::no_device as card;
 use self::session::{Input, Pixels, Session, SessionError, Shape};
+use crate::backend::level;
 use crate::{CodecError, Encoder, Target};
 
 /// Keeps the tests that open sessions of NVENC from doing so side by side:
@@ -156,12 +157,10 @@ impl NvencEncoder {
         match &mut self.session {
             Some(session) => Ok(session),
             vacant => {
-                let Target {
-                    bitrate,
-                    frame_rate,
-                } = self.target;
-                let opened =
-                    Session::open(&self.device, self.codec, shape, frame_rate, bitrate.get());
+                let Target { frame_rate, .. } = self.target;
+                let frame_rate = level::frame_rate_for(self.codec, shape.size, frame_rate);
+                let bitrate = for_frame_rate(self.target, frame_rate);
+                let opened = Session::open(&self.device, self.codec, shape, frame_rate, bitrate);
                 if let Err(SessionError::TooLarge { most }) = &opened {
                     self.most = Some(*most);
                 }

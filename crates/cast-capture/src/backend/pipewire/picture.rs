@@ -5,6 +5,7 @@
 //! copy such a picture on the card for its encoder, and for the first in
 //! any case, after it (ADR 0031).
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use cast_frame::{Frame, FrameError, PixelFormat, Size};
@@ -18,8 +19,6 @@ use pipewire::spa::pod::serialize::PodSerializer;
 use pipewire::spa::pod::{self, ChoiceValue, Object, Property, PropertyFlags, Value};
 use pipewire::spa::sys::SPA_PARAM_BUFFERS_dataType;
 use pipewire::spa::utils::{Choice, ChoiceEnum, ChoiceFlags, Fraction, Id, Rectangle, SpaTypes};
-
-use crate::backend::SCREEN_FRAME_RATE;
 
 /// The pixel layouts a desktop is asked for, the most wanted first, with
 /// the name each has here. Both are what a desktop draws its screen in, so
@@ -110,15 +109,14 @@ pub(super) const fn is_there(size: u32, flags: ChunkFlags) -> bool {
 }
 
 /// What this side tells the desktop it can take: raw video in one of
-/// [`LAYOUTS`], of any size, and no more than [`SCREEN_FRAME_RATE`] pictures
-/// a second.
+/// [`LAYOUTS`], of any size, and no more than `most` pictures a second.
 ///
 /// A desktop sends a picture when its screen changes, and says so with a
 /// rate of nothing. How often at most is a property of its own, which the
 /// desktop keeps to: a screen that refreshes faster is otherwise followed
 /// at its own rate, and every picture beyond what the encoder was told of
 /// costs a copy and the bits of a frame.
-pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
+pub(super) fn offer(most: NonZeroU32) -> Result<Vec<u8>, Unusable> {
     let [(preferred, _), ..] = LAYOUTS;
     let layouts = Choice(
         ChoiceFlags::empty(),
@@ -130,13 +128,20 @@ pub(super) fn offer() -> Result<Vec<u8>, Unusable> {
                 .collect(),
         },
     );
-    written(described(Value::Choice(ChoiceValue::Id(layouts)), None))
+    written(described(
+        Value::Choice(ChoiceValue::Id(layouts)),
+        None,
+        most,
+    ))
 }
 
 /// An offer of raw video in `layouts`, laid out as `modifier` says if it
-/// says anything, of any size, and no more than [`SCREEN_FRAME_RATE`]
-/// pictures a second.
-fn described(layouts: Value, modifier: Option<Property>) -> Object {
+/// says anything, of any size, and no more than `most` pictures a second.
+fn described(layouts: Value, modifier: Option<Property>, most: NonZeroU32) -> Object {
+    let at_most = Fraction {
+        num: most.get(),
+        denom: 1,
+    };
     let any_size = pod::property!(
         FormatProperties::VideoSize,
         Choice,
@@ -160,20 +165,13 @@ fn described(layouts: Value, modifier: Option<Property>) -> Object {
         Choice,
         Range,
         Fraction,
-        Fraction {
-            num: SCREEN_FRAME_RATE.get(),
-            denom: 1
-        },
+        at_most,
         Fraction { num: 0, denom: 1 },
         Fraction {
             num: 1000,
             denom: 1
         }
     );
-    let at_most = Fraction {
-        num: SCREEN_FRAME_RATE.get(),
-        denom: 1,
-    };
     let no_faster = pod::property!(
         FormatProperties::VideoMaxFramerate,
         Choice,
@@ -202,9 +200,10 @@ fn described(layouts: Value, modifier: Option<Property>) -> Object {
 /// as one of those, the most wanted first; then what [`offer`] says, for a
 /// desktop that lends nothing on the card or none of those.
 ///
-/// The modifier is left for the desktop to choose: it knows which of them
+/// No more than `most` pictures a second are asked for in any of them. The
+/// modifier is left for the desktop to choose: it knows which of them
 /// it can draw in.
-pub(super) fn offers(readable: &Readable) -> Result<Vec<Vec<u8>>, Unusable> {
+pub(super) fn offers(readable: &Readable, most: NonZeroU32) -> Result<Vec<Vec<u8>>, Unusable> {
     let mut offers = Vec::new();
     for ((layout, _), modifiers) in LAYOUTS.iter().zip(readable) {
         let Some(&preferred) = modifiers.first() else {
@@ -222,10 +221,10 @@ pub(super) fn offers(readable: &Readable) -> Result<Vec<Vec<u8>>, Unusable> {
                 },
             ))),
         };
-        let offer = described(Value::Id(Id(layout.as_raw())), Some(modifiers));
+        let offer = described(Value::Id(Id(layout.as_raw())), Some(modifiers), most);
         offers.push(written(offer)?);
     }
-    offers.push(offer()?);
+    offers.push(offer(most)?);
     Ok(offers)
 }
 
@@ -381,6 +380,8 @@ mod tests {
     use super::*;
 
     const PTS: Duration = Duration::from_millis(40);
+    /// The most pictures a second that are asked for here.
+    const MOST: NonZeroU32 = NonZeroU32::new(144).unwrap();
     /// What `KWin` settles on with the NVIDIA driver: tiles of the card,
     /// compressed.
     const MODIFIER: u64 = 0x0300_0000_00e0_8014;
@@ -528,7 +529,7 @@ mod tests {
 
     #[test]
     fn the_offer_is_a_description_pipewire_can_read() {
-        let offer = offer().unwrap();
+        let offer = offer(MOST).unwrap();
 
         let described = Pod::from_bytes(&offer).expect("the offer is not a pod");
 
@@ -539,25 +540,29 @@ mod tests {
     }
 
     #[test]
-    fn the_offer_asks_for_no_more_pictures_than_the_encoder_is_told_of() {
-        let offer = offer().unwrap();
+    fn every_offer_asks_for_no_more_pictures_than_are_wanted() {
+        // Two on the card, and one in memory.
+        let offers = offers(&[vec![MODIFIER], vec![ANOTHER]], MOST).unwrap();
+        assert_eq!(offers.len(), 3);
 
-        let rate = property(&offer, FormatProperties::VideoMaxFramerate.as_raw());
+        for offer in offers {
+            let rate = property(&offer, FormatProperties::VideoMaxFramerate.as_raw());
 
-        let Value::Choice(ChoiceValue::Fraction(Choice(
-            _,
-            ChoiceEnum::Range { default, min, max },
-        ))) = rate
-        else {
-            panic!("the most pictures a second are not offered as a range: {rate:?}");
-        };
-        let at_most = Fraction {
-            num: SCREEN_FRAME_RATE.get(),
-            denom: 1,
-        };
-        assert_eq!((default, max), (at_most, at_most));
-        // A desktop that names no rate at all still fits.
-        assert_eq!(min, Fraction { num: 0, denom: 1 });
+            let Value::Choice(ChoiceValue::Fraction(Choice(
+                _,
+                ChoiceEnum::Range { default, min, max },
+            ))) = rate
+            else {
+                panic!("the most pictures a second are not offered as a range: {rate:?}");
+            };
+            let at_most = Fraction {
+                num: MOST.get(),
+                denom: 1,
+            };
+            assert_eq!((default, max), (at_most, at_most));
+            // A desktop that names no rate at all still fits.
+            assert_eq!(min, Fraction { num: 0, denom: 1 });
+        }
     }
 
     #[test]
@@ -587,7 +592,7 @@ mod tests {
 
     #[test]
     fn the_offer_names_the_layouts_that_have_a_name_here_and_no_other() {
-        let offer = offer().unwrap();
+        let offer = offer(MOST).unwrap();
 
         let offered = property(&offer, FormatProperties::VideoFormat.as_raw());
 
@@ -662,7 +667,7 @@ mod tests {
     fn the_card_is_offered_first_with_the_modifiers_it_reads_and_memory_after() {
         let readable: Readable = [vec![MODIFIER, ANOTHER], vec![ANOTHER]];
 
-        let offers = offers(&readable).unwrap();
+        let offers = offers(&readable, MOST).unwrap();
 
         assert_eq!(offers.len(), 3);
         let number = |modifier: u64| i64::from_ne_bytes(modifier.to_ne_bytes());
@@ -693,21 +698,21 @@ mod tests {
             assert_eq!(alternatives, expected);
         }
         // Memory comes last, as the offer of a capturer without a card.
-        assert_eq!(offers[2], offer().unwrap());
+        assert_eq!(offers[2], offer(MOST).unwrap());
     }
 
     #[test]
     fn a_layout_the_card_reads_no_modifier_of_is_offered_in_memory_alone() {
         let readable: Readable = [vec![], vec![MODIFIER]];
 
-        let offers = offers(&readable).unwrap();
+        let offers = offers(&readable, MOST).unwrap();
 
         assert_eq!(offers.len(), 2);
         assert_eq!(
             offered(&offers[0]).0,
             Value::Id(Id(VideoFormat::BGRA.as_raw()))
         );
-        assert_eq!(offers[1], offer().unwrap());
+        assert_eq!(offers[1], offer(MOST).unwrap());
     }
 
     /// A format of 64 by 36 pixels in `BGRx`, as a desktop settles on it,

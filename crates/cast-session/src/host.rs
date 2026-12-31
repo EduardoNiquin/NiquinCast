@@ -15,6 +15,7 @@
 mod asked;
 mod clock;
 mod control;
+mod display;
 mod gate;
 mod hearing;
 mod hold;
@@ -28,9 +29,9 @@ mod rumbling;
 mod setback;
 mod shown;
 mod sound;
+mod spaced;
 mod still;
 
-use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,7 @@ use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
 
 use self::clock::HostClock;
 use self::control::Control;
+use self::display::ClientDisplay;
 use self::gate::{Due, Shut};
 use self::hearing::{Heard, Said};
 use self::pace::Pace;
@@ -452,7 +454,8 @@ impl Serving<'_> {
         let mut requests = Requests::default();
         let mut still = StillPicture::new(last_sent);
         let mut rate = encoder.target().map(RateControl::new);
-        // As many frames as the client says its decoder decodes.
+        // As many frames as the client's display shows and its decoder decodes.
+        let mut display = ClientDisplay::default();
         let mut pace = Pace::default();
         let mut setback = Setback::default();
         // The next frame to send, while the connection has no room for it.
@@ -477,13 +480,14 @@ impl Serving<'_> {
             if let Some(ending) = until.requested() {
                 break ending;
             }
-            if let Some(ending) = self.serve_client(&mut requests, &mut pace)? {
+            if let Some(ending) = self.serve_client(&mut requests, &mut display, &mut pace)? {
                 return Ok(ending);
             }
             window.pictures(self.capturer.pictures());
+            display.keep(self.capturer, taken);
             window.client_most(pace.settle(taken));
             if let Some(rate) = &mut rate {
-                self.follow_the_connection(rate, encoder, &mut window, pace.most());
+                self.follow_the_connection(rate, encoder, &mut window, &mut pace);
             }
             if let Some(ending) = self.tell_of_pointer(&captured, taken)? {
                 return Ok(ending);
@@ -529,11 +533,10 @@ impl Serving<'_> {
             let encoded_at = Instant::now();
             let (frame, again) = next.into_parts();
             let captured = frame.pts();
-            if let Some(rate) = &mut rate {
-                let bytes = compressed.data.len();
-                rate.encoded(frame.size(), bytes, compressed.keyframe, encoded_at);
-            }
             let keyframe = compressed.keyframe;
+            if let Some(rate) = &mut rate {
+                rate.encoded(frame.size(), compressed.data.len(), keyframe, encoded_at);
+            }
             let independent_from = requests.sent(answer, sequence, captured, keyframe, encoded_at);
             let recovered = !keyframe && independent_from < sequence;
             tally.recoveries += u64::from(window.recovered(recovered));
@@ -595,17 +598,19 @@ impl Serving<'_> {
     }
 
     /// Tells `encoder` what `rate` decides it should keep to now, by what
-    /// the connection carries and the `client_most` frames a second the
-    /// client is sent, and notes it in `window`.
+    /// the connection carries, the source gives and the client decodes, and
+    /// notes it in `window`. Has the client sent, by its `pace`, no more frames
+    /// than that is enough for.
     fn follow_the_connection(
         &self,
         rate: &mut RateControl,
         encoder: &mut dyn Encoder,
         window: &mut Window,
-        client_most: Option<NonZeroU16>,
+        pace: &mut Pace,
     ) {
         let carried = self.sender.capacity();
-        if let Some(target) = rate.decide(Instant::now(), carried, client_most) {
+        let source = self.capturer.frame_rate();
+        if let Some(target) = rate.decide(Instant::now(), carried, source, pace.decodes()) {
             tracing::debug!(
                 bitrate = target.bitrate,
                 frame_rate = target.frame_rate,
@@ -615,12 +620,13 @@ impl Serving<'_> {
             encoder.retarget(target);
         }
         window.asked(rate.asked(carried));
+        pace.afford(rate.affordable());
     }
 
     /// Asks for a keyframe if the connection was interrupted, and serves what
     /// the client has said by now: a request for a keyframe, and a report of
-    /// missing frames, go to `requests`, what it decodes to `pace`, and a ping
-    /// is answered with what the clock reads. Then tells it how its gamepads
+    /// missing frames, go to `requests`, what it shows to `display`, what it
+    /// decodes to `pace`, and a ping is answered with what the clock reads. Then tells it how its gamepads
     /// are to rumble. Returns how the stream ends, if that is what the client
     /// said.
     ///
@@ -629,6 +635,7 @@ impl Serving<'_> {
     fn serve_client(
         &mut self,
         requests: &mut Requests,
+        display: &mut ClientDisplay,
         pace: &mut Pace,
     ) -> Result<Option<Ending>, SessionError> {
         // The client may lack the last frames it was sent, and would only ask
@@ -644,6 +651,9 @@ impl Serving<'_> {
                 Some(Heard::KeyframeRequest) => requests.keyframes.ask(),
                 Some(Heard::Missing { since }) => requests.recovery.ask(since),
                 Some(Heard::DecodeRate { most, arrived }) => pace.asked(most, arrived),
+                Some(Heard::DisplayRate { refreshes, arrived }) => {
+                    display.said(refreshes, arrived);
+                }
                 Some(Heard::NextDisplay) => self.capturer.show_next_display(),
                 Some(Heard::ControlEnded) => {
                     let ending = self.tell_of_control(false)?;

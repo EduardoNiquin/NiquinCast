@@ -1,12 +1,13 @@
 //! A display that Windows duplicates for this program.
 
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, PointerNews, Size};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_MODE_ROTATION, DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180,
-    DXGI_MODE_ROTATION_ROTATE270,
+    DXGI_MODE_ROTATION_ROTATE270, DXGI_RATIONAL,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
@@ -46,6 +47,8 @@ pub(super) struct Source {
 pub(super) struct Duplicated {
     source: Source,
     turn: Turn,
+    /// How often the display refreshes a second, if Windows says.
+    refreshes: Option<NonZeroU32>,
     /// Whether Windows is owed the picture it lent last.
     borrowed: bool,
     /// What copies the pictures, once the first one has shown their size.
@@ -61,6 +64,7 @@ impl Duplicated {
         Self {
             source,
             turn: turn_for(description.Rotation),
+            refreshes: whole(description.ModeDesc.RefreshRate),
             borrowed: false,
             pictures: None,
             pointer: Pointer::new(),
@@ -178,6 +182,21 @@ impl Screen for Duplicated {
     fn region(&self) -> Option<Region> {
         self.source.region
     }
+
+    fn refresh_rate(&self) -> Option<NonZeroU32> {
+        self.refreshes
+    }
+}
+
+/// `rate` as a whole number of times a second, the nearest. None for what is
+/// no rate, as Windows gives for a display that has none.
+fn whole(rate: DXGI_RATIONAL) -> Option<NonZeroU32> {
+    let half = rate.Denominator / 2;
+    let whole = rate
+        .Numerator
+        .saturating_add(half)
+        .checked_div(rate.Denominator)?;
+    NonZeroU32::new(whole)
 }
 
 /// How far the pictures of a display that Windows says is turned by

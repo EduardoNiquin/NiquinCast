@@ -464,6 +464,13 @@ there is one. Nothing above the transport knows of any of it but the host's
 keyframe. See
 [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
 
+A client says how often the display that its window is on refreshes, and says
+it again when that changes. The host asks its source for that many frames a
+second, and gets them if its screen has as many: until a client says, and for
+one that never does, it asks for 60. The desktop is asked again only when the
+number changes, because its stream starts anew for it. See
+[ADR 0087](adr/0087-as-many-frames-as-the-display-shows.md).
+
 The host works in real time. The transport says what the connection is
 found to carry, and an encoder that keeps to a bitrate is asked for four
 fifths of it, up to what the user of the host allows, and told how many
@@ -476,12 +483,15 @@ transport whether the connection is congested. If it is, the frame is held
 back until there is room, and left out when a newer one comes first. A
 frame is held back the same way until the client is due one, when the
 client has said how many frames a second it decodes; the encoder is then
-told that many, so that each frame gets more of the bitrate. See
+told that many, so that each frame gets more of the bitrate. So it is where
+more than 60 frames a second would take most of the bitrate, and so bits from
+one another: then the stream has 60. See
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0016](adr/0016-second-audit.md),
 [ADR 0027](adr/0027-rate-control.md),
-[ADR 0035](adr/0035-a-client-says-what-it-decodes.md) and
-[ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md).
+[ADR 0035](adr/0035-a-client-says-what-it-decodes.md),
+[ADR 0039](adr/0039-an-encoder-that-keeps-to-its-rate.md) and
+[ADR 0087](adr/0087-as-many-frames-as-the-display-shows.md).
 
 Once the screen stops changing, the host sends its last picture again every
 50 ms: while the encoder can make it finer, and once more after that, for a
@@ -649,7 +659,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   come before the frame asked for in its place costs a frame that NVENC
   makes from an older one, as long as it still refers to one before it:
   the last 16 frames it made, which the waits of a stream of 60 frames a
-  second outlast on a round trip longer than about 45 ms. In H.264 it is 12
+  second outlast on a round trip longer than about 45 ms. At more frames a
+  second they are over sooner: 16 are 97 ms at 165, and 267 ms at 60. In H.264 it is 12
   at 1440p and 5 at 4K, as many as level 5.2 has room for
   ([ADR 0066](adr/0066-what-a-machine-can-do.md)). Beyond, and for
   a frame that fails to decode, it costs a keyframe, with its burst on the
@@ -708,8 +719,8 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0008](adr/0008-clients-the-host-does-not-trust.md) and
   [ADR 0012](adr/0012-first-audit.md).
 - **Protocol:** all a client that is streamed to can say after its greeting is that it needs a
-  keyframe, which frames it lacks, how many frames a second it decodes and,
-  if it may, what its user does, with their gamepads too, and ask what the
+  keyframe, which frames it lacks, how many frames a second it decodes, how
+  often its display refreshes and, if it may, what its user does, with their gamepads too, and ask what the
   clock of its host reads.
 - **Latency:** what is measured runs from the moment the desktop hands a
   picture to the host, or on Windows from the moment it drew it, until a refresh of the client's display begins to

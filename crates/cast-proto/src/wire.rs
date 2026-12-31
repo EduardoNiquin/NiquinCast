@@ -23,6 +23,7 @@ const TAG_MISSING: u8 = 0x07;
 const TAG_CONTROL: u8 = 0x08;
 const TAG_REFUSED: u8 = 0x10;
 const TAG_SOUND: u8 = 0x11;
+const TAG_DISPLAY_RATE: u8 = 0x18;
 // The other tags are those of what a user does, in `input`, of their
 // gamepads, in `pad`, of what a host says of its pointer, in
 // `host_pointer`, and of how two machines pair, in `pairing`.
@@ -113,6 +114,11 @@ pub(crate) fn encode(message: &Message) -> Vec<u8> {
             let most = most.map_or(0, NonZeroU16::get);
             [&[TAG_DECODE_RATE][..], &most.to_le_bytes()].concat()
         }
+        Message::DisplayRate { refreshes } => {
+            // As above.
+            let refreshes = refreshes.map_or(0, NonZeroU16::get);
+            [&[TAG_DISPLAY_RATE][..], &refreshes.to_le_bytes()].concat()
+        }
         Message::Pong {
             asked,
             heard,
@@ -183,6 +189,10 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<Message, ProtoError> {
         TAG_DECODE_RATE => {
             let most = NonZeroU16::new(u16::from_le_bytes(reader.array()?));
             reader.finished(Message::DecodeRate { most })
+        }
+        TAG_DISPLAY_RATE => {
+            let refreshes = NonZeroU16::new(u16::from_le_bytes(reader.array()?));
+            reader.finished(Message::DisplayRate { refreshes })
         }
         TAG_PONG => {
             let asked = reader.time()?;
@@ -572,6 +582,33 @@ mod tests {
     }
 
     #[test]
+    fn a_display_rate_has_the_documented_layout_and_nothing_after_it() {
+        let refreshes = NonZeroU16::new(0x0124);
+        let known = Message::DisplayRate { refreshes };
+        let unknown = Message::DisplayRate { refreshes: None };
+
+        #[rustfmt::skip]
+        let expected_known = [
+            0x18, // tag
+            0x24, 0x01, // refreshes: 292 a second
+        ];
+        let expected_unknown = [0x18, 0x00, 0x00];
+        assert_eq!(encode(&known), expected_known);
+        assert_eq!(encode(&unknown), expected_unknown);
+        assert_eq!(decode(expected_known.to_vec()), Ok(known));
+        assert_eq!(decode(expected_unknown.to_vec()), Ok(unknown));
+
+        assert_eq!(
+            decode(expected_known[..2].to_vec()),
+            Err(ProtoError::Truncated)
+        );
+        assert_eq!(
+            decode([&expected_known[..], &[0]].concat()),
+            Err(ProtoError::TrailingBytes)
+        );
+    }
+
+    #[test]
     fn video_round_trips() {
         for message in [video(true, vec![9, 8, 7]), video(false, Vec::new())] {
             assert_eq!(decode(encode(&message)), Ok(message));
@@ -599,7 +636,7 @@ mod tests {
     fn the_version_is_the_one_the_protocol_document_names() {
         // Spelled out: a new version is a decision, and the document has
         // to say what changed.
-        assert_eq!(PROTOCOL_VERSION, 19);
+        assert_eq!(PROTOCOL_VERSION, 20);
     }
 
     #[test]
@@ -620,7 +657,7 @@ mod tests {
         let expected = [
             0x01, // tag
             b'N', b'Q', b'C', b'T', // magic
-            0x13, 0x00, // version
+            0x14, 0x00, // version
             0x03, // number of codecs
             0x02, 0x01, 0x00, // HEVC, H.264, raw
         ];

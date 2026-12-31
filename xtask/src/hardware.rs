@@ -25,12 +25,20 @@ const REMAKES_THE_STREAMS: &str =
 const WRITES_THE_TABLE: &str =
     "backend::nvenc::tests::quality::the_quality_of_a_picture_in_heavy_motion_is_written_down";
 
+const WRITES_THE_TABLE_OF_RATES: &str =
+    "backend::nvenc::tests::quality::the_quality_at_higher_rates_is_written_down";
+
+const TABLE: Need = Need {
+    is_met: |_| is_set("CAST_QUALITY_TABLE"),
+    missing: "CAST_QUALITY_TABLE names no file to write to",
+};
+
 const NODE: Need = Need {
     is_met: |_| is_set("CAST_PIPEWIRE_NODE"),
     missing: "CAST_PIPEWIRE_NODE names no node, by its id in `pw-cli ls Node`",
 };
 
-const GROUPS: [Group; 13] = [
+const GROUPS: [Group; 14] = [
     Group {
         name: "nvidia",
         about: "NVENC, NVDEC and CUDA, on an NVIDIA card",
@@ -40,7 +48,11 @@ const GROUPS: [Group; 13] = [
             "backend::pipewire::card::tests::",
             "backend::sdl3::cuda::tests::",
         ],
-        except: &[WRITES_THE_TABLE, REMAKES_THE_STREAMS],
+        except: &[
+            WRITES_THE_TABLE,
+            WRITES_THE_TABLE_OF_RATES,
+            REMAKES_THE_STREAMS,
+        ],
         only_named: None,
         need: Some(Need {
             is_met: |_| answers(Command::new("nvidia-smi").arg("-L")),
@@ -72,7 +84,10 @@ const GROUPS: [Group; 13] = [
     Group {
         name: "pipewire",
         about: "A desktop that the test plays itself, in a session with PipeWire",
-        tests: &["backend::pipewire::tests::a_pointer_comes_beside_the_pictures_and_is_none"],
+        tests: &[
+            "backend::pipewire::tests::a_pointer_comes_beside_the_pictures_and_is_none",
+            "backend::pipewire::tests::a_desktop_is_asked_for_as_many_pictures_as_are_seen",
+        ],
         except: &[],
         only_named: None,
         need: Some(Need {
@@ -147,10 +162,15 @@ const GROUPS: [Group; 13] = [
         tests: &[WRITES_THE_TABLE],
         except: &[],
         only_named: Some("only by name: takes minutes"),
-        need: Some(Need {
-            is_met: |_| is_set("CAST_QUALITY_TABLE"),
-            missing: "CAST_QUALITY_TABLE names no file to write to",
-        }),
+        need: Some(TABLE),
+    },
+    Group {
+        name: "rates",
+        about: "Writes down what higher frame rates cost the picture on an NVIDIA card",
+        tests: &[WRITES_THE_TABLE_OF_RATES],
+        except: &[],
+        only_named: Some("only by name: takes minutes"),
+        need: Some(TABLE),
     },
     Group {
         name: "testdata",

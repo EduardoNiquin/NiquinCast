@@ -19,7 +19,9 @@
 //!
 //! A client that decodes fewer frames a second than the source gives is
 //! sent no more than it said, and the encoder is told so at once: each frame
-//! it is sent then gets a larger share of the bitrate (ADR 0035).
+//! it is sent then gets a larger share of the bitrate (ADR 0035). So is one
+//! whose bitrate is not enough for all the frames of a source that gives more
+//! than [`COMMON`] a second (ADR 0087).
 
 use std::collections::VecDeque;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -71,6 +73,24 @@ const REMEMBERED: Duration = Duration::from_secs(30);
 /// host skips frames instead.
 const FLOOR: (u64, u64) = (1, 128);
 
+/// The frames a second that most of what moves on a screen is made for, and
+/// that a display of any kind shows. A stream has fewer only where its source,
+/// its client or its connection does.
+const COMMON: u32 = 60;
+
+/// The share of the bitrate that a stream of more than [`COMMON`] frames a
+/// second may take, as a fraction. One that takes more has frames that get
+/// coarser for one another's sake, and goes on at [`COMMON`], as if there were
+/// no faster displays.
+const UNCROWDED: (u64, u64) = (3, 4);
+
+/// The share it would have to take at the most to have every frame again.
+const ROOMY: (u64, u64) = (1, 2);
+
+/// Over how long what a stream of more than [`COMMON`] frames a second takes is
+/// judged, so that motion that begins is not coarse for longer.
+const CROWDED_FOR: Duration = Duration::from_millis(250);
+
 /// How long the frames given to the encoder are counted over.
 const MEASURED_OVER: Duration = Duration::from_secs(1);
 
@@ -94,9 +114,13 @@ const FEWEST_JUDGED: usize = 10;
 /// What a host asks of its encoder, and when to ask for something else.
 #[derive(Debug)]
 pub(crate) struct RateControl {
-    /// What the encoder was made for: the most the stream may take, and
-    /// the frames a second its source was asked for.
-    most: Target,
+    /// The most bits a second the stream may take.
+    most: NonZeroU32,
+    /// The frames a second its source gives at the most.
+    source: NonZeroU32,
+    /// Since when the stream has no more than [`COMMON`] frames a second,
+    /// because the bitrate is too little for all that the source gives.
+    crowded_since: Option<Instant>,
     /// What the encoder is told now.
     current: Target,
     /// When each frame of the last [`MEASURED_OVER`] was given to the
@@ -135,10 +159,13 @@ pub(crate) struct Asked {
 }
 
 impl RateControl {
-    /// Rate control for an encoder made for `most`.
+    /// Rate control for an encoder made for `most`: the most the stream may
+    /// take, and the frames a second its source was asked for.
     pub(crate) fn new(most: Target) -> Self {
         Self {
-            most,
+            most: most.bitrate,
+            source: most.frame_rate,
+            crowded_since: None,
             current: most,
             frames: VecDeque::new(),
             spent: VecDeque::new(),
@@ -168,21 +195,26 @@ impl RateControl {
     }
 
     /// What the encoder should be told from `now` on, when the connection
-    /// says it carries `carried` bits a second and the client is sent no
-    /// more than `client_most` frames a second, if it said so: a new
-    /// target, if it is due.
+    /// says it carries `carried` bits a second, the source gives `source`
+    /// frames a second at the most, if it knows, and the client decodes no
+    /// more than `client_most`, if it said so: a new target, if it is due.
     pub(crate) fn decide(
         &mut self,
         now: Instant,
         carried: Option<u64>,
+        source: Option<NonZeroU32>,
         client_most: Option<NonZeroU16>,
     ) -> Option<Target> {
-        let frame_rate = self.frame_rate(now);
+        let frame_rate = self.frame_rate(now, source);
         // The frames the client is not sent are left out before they reach
         // the encoder, so it is given no more than that, from now on: told
         // more, it would spend less on each frame than it may.
         let frame_rate = client_most.map_or(frame_rate, |most| frame_rate.min(most.into()));
         let bitrate = self.bitrate(now, carried, frame_rate);
+        self.crowded_since = self.crowded(now, bitrate);
+        let frame_rate = self
+            .affordable()
+            .map_or(frame_rate, |most| frame_rate.min(most.into()));
         let decided = Target {
             bitrate,
             frame_rate,
@@ -194,7 +226,45 @@ impl RateControl {
         })
     }
 
-    /// The frames a second to tell the encoder of at `now`.
+    /// The most frames a second the bitrate is enough for, if not for all that
+    /// the source gives.
+    pub(crate) fn affordable(&self) -> Option<NonZeroU16> {
+        let common = self.crowded_since.map(|_| COMMON)?;
+        u16::try_from(common).ok().and_then(NonZeroU16::new)
+    }
+
+    /// Since when `bitrate` is too little for every frame of the source, if it
+    /// is at `now`, by what the encoder spends on a frame.
+    ///
+    /// An encoder that spends less than it may has made its frames as fine as
+    /// it makes them, so that more of them take nothing from each other. A
+    /// source that gives no more than [`COMMON`] has all of its frames whatever
+    /// they take, and so has one whose frames are not judged yet.
+    fn crowded(&self, now: Instant, bitrate: NonZeroU32) -> Option<Instant> {
+        if self.source.get() <= COMMON {
+            return None;
+        }
+        let (judged_over, share) = match self.crowded_since {
+            Some(since) if now.saturating_duration_since(since) < ROOM_FOR => return Some(since),
+            Some(_) => (MEASURED_OVER, ROOMY),
+            None => (CROWDED_FOR, UNCROWDED),
+        };
+        let judged = || {
+            let is_recent = |at: Instant| now.saturating_duration_since(at) < judged_over;
+            self.spent.iter().filter(move |&&(at, _)| is_recent(at))
+        };
+        let frames = judged().count();
+        if frames < FEWEST_JUDGED {
+            return self.crowded_since;
+        }
+        let spent: u64 = judged().map(|&(_, bits)| bits).sum();
+        let per_frame = spent / u64::try_from(frames).unwrap_or(u64::MAX);
+        let takes = per_frame.saturating_mul(self.source.get().into());
+        (takes > scale(bitrate.get().into(), share)).then(|| self.crowded_since.unwrap_or(now))
+    }
+
+    /// The frames a second to tell the encoder of at `now`, of a source that
+    /// gives `source` at the most, if it knows.
     ///
     /// A source that gives more than it was told of is told more at once:
     /// the encoder would spend more than the bitrate. One that gives fewer
@@ -202,7 +272,19 @@ impl RateControl {
     /// then the encoder spends less, which costs nothing but quality. A
     /// source that gives nothing is a screen that stands still, and the
     /// rate it gives when it moves again is the one that counts.
-    fn frame_rate(&mut self, now: Instant) -> NonZeroU32 {
+    ///
+    /// One that gives fewer at the most than before is told so at once. One
+    /// that gives more is not: what it shows may have no more.
+    fn frame_rate(&mut self, now: Instant, source: Option<NonZeroU32>) -> NonZeroU32 {
+        let before = self.source;
+        self.source = source.unwrap_or(before);
+        let told = self.current.frame_rate;
+        if self.source < before {
+            // The frames counted are those it gave before.
+            self.frames.clear();
+            self.slower_since = None;
+            return told.min(self.source);
+        }
         while self
             .frames
             .front()
@@ -211,8 +293,7 @@ impl RateControl {
             self.frames.pop_front();
         }
         let counted = u32::try_from(self.frames.len()).unwrap_or(u32::MAX);
-        let told = self.current.frame_rate;
-        let base = self.most.frame_rate;
+        let base = self.source;
 
         if scale(u64::from(told.get()), FRAME_RATE_SLACK) < u64::from(counted) {
             self.slower_since = None;
@@ -239,7 +320,7 @@ impl RateControl {
         carried: Option<u64>,
         frame_rate: NonZeroU32,
     ) -> NonZeroU32 {
-        let most = self.most.bitrate;
+        let most = self.most;
         let current = self.current.bitrate;
         let floor = self.floor(frame_rate);
         let within = |bits: u64| {
@@ -333,12 +414,13 @@ impl RateControl {
     }
 
     /// The least bitrate worth asking for frames at `frame_rate` of the
-    /// last picture: [`FLOOR`] bits a pixel. Nothing before the first.
+    /// last picture: [`FLOOR`] bits a pixel, of no more frames than are sent
+    /// with so few. Nothing before the first.
     fn floor(&self, frame_rate: NonZeroU32) -> u64 {
         let Some(size) = self.picture else { return 0 };
         let bits = u64::from(size.width)
             .saturating_mul(u64::from(size.height))
-            .saturating_mul(u64::from(frame_rate.get()));
+            .saturating_mul(u64::from(frame_rate.get().min(COMMON)));
         scale(bits, FLOOR)
     }
 
@@ -361,22 +443,34 @@ fn least_frame_rate() -> u32 {
     u32::try_from(1_000 / pace).unwrap_or(1).max(1)
 }
 
-/// The frames a second to tell of a source that gives `counted`: the least
-/// of the rates `base` doubled or halved that is as many, and never fewer
-/// than [`least_frame_rate`] unless `base` itself is.
-fn frame_rate_for(counted: u32, base: NonZeroU32) -> NonZeroU32 {
-    let least = least_frame_rate().min(base.get());
-    let mut rate = base.get();
-    while rate < counted {
-        rate = rate.saturating_mul(2);
-        if rate == u32::MAX {
-            break;
-        }
-    }
-    while rate / 2 >= counted && rate / 2 >= least {
-        rate /= 2;
-    }
-    NonZeroU32::new(rate).unwrap_or(base)
+/// The frames a second that a source of `most` is told to give, the most
+/// first: that many halved while it is above [`COMMON`], and then that halved
+/// while it is at least [`least_frame_rate`]. A source of fewer than that gives
+/// `most` alone.
+fn rates(most: NonZeroU32) -> impl Iterator<Item = u32> {
+    let halves_down_to = |from: u32, least: u32| {
+        std::iter::successors(Some(from), |rate| Some(rate / 2))
+            .take_while(move |rate| *rate >= least)
+    };
+    let most = most.get();
+    let common = most.min(COMMON);
+    let least = least_frame_rate().min(common);
+    halves_down_to(most, COMMON + 1).chain(halves_down_to(common, least))
+}
+
+/// The frames a second to tell of a source that gives `counted` and was asked
+/// for `most`: the least of its [`rates`] that is about as many, or `most`
+/// doubled until it is.
+fn frame_rate_for(counted: u32, most: NonZeroU32) -> NonZeroU32 {
+    let is_as_many = |rate: &u32| scale(u64::from(*rate), FRAME_RATE_SLACK) >= u64::from(counted);
+    let doubled =
+        || std::iter::successors(Some(most.get()), |rate| rate.checked_mul(2)).find(is_as_many);
+    rates(most)
+        .take_while(is_as_many)
+        .last()
+        .or_else(doubled)
+        .and_then(NonZeroU32::new)
+        .unwrap_or(most)
 }
 
 /// The step of [`STEPS`] at or below `bits`.

@@ -5,8 +5,9 @@
   (the encoder is told no more frames a second than the client is sent),
   0036 (a change of rate that costs NVENC no keyframe), 0037 (what a
   connection carries comes down to its path at once, and congestion is
-  judged by the newest round trip) and 0039 (the bitrate goes up one step
-  at a time, and NVENC's buffer is four frames)
+  judged by the newest round trip), 0039 (the bitrate goes up one step
+  at a time, and NVENC's buffer is four frames) and 0087 (a source of more
+  than 60 frames a second, and a bitrate too little for them)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow), 0013 (a bitrate set when an encoder is
   made), 0016 (the rate a desktop gives), 0019 (a controller that grows

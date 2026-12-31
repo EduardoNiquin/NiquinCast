@@ -10,6 +10,7 @@
 //! one that comes because it has moved tells of nothing else (ADR 0053).
 
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -33,6 +34,7 @@ use super::cursor::{self, Cursor, Said};
 use super::frames::Frames;
 use super::picture::{self, Chunk, Layout, Place, Readable, Unusable};
 use crate::CaptureError;
+use crate::backend::SCREEN_FRAME_RATE;
 
 /// A stream of PipeWire that shows a screen.
 #[derive(Debug)]
@@ -56,6 +58,8 @@ pub(super) struct Following {
 enum Command {
     /// Take pictures in memory alone from now on.
     KeepToMemory,
+    /// Take no more than this many pictures a second from now on.
+    KeepToRate(NonZeroU32),
     /// End.
     Stop,
 }
@@ -111,6 +115,16 @@ impl Following {
     }
 }
 
+impl Following {
+    /// Takes no more than `most` pictures a second from now on, or than at
+    /// first.
+    pub(super) fn keep_to_rate(&self, most: Option<NonZeroU32>) {
+        let most = most.unwrap_or(SCREEN_FRAME_RATE);
+        // Nobody listens if the thread has already ended.
+        let _ = self.commands.send(Command::KeepToRate(most));
+    }
+}
+
 impl std::fmt::Debug for Following {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -153,11 +167,12 @@ fn follow(
     let _commanded = commanded.attach(connected.main_loop.loop_(), {
         let main_loop = connected.main_loop.clone();
         let stream = connected.stream.clone();
-        let in_memory = Rc::clone(&connected.in_memory);
+        let asked = Rc::clone(&connected.asked);
         let frames = Arc::clone(frames);
         move |command| match command {
             Command::Stop => main_loop.quit(),
-            Command::KeepToMemory => keep_to_memory(&stream, &in_memory, &frames),
+            Command::KeepToMemory => asked.keep_to_memory(&stream, &frames),
+            Command::KeepToRate(most) => asked.keep_to_rate(most, &stream, &frames),
         }
     });
     let _ = started.send(Ok(()));
@@ -174,8 +189,59 @@ struct Connected {
     _listener: StreamListener<Watcher>,
     stream: StreamRc,
     main_loop: MainLoopRc,
+    asked: Rc<Asked>,
+}
+
+/// What the desktop is asked for.
+struct Asked {
+    /// The modifiers that are read on the graphics card, of a stream whose
+    /// pictures may be there.
+    readable: Option<Readable>,
     /// Set once pictures are taken in memory alone.
-    in_memory: Rc<Cell<bool>>,
+    in_memory: Cell<bool>,
+    /// The most pictures a second.
+    at_most: Cell<NonZeroU32>,
+}
+
+impl Asked {
+    /// All of it, the most wanted first, as the desktop reads it.
+    fn offers(&self) -> Result<Vec<Vec<u8>>, CaptureError> {
+        let at_most = self.at_most.get();
+        match &self.readable {
+            Some(readable) if !self.in_memory.get() => picture::offers(readable, at_most),
+            _ => picture::offer(at_most).map(|offer| vec![offer]),
+        }
+        .map_err(backend)
+    }
+
+    /// Takes pictures in memory alone from now on: tells the desktop so,
+    /// which starts the stream anew, and leaves out every picture on the card
+    /// meanwhile.
+    fn keep_to_memory(&self, stream: &Stream, frames: &Frames) {
+        frames.drop_any_on_the_card();
+        if !self.in_memory.replace(true) {
+            self.ask_anew(stream, frames);
+        }
+    }
+
+    /// Takes no more than `at_most` pictures a second from now on: tells the
+    /// desktop so, if that is something new, which starts the stream anew.
+    fn keep_to_rate(&self, at_most: NonZeroU32, stream: &Stream, frames: &Frames) {
+        if self.at_most.replace(at_most) != at_most {
+            self.ask_anew(stream, frames);
+        }
+    }
+
+    /// Asks for all of it once more, in a stream that runs.
+    fn ask_anew(&self, stream: &Stream, frames: &Frames) {
+        let asked = self.offers().and_then(|offers| {
+            let mut offers = descriptions(&offers)?;
+            stream.update_params(&mut offers).map_err(backend)
+        });
+        if let Err(failure) = asked {
+            frames.fail(failure);
+        }
+    }
 }
 
 fn connect(
@@ -215,7 +281,11 @@ fn connect(
         .map(readable_by)
         .filter(|readable| readable.iter().any(|modifiers| !modifiers.is_empty()));
     let copier = copier.filter(|_| readable.is_some());
-    let in_memory = Rc::new(Cell::new(copier.is_none()));
+    let asked = Rc::new(Asked {
+        in_memory: Cell::new(copier.is_none()),
+        readable,
+        at_most: Cell::new(SCREEN_FRAME_RATE),
+    });
     let watcher = Watcher {
         frames: Arc::clone(frames),
         layout: None,
@@ -223,7 +293,7 @@ fn connect(
         connected: false,
         cursor: source.pointer_beside.then(Cursor::default),
         copier,
-        in_memory: Rc::clone(&in_memory),
+        asked: Rc::clone(&asked),
     };
     let listener = stream
         .add_local_listener_with_user_data(watcher)
@@ -233,15 +303,8 @@ fn connect(
         .register()
         .map_err(backend)?;
 
-    let offers = match &readable {
-        Some(readable) => picture::offers(readable),
-        None => picture::offer().map(|offer| vec![offer]),
-    }
-    .map_err(backend)?;
-    let mut offers = offers
-        .iter()
-        .map(|offer| description(offer))
-        .collect::<Result<Vec<_>, _>>()?;
+    let offers = asked.offers()?;
+    let mut offers = descriptions(&offers)?;
     stream
         .connect(
             Direction::Input,
@@ -257,7 +320,7 @@ fn connect(
         _listener: listener,
         stream,
         main_loop,
-        in_memory,
+        asked,
     })
 }
 
@@ -274,21 +337,9 @@ fn readable_by(copier: &Copier) -> Readable {
     })
 }
 
-/// Takes pictures in memory alone from now on: tells the desktop so, which
-/// starts the stream anew, and leaves out every picture on the card meanwhile.
-fn keep_to_memory(stream: &Stream, in_memory: &Cell<bool>, frames: &Frames) {
-    frames.drop_any_on_the_card();
-    if in_memory.replace(true) {
-        return;
-    }
-    let renegotiated = picture::offer().map_err(backend).and_then(|offer| {
-        stream
-            .update_params(&mut [description(&offer)?])
-            .map_err(backend)
-    });
-    if let Err(failure) = renegotiated {
-        frames.fail(failure);
-    }
+/// The descriptions that PipeWire reads from each of `all`.
+fn descriptions(all: &[Vec<u8>]) -> Result<Vec<&Pod>, CaptureError> {
+    all.iter().map(|bytes| description(bytes)).collect()
 }
 
 /// The description that PipeWire reads from `bytes`.
@@ -313,8 +364,7 @@ struct Watcher {
     cursor: Option<Cursor>,
     /// What copies a picture on the card, while pictures may be there.
     copier: Option<Copier>,
-    /// Set once pictures are taken in memory alone.
-    in_memory: Rc<Cell<bool>>,
+    asked: Rc<Asked>,
 }
 
 impl Watcher {
@@ -346,6 +396,7 @@ impl Watcher {
                     "the desktop shares a screen"
                 );
                 self.layout = Some(layout);
+                self.frames.come_at_most(whole(at_most));
             }
             Err(unusable) => self.frames.fail(unusable),
         }
@@ -367,7 +418,7 @@ impl Watcher {
         if self.frames.is_over() {
             return;
         }
-        if self.in_memory.get() {
+        if self.asked.in_memory.get() {
             // Its resources go with it, on the thread they belong to.
             self.copier = None;
         }
@@ -471,7 +522,7 @@ impl Watcher {
                     %failure,
                     "a picture on the graphics card cannot be copied: the screen is captured in memory from now on"
                 );
-                keep_to_memory(stream, &self.in_memory, &self.frames);
+                self.asked.keep_to_memory(stream, &self.frames);
                 None
             }
         }
@@ -495,14 +546,38 @@ fn settle(stream: &Stream, format: &Pod, beside: bool) -> Result<(Layout, Fracti
     if beside {
         answer.push(cursor::asked_for().map_err(backend)?);
     }
-    let mut answer = answer
-        .iter()
-        .map(|description_of| description(description_of))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut answer = descriptions(&answer)?;
     stream.update_params(&mut answer).map_err(backend)?;
     Ok(announced)
 }
 
+/// `rate` as a whole number of times a second, the nearest. None for a desktop
+/// that names no limit.
+fn whole(rate: Fraction) -> Option<NonZeroU32> {
+    let whole = rate
+        .num
+        .saturating_add(rate.denom / 2)
+        .checked_div(rate.denom)?;
+    NonZeroU32::new(whole)
+}
+
 fn backend(error: impl std::error::Error + Send + Sync + 'static) -> CaptureError {
     CaptureError::Backend(Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rate_of_the_desktop_is_told_as_the_nearest_whole_number() {
+        let whole = |num, denom| whole(Fraction { num, denom }).map(NonZeroU32::get);
+
+        assert_eq!(whole(164_997, 1000), Some(165));
+        assert_eq!(whole(59_940, 1000), Some(60));
+        assert_eq!(whole(60, 1), Some(60));
+        // No limit, and no number.
+        assert_eq!(whole(0, 1), None);
+        assert_eq!(whole(60, 0), None);
+    }
 }

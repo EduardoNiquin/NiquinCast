@@ -10,6 +10,7 @@
 //! told. All there is to say of it is said again once the display is back.
 
 use std::error::Error;
+use std::num::NonZeroU32;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,9 @@ pub(super) trait Screen {
 
     /// The part of the desktop it shows, if the system says.
     fn region(&self) -> Option<Region>;
+
+    /// How often it refreshes a second, if the system says.
+    fn refresh_rate(&self) -> Option<NonZeroU32>;
 }
 
 /// What is new on a display.
@@ -102,6 +106,8 @@ pub(super) struct Follower<D: Desktop> {
     pointer: UntoldPointer,
     /// What the timestamps of the frames count from.
     epoch: Instant,
+    /// The most frames a second it was asked for.
+    asked_for: NonZeroU32,
     pace: Pace,
     /// When the frame that comes next was asked for.
     wanted: Option<Instant>,
@@ -129,6 +135,7 @@ impl<D: Desktop> Follower<D> {
             frame: None,
             pointer: UntoldPointer::default(),
             epoch,
+            asked_for: SCREEN_FRAME_RATE,
             pace: Pace::of(SCREEN_FRAME_RATE),
             wanted: None,
             pictures: Pictures::default(),
@@ -142,6 +149,23 @@ impl<D: Desktop> Follower<D> {
         self.region
     }
 
+    /// Gives no more than `most` frames a second from now on, or than it gave
+    /// at first.
+    pub(super) fn keep_to_rate(&mut self, most: Option<NonZeroU32>) {
+        let most = most.unwrap_or(SCREEN_FRAME_RATE);
+        if most != self.asked_for {
+            self.asked_for = most;
+            self.pace.keep_to(most);
+        }
+    }
+
+    /// The most frames a second it gives now. A display that is away has as
+    /// many as it was asked for.
+    pub(super) fn frame_rate(&self) -> NonZeroU32 {
+        let refreshes = self.screen.as_ref().and_then(Screen::refresh_rate);
+        refreshes.map_or(self.asked_for, |refreshes| refreshes.min(self.asked_for))
+    }
+
     /// What became of the pictures of the display since this was last asked.
     pub(super) fn pictures(&mut self) -> Pictures {
         std::mem::take(&mut self.pictures)
@@ -153,7 +177,7 @@ impl<D: Desktop> Follower<D> {
     /// The pointer is told before a frame that came with it. Until the next
     /// frame is due the display is not looked at, for the pointer neither:
     /// only a screen that changes makes it wait, and the next picture of it
-    /// is less than 16 ms away then.
+    /// is less than a frame away then.
     pub(super) fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         if let Some(waiting) = self.waiting() {
             return Ok(waiting);
@@ -506,6 +530,10 @@ mod tests {
                 size: Size::new(self.width, 1),
             })
         }
+
+        fn refresh_rate(&self) -> Option<NonZeroU32> {
+            NonZeroU32::new(75)
+        }
     }
 
     fn following(events: &[Event]) -> Result<Follower<Played>, CaptureError> {
@@ -671,6 +699,27 @@ mod tests {
 
         // Two intervals of 63 frames a second.
         assert!(started.elapsed() >= Duration::from_millis(31));
+    }
+
+    #[test]
+    fn a_display_gives_as_many_frames_as_are_seen_and_no_more_than_it_has() {
+        const FEW: NonZeroU32 = NonZeroU32::new(10).unwrap();
+        let mut follower = following(&[There(8), Picture, Picture, Picture]).unwrap();
+        assert_eq!(follower.frame_rate(), SCREEN_FRAME_RATE);
+        width_of_next(&mut follower);
+
+        follower.keep_to_rate(NonZeroU32::new(144));
+        assert_eq!(follower.frame_rate().get(), 75);
+        follower.keep_to_rate(Some(FEW));
+        assert_eq!(follower.frame_rate(), FEW);
+        let started = Instant::now();
+        for _ in 0..2 {
+            width_of_next(&mut follower);
+        }
+        assert!(started.elapsed() >= Duration::from_millis(90));
+
+        follower.keep_to_rate(None);
+        assert_eq!(follower.frame_rate(), SCREEN_FRAME_RATE);
     }
 
     #[test]

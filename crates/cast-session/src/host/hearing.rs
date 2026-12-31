@@ -66,6 +66,13 @@ pub(super) enum Heard {
         /// When it said so.
         arrived: Instant,
     },
+    /// How often its display refreshes.
+    DisplayRate {
+        /// So many times a second, or that it does not know.
+        refreshes: Option<NonZeroU16>,
+        /// When it said so.
+        arrived: Instant,
+    },
     /// That its user, who controls this machine, wants to see its next
     /// display.
     NextDisplay,
@@ -80,9 +87,10 @@ impl Heard {
     /// by `control`.
     ///
     /// After its greeting a client may ask for a keyframe or for what the
-    /// clock reads, say which frames it lacks and how many frames it
-    /// decodes, say what its user did if it has `control`, and nothing
-    /// else, so anything else it sends is an error.
+    /// clock reads, say which frames it lacks, how many frames it
+    /// decodes and how often its display refreshes, say what its user did if
+    /// it has `control`, and nothing else, so anything else it sends is an
+    /// error.
     fn from(
         message: &Message,
         arrived: Instant,
@@ -94,6 +102,7 @@ impl Heard {
             Message::Missing { since } => Self::Missing { since },
             Message::Ping { asked } => Self::Ping { asked, arrived },
             Message::DecodeRate { most } => Self::DecodeRate { most, arrived },
+            Message::DisplayRate { refreshes } => Self::DisplayRate { refreshes, arrived },
             Message::Input(input) => return Ok(Self::of(input, control.ok_or_else(unexpected)?)),
             Message::Hello { .. }
             | Message::Video(_)

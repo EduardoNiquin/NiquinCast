@@ -113,6 +113,7 @@ const fn delivery_of(message: &Message) -> Delivery {
         // What a client decodes holds until it says otherwise: it must
         // arrive, and after what it said before.
         | Message::DecodeRate { .. }
+        | Message::DisplayRate { .. }
         | Message::Control { .. }
         // What the pointer looks like holds until it changes, and a number
         // means nothing before the shape it stands for.

@@ -14,6 +14,7 @@ use super::prompt::FineTimer;
 use super::rate::Rate;
 use super::session::{Session, SessionError};
 use super::transform::{Mft, MftError, Setup};
+use crate::backend::level;
 use crate::{CodecError, Encoder, Target};
 
 /// Encodes H.264 on a graphics card, through Media Foundation.
@@ -65,7 +66,7 @@ impl MediaFoundationEncoder {
         let open = match &mut self.open {
             Some(open) => open,
             vacant => {
-                let frame_rate = self.target.frame_rate;
+                let frame_rate = level::frame_rate_for(Codec::H264, size, self.target.frame_rate);
                 let rate = Rate::of(self.target, frame_rate);
                 let setup = Setup {
                     size,

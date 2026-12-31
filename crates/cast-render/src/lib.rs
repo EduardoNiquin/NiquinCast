@@ -2,6 +2,7 @@
 
 pub mod backend;
 
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, Input, PadSlot, PointerNews, Rumble};
@@ -134,6 +135,16 @@ pub trait Renderer {
     /// refreshes. A frame is then best presented as soon as it is ready,
     /// and that is what a renderer says unless it says otherwise.
     fn next_handover(&mut self, _now: Instant) -> Option<Instant> {
+        None
+    }
+
+    /// How often the display that the surface is on refreshes, in whole times
+    /// a second: more frames than that are not seen. It may be another number
+    /// at every call, as the surface goes from one display to the next.
+    ///
+    /// None where nothing is shown on a display, or its system does not say,
+    /// and that is what a renderer says unless it says otherwise.
+    fn refresh_rate(&self) -> Option<NonZeroU16> {
         None
     }
 }

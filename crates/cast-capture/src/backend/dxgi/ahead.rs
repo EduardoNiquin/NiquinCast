@@ -156,6 +156,7 @@ impl<D: Desktop> Shared<D> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread::ThreadId;
 
@@ -267,6 +268,10 @@ mod tests {
         }
 
         fn region(&self) -> Option<Region> {
+            None
+        }
+
+        fn refresh_rate(&self) -> Option<NonZeroU32> {
             None
         }
     }

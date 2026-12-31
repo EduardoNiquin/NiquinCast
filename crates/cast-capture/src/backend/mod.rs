@@ -22,8 +22,9 @@ use cast_frame::GpuDevice;
 
 use crate::{CaptureError, Capturer};
 
-/// The most frames per second a screen is asked for. A screen that changes
-/// less often gives fewer.
+/// The most frames per second a screen is asked for when it is opened, before
+/// anybody has said how many are seen ([`Capturer::keep_to_rate`]). A screen
+/// that changes less often gives fewer.
 pub const SCREEN_FRAME_RATE: NonZeroU32 = NonZeroU32::new(60).unwrap();
 
 /// Which screen is captured, of those a machine has.
