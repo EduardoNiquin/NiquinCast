@@ -24,8 +24,9 @@ use super::line::Violation;
 pub(super) const NEVER_SENT: Violation = "the peer asked for a message never sent";
 pub(super) const NO_SUCH_FRAGMENT: Violation = "the peer asked for a fragment no message has";
 
-/// Messages kept at once: a second of a stream of 60 a second.
-pub(super) const MOST_KEPT: usize = 64;
+/// Messages kept at once: a second of the fastest streams there are. What they
+/// may hold is bounded by [`KEPT_BYTES`].
+pub(super) const MOST_KEPT: usize = 256;
 
 /// Bytes of datagrams kept at once: a 4K keyframe several times over.
 pub(super) const KEPT_BYTES: usize = 8 * 1024 * 1024;
@@ -289,14 +290,15 @@ mod tests {
     fn what_is_kept_is_bounded_in_messages_and_bytes() {
         let mut kept = Kept::default();
         let now = Instant::now();
-        for number in 0..u32::try_from(2 * MOST_KEPT).unwrap() {
+        let next = u32::try_from(2 * MOST_KEPT).unwrap();
+        for number in 0..next {
             send(&mut kept, number, datagrams(10), 10, now);
         }
         assert_eq!(kept.bytes(), MOST_KEPT * 10_000);
 
         let large = vec![Bytes::from(vec![0; KEPT_BYTES / 2 + 1])];
-        send(&mut kept, 128, large.clone(), 1, now);
-        send(&mut kept, 129, large, 1, now);
+        send(&mut kept, next, large.clone(), 1, now);
+        send(&mut kept, next + 1, large, 1, now);
         assert!(kept.bytes() <= KEPT_BYTES, "{}", kept.bytes());
     }
 

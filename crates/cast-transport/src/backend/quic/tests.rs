@@ -1094,7 +1094,7 @@ fn the_numbers_of_the_mapping_are_the_ones_the_protocol_document_gives() {
     assert_eq!((FRAGMENT, REQUEST, PROMPT), (0x00, 0x01, 0x02));
     assert_eq!(MOST_ASKED, 512);
     assert_eq!(MOST_REQUESTS, 5);
-    assert_eq!((MOST_KEPT, KEPT_BYTES), (64, 8 * 1024 * 1024));
+    assert_eq!((MOST_KEPT, KEPT_BYTES), (256, 8 * 1024 * 1024));
     assert_eq!(MOST_PARTIAL, 64);
     assert_eq!(MAX_ACK_DELAY, Duration::from_millis(25));
     assert_eq!((RECEIVE_QUEUE_CAPACITY, SEND_QUEUE_CAPACITY), (8, 8));
