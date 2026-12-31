@@ -84,7 +84,7 @@ impl Claim {
     }
 
     /// The searches that go on over `connection`, on which this was said.
-    fn go_on_over(self, connection: quinn::Connection) -> Option<Searched> {
+    pub(super) fn go_on_over(self, connection: quinn::Connection) -> Option<Searched> {
         Some(Searched {
             connection,
             before: self.searches.checked_sub(1)?,

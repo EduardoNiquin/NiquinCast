@@ -47,6 +47,29 @@ fn a_first_way_that_is_lost_twice_is_made_again_twice() {
     });
 }
 
+#[test]
+fn searches_over_a_first_way_made_again_are_numbered_from_the_last_before_it() {
+    let (client, _host) = RawClient::connected();
+    let claim = Claim {
+        searches: 5,
+        ..client.claim()
+    };
+    let connection = client.path.connection.clone();
+    let from_the_start = Searched::from_the_start(connection.clone());
+    let again = claim.go_on_over(connection.clone()).unwrap();
+
+    // The first stream has the claim, and counts as the fifth. A path has room
+    // for those that go one way.
+    let opened = client
+        .endpoint
+        .runtime
+        .block_on(async { tokio::time::timeout(PATIENCE, connection.open_uni()).await });
+    let stream = opened.unwrap().unwrap();
+
+    let number = from_the_start.number_of(&stream).unwrap();
+    assert_eq!(again.number_of(&stream), Some(number + 4));
+}
+
 /// How a host took a claim: with what it answered, or how it closed.
 type Taken = Result<Vec<u8>, quinn::ConnectionError>;
 
