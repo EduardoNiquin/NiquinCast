@@ -17,7 +17,7 @@
 //!
 //! A picture is asked for, and copied, on the thread that asks for a frame.
 //! While that one is busy, as with encoding the frame before, a second one
-//! takes the pictures that come and keeps the newest (ADR 0081). Direct3D
+//! takes the pictures that come and keeps the newest (ADR 0084). Direct3D
 //! keeps the device to the call that waits for a picture: while it waits, no
 //! other thread gets anything done on the device that an encoder shares. So
 //! only the first waits there, which encodes nothing meanwhile.

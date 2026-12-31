@@ -157,6 +157,7 @@ mod tests {
         let all: Vec<_> = displays.iter().map(|d| (d.x, d.y)).collect();
         assert_eq!(seen, all);
     }
+
     /// The longest that a thread which has something to do on the card of
     /// `device` is kept from it, for as long as `until_done` runs beside.
     #[allow(unsafe_code, reason = "Direct3D is reached only through unsafe calls")]
@@ -177,7 +178,7 @@ mod tests {
         })
     }
 
-    /// What ADR 0081 is built on. Should the first half fail, the encoder is
+    /// What ADR 0084 is built on. Should the first half fail, the encoder is
     /// held up by the thread that looks ahead. Should the second, Windows
     /// does not keep the card for a wait, and that thread may wait as well.
     #[test]
