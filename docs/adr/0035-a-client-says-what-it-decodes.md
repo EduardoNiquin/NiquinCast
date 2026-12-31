@@ -1,6 +1,7 @@
 # 0035. A client says how many frames it decodes
 
-- Status: accepted
+- Status: accepted; refined by 0087 (a client says what its display shows as
+  well, and the lower counts)
 - Date: 2026-12-21
 - Refines: 0008 (one more thing a client may say, which only ever makes
   its host send less), 0025 (a client whose decoder is why it falls behind

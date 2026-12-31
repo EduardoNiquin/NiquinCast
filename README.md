@@ -357,9 +357,10 @@ host sends it no more than that, leaves the others out, and
 says in its line how many it was asked for (`client_fps`).
 
 A stream has as many frames a second as the display of the client refreshes,
-if the screen of the host has as many. Where the bitrate is too little for
-that, as on a narrow link or with a low `--bitrate`, it has fewer, but not
-fewer than 60: `asked_fps` says for how many the encoder was asked.
+if the screen of the host has as many. More than 60 it has only while they take
+no more than three quarters of the bitrate, so that the picture is no coarser
+for them: a game in heavy motion on a fast display may need more than the
+default `--bitrate` for it. `asked_fps` says how many the encoder was told of.
 
 Each program also writes everything it logs, and the same numbers as one
 metric a line, to a file a day that programs can read (JSON lines):

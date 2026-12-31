@@ -483,8 +483,8 @@ back until there is room, and left out when a newer one comes first. A
 frame is held back the same way until the client is due one, when the
 client has said how many frames a second it decodes; the encoder is then
 told that many, so that each frame gets more of the bitrate. So it is where
-the bitrate is too little for more than 60 frames a second: then it is spent
-on fewer frames, never fewer than 60. See
+more than 60 frames a second would take most of the bitrate, and so bits from
+one another: then the stream has 60. See
 [ADR 0006](adr/0006-real-time-flow.md),
 [ADR 0016](adr/0016-second-audit.md),
 [ADR 0027](adr/0027-rate-control.md),

@@ -374,9 +374,9 @@ meanwhile takes effect, the newest of it, a second after the last change.
 
 A client that has said its [display rate](#display-rate) is sent as many
 frames a second as its display shows and the screen of the host has. One that
-has said none is sent 60 at the most. Where the bitrate gives each frame too
-little for more than 60 a second, the host sends fewer than there are, in the
-same way as for a decode rate and never fewer than 60 for that reason
+has said none is sent 60 at the most. Where more than 60 a second would take
+bits from one another, the host sends 60, leaving the others out as it does for
+a decode rate
 ([ADR 0087](adr/0087-as-many-frames-as-the-display-shows.md)). The decode rate
 holds beside it: the lower of the two counts.
 
