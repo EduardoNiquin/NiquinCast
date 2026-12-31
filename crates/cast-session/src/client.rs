@@ -557,7 +557,7 @@ struct Shown<'a> {
 /// renderer. Others are handed each frame as soon as it is ready.
 ///
 /// Between frames it attends to the renderer, passes on what the user does,
-/// what became of the pointer of the host and how the gamepads of the user are
+/// how often their display refreshes, what became of the pointer of the host and how the gamepads of the user are
 /// to rumble, and once a second reports what was measured. While the first
 /// frame is a long time coming, it says so on the renderer. A frame is measured
 /// once the renderer says when it reached the screen, or that it does not know.
@@ -602,6 +602,7 @@ fn present(
         if *presented == before {
             waiting.tell_if_long(renderer, greeted, Instant::now())?;
         }
+        steering.sees(renderer.refresh_rate());
         while let Some(input) = renderer.input() {
             steering.did(input);
         }

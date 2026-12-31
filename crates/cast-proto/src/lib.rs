@@ -27,7 +27,7 @@ pub use self::window::Window;
 ///
 /// Peers must agree on it exactly; it changes whenever the encoding, the
 /// connection flow or what a codec's payload may hold does.
-pub const PROTOCOL_VERSION: u16 = 19;
+pub const PROTOCOL_VERSION: u16 = 20;
 
 /// Everything host and client can say to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,13 @@ pub enum Message {
         /// as many as its host has: its decoder keeps up again.
         most: Option<NonZeroU16>,
     },
+    /// Sent by a client that shows its frames on a display: how often that
+    /// refreshes. It is said again when that changes.
+    DisplayRate {
+        /// Refreshes a second, to the nearest whole number, or none where the
+        /// client does not know any more.
+        refreshes: Option<NonZeroU16>,
+    },
     /// The answer of a host to a [`Ping`](Self::Ping).
     Pong {
         /// The `asked` of the ping it answers.
@@ -124,6 +131,7 @@ impl Message {
             Self::Missing { .. } => "missing frames",
             Self::Ping { .. } => "ping",
             Self::DecodeRate { .. } => "decode rate",
+            Self::DisplayRate { .. } => "display rate",
             Self::Pong { .. } => "pong",
             Self::Control { .. } => "control",
             Self::Input(Input::Pointer(_)) => "pointer",

@@ -29,9 +29,9 @@ const SLACK: Duration = Duration::from_millis(20);
 const UNKNOWN_ROUND_TRIP: Duration = Duration::from_millis(100);
 
 /// The longest a frame waits for the ones before it before one independent
-/// of them is asked for. A host keeps the last 64 frames it sent to send
-/// again, a second of a stream of 60 frames a second: one that has not
-/// come by then is not coming.
+/// of them is asked for. A host keeps the last 256 frames it sent to send
+/// again, a second of the fastest streams there are: one that has not come by
+/// then is not coming.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
 /// Frames that may wait at once.

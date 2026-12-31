@@ -356,6 +356,11 @@ decodes, and asks for more again once its decoder has room for them. The
 host sends it no more than that, leaves the others out, and
 says in its line how many it was asked for (`client_fps`).
 
+A stream has as many frames a second as the display of the client refreshes,
+if the screen of the host has as many. Where the bitrate is too little for
+that, as on a narrow link or with a low `--bitrate`, it has fewer, but not
+fewer than 60: `asked_fps` says for how many the encoder was asked.
+
 Each program also writes everything it logs, and the same numbers as one
 metric a line, to a file a day that programs can read (JSON lines):
 

@@ -121,6 +121,7 @@ pub(crate) fn hear_the_greeting(
             | Message::Ping { .. }
             | Message::Pong { .. }
             | Message::DecodeRate { .. }
+            | Message::DisplayRate { .. }
             | Message::Control { .. }
             | Message::Input(_)
             | Message::Rumble(..)
@@ -289,6 +290,7 @@ mod tests {
             Message::Ping { asked: time },
             pong,
             Message::DecodeRate { most: None },
+            Message::DisplayRate { refreshes: None },
         ] {
             let early = Received::Message(said.encode(), Instant::now());
 
