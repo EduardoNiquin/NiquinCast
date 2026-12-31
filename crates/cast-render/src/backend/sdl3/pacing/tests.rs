@@ -6,11 +6,13 @@ use super::*;
 const MS: Duration = Duration::from_millis(1);
 const REFRESH: Duration = Duration::from_micros(16_667);
 
+/// How long before a refresh a desktop takes the newest frame, and how many
+/// refreshes after that one it shows it, by the count of the frame.
+type Takes = fn(u64) -> (Duration, u32);
+
 /// A display and the desktop in front of it, with a clock of their own.
 struct Desktop {
-    /// How long before a refresh the desktop takes the newest frame, and how
-    /// many refreshes after that one it shows it, by the count of the frame.
-    takes: fn(u64) -> (Duration, u32),
+    takes: Takes,
     /// Whether a frame waits for the desktop to take the one before it, and
     /// whoever hands it over with it. Otherwise it takes its place.
     queues: bool,
@@ -18,7 +20,20 @@ struct Desktop {
     draws: fn(u64) -> Duration,
     /// How long after one frame of the stream the next one is ready.
     stream: Duration,
+    /// Whether a frame waits for the desktop already when the first is handed
+    /// over, from before it was known when the display refreshes.
+    has_one_waiting: bool,
 }
+
+/// One that shows a frame at the refresh it is handed over for, which costs
+/// nothing.
+const PROMPT: Desktop = Desktop {
+    takes: |_| (Duration::ZERO, 0),
+    queues: true,
+    draws: |_| Duration::ZERO,
+    stream: REFRESH,
+    has_one_waiting: false,
+};
 
 /// What became of a frame that was shown.
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +57,9 @@ impl Desktop {
         let mut last_ready = None;
         // When the desktop takes the frame before.
         let mut taken: Option<Instant> = None;
+        if self.has_one_waiting {
+            taken = (start + REFRESH * 2).checked_sub((self.takes)(0).0);
+        }
         let mut on_the_way: VecDeque<Shown> = VecDeque::new();
         let mut passed = Vec::new();
         let mut presented = 0;
@@ -106,7 +124,7 @@ fn settled(passed: &[Passed], time: impl Fn(&Passed) -> Duration) -> Duration {
 
 #[test]
 fn a_frame_is_handed_over_as_late_as_the_desktop_takes_it() {
-    let ways: [fn(u64) -> (Duration, u32); 4] = [
+    let ways: [Takes; 4] = [
         |_| (MS, 0),
         |_| (5 * MS, 0),
         |_| (9 * MS, 0),
@@ -121,6 +139,7 @@ fn a_frame_is_handed_over_as_late_as_the_desktop_takes_it() {
                 // A little slower than the display, so that a frame is ready
                 // at every moment of a refresh in turn.
                 stream: Duration::from_micros(16_700),
+                ..PROMPT
             };
 
             let passed = desktop.show(20);
@@ -146,6 +165,7 @@ fn a_slow_frame_does_not_leave_the_others_waiting_behind_one_another() {
         // when the next one is handed over.
         draws: |frame| if frame % 200 == 0 { 8 * MS } else { 2 * MS },
         stream: REFRESH,
+        ..PROMPT
     };
 
     let passed = desktop.show(20);
@@ -168,6 +188,7 @@ fn drawing_that_takes_longer_from_now_on_is_allowed_for_soon() {
             queues,
             draws: |frame| if frame < FROM { MS } else { 7 * MS },
             stream: REFRESH,
+            ..PROMPT
         };
 
         let passed = desktop.show(20);
@@ -186,7 +207,7 @@ fn drawing_that_takes_longer_from_now_on_is_allowed_for_soon() {
 #[test]
 fn a_desktop_that_goes_another_way_about_it_is_learned_anew() {
     const FROM: u64 = 200;
-    let ways: [fn(u64) -> (Duration, u32); 2] = [
+    let ways: [Takes; 2] = [
         |frame| {
             if frame < FROM {
                 (3 * MS, 0)
@@ -203,6 +224,7 @@ fn a_desktop_that_goes_another_way_about_it_is_learned_anew() {
                 queues,
                 draws: |_| MS / 2,
                 stream: REFRESH,
+                ..PROMPT
             };
 
             let passed = desktop.show(20);
@@ -217,6 +239,73 @@ fn a_desktop_that_goes_another_way_about_it_is_learned_anew() {
             );
         }
     }
+}
+
+#[test]
+fn frames_that_wait_behind_one_another_from_the_start_do_not_for_long() {
+    let desktop = Desktop {
+        takes: |_| (3 * MS, 0),
+        draws: |_| MS,
+        has_one_waiting: true,
+        ..PROMPT
+    };
+
+    let passed = desktop.show(2);
+
+    assert!(passed[0].to_the_screen > REFRESH, "nothing waits");
+    // The first is known to be late once two more are on their way, which wait
+    // behind it.
+    let after = &passed[3..20];
+    assert!(after.iter().all(|frame| frame.to_the_screen < REFRESH + MS));
+}
+
+#[test]
+fn hardly_a_refresh_goes_without_a_frame_while_it_is_learned_what_they_need() {
+    let ways: [(Takes, u32); 4] = [
+        (|_| (MS / 2, 0), 1),
+        (|_| (3 * MS, 0), 3),
+        (|_| (9 * MS, 0), 3),
+        // Whether it still shows them later is asked again after a while.
+        (|_| (3 * MS, 1), 6),
+    ];
+    for (needs, at_most) in ways {
+        for has_one_waiting in [false, true] {
+            let desktop = Desktop {
+                takes: needs,
+                draws: |_| MS,
+                has_one_waiting,
+                ..PROMPT
+            };
+
+            let shown = u32::try_from(desktop.show(10).len()).unwrap();
+
+            let without = 600 - shown;
+            assert!(without <= at_most, "{without} of 600 where {:?}", needs(0));
+        }
+    }
+}
+
+#[test]
+fn a_frame_that_waits_behind_a_late_one_is_no_reason_to_give_more() {
+    let start = Instant::now();
+    let refreshes = Refreshes::new(start, REFRESH).unwrap();
+    let mut handovers = Handovers::default();
+    let mut now = start;
+    let mut given = Vec::new();
+    // The last two are late. A compositor of Wayland keeps nobody waiting: both
+    // were handed over as long before their refresh as they had to be.
+    for frame in 1..=22 {
+        now = handovers.next(now, refreshes).unwrap();
+        let late = if frame > 20 { REFRESH } else { Duration::ZERO };
+        let at = handovers.named.unwrap().refresh + late;
+        handovers.handed_over(frame, now);
+        let every = Some(REFRESH);
+        handovers.reached(Shown { frame, at, every }, refreshes);
+        given.push(handovers.margin.given(REFRESH));
+    }
+
+    assert!(given[20] > given[19], "the first of them teaches");
+    assert_eq!(given[21], given[20]);
 }
 
 #[test]
@@ -339,7 +428,7 @@ fn is_unlucky(frame: u64, one_in: u64) -> bool {
 
 #[test]
 fn frames_that_are_late_by_chance_do_not_make_the_others_older() {
-    let ways: [fn(u64) -> (Duration, u32); 2] = [
+    let ways: [Takes; 2] = [
         |frame| (3 * MS, u32::from(is_unlucky(frame, 200))),
         |frame| (3 * MS, u32::from(is_unlucky(frame, 50))),
     ];
@@ -350,6 +439,7 @@ fn frames_that_are_late_by_chance_do_not_make_the_others_older() {
                 queues,
                 draws: |_| MS,
                 stream: Duration::from_micros(16_700),
+                ..PROMPT
             };
 
             let passed = desktop.show(300);
@@ -367,7 +457,7 @@ fn frames_that_are_late_by_chance_do_not_make_the_others_older() {
 #[test]
 fn a_desktop_that_now_and_then_needs_more_is_given_it() {
     const FROM: u64 = 600;
-    let ways: [fn(u64) -> (Duration, u32); 2] = [
+    let ways: [Takes; 2] = [
         |frame| {
             let needs_more = frame > FROM && frame.is_multiple_of(4);
             (if needs_more { 8 * MS } else { MS }, 0)
@@ -384,6 +474,7 @@ fn a_desktop_that_now_and_then_needs_more_is_given_it() {
                 queues,
                 draws: |_| MS,
                 stream: Duration::from_micros(16_700),
+                ..PROMPT
             };
 
             let passed = desktop.show(60);

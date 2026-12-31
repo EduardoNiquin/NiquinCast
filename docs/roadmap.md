@@ -909,7 +909,10 @@ Then:
         ([ADR 0090](adr/0090-on-time-from-the-start.md))
   - [ ] The first ten seconds of a stream, in which it is learned how long before
         a refresh a frame is handed over: some are left out or a refresh late.
-        Learned sooner, or begun from what was learned for that display before
+        It is learned in one go now, and on a simulated desktop that costs 3
+        frames where it cost 8. No compositor has run it: to be measured by the
+        commands of [ADR 0090](adr/0090-on-time-from-the-start.md), on KWin and
+        with a client on Windows, before this is done
   - [ ] Why Windows takes the layer of the display away from a window in full
         screen, and has the desktop put its picture together at times. With a
         video of 24 frames a second the log went between the two, and
