@@ -4,7 +4,8 @@ use std::net::SocketAddr;
 
 use anyhow::Context;
 use cast_core::console;
-use cast_identity::{Fingerprint, Guests, KnownClient, KnownClients, Rights};
+use cast_identity::{Code, Fingerprint, Guests, KnownClient, KnownClients, Rights};
+use cast_rendezvous::ShortName;
 use clap::Args;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 
@@ -78,8 +79,14 @@ impl GuestOptions {
     }
 
     /// Shows the user the code for the client that they want to let in to
-    /// this host, which listens on `address`, if they want one.
-    pub(crate) fn invite(&self, guests: &Guests, address: SocketAddr) -> anyhow::Result<()> {
+    /// this host, which listens on `address`, if they want one. If a server
+    /// finds the host, `named` waits for the name that it gives it.
+    pub(crate) fn invite(
+        &self,
+        guests: &Guests,
+        address: SocketAddr,
+        named: impl FnOnce() -> Option<ShortName>,
+    ) -> anyhow::Result<()> {
         let Some(may) = self.pair else {
             return Ok(());
         };
@@ -93,7 +100,23 @@ impl GuestOptions {
             "the code is {code}. On the machine that is to {may}, within {minutes} minutes: \
              cast-client --pair {code} {address}"
         ));
+        if let Some(server) = guests.server() {
+            console::say(from_elsewhere(&code, server, named()));
+        }
         Ok(())
+    }
+}
+
+/// How a client on another network is told to pair over `code` with a host that
+/// is found through `server`, and has this `name` there if it has one.
+fn from_elsewhere(code: &Code, server: &str, name: Option<ShortName>) -> String {
+    match name {
+        Some(name) => format!(
+            "on another network, instead: cast-client --pair {code} --signal {server} {name}"
+        ),
+        None => "the server does not answer yet, so nobody on another network can use this code: \
+                 start again once it does"
+            .to_owned(),
     }
 }
 
@@ -199,6 +222,18 @@ mod tests {
         // There is no such client.
         assert!(forget.manage(&known).is_err());
         assert!(!parsed(&["--pair"]).unwrap().manage(&known).unwrap());
+    }
+
+    #[test]
+    fn who_is_on_another_network_is_told_the_server_and_the_name_and_no_address() {
+        let code: Code = "1234-5678".parse().unwrap();
+        let name = "012345678".parse().unwrap();
+
+        let told = from_elsewhere(&code, "find.example:443/ab", Some(name));
+
+        let command = "cast-client --pair 1234-5678 --signal find.example:443/ab 012-345-678";
+        assert!(told.contains(command), "{told}");
+        assert!(!from_elsewhere(&code, "find.example:443/ab", None).contains("--signal"));
     }
 
     #[test]

@@ -10,6 +10,9 @@
 //!   given one end of a [relay](Relayed), through which the server passes on
 //!   whatever the two say, up to a rate (ADR 0072).
 //!
+//! A host that pairs is given a [`ShortName`] for as long as it does, by which a
+//! client asks for it that does not know it yet ([`find_by_name`], ADR 0085).
+//!
 //! What the two say through the pipe is for the transport, which speaks TLS
 //! or QUIC in there and trusts the server with nothing. All three prove to each other
 //! who they are with the identities they have. The messages are in
@@ -27,6 +30,7 @@ mod host;
 mod line;
 mod message;
 mod met;
+mod name;
 #[cfg(test)]
 mod nonsense;
 mod reach;
@@ -34,9 +38,10 @@ mod relay;
 mod server;
 
 pub use self::address::{InvalidServerAddress, ServerAddress};
-pub use self::client::{FindError, Introduction, find};
-pub use self::host::{Presence, PresenceError};
+pub use self::client::{FindError, Introduction, find, find_by_name};
+pub use self::host::{Presence, PresenceError, Strangers};
 pub use self::met::Met;
+pub use self::name::{InvalidShortName, ShortName};
 pub use self::reach::ReachError;
 pub use self::relay::{RelayError, Relayed};
 pub use self::server::{Relaying, Server, ServerError};

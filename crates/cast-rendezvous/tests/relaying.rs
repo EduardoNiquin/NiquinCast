@@ -89,6 +89,7 @@ impl Setting {
                     let _ = met.send(relayed);
                 }
             },
+            None,
         );
         Host {
             _presence: presence.unwrap(),

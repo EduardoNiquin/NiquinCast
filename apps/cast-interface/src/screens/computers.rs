@@ -37,7 +37,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model, scene: &Scene<'_>) {
     } = model;
     if let Form::Adding(adding) = &mut computers.form {
         match add(ui, adding, scene.words) {
-            Done::Accept => computers.add(scene.machine),
+            Done::Accept => computers.add(scene.machine, settings.server.as_ref()),
             Done::Cancel => computers.cancel(),
             Done::Nothing | Done::Forget => {}
         }
@@ -86,7 +86,12 @@ fn show_entry(
         note(ui, &entry.address);
     }
     if let Some(at) = entry.server_at() {
-        note(ui, &(words.found_through)(at));
+        let how = if entry.has_address {
+            words.found_through
+        } else {
+            words.found_only_through
+        };
+        note(ui, &how(at));
     }
     if let Form::Editing(editing) = &mut computers.form
         && editing.address == entry.address
@@ -218,6 +223,7 @@ fn add(ui: &mut Ui, adding: &mut Adding, words: &Words) -> Done {
             begin_in(ui, &address);
             match &adding.wrong {
                 Some(Wrong::Address) => wrong(ui, words.wrong_address),
+                Some(Wrong::NoServer) => wrong(ui, words.needs_a_server),
                 Some(Wrong::TakenBy(name)) => wrong(ui, &(words.address_taken)(name)),
                 _ => note(ui, where_from),
             }

@@ -111,6 +111,9 @@ pub(super) struct Follower<D: Desktop> {
     asked: Instant,
     /// When it may be asked for again, if not at once.
     retry_at: Option<Instant>,
+    /// Why there is nothing more to give, if that was found out while nobody
+    /// asked for a frame.
+    failed: Option<CaptureError>,
 }
 
 impl<D: Desktop> Follower<D> {
@@ -131,6 +134,7 @@ impl<D: Desktop> Follower<D> {
             pictures: Pictures::default(),
             asked,
             retry_at: None,
+            failed: None,
         })
     }
 
@@ -153,6 +157,9 @@ impl<D: Desktop> Follower<D> {
     pub(super) fn next_frame(&mut self, timeout: Duration) -> Result<Captured, CaptureError> {
         if let Some(waiting) = self.waiting() {
             return Ok(waiting);
+        }
+        if let Some(failure) = self.failed.take() {
+            return Err(failure);
         }
         let started = Instant::now();
         // Anew at each wait: after one that gave no frame the caller may have
@@ -181,8 +188,38 @@ impl<D: Desktop> Follower<D> {
     /// Takes what waits to be given: the pointer first, which is said in no
     /// time.
     fn waiting(&mut self) -> Option<Captured> {
-        let news = self.pointer.take().map(Captured::Pointer);
-        news.or_else(|| self.frame.take().map(Captured::Frame))
+        if let Some(news) = self.pointer.take() {
+            return Some(Captured::Pointer(news));
+        }
+        let frame = self.frame.take()?;
+        self.pace.taken(self.epoch + frame.pts());
+        Some(Captured::Frame(frame))
+    }
+
+    /// Takes note that nobody waits for a frame from `now` on, and that
+    /// somebody [looks ahead](Self::look_ahead) instead.
+    pub(super) fn left_alone(&mut self, now: Instant) {
+        self.wanted = Some(now);
+    }
+
+    /// From when on it is worth looking ahead: once the next frame is due, and
+    /// at any time while one waits, so that it is always the newest. None
+    /// while the display is away: asking for it takes long, and is left to
+    /// whoever wants a frame.
+    pub(super) fn looks_ahead_from(&self, now: Instant) -> Option<Instant> {
+        self.screen.as_ref()?;
+        let due = self.pace.due().filter(|_| self.frame.is_none());
+        Some(due.map_or(now, |due| due.max(now)))
+    }
+
+    /// Takes what is new on the display by now, for whoever asks next, in
+    /// place of a frame that waits. It waits for nothing. Only for when it
+    /// [is worth it](Self::looks_ahead_from).
+    pub(super) fn look_ahead(&mut self) {
+        if let Err(failure) = self.look(Duration::ZERO) {
+            self.screen = None;
+            self.failed = Some(failure);
+        }
     }
 
     /// Takes frames in memory alone from now on. The display is asked for
@@ -247,8 +284,9 @@ impl<D: Desktop> Follower<D> {
                 }
                 if let Some(frame) = frame {
                     self.count(pictures);
-                    self.pace.taken(self.epoch + frame.pts());
-                    self.frame = Some(frame);
+                    // Nobody took the one before.
+                    let replaced = self.frame.replace(frame);
+                    self.pictures.missed += u64::from(replaced.is_some());
                 }
                 Ok(())
             }
@@ -264,7 +302,7 @@ impl<D: Desktop> Follower<D> {
         }
     }
 
-    /// Counts the `pictures` the display has had since the last frame, of
+    /// Counts the `pictures` the display has had since the last one it gave, of
     /// which the newest is one.
     fn count(&mut self, pictures: u32) {
         let left_out = u64::from(pictures.saturating_sub(1));

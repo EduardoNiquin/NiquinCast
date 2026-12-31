@@ -788,8 +788,11 @@ Then:
         resolution, a display that is turned; and `place=Card` with its
         colours once an encoder takes pictures there
   - [ ] Whether an encoder that works on threads of its own is held up by
-        the capture, which keeps the device while it waits for a picture.
-        If it is, the wait has to be cut in short ones with pauses between
+        the capture, which keeps the device while it waits for a picture. The
+        thread that looks ahead while a frame is encoded never waits there
+        ([ADR 0084](adr/0084-a-picture-taken-while-one-is-encoded.md)); that
+        this is enough is for `cargo xtask hardware screen` to say on the
+        laptop
   - [x] What the pointer of Windows looks like and where it is, for the
         client to draw, and to find out when a game holds it. The three ways
         Windows draws one become pixels, what inverts the picture black with
@@ -913,8 +916,24 @@ Then:
   - [ ] Measured on the laptop with Windows and on a real desktop of Wayland,
         by the procedure of [ADR 0077](adr/0077-on-time-everywhere.md): in a
         window, in full screen, and with `--no-vsync`, with the client of
-        before and this one. Without a display, `--no-vsync` was quicker, at 15
-        to 17 ms, and nobody knows yet why
+        before and this one
+  - [x] Why `--no-vsync` was quicker without a display: the caption changed the
+        title of the window just before a frame, the desktop began its picture
+        without that frame, and more was then given to all of them. The rest was
+        when in a refresh the frames were ready. A title now goes with a frame,
+        and the window is painted without one only once none came for a refresh
+        ([ADR 0083](adr/0083-nothing-just-before-a-frame.md))
+  - [ ] What that wins, measured on a quiet machine by the procedure of
+        [ADR 0083](adr/0083-nothing-just-before-a-frame.md). One pair of runs at
+        one place within a refresh took 29.8 ms before and 15.9 after
+  - [ ] The first ten seconds of a stream, in which it is learned how long before
+        a refresh a frame is handed over: some are left out or a refresh late.
+        Learned sooner, or begun from what was learned for that display before
+  - [ ] Why Windows takes the layer of the display away from a window in full
+        screen, and has the desktop put its picture together at times. With a
+        video of 24 frames a second the log went between the two, and
+        `desktop_ms` was 18 in the median and 33 in the 95th percentile over
+        81 s, on 2026-12-31
   - [ ] The host captures at the moment that suits the display of its client:
         half a refresh is lost on average, 8 ms at 60 Hz, because the two know
         nothing of each other. The client would have to say when its display
@@ -982,9 +1001,14 @@ Then:
         [ADR 0065](adr/0065-a-direct-path-that-may-fail.md). One whose server
         passes streams on has that since
         [ADR 0072](adr/0072-a-relay-of-the-users-own.md); this is for the others
-  - [ ] Pairing through the server. A client that has a code does not know whom
+  - [x] Pairing through the server. A client that has a code does not know whom
         to ask for: a short name for a host while it pairs, which says nothing
         of the code and cannot be guessed in the time there is
+        ([ADR 0085](adr/0085-paired-from-another-network.md))
+  - [ ] That tried by hand between two networks, in the interface of both
+  - [ ] A computer that was let in to this one shown here without a code and without
+        an address, where both have the same server: it is known by its fingerprint,
+        which is all that the server takes
   - [x] The interface: where to enter the server, the option in the orders of
         `cast-local`, and troubles of their own for a server that is not there,
         a host that is not, and no way between the two
@@ -1190,8 +1214,11 @@ it is in the way, or between steps.
         game 2 dB more at 40 Mbit/s for no time, and a second pass gives text
         in H.264 up to 2 dB more for half a millisecond
         ([ADR 0078](adr/0078-a-picture-in-heavy-motion.md))
-  - [ ] Capture on Windows goes on while a frame is encoded, if the trial shows
-        that pictures are missed because of it
+  - [x] Capture on Windows goes on while a frame is encoded: a second thread
+        takes the pictures that come meanwhile and keeps the newest. Done
+        before the trial, which can now tell what the encoder alone loses
+        ([ADR 0084](adr/0084-a-picture-taken-while-one-is-encoded.md))
+    - [ ] What it gains on a real host, by the procedure of that record
   - [ ] The most a stream takes by default follows the size of the screen:
         1440p needs one and a half times what 1080p does for the same picture,
         and 40 Mbit/s gives a game at 1080p 2 dB more than the 20 of now. How

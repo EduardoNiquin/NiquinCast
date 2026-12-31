@@ -1,20 +1,23 @@
 //! The part of the command line about which host this is.
 
-use std::net::SocketAddr;
-
 use anyhow::Context;
 use cast_core::console;
 use cast_identity::{Code, Fingerprint, Identity, KnownHost, KnownHosts};
-use cast_rendezvous::ServerAddress;
+use cast_rendezvous::{ServerAddress, ShortName};
 use cast_session::ClientPipeline;
-use cast_transport::backend::quic;
+use cast_transport::backend::{pipe, quic};
 use clap::Args;
+
+use crate::reach::found_at;
 
 /// Which host this client takes for the right one.
 #[derive(Debug, Args)]
 pub(crate) struct HostOptions {
     /// Pair with the host first, over the code that `cast-host --pair` shows
-    /// there. From then on the address is enough.
+    /// there. From then on the address is enough. A host on another network
+    /// shows a number of nine digits beside it, which stands for the address
+    /// together with `--signal`; `--paired` says what it is called from then
+    /// on.
     #[arg(long, value_name = "CODE", conflicts_with = "fingerprint")]
     pair: Option<Code>,
 
@@ -49,13 +52,19 @@ impl HostOptions {
         Ok(true)
     }
 
+    /// Whether the host is to be paired with first.
+    pub(crate) const fn is_to_pair(&self) -> bool {
+        self.pair.is_some()
+    }
+
     /// The identity that the host has to prove which the user calls `name`,
-    /// if one is known there. It is found at `addresses`, and paired with
-    /// first if the user has a code for it.
+    /// if one is known there. It is paired with first if the user has a code for
+    /// it: at its address, or through `server` if `name` is one that it shows
+    /// for that.
     pub(crate) fn expected_of(
         &self,
         name: &str,
-        addresses: &[SocketAddr],
+        server: Option<&ServerAddress>,
         own: &Identity,
         known: &KnownHosts,
     ) -> anyhow::Result<Option<Fingerprint>> {
@@ -65,11 +74,18 @@ impl HostOptions {
         let Some(code) = &self.pair else {
             return Ok(known.at(name)?.map(|host| host.fingerprint));
         };
-        let host = cast_session::pair_with(name, code, own, known, || {
-            let limits = ClientPipeline::RECEIVE_LIMITS;
-            quic::meet(addresses.iter().copied(), own, limits)
-        })
-        .with_context(|| format!("no pairing with `{name}`"))?;
+        let paired = if let Ok(short) = name.parse::<ShortName>() {
+            let server = server.ok_or(NoServer(short))?;
+            let speak = |found| pipe::connect(found, own);
+            cast_session::pair_through(server, short, code, own, known, speak)
+                .map(|host| host.fingerprint)
+        } else {
+            let addresses = found_at(name).with_context(|| no_address(name))?;
+            cast_session::pair_with(name, code, own, known, || {
+                quic::meet(addresses, own, ClientPipeline::RECEIVE_LIMITS)
+            })
+        };
+        let host = paired.with_context(|| format!("no pairing with `{name}`"))?;
         Ok(Some(host))
     }
 
@@ -89,6 +105,20 @@ impl HostOptions {
         Ok(server.transpose()?)
     }
 }
+
+/// What the user is told whose `name` for a host leads nowhere.
+pub(crate) fn no_address(name: &str) -> String {
+    format!("`{name}` is not a valid host address")
+}
+
+/// The user wants to pair with a host by the name that it shows, and names no
+/// server that would know it.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "a host is found by a number like {0} through the server that gave it that; name the server \
+     with `--signal`, as the host does"
+)]
+struct NoServer(ShortName);
 
 /// The user wants to see a host by this name that this machine was not
 /// paired with.
@@ -170,7 +200,7 @@ mod tests {
         let own = Identity::generate().unwrap();
         let expected = |arguments: &[&str]| {
             let options = parsed(arguments).unwrap();
-            options.expected_of(HOST, &[], &own, &known).unwrap()
+            options.expected_of(HOST, None, &own, &known).unwrap()
         };
 
         assert_eq!(expected(&[HOST]), None);
@@ -179,6 +209,19 @@ mod tests {
         let other = fingerprint(2).to_string();
         let by_hand = expected(&["--fingerprint", &other, HOST]);
         assert_eq!(by_hand, Some(fingerprint(2)));
+    }
+
+    #[test]
+    fn who_types_the_number_of_a_host_and_no_server_is_told_that_it_takes_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let known = KnownHosts::in_directory(directory.path());
+        let own = Identity::generate().unwrap();
+        let number = "012-345-678";
+        let options = parsed(&["--pair", "1234-5678", number]).unwrap();
+
+        let paired = options.expected_of(number, None, &own, &known);
+
+        assert!(paired.unwrap_err().is::<NoServer>());
     }
 
     #[test]

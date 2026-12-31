@@ -48,7 +48,7 @@ pub use self::client::{ClientPipeline, ClientSound, ClientSummary, explain};
 pub use self::either_way::{NeitherWay, NoConnection, reach_either_way};
 pub use self::finding::{SearchError, be_found, find};
 pub use self::host::{HostPipeline, HostSound, HostStages, HostSummary};
-pub use self::pairing::{PairError, pair, pair_with};
+pub use self::pairing::{PairError, pair, pair_through, pair_with};
 pub use self::server::{OpenError, Place, StageFactory, serve};
 pub use self::stop::StopSignal;
 

@@ -14,7 +14,9 @@ const FILE: &str = "hosts.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KnownHost {
-    /// The address it was reached at, as the user gave it.
+    /// The address it was reached at, as the user gave it. For one that was
+    /// paired with through a server it is how its fingerprint begins, which
+    /// leads nowhere: it has no port.
     pub address: String,
     /// What it has to prove there.
     pub fingerprint: Fingerprint,
@@ -33,6 +35,13 @@ impl KnownHost {
     #[must_use]
     pub fn is_at(&self, address: &str) -> bool {
         self.address.trim().eq_ignore_ascii_case(address.trim())
+    }
+
+    /// Whether an address is known at which it may answer. If not, its server
+    /// alone finds it.
+    #[must_use]
+    pub fn has_address(&self) -> bool {
+        self.address != self.fingerprint.first_digits()
     }
 }
 
@@ -69,7 +78,7 @@ impl KnownHosts {
     /// Remembers that the host at `address` proves the identity
     /// `fingerprint`, in place of any that was known there, and is found through
     /// `server` from other networks, if it said so. It keeps the name that the
-    /// user gave to what is at that address.
+    /// user gave to what is at that address, or to this host while it had none.
     ///
     /// # Errors
     ///
@@ -81,8 +90,12 @@ impl KnownHosts {
         server: Option<String>,
     ) -> Result<(), StoreError> {
         self.0.change(|known| {
+            let is_nowhere =
+                |host: &KnownHost| host.fingerprint == fingerprint && !host.has_address();
+            let nowhere = known.extract_if(.., |host| is_nowhere(host)).last();
             let before = known.extract_if(.., |host| host.is_at(address));
             let name = before.filter_map(|host| host.name).last();
+            let name = name.or_else(|| nowhere?.name);
             known.push(KnownHost {
                 address: address.to_owned(),
                 fingerprint,
@@ -90,6 +103,40 @@ impl KnownHosts {
                 server,
             });
             Ok(())
+        })
+    }
+
+    /// Remembers the host that proves `fingerprint`, whose address is not known,
+    /// and that it is found through `server`. One that is known already keeps
+    /// the address and the name it has. Any other is at the first digits of its
+    /// fingerprint, by which its user can ask for it. Returns what is known of
+    /// it from now on.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StoreError`] when the list cannot be read or kept.
+    pub fn remember_without_address(
+        &self,
+        fingerprint: Fingerprint,
+        server: String,
+    ) -> Result<KnownHost, StoreError> {
+        self.0.change(|known| {
+            let is_same = |host: &KnownHost| host.fingerprint == fingerprint;
+            let before = known.extract_if(.., |host| is_same(host)).last();
+            let (address, name) = before.map_or_else(
+                || (fingerprint.first_digits(), None),
+                |host| (host.address, host.name),
+            );
+            // Another one may begin alike, by some chance or by design.
+            known.retain(|host| !host.is_at(&address));
+            let host = KnownHost {
+                address,
+                fingerprint,
+                name,
+                server: Some(server),
+            };
+            known.push(host.clone());
+            Ok(host)
         })
     }
 
@@ -188,6 +235,60 @@ mod tests {
         assert_eq!(names(), [None, None]);
         let nowhere = hosts.rename("192.0.2.3:47800", desk());
         assert!(matches!(nowhere, Err(ForgetError::Nobody(_))));
+    }
+
+    #[test]
+    fn a_host_without_an_address_is_known_by_its_first_digits_and_one_that_has_it_keeps_it() {
+        let (_directory, hosts) = hosts();
+        let server = || "find.example:443/5d0c".to_owned();
+        hosts.remember("192.0.2.1:47800", host(1), None).unwrap();
+        hosts
+            .rename("192.0.2.1:47800", Some("Desk".to_owned()))
+            .unwrap();
+
+        hosts.remember_without_address(host(1), server()).unwrap();
+        hosts.remember_without_address(host(2), server()).unwrap();
+        hosts.remember_without_address(host(2), server()).unwrap();
+
+        let known = hosts.all().unwrap();
+        let told: Vec<_> = known
+            .iter()
+            .map(|host| (host.address.as_str(), host.name.as_deref()))
+            .collect();
+        assert_eq!(
+            told,
+            [("192.0.2.1:47800", Some("Desk")), ("02020202", None)]
+        );
+        assert!(known.iter().all(|host| host.server == Some(server())));
+        assert_eq!(proved_at(&hosts, "02020202"), Some(host(2)));
+    }
+
+    #[test]
+    fn a_host_that_is_paired_again_at_an_address_is_not_known_twice() {
+        let (_directory, hosts) = hosts();
+        let server = || "find.example:443/5d0c".to_owned();
+        for number in [1, 2] {
+            hosts
+                .remember_without_address(host(number), server())
+                .unwrap();
+        }
+        hosts.rename("01010101", Some("Desk".to_owned())).unwrap();
+        assert!(hosts.all().unwrap().iter().all(|host| !host.has_address()));
+
+        hosts
+            .remember("192.0.2.1:47800", host(1), Some(server()))
+            .unwrap();
+
+        let known = hosts.all().unwrap();
+        let told: Vec<_> = known
+            .iter()
+            .map(|host| (host.address.as_str(), host.name.as_deref()))
+            .collect();
+        assert_eq!(
+            told,
+            [("02020202", None), ("192.0.2.1:47800", Some("Desk"))]
+        );
+        assert!(known[1].has_address());
     }
 
     #[test]

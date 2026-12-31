@@ -6,10 +6,11 @@
 use std::time::{Duration, Instant};
 
 use cast_identity::{
-    ClientExchange, Code, Fingerprint, Identity, KnownHosts, Parties, Proof, Share, StoreError,
+    ClientExchange, Code, Fingerprint, Identity, KnownHost, KnownHosts, Parties, Proof, Share,
+    StoreError,
 };
 use cast_proto::{Message, Pairing, Refusal};
-use cast_rendezvous::ServerAddress;
+use cast_rendezvous::{FindError, Introduction, ServerAddress, ShortName};
 use cast_transport::{Connection, TransportError};
 
 use crate::handshake::{self, Greeting, Outcome};
@@ -25,6 +26,12 @@ pub enum PairError {
     /// Nobody answers at the address.
     #[error("could not reach the host")]
     Reach(#[source] TransportError),
+    /// The server does not find the host by the name that it shows.
+    #[error("the host was not found")]
+    Find(#[from] FindError),
+    /// The server found somebody, and the two could not begin to talk.
+    #[error("the host was found and did not go on")]
+    Meet(#[source] TransportError),
     /// The two did not come to know each other.
     #[error("could not pair with the host")]
     Pair(#[source] SessionError),
@@ -65,6 +72,47 @@ pub fn pair_with(
         server,
         "paired with the host: from now on its address is enough, and where it does not answer \
          there it is looked for through its server, if it named one"
+    );
+    Ok(host)
+}
+
+/// Pairs the machine that proves `own` with a host on any network, which shows
+/// `name` and the `code` to its user and is found through `server`, and
+/// remembers it among those in `known`. Returns what is known of it from now on.
+///
+/// The server carries what the two say and can read none of it. If it put
+/// itself between them, or somebody else in the place of the host, the pairing
+/// fails as with a wrong code (ADR 0085). `meet` speaks with whoever is at the
+/// other end of the pipe, and says what they proved.
+///
+/// # Errors
+///
+/// Returns a [`PairError`] when nobody was remembered.
+pub fn pair_through(
+    server: &ServerAddress,
+    name: ShortName,
+    code: &Code,
+    own: &Identity,
+    known: &KnownHosts,
+    meet: impl FnOnce(Introduction) -> Result<(Connection, Fingerprint), TransportError>,
+) -> Result<KnownHost, PairError> {
+    known.all()?;
+    let pipe = cast_rendezvous::find_by_name(server, name, own)?;
+    let (connection, host) = meet(pipe).map_err(PairError::Meet)?;
+    let parties = Parties {
+        client: own.fingerprint(),
+        host,
+    };
+    let named = pair(connection, &parties, code).map_err(PairError::Pair)?;
+    // It is found through this one for sure, whatever it says itself.
+    let server = named.as_ref().unwrap_or(server).to_string();
+    let host = known.remember_without_address(host, server)?;
+    tracing::info!(
+        fingerprint = %host.fingerprint,
+        host = host.address,
+        server = host.server,
+        "paired with the host: from now on it is found through its server, by what it is called \
+         here"
     );
     Ok(host)
 }

@@ -4,15 +4,15 @@ use std::time::{Duration, Instant};
 
 use cast_frame::GpuDevice;
 
+use super::ahead::Ahead;
 use super::choice::Choice;
 use super::desktop::ChosenDisplay;
 use super::follow::Follower;
 use crate::{CaptureError, Captured, Capturer, Pictures, Region};
 
 /// Captures one display.
-#[derive(Debug)]
 pub(in crate::backend) struct DxgiCapturer {
-    display: Follower<ChosenDisplay>,
+    display: Ahead<ChosenDisplay>,
     /// What the timestamps of its frames count from.
     epoch: Instant,
 }
@@ -32,7 +32,7 @@ impl DxgiCapturer {
     ) -> Result<Self, CaptureError> {
         let epoch = Instant::now();
         let display = ChosenDisplay::new(Choice::of(display), device.cloned(), epoch);
-        let display = Follower::start(display, epoch)?;
+        let display = Ahead::of(Follower::start(display, epoch)?)?;
         Ok(Self { display, epoch })
     }
 }
@@ -47,32 +47,35 @@ impl Capturer for DxgiCapturer {
     }
 
     fn region(&self) -> Option<Region> {
-        self.display.region()
+        self.display.with(|display| display.region())
     }
 
     fn pictures(&mut self) -> Option<Pictures> {
-        Some(self.display.pictures())
+        Some(self.display.with(Follower::pictures))
     }
 
     fn keep_to_memory(&mut self) {
-        self.display.keep_to_memory();
+        self.display.with(Follower::keep_to_memory);
     }
 
     fn show_next_display(&mut self) {
-        self.display.turn_to_the_next();
+        self.display.with(Follower::turn_to_the_next);
     }
 
     fn display(&self) -> Option<String> {
-        self.display.shown().map(str::to_owned)
+        self.display
+            .with(|display| display.shown().map(str::to_owned))
     }
 
     fn show_display(&mut self, id: &str) {
-        self.display.turn_to(id);
+        self.display.with(|display| display.turn_to(id));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use cast_frame::{Frame, FrameBuffer, PointerNews};
 
     use super::super::testing;
@@ -153,5 +156,49 @@ mod tests {
         seen.sort_unstable();
         let all: Vec<_> = displays.iter().map(|d| (d.x, d.y)).collect();
         assert_eq!(seen, all);
+    }
+
+    /// The longest that a thread which has something to do on the card of
+    /// `device` is kept from it, for as long as `until_done` runs beside.
+    #[allow(unsafe_code, reason = "Direct3D is reached only through unsafe calls")]
+    fn longest_kept_from(device: &GpuDevice, until_done: impl FnOnce() + Send) -> Duration {
+        thread::scope(|scope| {
+            let beside = scope.spawn(until_done);
+            let mut longest = Duration::ZERO;
+            while !beside.is_finished() {
+                let asked = Instant::now();
+                // SAFETY: calls on a device that is alive, which was
+                // protected for several threads when it was wrapped.
+                unsafe { device.device().GetImmediateContext().unwrap().Flush() };
+                longest = longest.max(asked.elapsed());
+                thread::sleep(Duration::from_millis(1));
+            }
+            beside.join().unwrap();
+            longest
+        })
+    }
+
+    /// What ADR 0084 is built on. Should the first half fail, the encoder is
+    /// held up by the thread that looks ahead. Should the second, Windows
+    /// does not keep the card for a wait, and that thread may wait as well.
+    #[test]
+    #[ignore = "needs a desktop that is not locked, on a graphics card with a video processor"]
+    fn the_card_is_free_for_others_unless_somebody_waits_for_a_picture() {
+        let device = GpuDevice::new(testing::hardware_card());
+        let mut capturer = DxgiCapturer::open(None, Some(&device)).unwrap();
+        next(&mut capturer);
+
+        let ahead = longest_kept_from(&device, || thread::sleep(Duration::from_secs(2)));
+        let waiting = longest_kept_from(&device, || {
+            let until = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < until {
+                capturer.next_frame(Duration::from_millis(100)).unwrap();
+            }
+        });
+
+        assert!(
+            ahead < Duration::from_millis(8) && waiting > Duration::from_millis(8),
+            "kept from it for {ahead:?} while looked at ahead, and for {waiting:?} while waited for"
+        );
     }
 }

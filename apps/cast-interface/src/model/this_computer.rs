@@ -84,6 +84,9 @@ pub(crate) struct On {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShownCode {
     pub(crate) code: String,
+    /// What to type on another network in the place of the address, if a
+    /// server finds this computer.
+    pub(crate) short_name: Option<String>,
     pub(crate) may: Rights,
     /// How long it is good for yet.
     pub(crate) left: Duration,
@@ -180,6 +183,7 @@ impl ThisComputer {
             going: status.going,
             code: open.map(|open| ShownCode {
                 code: open.code.clone(),
+                short_name: open.short_name.clone(),
                 may: open.may,
                 left: open.until.duration_since(machine.now()).unwrap_or_default(),
             }),

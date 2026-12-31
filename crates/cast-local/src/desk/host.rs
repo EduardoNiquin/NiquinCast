@@ -54,6 +54,10 @@ pub trait Attended: Send + Sync {
     /// find it, if they are.
     fn is_findable(&self) -> Option<bool>;
 
+    /// What a client on another network can ask for it by while it shows a
+    /// code, if anything.
+    fn short_name(&self) -> Option<String>;
+
     /// Whether its icon is on the desktop, once that is known.
     fn has_icon(&self) -> Option<bool>;
 
@@ -202,6 +206,7 @@ impl Desk {
         let client = host.client();
         let client = client.map(|(fingerprint, may)| Served { fingerprint, may });
         let (is_findable, has_icon) = (host.is_findable(), host.has_icon());
+        let short_name = host.short_name();
         let invited = guests.invited(Instant::now());
         self.say(|status| {
             status.is_findable = is_findable;
@@ -213,14 +218,21 @@ impl Desk {
                 let code = invited.code.to_string();
                 // Its time is told once: worked out again it would differ by
                 // what the two clocks do.
-                shown
+                let until = shown
                     .filter(|shown| shown.code == code && shown.may == invited.may)
-                    .unwrap_or_else(|| Invitation {
-                        code,
-                        may: invited.may,
-                        until: SystemTime::now()
-                            + invited.until.saturating_duration_since(Instant::now()),
-                    })
+                    .map_or_else(
+                        || {
+                            SystemTime::now()
+                                + invited.until.saturating_duration_since(Instant::now())
+                        },
+                        |shown| shown.until,
+                    );
+                Invitation {
+                    code,
+                    short_name,
+                    may: invited.may,
+                    until,
+                }
             });
         });
     }

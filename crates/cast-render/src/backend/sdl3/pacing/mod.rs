@@ -51,6 +51,17 @@ pub(super) struct Handovers {
     left_out_until: Option<Instant>,
 }
 
+/// Whether a window may be painted again now for something else than a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Repaint {
+    /// It is not known when the display refreshes.
+    AnyTime,
+    /// A frame may still come for the next refresh.
+    NotNow,
+    /// None came for it.
+    Now,
+}
+
 /// A moment to hand a frame over, and the refresh it is for.
 #[derive(Debug, Clone, Copy)]
 struct Named {
@@ -99,6 +110,24 @@ impl Handovers {
     /// for drawing it: `every` in all, which is how long a refresh lasts.
     fn most(&self, every: Duration) -> Duration {
         every.saturating_sub(self.drawing.allowance(every))
+    }
+
+    /// Whether the window may be painted again at `now` without a frame: once
+    /// the moment that was named has passed and nobody handed one over.
+    pub(super) fn repaint(&self, now: Instant) -> Repaint {
+        match self.named {
+            None => Repaint::AnyTime,
+            Some(named) if now < named.handover => Repaint::NotNow,
+            Some(_) => Repaint::Now,
+        }
+    }
+
+    /// Takes note that the window was painted again without a frame, which is
+    /// what the next refresh shows.
+    pub(super) fn painted(&mut self) {
+        if let Some(named) = self.named.take() {
+            self.taken = Some(named.refresh);
+        }
     }
 
     /// Takes note that the system had the `frame`-th frame at `at`, which was

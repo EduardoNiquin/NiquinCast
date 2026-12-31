@@ -2,7 +2,8 @@
 
 - Status: accepted; refined by 0048 (the keys of the system reach the host,
   and no key of a chord does), 0051 (a notice in the middle of the
-  window) and 0053 (the window is painted again for a pointer too)
+  window), 0053 (the window is painted again for a pointer too) and 0083 (at
+  which moment)
 - Date: 2026-12-28
 - Refines: 0010 (the size of the window), 0022 (a picture shown that is no
   frame), 0032 (what full screen takes out of `screen`), 0034 (which

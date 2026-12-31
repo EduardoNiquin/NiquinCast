@@ -94,6 +94,11 @@ pub struct Served {
 pub struct Invitation {
     /// The code, as it is written.
     pub code: String,
+    /// What a client on another network types in the place of an address, once
+    /// the server of the host has given it that. A host of an earlier version
+    /// does not say.
+    #[serde(default)]
+    pub short_name: Option<String>,
     /// What the client that has it may do from then on.
     pub may: Rights,
     /// When its time runs out.
