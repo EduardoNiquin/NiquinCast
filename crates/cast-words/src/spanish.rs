@@ -124,9 +124,7 @@ fn trouble(trouble: Trouble) -> &'static str {
             "Está ahí, pero tu servidor no transmite la imagen y el otro equipo tiene desactivado \
              el camino directo, que es la única otra forma. Actívalo allí, en Ajustes."
         }
-        Trouble::NoSuchName => {
-            "Ningún equipo de tu servidor muestra ahora ese número. Con cada código hay otro."
-        }
+        Trouble::NoSuchName => "Tu servidor no conoce ese número, que cambia con cada código.",
         Trouble::RightsChanged => {
             "Allí ha cambiado lo que puede hacer este equipo. Para eso tiene que conectarse otra vez."
         }
