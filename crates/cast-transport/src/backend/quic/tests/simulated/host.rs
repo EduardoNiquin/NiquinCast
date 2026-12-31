@@ -44,13 +44,16 @@ pub(super) enum Source {
     /// A film that is stopped after [`PLAYS_FOR`] frames: the same picture
     /// from then on, a few hundred bytes each time.
     Stopped,
+    /// A film in a window, 60 frames a second: 3 Mbit/s, however much is
+    /// asked for.
+    Window,
 }
 
 impl Source {
     fn frames_a_second(self) -> u64 {
         match self {
             Self::Film | Self::Stopped => 24,
-            Self::Desktop | Self::Steady => 60,
+            Self::Desktop | Self::Steady | Self::Window => 60,
         }
     }
 
@@ -66,6 +69,7 @@ impl Source {
             }
             Self::Desktop if number.is_multiple_of(40) => (even * 4).min(140_000),
             Self::Desktop => even * 3 / 20,
+            Self::Window => even.min(6_250) * (50 + below(100, number)) / 100,
             Self::Steady => even * (90 + below(20, number)) / 100,
         };
         usize::try_from(size).unwrap().max(NUMBER)

@@ -39,6 +39,9 @@ const SETTLED: Duration = Duration::from_secs(10);
 /// What a path carries while it is slow, in bytes a second: 8 Mbit/s.
 const SLOW: u64 = 1_000_000;
 
+/// How long a path that stood still is slow after that.
+const SLOW_AFTER: Duration = Duration::from_millis(50);
+
 /// When each path is slow once, whatever else it does, so that a stream has
 /// found a limit and is past its start, as one is after some minutes.
 const FIRST_SLOW: (Duration, Duration) = (Duration::from_millis(1_200), Duration::from_millis(400));
@@ -56,6 +59,8 @@ struct Setting {
     queue: u64,
     /// When the path carries only [`SLOW`].
     slow: Option<Spells>,
+    /// When it carries nothing, and is slow for [`SLOW_AFTER`] from then on.
+    still: Option<Spells>,
     /// When the threads that send wait for a processor.
     pauses: Option<Spells>,
 }
@@ -69,6 +74,7 @@ const NEAR: Setting = Setting {
     jitter: Duration::from_millis(12),
     queue: 256 * 1024,
     slow: None,
+    still: None,
     pauses: None,
 };
 
@@ -92,9 +98,10 @@ fn stream(setting: Setting) -> Outcome {
     if let Some(pauses) = setting.pauses {
         end.pauses = pauses.over(start, RUN);
     }
-    let way = |slow| Way {
+    let way = |slow, still| Way {
         rate: setting.rate,
         slow: (slow, SLOW),
+        still,
         delay: setting.round_trip / 2,
         jitter: setting.jitter,
         queue: setting.queue,
@@ -107,7 +114,12 @@ fn stream(setting: Setting) -> Outcome {
     if let Some(spells) = setting.slow {
         slow.extend(spells.over(start + SETTLED, RUN));
     }
-    let (mut down, mut up) = (way(slow), way(Vec::new()));
+    let still = setting
+        .still
+        .map_or_else(Vec::new, |spells| spells.over(start + SETTLED, RUN));
+    slow.extend(still.iter().map(|spell| spell.end..spell.end + SLOW_AFTER));
+    slow.sort_by_key(|spell| spell.start);
+    let (mut down, mut up) = (way(slow, still), way(Vec::new(), Vec::new()));
     let mut host = Host::new(setting.source, start + 500 * MS);
 
     peer.transmit(start, &mut up);
@@ -221,6 +233,40 @@ fn a_path_that_is_slow_for_a_moment_keeps_its_rate() {
     });
 
     assert_eq!(run.seconds_below, 0, "{run:?}");
+}
+
+#[test]
+fn a_path_that_stands_still_for_a_moment_keeps_its_rate() {
+    // What came after it, late and one after another, was taken for a queue
+    // that left at a tenth of what the path carries. A stream that uses
+    // little does not make the rate grow, so it stayed there.
+    let run = stream(Setting {
+        source: Source::Window,
+        still: Some(Spells {
+            long: 120 * MS,
+            apart: 10_000 * MS,
+        }),
+        round_trip: 5 * MS,
+        ..NEAR
+    });
+
+    assert_eq!((run.skipped, run.seconds_below), (0, 0), "{run:?}");
+}
+
+#[test]
+fn a_desktop_keeps_its_rate_while_its_path_is_slow_now_and_then() {
+    // One large frame in 40 meets each slow spell with little ahead of it.
+    let run = stream(Setting {
+        source: Source::Desktop,
+        slow: Some(Spells {
+            long: 200 * MS,
+            apart: 5_000 * MS,
+        }),
+        round_trip: 5 * MS,
+        ..NEAR
+    });
+
+    assert_eq!((run.skipped, run.seconds_below), (0, 0), "{run:?}");
 }
 
 #[test]

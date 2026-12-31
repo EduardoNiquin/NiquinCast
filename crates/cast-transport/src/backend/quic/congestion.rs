@@ -13,12 +13,14 @@
 //! queue, or while many are lost, by a little or to what came through the
 //! queue, and it goes up while the window is what holds the sender back, or
 //! while the sender uses half the rate or more. While the sender uses less,
-//! a round trip that took long says nothing. A sender that follows the
+//! a round trip that took long says nothing, and nor does what a path hands
+//! out late because it stood still for a moment. A sender that follows the
 //! rate, as a host does, never fills the window, and finds out that the
 //! path carries more by using what it is given (ADR 0027, ADR 0037). The
 //! tests in `tests/simulated.rs` run it on paths of many kinds (ADR 0086).
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -95,6 +97,18 @@ const LEAST_QUEUED: u64 = 4 * 1_200;
 /// 0086).
 const TO_HALVE: Duration = Duration::from_millis(25);
 
+/// The share, as a fraction, of the bytes that a queue holds for as long as
+/// a packet waited that have to have come through meanwhile. A path that
+/// stood still for a moment, as a radio and its peer do, hands out what came
+/// to it after that, late and with little ahead of it: that is no queue, and
+/// the rate it comes at says nothing of what the path carries (ADR 0086).
+const EXPLAINED: (u64, u64) = (3, 4);
+
+/// How long a packet may have waited at the most for that to be asked. On a
+/// link that got narrower a rate measured too high explains nothing either,
+/// and what waits longer than this is in the way whatever made it wait.
+const LONGEST_STILL: Duration = Duration::from_millis(250);
+
 /// The bytes acknowledged together that say how long the path was busy have
 /// to be more than these: one packet. A peer acknowledges every second
 /// packet at once and lets one alone wait for a moment, which is not the
@@ -132,6 +146,8 @@ struct Estimate {
     batch: Batch,
     /// When the batch of acknowledgements before it came.
     last_batch: Option<Instant>,
+    /// What came through, to tell a queue from a path that stood still.
+    came: Came,
     round: Round,
     /// Whether the window held the sender back in the round trip before
     /// the one in progress: what is acknowledged in this one then left
@@ -150,6 +166,24 @@ struct Batch {
     newest: Option<(Instant, bool)>,
 }
 
+/// What has come through the path, by when it was acknowledged.
+#[derive(Debug, Clone, Default)]
+struct Came {
+    bytes: u64,
+    /// When each batch was acknowledged, and the bytes that had come with
+    /// it, from the last one before the newest packet of a batch was sent.
+    batches: VecDeque<(Instant, u64)>,
+}
+
+/// The longest that a packet waited, of those not acknowledged alone, and
+/// the bytes that came through from when it was sent until it was
+/// acknowledged.
+#[derive(Debug, Clone, Copy)]
+struct Waited {
+    time: Duration,
+    came: u64,
+}
+
 /// What happened in one round trip.
 #[derive(Debug, Clone, Copy)]
 struct Round {
@@ -162,6 +196,7 @@ struct Round {
     held_back: bool,
     /// The acknowledgements of packets that met a queue on their way.
     queued: Option<Queued>,
+    waited: Waited,
 }
 
 /// The acknowledgements, in one round trip, of packets that met a queue.
@@ -196,6 +231,7 @@ impl Estimate {
             newest: None,
             batch: Batch::default(),
             last_batch: None,
+            came: Came::default(),
             round: Round::starting_at(now),
             held_back_before: false,
         }
@@ -259,6 +295,15 @@ impl Estimate {
         // An acknowledgement of nothing tells nothing of the path.
         if bytes == 0 {
             return;
+        }
+        if let Some((sent, _)) = newest {
+            let came = self.came.since(sent, bytes, now);
+            let time = now
+                .saturating_duration_since(sent)
+                .saturating_sub(self.floor);
+            if bytes > LONE && time >= self.round.waited.time {
+                self.round.waited = Waited { time, came };
+            }
         }
         let queued = newest.is_some_and(|(_, queued)| queued);
         let Some(last) = self.last_batch.replace(now) else {
@@ -347,6 +392,7 @@ impl Estimate {
             marked,
             held_back,
             queued: through_a_queue,
+            waited,
             ..
         } = self.round;
         let queued = self.round_trip.saturating_sub(self.floor) > QUEUE_LIMIT;
@@ -363,6 +409,7 @@ impl Estimate {
         // narrowed under, comes down to it at once instead of a little each
         // round trip while the queue fills.
         let carried = through_a_queue
+            .filter(|queued| waited.in_a_queue_that_left_at(queued.rate()))
             .and_then(|queued| queued.lowers(self.rate))
             .filter(|&carried| carried < self.rate);
         // A sender that leaves most of the rate unused did not make a queue
@@ -376,8 +423,8 @@ impl Estimate {
                 && carried < rate
             {
                 tracing::debug!(
-                    from = self.rate,
-                    to = carried,
+                    from_bits = self.rate.saturating_mul(8),
+                    to_bits = carried.saturating_mul(8),
                     round_trip_ms = self.round_trip.as_millis(),
                     floor_ms = self.floor.as_millis(),
                     "the rate comes down to what came through a queue"
@@ -436,6 +483,33 @@ impl Estimate {
     }
 }
 
+impl Came {
+    /// Takes note of `bytes` acknowledged at `now`, and returns how many
+    /// were since `sent`, these included.
+    fn since(&mut self, sent: Instant, bytes: u64, now: Instant) -> u64 {
+        while self.batches.get(1).is_some_and(|(at, _)| *at <= sent) {
+            self.batches.pop_front();
+        }
+        let before = self.batches.front().filter(|(at, _)| *at <= sent);
+        let before = before.map_or(0, |(_, came)| *came);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.batches.push_back((now, self.bytes));
+        self.bytes.saturating_sub(before)
+    }
+}
+
+impl Waited {
+    /// Whether a queue that left at `rate` is what the packet waited in:
+    /// then as much came through ahead of it as leaves in that time.
+    fn in_a_queue_that_left_at(self, rate: Option<u64>) -> bool {
+        let explains = |rate| {
+            self.came.saturating_mul(EXPLAINED.1)
+                >= carried_in(self.time, rate).saturating_mul(EXPLAINED.0)
+        };
+        self.time > LONGEST_STILL || rate.is_none_or(explains)
+    }
+}
+
 impl Round {
     const fn starting_at(now: Instant) -> Self {
         Self {
@@ -445,6 +519,10 @@ impl Round {
             marked: false,
             held_back: false,
             queued: None,
+            waited: Waited {
+                time: Duration::ZERO,
+                came: 0,
+            },
         }
     }
 
@@ -760,10 +838,10 @@ mod tests {
         // 48 ms of a queue at 100 kB a second, a fifth of the rate.
         for _ in 0..2 {
             path.now += 24 * MS;
-            path.acknowledge(2 * MTU, FAR + 100 * MS);
+            path.acknowledge(2 * MTU, FAR + 40 * MS);
         }
-        path.now += FAR + 100 * MS;
-        path.acknowledge(0, FAR + 100 * MS);
+        path.now += FAR + 40 * MS;
+        path.acknowledge(0, FAR + 40 * MS);
         path.estimate.end_round_if_due(path.now);
 
         assert_eq!(path.rate(), 2 * INITIAL_RATE);
@@ -1109,6 +1187,37 @@ mod tests {
         path.estimate.end_round_if_due(path.now);
 
         assert_eq!(path.rate(), 4 * INITIAL_RATE);
+    }
+
+    /// The rate, of 16 MB a second before, once a path of 5 ms stood still
+    /// for `still`: two packets were sent every 8 ms meanwhile, and they are
+    /// acknowledged every 2 ms after it.
+    fn rate_after_standing_still(still: Duration) -> u64 {
+        let mut path = Path::new(5 * MS);
+        path.estimate.rate = 16_000_000;
+        path.estimate.starting = false;
+        let mut sent = path.now;
+        path.now += still;
+        for _ in 0..still.as_millis() / 8 {
+            path.acknowledge(2 * MTU, path.now - sent);
+            sent += 8 * MS;
+            path.now += 2 * MS;
+        }
+        path.estimate.end_round_if_due(path.now);
+        path.rate()
+    }
+
+    #[test]
+    fn what_comes_after_a_path_stood_still_is_not_taken_for_a_queue() {
+        // The first waited for 115 ms, and nothing came ahead of it. A queue
+        // that leaves at 1.2 MB a second would have held 138 kB.
+        assert_eq!(rate_after_standing_still(120 * MS), 16_000_000);
+    }
+
+    #[test]
+    fn a_packet_that_waited_for_long_was_in_a_queue_whatever_came_ahead_of_it() {
+        // 74 ms of it, for two halvings.
+        assert_eq!(rate_after_standing_still(304 * MS), 4_000_000);
     }
 
     #[test]

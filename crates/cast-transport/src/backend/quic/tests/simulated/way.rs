@@ -21,6 +21,8 @@ pub(super) struct Way {
     pub(super) rate: u64,
     /// When it carries fewer, and how many then.
     pub(super) slow: (Vec<Range<Instant>>, u64),
+    /// When it carries nothing at all.
+    pub(super) still: Vec<Range<Instant>>,
     pub(super) delay: Duration,
     /// What a packet may take beyond the delay. Most take little of it.
     pub(super) jitter: Duration,
@@ -36,7 +38,11 @@ pub(super) struct Way {
 impl Way {
     /// Takes `packet` at `now`.
     pub(super) fn take(&mut self, now: Instant, packet: &[u8]) {
-        let start = self.free_at.max(now);
+        // What comes to a path that stands still waits for it to go on, in
+        // the same queue.
+        let goes_on = |at| spell_at(&self.still, at).map_or(at, |spell| spell.end);
+        let now = goes_on(now);
+        let start = goes_on(self.free_at.max(now));
         let rate = match spell_at(&self.slow.0, start) {
             Some(_) => self.slow.1.min(self.rate),
             None => self.rate,
