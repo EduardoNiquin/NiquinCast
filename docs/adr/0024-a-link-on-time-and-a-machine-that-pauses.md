@@ -1,7 +1,8 @@
 # 0024. A link on time, and a machine that pauses
 
-- Status: accepted; refined by 0037 (acknowledgements that a pause held
-  up say nothing of what the path carries)
+- Status: accepted; refined by 0037 (acknowledgements that a pause held up
+  say nothing of what the path carries) and 0086 (late packets of a sender
+  that uses little of its rate)
 - Date: 2026-12-21
 - Refines: 0019 (the two tests of the rate a stream finds) and 0023 (how
   the link of the relay keeps time)

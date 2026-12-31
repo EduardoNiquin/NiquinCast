@@ -117,6 +117,11 @@ An error that only one type returns lives in the file of that type.
   when it is named ([ADR 0067](adr/0067-gates-that-hold.md)).
 - Data a test reads is kept beside it, in a `testdata` module that says what
   it is and how it is made again.
+- What the congestion controller does on a path is tested on a simulated
+  clock, in `tests/simulated.rs` of the QUIC transport: such a test takes no
+  time and does not depend on how busy the machine is
+  ([ADR 0086](adr/0086-a-rate-that-holds.md)). `cast-impair` is for what real
+  sockets and threads do.
 - A bug fix comes with a test that fails without it.
 - A test must fail, not hang, when the behavior is wrong. If it waits on a
   thread or a channel, close the other end first.

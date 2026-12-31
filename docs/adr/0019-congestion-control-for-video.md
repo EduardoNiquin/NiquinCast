@@ -1,14 +1,14 @@
 # 0019. Congestion control for video
 
 - Status: accepted; refined by 0023 (the relay of the tests becomes a
-  program too), 0024 (a run of the tests that the machine paused is
-  measured again), 0026 (what a lost packet costs the frames after it),
-  0027 (the rate grows while the sender uses half of it, and is what the
-  connection says it carries), 0030 (a lost packet is not sent again,
-  and parity takes some of the rate), 0037 (a queue brings the rate down
-  to what came through it, the start included), 0041 (what the rate
-  falls to when the start ends) and 0072 (a rate that a relay names is one it
-  does not go above)
+  program too), 0024 (a run of the tests that the machine paused is measured
+  again), 0026 (what a lost packet costs the frames after it), 0027 (the
+  rate grows while the sender uses half of it, and is what the connection
+  says it carries), 0030 (a lost packet is not sent again, and parity takes
+  some of the rate), 0037 (a queue brings the rate down to what came through
+  it, the start included), 0041 (what the rate falls to when the start
+  ends), 0072 (a rate that a relay names is one it does not go above) and
+  0086 (the window of a short path)
 - Date: 2026-12-21
 - Refines: 0006 (real-time flow)
 

@@ -405,3 +405,71 @@ fn a_queue_that_drained_holds_no_frame_back_although_the_first_answer_after_it_i
     // round trip after it (ADR 0052).
     measure_after_the_queue(true, |run| run.sent_in_all);
 }
+
+/// A link of 20 Mbit/s, 5 ms there and back: a short one, which a stream of
+/// a large screen fills.
+const NEAR: Conditions = Conditions {
+    bytes_per_second: NonZeroU32::new(2_500_000).unwrap(),
+    delay: Duration::from_micros(2_500),
+    queue_bytes: QUEUE_BYTES,
+    loss: None,
+};
+
+/// The share of the frames sent, once the stream has had [`RAMP`], of a
+/// source that asks for three fifths of what the connection says it carries,
+/// and the longest this machine held it up. The first second asks for more
+/// than the link carries, so that the connection finds its limit.
+fn sent_share_near() -> (f64, Duration) {
+    let (mut host, mut client, _link) = connected_through(NEAR);
+    let reader = thread::spawn(move || while next(&mut client).is_some() {});
+    let pauses = Pauses::watch();
+
+    let started = Instant::now();
+    let mut offered = Vec::new();
+    let mut due = started;
+    while started.elapsed() < RAMP + Duration::from_secs(3) {
+        let at = started.elapsed();
+        let link = u64::from(NEAR.bytes_per_second.get()) * 8;
+        let asked = match host.sender.capacity() {
+            Some(carried) if at > Duration::from_secs(1) => carried * 3 / 5,
+            _ => link * 2,
+        };
+        let send = !host.sender.is_congested();
+        if send {
+            let len = usize::try_from(asked / 8 / 60).unwrap();
+            host.sender
+                .send(Delivery::Unreliable, vec![0; len])
+                .unwrap();
+        }
+        offered.push((at, send));
+        due += FRAME_INTERVAL;
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+    }
+    host.sender.close().unwrap();
+    reader.join().unwrap();
+
+    let settled = || offered.iter().filter(|(at, _)| *at >= RAMP);
+    let sent = settled().filter(|(_, sent)| *sent).count();
+    (count(sent) / count(settled().count()), pauses.longest())
+}
+
+#[test]
+fn a_stream_over_a_short_link_leaves_out_no_frame_that_the_link_carries() {
+    // What left counts as in flight for the round trip and the 25 ms a peer
+    // may take to acknowledge it, and the window was for the round trip
+    // alone, twice: every other frame was held back (ADR 0086).
+    let mut failures = Vec::new();
+    for _ in 0..ATTEMPTS {
+        let (sent, pause) = sent_share_near();
+        let Err(failure) = sent_at_least(sent, 0.9) else {
+            return;
+        };
+        failures.push(format!(
+            "{failure}, and the machine held the run up for {pause:?}"
+        ));
+        if pause <= QUEUE_LIMIT {
+            break;
+        }
+    }
+    panic!("{}", failures.join("; then "));
+}
