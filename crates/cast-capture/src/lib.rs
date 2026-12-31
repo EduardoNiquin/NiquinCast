@@ -2,6 +2,7 @@
 
 pub mod backend;
 
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use cast_frame::{Frame, FrameError, PointerNews, Size};
@@ -54,6 +55,23 @@ pub trait Capturer: Send {
     /// None where the source does not know, and that is what a source says
     /// unless it says otherwise.
     fn pictures(&mut self) -> Option<Pictures> {
+        None
+    }
+
+    /// Gives no more than `most` frames a second from now on, for whoever
+    /// sees no more; or, without a number, no more than it gave when it was
+    /// opened. A source that has fewer gives those.
+    ///
+    /// The frames may stop for a moment when that is another number than
+    /// before. One that has no other rate to give has nothing to do.
+    fn keep_to_rate(&mut self, _most: Option<NonZeroU32>) {}
+
+    /// The most frames a second it gives now, by what it was asked for and by
+    /// what its screen has.
+    ///
+    /// None where it does not know, as before its screen has said so, and that
+    /// is what a source says unless it says otherwise.
+    fn frame_rate(&self) -> Option<NonZeroU32> {
         None
     }
 
@@ -176,8 +194,6 @@ pub enum CaptureError {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use super::*;
     use crate::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
 

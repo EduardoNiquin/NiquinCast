@@ -1,5 +1,6 @@
 //! The capturer of a display of Windows.
 
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use cast_frame::GpuDevice;
@@ -52,6 +53,14 @@ impl Capturer for DxgiCapturer {
 
     fn pictures(&mut self) -> Option<Pictures> {
         Some(self.display.with(Follower::pictures))
+    }
+
+    fn keep_to_rate(&mut self, most: Option<NonZeroU32>) {
+        self.display.with(|display| display.keep_to_rate(most));
+    }
+
+    fn frame_rate(&self) -> Option<NonZeroU32> {
+        Some(self.display.with(|display| display.frame_rate()))
     }
 
     fn keep_to_memory(&mut self) {

@@ -29,6 +29,7 @@ mod picture;
 mod portal;
 mod stream;
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -103,6 +104,14 @@ impl Capturer for PipewireCapturer {
 
     fn pictures(&mut self) -> Option<Pictures> {
         Some(self.frames.pictures())
+    }
+
+    fn keep_to_rate(&mut self, most: Option<NonZeroU32>) {
+        self.following.keep_to_rate(most);
+    }
+
+    fn frame_rate(&self) -> Option<NonZeroU32> {
+        self.frames.at_most()
     }
 
     fn keep_to_memory(&mut self) {
@@ -216,6 +225,41 @@ mod tests {
         // No picture came with any of those.
         let nothing = frames.take(Duration::from_millis(100)).unwrap();
         assert!(matches!(nothing, Captured::TimedOut), "got {nothing:?}");
+    }
+
+    /// Follows the same desktop, whose screen refreshes 165 times a second, for
+    /// somebody who sees 60, 144 and then more than there are.
+    ///
+    /// ```text
+    /// cargo test -p cast-capture --features pipewire -- --ignored as_many_pictures
+    /// ```
+    #[test]
+    #[ignore = "needs a session with PipeWire and what joins its nodes"]
+    fn a_desktop_is_asked_for_as_many_pictures_as_are_seen_while_it_is_followed() {
+        const PATIENCE: Duration = Duration::from_secs(5);
+        let (desktop, node) = Desktop::start();
+        let frames = Arc::new(Frames::new());
+        let source = Source {
+            remote: None,
+            node,
+            pointer_beside: true,
+        };
+        let following =
+            Following::start(source, Arc::clone(&frames), Instant::now(), None).unwrap();
+        desktop.is_followed();
+        let settles_on = |rate: u32| {
+            let since = Instant::now();
+            while frames.at_most() != NonZeroU32::new(rate) {
+                assert!(since.elapsed() < PATIENCE, "{:?}", frames.at_most());
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        };
+        settles_on(60);
+
+        for (asked, settled) in [(Some(144), 144), (Some(240), 165), (None, 60)] {
+            following.keep_to_rate(asked.and_then(NonZeroU32::new));
+            settles_on(settled);
+        }
     }
 
     /// Follows a node of the session's own PipeWire that lends its

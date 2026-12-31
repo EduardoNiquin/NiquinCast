@@ -40,6 +40,8 @@ pub struct SyntheticCapturer {
     /// The pointer, if it plays one.
     pointer: Option<PlayedPointer>,
     leaves_out_late_frames: bool,
+    /// The most frames a second it gives, if fewer than it makes.
+    most: Option<NonZeroU32>,
     /// What became of its pictures since somebody asked.
     pictures: Pictures,
 }
@@ -74,6 +76,7 @@ impl SyntheticCapturer {
             epoch: OnceLock::new(),
             pointer: None,
             leaves_out_late_frames: false,
+            most: None,
             pictures: Pictures::default(),
         })
     }
@@ -102,6 +105,16 @@ impl SyntheticCapturer {
         u64::try_from(due).unwrap_or(u64::MAX)
     }
 
+    /// Whether the frame at `index` is one of those it gives, which are as far
+    /// apart from each other as they can be.
+    fn is_given(&self, index: u64) -> bool {
+        let Some(most) = self.most else { return true };
+        let given_before = |index: u64| {
+            u128::from(index) * u128::from(most.get()) / u128::from(self.config.frame_rate.get())
+        };
+        index == 0 || given_before(index) > given_before(index - 1)
+    }
+
     fn pts_of(&self, index: u64) -> Duration {
         let frame_rate = u64::from(self.config.frame_rate.get());
         Duration::from_micros(index.saturating_mul(MICROS_PER_SECOND) / frame_rate)
@@ -120,6 +133,11 @@ impl Capturer for SyntheticCapturer {
             self.next_index += late;
             self.pictures.shown += late;
             self.pictures.missed += late;
+        }
+        while !self.is_given(self.next_index) {
+            self.next_index += 1;
+            self.pictures.shown += 1;
+            self.pictures.beyond_rate += 1;
         }
         let index = self.next_index;
         if self.config.frame_limit.is_some_and(|limit| index >= limit) {
@@ -155,6 +173,14 @@ impl Capturer for SyntheticCapturer {
 
     fn pictures(&mut self) -> Option<Pictures> {
         Some(std::mem::take(&mut self.pictures))
+    }
+
+    fn keep_to_rate(&mut self, most: Option<NonZeroU32>) {
+        self.most = most.filter(|most| *most < self.config.frame_rate);
+    }
+
+    fn frame_rate(&self) -> Option<NonZeroU32> {
+        Some(self.most.unwrap_or(self.config.frame_rate))
     }
 }
 
@@ -310,6 +336,25 @@ mod tests {
             let ended = capturer.next_frame(PATIENCE).unwrap();
             assert!(matches!(ended, Captured::Ended), "got {ended:?}");
         }
+    }
+
+    #[test]
+    fn a_source_that_is_to_give_fewer_frames_gives_them_evenly() {
+        let mut capturer = capturer_at(1000, Some(20));
+        capturer.keep_to_rate(NonZeroU32::new(400));
+        assert_eq!(capturer.frame_rate(), NonZeroU32::new(400));
+
+        let given: Vec<u128> = (0..8)
+            .map(|_| frame(&mut capturer).pts().as_millis())
+            .collect();
+
+        assert_eq!(given, [0, 3, 5, 8, 10, 13, 15, 18]);
+        let pictures = capturer.pictures().unwrap();
+        assert_eq!((pictures.shown, pictures.beyond_rate), (19, 11));
+
+        capturer.keep_to_rate(None);
+        assert_eq!(capturer.frame_rate(), NonZeroU32::new(1000));
+        assert_eq!(frame(&mut capturer).pts().as_millis(), 19);
     }
 
     #[test]

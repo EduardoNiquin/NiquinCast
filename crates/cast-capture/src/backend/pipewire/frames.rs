@@ -6,6 +6,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ struct State {
     pointer: UntoldPointer,
     /// What became of the pictures since somebody asked.
     pictures: Pictures,
+    /// The most pictures a second the desktop sends, once it has said so.
+    at_most: Option<NonZeroU32>,
     /// Pictures that were of no use since the last that was.
     left_out: u32,
     end: Option<End>,
@@ -72,6 +75,7 @@ impl Frames {
                 newest: None,
                 pointer: UntoldPointer::default(),
                 pictures: Pictures::default(),
+                at_most: None,
                 left_out: 0,
                 end: None,
             }),
@@ -99,6 +103,17 @@ impl Frames {
         self.changed.notify_one();
         // Freed here, where nobody waits for it.
         drop(unwanted);
+    }
+
+    /// Takes note of the most pictures a second the desktop sends from now on,
+    /// if it says.
+    pub(super) fn come_at_most(&self, at_most: Option<NonZeroU32>) {
+        self.state().at_most = at_most;
+    }
+
+    /// The most pictures a second the desktop sends, if it has said so.
+    pub(super) fn at_most(&self) -> Option<NonZeroU32> {
+        self.state().at_most
     }
 
     /// Counts `pictures` that the desktop sent and that were not copied: a
