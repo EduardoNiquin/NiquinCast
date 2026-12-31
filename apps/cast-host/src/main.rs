@@ -159,7 +159,8 @@ struct Encoding {
     /// Let an encoder that goes through Media Foundation, on Windows, leave
     /// a lost frame out of what the next ones refer to, where it can,
     /// instead of sending a keyframe. For clients that decode on a graphics
-    /// card: the decoder of others may fail the whole stream.
+    /// card: the decoder of others may fail the whole stream. Such an encoder
+    /// then encodes in H.264 alone.
     #[arg(long)]
     long_term_references: bool,
 

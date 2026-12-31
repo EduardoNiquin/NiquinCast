@@ -2,21 +2,15 @@
 //! sequence parameter set made to say what this project's streams say
 //! (`docs/protocol.md`), whatever the encoder made it say.
 
-use super::bits::{BitReader, BitWriter, Malformed, escaped, unescaped};
+use super::super::bits::{BitReader, BitWriter, Malformed, escaped, unescaped};
+use super::super::colours;
+use super::HEADER;
 
 /// The profiles whose sequence parameter set says how its colour is
 /// sampled, before the numbers of its frames.
 const PROFILES_WITH_CHROMA_FORMAT: [u32; 13] =
     [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135];
 
-/// `video_format`: none in particular.
-const VIDEO_FORMAT_UNSPECIFIED: u32 = 5;
-/// `colour_primaries`: those of BT.709, which sRGB shares.
-const PRIMARIES_BT709: u32 = 1;
-/// `transfer_characteristics`: sRGB, as a screen has it.
-const TRANSFER_SRGB: u32 = 13;
-/// `matrix_coefficients`: BT.601, as NVENC's streams say it.
-const MATRIX_BT601: u32 = 5;
 /// The longest motion vector there is, as a power of two of quarter
 /// samples: no limit.
 const LONGEST_VECTOR: u32 = 15;
@@ -90,7 +84,7 @@ impl Sequence {
     /// buffers, goes: no decoder of this project needs it.
     pub(super) fn read_and_marked(unit: &[u8]) -> Result<(Self, Vec<u8>), Malformed> {
         let payload = unescaped(unit);
-        let mut bits = BitReader::after_header(&payload);
+        let mut bits = BitReader::after(HEADER, &payload);
         let profile = bits.number(8)?;
         // The flags of constraints and the level.
         bits.number(16)?;
@@ -176,7 +170,7 @@ impl Picture {
     /// Reads the picture parameter set `unit`, header byte first.
     pub(super) fn read(unit: &[u8]) -> Result<Self, Malformed> {
         let payload = unescaped(unit);
-        let mut bits = BitReader::after_header(&payload);
+        let mut bits = BitReader::after(HEADER, &payload);
         let id = bits.exp_golomb()?;
         let sequence = bits.exp_golomb()?;
         let coding = if bits.flag()? {
@@ -222,14 +216,7 @@ fn write_usability(set: &mut BitWriter, references: u32) {
     // Nothing of the shape of a pixel, nor of what a display may cut off.
     set.flag(false);
     set.flag(false);
-    set.flag(true);
-    set.number(VIDEO_FORMAT_UNSPECIFIED, 3);
-    // Limited range.
-    set.flag(false);
-    set.flag(true);
-    set.number(PRIMARIES_BT709, 8);
-    set.number(TRANSFER_SRGB, 8);
-    set.number(MATRIX_BT601, 8);
+    colours::write(set);
     // Nothing of where samples of colour lie, of timing, of the buffers
     // of a receiver (two kinds), nor of fields.
     for _ in 0..5 {
@@ -266,7 +253,7 @@ fn skip_scaling_list(bits: &mut BitReader<'_>, size: usize) -> Result<(), Malfor
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::bytes;
+    use super::super::super::tests::bytes;
     use super::*;
 
     /// The sequence parameter set NVENC made for 1920×1080 in the High
@@ -301,7 +288,7 @@ mod tests {
         let marked = unescaped(&marked);
         // Up to the flag for gaps, bit 57, nothing changes.
         assert_eq!(marked[..7], set[..7]);
-        let mut bits = BitReader::after_header(&marked);
+        let mut bits = BitReader::after(HEADER, &marked);
         bits.number(32).unwrap();
         bits.number(17).unwrap();
         assert_eq!(bits.position(), 57);

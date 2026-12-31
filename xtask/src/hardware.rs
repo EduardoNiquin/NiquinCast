@@ -22,8 +22,9 @@ const TIME_LIMIT: Duration = Duration::from_mins(30);
 const REMAKES_THE_STREAMS: &str =
     "backend::nvenc::tests::the_streams_that_decoders_are_tested_with_are_made";
 
-const WRITES_THE_TABLE: &str =
-    "backend::nvenc::tests::quality::the_quality_of_a_picture_in_heavy_motion_is_written_down";
+/// One for each encoder, of which a system builds one.
+const WRITE_THE_TABLE: &str =
+    "tests::quality::the_quality_of_a_picture_in_heavy_motion_is_written_down";
 
 const NODE: Need = Need {
     is_met: |_| is_set("CAST_PIPEWIRE_NODE"),
@@ -40,7 +41,7 @@ const GROUPS: [Group; 13] = [
             "backend::pipewire::card::tests::",
             "backend::sdl3::cuda::tests::",
         ],
-        except: &[WRITES_THE_TABLE, REMAKES_THE_STREAMS],
+        except: &[WRITE_THE_TABLE, REMAKES_THE_STREAMS],
         only_named: None,
         need: Some(Need {
             is_met: |_| answers(Command::new("nvidia-smi").arg("-L")),
@@ -54,7 +55,7 @@ const GROUPS: [Group; 13] = [
             "backend::mediafoundation::tests::",
             "backend::dxgi::card::tests::",
         ],
-        except: &[],
+        except: &[WRITE_THE_TABLE],
         only_named: None,
         need: None,
     },
@@ -143,8 +144,9 @@ const GROUPS: [Group; 13] = [
     },
     Group {
         name: "quality",
-        about: "Writes down how good a picture in heavy motion comes back from an NVIDIA card",
-        tests: &[WRITES_THE_TABLE],
+        about: "Writes down how good a picture in heavy motion comes back, from an NVIDIA card or \
+                one of Windows",
+        tests: &[WRITE_THE_TABLE],
         except: &[],
         only_named: Some("only by name: takes minutes"),
         need: Some(Need {
@@ -340,6 +342,8 @@ mod tests {
             "backend::dxgi::capturer::tests::the_primary_display_is_captured_in_memory",
             "backend::uinput::device::tests::a_game_finds_a_pad",
             REMAKES_THE_STREAMS,
+            "backend::nvenc::tests::quality::the_quality_of_a_picture_in_heavy_motion_is_written_down",
+            "backend::mediafoundation::tests::quality::the_quality_of_a_picture_in_heavy_motion_is_written_down",
         ];
         for group in &GROUPS {
             let quiet = LEAVE_THE_PERSON_ALONE.contains(&group.name);

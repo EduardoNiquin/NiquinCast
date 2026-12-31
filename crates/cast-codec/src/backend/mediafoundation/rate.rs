@@ -2,7 +2,12 @@
 
 use std::num::NonZeroU32;
 
+use cast_frame::Codec;
+
 use crate::Target;
+
+/// What an encoder is said to refuse that keeps to no mean with a cap.
+pub(super) const CAPPED: &str = "a capped rate";
 
 /// The frames' worth of bits an encoder may spend ahead of its rate. Four
 /// is what NVENC needs to keep to it (ADR 0039). With more, Intel's makes a
@@ -49,9 +54,27 @@ impl Rate {
     }
 }
 
+/// Whether an encoder of `codec` that does not do what is in `refused` keeps
+/// to a rate that changes in the stream that runs.
+///
+/// One that is left with a constant rate may not: Intel's then goes on at the
+/// rate it was opened with (ADR 0058). H.264 is used all the same, because
+/// there is nothing to use instead.
+pub(super) fn follows_changes(codec: Codec, refused: &[&str]) -> bool {
+    codec == Codec::H264 || !refused.contains(&CAPPED)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hevc_is_left_where_its_encoder_keeps_to_a_constant_rate_alone() {
+        assert!(follows_changes(Codec::Hevc, &[]));
+        assert!(follows_changes(Codec::Hevc, &["speed"]));
+        assert!(!follows_changes(Codec::Hevc, &["speed", CAPPED]));
+        assert!(follows_changes(Codec::H264, &[CAPPED]));
+    }
 
     #[test]
     fn a_frame_costs_what_the_target_lets_it_whatever_the_encoder_was_opened_for() {

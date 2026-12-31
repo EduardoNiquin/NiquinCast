@@ -1,8 +1,9 @@
 # 0076. Streams that go on
 
 - Status: accepted; refined by 0079 (a window that is back sees the display that
-  it had) and 0080 (a client whose rights were changed comes back too, and says
-  that there is no stream meanwhile)
+  it had), 0080 (a client whose rights were changed comes back too, and says
+  that there is no stream meanwhile) and 0082 (a picture that is too large for
+  an encoder of Windows)
 - Date: 2026-12-29
 - Refines: 0010 (the thread that presents stays while the others end with
   their connection), 0014 (a client that decodes a codec no more asks its host

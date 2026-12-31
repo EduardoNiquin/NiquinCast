@@ -7,13 +7,13 @@ use std::error::Error;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use cast_frame::Frame;
+use cast_frame::{Codec, Frame};
 
-use super::h264::{Finished, Malformed, Stream};
 use super::references::{Order, References};
+use super::stream::{Finished, Malformed, Stream};
 use super::turns::{Event, TurnError, Turns};
 
-/// An encoder, as the system reaches it, set up for one stream of H.264.
+/// An encoder, as the system reaches it, set up for one stream.
 ///
 /// It is given a picture when it asks for one, and a frame is taken when
 /// it says it has one.
@@ -55,17 +55,18 @@ pub(super) struct Session<T> {
 }
 
 impl<T: Transform> Session<T> {
-    /// The stream of `transform`, which says whose turn it is with
+    /// The stream of `codec` of `transform`, which says whose turn it is with
     /// `events`, and gave `header` with its parameter sets, or nothing.
     /// `keeps_references` says whether it was set up to keep long-term
     /// references.
     pub(super) fn new(
+        codec: Codec,
         transform: T,
         events: Receiver<Event>,
         header: &[u8],
         keeps_references: bool,
     ) -> Result<Self, SessionError<T::Error>> {
-        let mut stream = Stream::default();
+        let mut stream = Stream::of(codec);
         stream.read_header(header)?;
         Ok(Self {
             transform,
@@ -151,7 +152,7 @@ pub(super) enum SessionError<E: Error + 'static> {
         /// The number of the picture its frame is of.
         of: u64,
     },
-    /// What it made is not a stream of H.264 that can be read.
+    /// What it made is not a stream of its codec that can be read.
     #[error("the encoder made a stream that cannot be read")]
     Stream(#[from] Malformed),
 }
@@ -255,8 +256,8 @@ mod tests {
             redescribes: false,
             refuses: false,
         };
-        let header = super::super::h264::bytes(SETS);
-        Session::new(double, events, &header, keeps_references).unwrap()
+        let header = super::super::stream::bytes(SETS);
+        Session::new(Codec::H264, double, events, &header, keeps_references).unwrap()
     }
 
     fn pts_of(number: u64) -> Duration {

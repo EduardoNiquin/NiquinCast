@@ -1,4 +1,4 @@
-//! The bits of a unit of H.264, read and written.
+//! The bits of a unit of H.264 or HEVC, read and written.
 
 /// Reads bits, the highest of each byte first.
 #[derive(Debug, Clone)]
@@ -9,12 +9,12 @@ pub(super) struct BitReader<'a> {
 }
 
 impl<'a> BitReader<'a> {
-    /// Reads `payload`, a unit as [`unescaped`] leaves it, from after its
-    /// header byte.
-    pub(super) const fn after_header(payload: &'a [u8]) -> Self {
+    /// Reads `payload`, a unit as [`unescaped`] leaves it, from after the
+    /// `header` bytes that it begins with.
+    pub(super) const fn after(header: usize, payload: &'a [u8]) -> Self {
         Self {
             bytes: payload,
-            at: 8,
+            at: header * 8,
         }
     }
 
@@ -40,7 +40,7 @@ impl<'a> BitReader<'a> {
         Ok(value)
     }
 
-    /// A number in the code of Exp-Golomb, as H.264 writes most of them.
+    /// A number in the code of Exp-Golomb, as both write most of them.
     pub(super) fn exp_golomb(&mut self) -> Result<u32, Malformed> {
         let mut zeros = 0;
         while !self.flag()? {
@@ -112,7 +112,7 @@ impl BitWriter {
         Ok(())
     }
 
-    /// Ends the unit as H.264 does, with a one and zeros up to a whole
+    /// Ends the unit as both do, with a one and zeros up to a whole
     /// byte, and returns its bytes.
     pub(super) fn finish(mut self) -> Vec<u8> {
         self.flag(true);
@@ -152,10 +152,10 @@ pub(super) fn escaped(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A unit that ends too soon, or does not follow the syntax of H.264 as
+/// A unit that ends too soon, or does not follow the syntax of its codec as
 /// far as an encoder of this project uses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a unit of H.264 could not be read")]
+#[error("a unit of the stream could not be read")]
 pub(crate) struct Malformed;
 
 #[cfg(test)]
@@ -173,7 +173,7 @@ mod tests {
         writer.number(0b101, 3);
         let bytes = writer.finish();
 
-        let mut reader = BitReader::after_header(&bytes);
+        let mut reader = BitReader::after(1, &bytes);
 
         for value in numbers {
             assert_eq!(reader.exp_golomb(), Ok(value));
@@ -199,7 +199,7 @@ mod tests {
         writer.number(0, 8);
         (1..5).for_each(|value| writer.exp_golomb(value));
         let bytes = writer.finish();
-        let mut reader = BitReader::after_header(&bytes);
+        let mut reader = BitReader::after(1, &bytes);
 
         let read: Vec<i64> = (0..4)
             .map(|_| reader.signed_exp_golomb().unwrap())
@@ -210,10 +210,10 @@ mod tests {
 
     #[test]
     fn a_unit_cut_short_is_an_error() {
-        let mut reader = BitReader::after_header(&[0x67, 0x00]);
+        let mut reader = BitReader::after(1, &[0x67, 0x00]);
 
         assert_eq!(reader.exp_golomb(), Err(Malformed));
-        assert_eq!(BitReader::after_header(&[]).flag(), Err(Malformed));
+        assert_eq!(BitReader::after(1, &[]).flag(), Err(Malformed));
     }
 
     #[test]
@@ -221,7 +221,7 @@ mod tests {
         // 72 zeros and enough after them.
         let unit = [&[0x67][..], &[0; 9], &[0xFF; 12]].concat();
 
-        assert_eq!(BitReader::after_header(&unit).exp_golomb(), Err(Malformed));
+        assert_eq!(BitReader::after(1, &unit).exp_golomb(), Err(Malformed));
     }
 
     #[test]

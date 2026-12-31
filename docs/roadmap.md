@@ -849,8 +849,11 @@ Then:
   - [ ] The slowest frames on a machine that is busy, which take 13 to 33 ms
   - [ ] What the laptop's decoder and Fedora's make of its long-term
         references; on by themselves if the client says that it takes them
-  - [ ] HEVC through Media Foundation: its parameter sets put right and its
-        quantizer read, as for H.264
+  - [x] HEVC through Media Foundation, before H.264: its parameter sets put
+        right and its quantizer read, as for H.264
+        ([ADR 0082](adr/0082-hevc-and-large-pictures-on-windows.md))
+    - [ ] Tried on the laptop, by the procedure of that record: no card has run
+          it. Whether it follows a change of its rate matters most
   - [ ] Pictures in textures larger than they are, if the capturer makes such
   - [ ] One reader of H.264's parameter sets for NVENC's backend and Media
         Foundation's: the second reads and writes more, and could serve both
@@ -920,8 +923,10 @@ Then:
   - [x] A host whose encoder does not take the size of its screen in the codec
         agreed on, as NVENC takes no H.264 wider than 4,096: the picture is
         made smaller ([ADR 0076](adr/0076-streams-that-go-on.md))
-    - [ ] The same for the encoder of Media Foundation, which nobody asked how
-          large a picture it takes
+    - [x] The same for the encoder of Media Foundation, which is asked whether
+          it takes the size of the screen and then for smaller ones
+          ([ADR 0082](adr/0082-hevc-and-large-pictures-on-windows.md))
+    - [ ] That seen on a card that takes less than its screen has
     - [ ] The pointer of the host as large over such a picture as it is there:
           it is drawn as many times too large as the picture was made smaller
 - [ ] All four combinations tested. Linux to Windows and Windows to Linux
@@ -1192,7 +1197,10 @@ it is in the way, or between steps.
         much of a connection a stream takes unasked is the user's to decide
   - [ ] Colours at full size (4:4:4), for coloured letters: a format of its
         own in frames, decoders and windows, and a word between client and host
-  - [ ] The floor of Media Foundation, still 22, measured as NVENC's was
+  - [ ] The floor of Media Foundation, still 22, measured as NVENC's was.
+        `cargo xtask hardware quality` writes the table on Windows now, for
+        that floor and for other settings; somebody has to run it there
+        ([ADR 0082](adr/0082-hevc-and-large-pictures-on-windows.md))
 - [x] A host on Windows may not get its port: the laptop refuses those around
       47800, though `netstat` shows nobody on them; perhaps the mirrored
       network of WSL keeps them. The error says so and how to see which ones are

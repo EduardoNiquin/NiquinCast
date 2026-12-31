@@ -3,11 +3,11 @@
 //! `cargo test -p cast-codec --all-features -- --ignored nvenc`.
 
 #[cfg(all(target_os = "linux", feature = "nvdec"))]
-mod motion;
-#[cfg(all(target_os = "linux", feature = "nvdec"))]
 mod quality;
 
 use super::super::testdata;
+#[cfg(feature = "ffmpeg")]
+use super::super::testdata::luma_of;
 use super::*;
 
 const SIZE: Size = Size::new(1280, 720);
@@ -610,14 +610,6 @@ fn a_keyframe_starts_what_can_be_left_out_anew() {
         assert!(!encoder.forget(pts_of(9)), "{codec:?}");
         assert!(encoder.forget(pts_of(11)), "{codec:?}");
     }
-}
-
-/// The brightness a video stream holds for a pixel of a screen: BT.601 in
-/// limited range.
-#[cfg(any(feature = "ffmpeg", all(target_os = "linux", feature = "nvdec")))]
-fn luma_of([blue, green, red, _]: [u8; 4]) -> u8 {
-    let weighted = 66 * u32::from(red) + 129 * u32::from(green) + 25 * u32::from(blue);
-    u8::try_from(((weighted + 128) >> 8) + 16).unwrap()
 }
 
 /// How close the brightness of `decoded` is to that of picture `index` of

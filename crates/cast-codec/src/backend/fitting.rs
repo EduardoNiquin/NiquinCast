@@ -1,6 +1,6 @@
 //! Pictures that are larger than the card encodes, made to fit.
 //!
-//! Each side of a codec has a limit of its own: NVENC takes no H.264 wider
+//! Each side of a codec has a limit of its own: most cards take no H.264 wider
 //! than 4,096 pixels, and a wide screen has more. Every pixel of the smaller
 //! picture is the average of those it covers, so that thin lines get softer
 //! and none is left out.
@@ -71,10 +71,12 @@ impl Shrinker {
         }
     }
 
+    #[cfg(feature = "nvenc")]
     pub(super) const fn from(&self) -> Size {
         self.from
     }
 
+    #[cfg(feature = "nvenc")]
     pub(super) const fn to(&self) -> Size {
         self.to
     }

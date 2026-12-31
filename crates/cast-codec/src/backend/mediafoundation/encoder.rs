@@ -8,15 +8,16 @@ use cast_frame::{Codec, EncodedFrame, Frame, Size};
 use super::call::chain;
 use super::device::{Device, DeviceError};
 use super::fineness::can_be_finer;
-use super::h264::Finished;
 use super::nv12;
 use super::prompt::FineTimer;
 use super::rate::Rate;
 use super::session::{Session, SessionError};
+use super::settings::Settings;
+use super::stream::Finished;
 use super::transform::{Mft, MftError, Setup};
 use crate::{CodecError, Encoder, Target};
 
-/// Encodes H.264 on a graphics card, through Media Foundation.
+/// Encodes one codec on a graphics card, through Media Foundation.
 ///
 /// It holds nothing of the card until its first frame, and starts a stream
 /// anew when the size of the frames changes, when the bitrate outgrows what
@@ -24,6 +25,8 @@ use crate::{CodecError, Encoder, Target};
 pub(crate) struct MediaFoundationEncoder {
     /// The card it encodes on, whose pictures it takes where they are.
     device: Device,
+    codec: Codec,
+    settings: Settings,
     target: Target,
     /// Whether it keeps long-term references, where the card can.
     long_term: bool,
@@ -44,17 +47,27 @@ struct Open {
 }
 
 impl MediaFoundationEncoder {
-    /// An encoder on the card of `device`, for a stream of `target`, which
-    /// keeps long-term references if `long_term` says so and the card can.
-    pub(crate) const fn new(device: Device, target: Target, long_term: bool) -> Self {
+    /// An encoder of `codec` on the card of `device`, for a stream of
+    /// `target`, which keeps long-term references if `long_term` says so and
+    /// the card can.
+    pub(crate) const fn new(device: Device, codec: Codec, target: Target, long_term: bool) -> Self {
         Self {
             device,
+            codec,
+            settings: Settings::of(codec),
             target,
             long_term,
             open: None,
             keyframe_wanted: false,
             refinable: false,
         }
+    }
+
+    /// The same encoder with other `settings`, to find out what they do.
+    #[cfg(all(test, feature = "ffmpeg"))]
+    pub(super) const fn with(mut self, settings: Settings) -> Self {
+        self.settings = settings;
+        self
     }
 
     /// The stream for frames of `size`: the one that runs if it is for that
@@ -68,9 +81,11 @@ impl MediaFoundationEncoder {
                 let frame_rate = self.target.frame_rate;
                 let rate = Rate::of(self.target, frame_rate);
                 let setup = Setup {
+                    codec: self.codec,
                     size,
                     frame_rate,
                     rate,
+                    settings: self.settings,
                     long_term: self.long_term,
                 };
                 let session = self
@@ -105,7 +120,7 @@ impl MediaFoundationEncoder {
 
 impl Encoder for MediaFoundationEncoder {
     fn codec(&self) -> Codec {
-        Codec::H264
+        self.codec
     }
 
     fn request_keyframe(&mut self) {
@@ -133,7 +148,7 @@ impl Encoder for MediaFoundationEncoder {
         let finished = finished.inspect_err(|_| self.refinable = false)?;
         self.refinable = can_be_finer(&finished, frame.size());
         Ok(EncodedFrame {
-            codec: Codec::H264,
+            codec: self.codec,
             keyframe: finished.keyframe,
             pts: frame.pts(),
             data: finished.data.into(),
