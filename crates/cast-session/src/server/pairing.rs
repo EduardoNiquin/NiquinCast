@@ -7,8 +7,32 @@ use cast_identity::{Fingerprint, Guests, Paired, TurnedAway};
 use cast_proto::{Pairing, Refusal};
 use cast_transport::Connection;
 
+use crate::handshake::{self, Greeting, Outcome};
 use crate::pairing::{proof_of_the_peer, say, share_of_the_peer};
 use crate::{SessionError, StopSignal, farewell};
+
+/// Attends to `client`, at the other end of `connection`, which came by the
+/// name that the host has while it shows a code, and so for nothing but to pair
+/// with one of the `guests`. Blocks for some seconds.
+pub(crate) fn attend(mut connection: Connection, client: Fingerprint, guests: &Guests) {
+    // Every wait here is a short one.
+    let stop = StopSignal::new();
+    // The host shows nobody anything here.
+    let greeting = Greeting::default();
+    let limits = handshake::PROTOCOL_LIMITS;
+    match handshake::perform(&mut connection, greeting, limits, &stop) {
+        Ok(Outcome::Greeted(said)) if said.codecs.is_empty() => {
+            pair(connection, client, guests, &stop);
+        }
+        Ok(Outcome::Greeted(_)) => farewell::refuse(connection, Refusal::Unpaired, &stop),
+        Ok(Outcome::Stopped) => {}
+        Err(error) => {
+            let described = app::chain(&error);
+            tracing::debug!(fingerprint = %client, error = described, "a client did not greet");
+            farewell::after(&error, connection, &stop);
+        }
+    }
+}
 
 /// Pairs with `client`, at the other end of `connection`, which has greeted
 /// and came for that, if it has the code that `guests` were invited with.

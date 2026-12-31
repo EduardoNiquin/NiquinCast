@@ -113,6 +113,9 @@ troubles! {
     /// The desktop asked the user of this machine for its screen, and they said
     /// no.
     ScreenRefused,
+    /// No host has the short name that was typed: it was mistyped, or the host
+    /// shows no code any more, or another server knows it.
+    NoSuchName,
 }
 
 impl Trouble {

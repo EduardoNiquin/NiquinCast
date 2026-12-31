@@ -14,12 +14,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_frame::Codec;
-use cast_identity::{Fingerprint, Guests, Identity, tls};
-use cast_proto::{Message, PROTOCOL_VERSION};
-use cast_rendezvous::{FindError, Presence, Server, ServerAddress};
-use cast_session::{ClientPipeline, HostPipeline, SearchError, be_found, find};
+use cast_identity::{Code, Fingerprint, Guests, Identity, KnownHost, KnownHosts, Rights, tls};
+use cast_proto::{Message, PROTOCOL_VERSION, Refusal};
+use cast_rendezvous::{FindError, Presence, Server, ServerAddress, ShortName};
+use cast_session::{
+    ClientPipeline, HostPipeline, PairError, SearchError, SessionError, be_found, find,
+    pair_through,
+};
+use cast_transport::backend::pipe;
 use cast_transport::backend::quic::{self, Direct, Introducer, QuicListener, connect_introduced};
-use cast_transport::{Connection, Delivery, Introduced, TransportError};
+use cast_transport::{Connection, Delivery, Introduced, Received, TransportError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio_rustls::TlsAcceptor;
 
@@ -62,7 +66,11 @@ impl Host {
         let listener = QuicListener::bind(LOCALHOST, &identity, limits).unwrap();
         let introducer = introducer(&listener, &identity, &door.guests);
         let meet = move |client, met| introducer.introduce(client, met);
-        let presence = be_found(server.clone(), &identity, &door.guests, meet).unwrap();
+        let speak = {
+            let identity = identity.clone();
+            move |found| pipe::accept(found, &identity)
+        };
+        let presence = be_found(server.clone(), &identity, &door.guests, meet, speak).unwrap();
         Self {
             address: listener.local_address(),
             serving: ServingHost::behind(&door, listener, &Factory::of_a_test_pattern()),
@@ -159,7 +167,7 @@ fn a_client_that_is_forgotten_finds_the_host_no_more() {
 /// says that this is the one. It has the identity that its user pinned: it is
 /// the real one, taken over.
 fn lying_server(identity: &Identity, another: Introducer) -> ServerAddress {
-    let config = tls::server(identity, &[b"niquincast-signal/2"]).unwrap();
+    let config = tls::server(identity, &[b"niquincast-signal/3"]).unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let listener = std::net::TcpListener::bind(LOCALHOST).unwrap();
     let address = listener.local_addr().unwrap();
@@ -317,4 +325,214 @@ fn a_client_that_comes_by_both_ways_is_one_and_the_same() {
 
     drop((by_address, found));
     host.serving.stopped();
+}
+
+/// A client that knows no host yet.
+struct NewClient {
+    identity: Identity,
+    known: KnownHosts,
+    _directory: tempfile::TempDir,
+}
+
+impl NewClient {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        Self {
+            identity: Identity::generate().unwrap(),
+            known: KnownHosts::in_directory(directory.path()),
+            _directory: directory,
+        }
+    }
+
+    /// Pairs with the host that has `name` at `server`, over `code`.
+    fn pairs(
+        &self,
+        server: &ServerAddress,
+        name: ShortName,
+        code: &Code,
+    ) -> Result<KnownHost, PairError> {
+        let speak = |found| pipe::connect(found, &self.identity);
+        pair_through(server, name, code, &self.identity, &self.known, speak)
+    }
+}
+
+impl Host {
+    /// Shows a code and the name that goes with it.
+    fn invites(&self) -> (Code, ShortName) {
+        let lasting = Guests::CODE_LIFETIME;
+        let code = self.door.guests.invite(Rights::Watch, None, lasting);
+        let name = self.presence.name_within(PATIENCE).expect("it has no name");
+        (code.unwrap(), name)
+    }
+}
+
+/// Another code than `code`.
+fn another(code: &Code) -> Code {
+    let [zeros, ones]: [Code; 2] = ["00000000", "11111111"].map(|code| code.parse().unwrap());
+    if *code == zeros { ones } else { zeros }
+}
+
+#[test]
+fn two_that_share_no_network_pair_through_the_server_and_one_shows_the_other_from_then_on() {
+    let (_server, at) = server(&Identity::generate().unwrap());
+    let host = Host::found_through(&at);
+    let client = NewClient::new();
+    let (code, name) = host.invites();
+
+    let paired = client.pairs(&at, name, &code).unwrap();
+
+    assert_eq!(paired.fingerprint, host.identity.fingerprint());
+    assert_eq!(paired.server, Some(at.to_string()));
+    let admitted = host.door.guests.admits(client.identity.fingerprint());
+    assert_eq!(admitted, Some(Rights::Watch));
+    // The name is gone with the code.
+    assert!(eventually(|| host.presence.name().is_none()));
+    let connection = host.found_by(&client.identity, &at);
+    let renderer = RecordingRenderer::default();
+    let presented = Arc::clone(&renderer.presented);
+    let watching = start_client(connection, renderer);
+    assert!(eventually(|| presented.lock().unwrap().len() > 10));
+    host.serving.stopped();
+    watching.finished().unwrap();
+}
+
+#[test]
+fn whoever_guesses_codes_through_the_server_has_as_many_tries_as_anybody() {
+    let (_server, at) = server(&Identity::generate().unwrap());
+    let host = Host::found_through(&at);
+    let client = NewClient::new();
+    let (code, name) = host.invites();
+
+    for guess in 0..3 {
+        let paired = client.pairs(&at, name, &another(&code));
+        let Err(PairError::Pair(SessionError::Refused(why))) = paired else {
+            panic!("guess {guess}: {paired:?}");
+        };
+        assert_eq!(why, Refusal::WrongCode);
+    }
+
+    // The code is dead, and the name with it.
+    let paired = client.pairs(&at, name, &code);
+    assert!(
+        matches!(
+            paired,
+            Err(PairError::Find(FindError::NoSuchName)
+                | PairError::Pair(SessionError::Refused(Refusal::NotInviting)))
+        ),
+        "{paired:?}"
+    );
+    assert_eq!(client.known.all().unwrap(), []);
+    assert!(
+        host.door
+            .guests
+            .admits(client.identity.fingerprint())
+            .is_none()
+    );
+}
+
+#[test]
+fn a_name_is_over_when_the_time_of_its_code_is() {
+    let (_server, at) = server(&Identity::generate().unwrap());
+    let host = Host::found_through(&at);
+    let client = NewClient::new();
+    assert!(eventually(|| host.presence.is_connected()));
+    let lasting = Duration::from_secs(3);
+    let code = host.door.guests.invite(Rights::Watch, None, lasting);
+    let name = host.presence.name_within(PATIENCE).expect("it has no name");
+
+    assert!(eventually(|| host.presence.name().is_none()));
+    let paired = client.pairs(&at, name, &code.unwrap());
+
+    // The server may hear of it a moment after the user of the host.
+    assert!(
+        matches!(
+            paired,
+            Err(PairError::Find(FindError::NoSuchName)
+                | PairError::Pair(SessionError::Refused(Refusal::NotInviting)))
+        ),
+        "{paired:?}"
+    );
+}
+
+#[test]
+fn whoever_puts_themselves_between_the_two_is_not_paired_with_either() {
+    let (_server, at) = server(&Identity::generate().unwrap());
+    let host = Host::found_through(&at);
+    let client = NewClient::new();
+    let (code, name) = host.invites();
+    // As a server could that is not to be trusted: it speaks with each of the
+    // two as if it were the other, and passes on what they say.
+    let middle = Identity::generate().unwrap();
+    let (near, far) = duplex(32 * 1024);
+    let (own, towards_the_host) = (middle.clone(), at.clone());
+    let between = thread::spawn(move || {
+        let (from_the_client, _) = pipe::accept(far, &own).unwrap();
+        let found = cast_rendezvous::find_by_name(&towards_the_host, name, &own).unwrap();
+        let (to_the_host, _) = pipe::connect(found, &own).unwrap();
+        let (up, down) = (
+            (from_the_client.receiver, to_the_host.sender),
+            (to_the_host.receiver, from_the_client.sender),
+        );
+        thread::scope(|scope| {
+            for (mut from, mut to) in [up, down] {
+                scope.spawn(move || {
+                    while let Ok(Received::Message(message, _)) = from.recv(PATIENCE) {
+                        if to.send(Delivery::Reliable, message).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+    });
+
+    let (own, known) = (&client.identity, &client.known);
+    let paired = pair_through(&at, name, &code, own, known, |found| {
+        // The server gives the client the pipe of the other instead.
+        drop(found);
+        let met = pipe::connect(near, own)?;
+        assert_eq!(met.1, middle.fingerprint());
+        Ok(met)
+    });
+    between.join().unwrap();
+
+    // The right code, and it is of no use to whoever is between.
+    let Err(PairError::Pair(SessionError::Refused(why))) = paired else {
+        panic!("{paired:?}");
+    };
+    assert_eq!(why, Refusal::WrongCode);
+    assert_eq!(client.known.all().unwrap(), []);
+    for who in [&middle, &client.identity] {
+        assert!(host.door.guests.admits(who.fingerprint()).is_none());
+    }
+}
+
+#[test]
+fn whoever_comes_by_the_name_and_wants_to_watch_is_refused() {
+    let (_server, at) = server(&Identity::generate().unwrap());
+    let host = Host::found_through(&at);
+    let stranger = Identity::generate().unwrap();
+    let (_code, name) = host.invites();
+
+    let found = cast_rendezvous::find_by_name(&at, name, &stranger).unwrap();
+    let (mut connection, _) = pipe::connect(found, &stranger).unwrap();
+    let greeting = Message::Hello {
+        version: PROTOCOL_VERSION,
+        codecs: vec![Codec::Raw],
+        window: None,
+    };
+    let said = greeting.encode();
+    connection.sender.send(Delivery::Reliable, said).unwrap();
+
+    let greeted = next_message(&mut connection);
+    // It is not told which codecs the host has.
+    assert!(
+        matches!(&greeted, Some(Message::Hello { codecs, .. }) if codecs.is_empty()),
+        "{greeted:?}"
+    );
+    let told = next_message(&mut connection);
+    assert!(
+        matches!(told, Some(Message::Refused(Refusal::Unpaired))),
+        "{told:?}"
+    );
 }

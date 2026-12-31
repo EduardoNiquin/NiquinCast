@@ -17,10 +17,10 @@ use cast_local::desk::{Ask, AskId, DeskError, Status, Visitor};
 use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder, Program, asked, firewall, login};
 use cast_session::ClientPipeline;
-use cast_transport::backend::quic;
+use cast_transport::backend::{pipe, quic};
 use cast_updates::Known;
 
-use super::{Checked, Machine, Newest, Running};
+use super::{Checked, Machine, Newest, Running, Whom};
 use crate::settings::Settings;
 
 /// The program that shows another computer.
@@ -79,21 +79,30 @@ impl Machine for ThisMachine {
         self.known_hosts().forget(address).map(drop).map_err(files)
     }
 
-    fn pair(&self, address: &str, code: &Code) -> Receiver<Result<(), Trouble>> {
-        let (address, code) = (address.to_owned(), code.clone());
+    fn pair(&self, whom: &Whom, code: &Code) -> Receiver<Result<String, Trouble>> {
+        let (whom, code) = (whom.clone(), code.clone());
         let (identity, known) = (self.identity.clone(), self.known_hosts());
         in_the_background("cast-pair", move || {
             let identity = Identity::load_or_generate(&identity).map_err(files)?;
-            // Asked here, because a name may take seconds to be found.
-            let addresses: Vec<_> = address
-                .to_socket_addrs()
-                .map_err(|error| told(&error, Trouble::BadAddress))?
-                .collect();
-            cast_session::pair_with(&address, &code, &identity, &known, || {
-                quic::meet(addresses, &identity, ClientPipeline::RECEIVE_LIMITS)
-            })
-            .map(drop)
-            .map_err(|error| told(&error, Trouble::from(&error)))
+            let paired = match whom {
+                Whom::At(address) => {
+                    // Asked here, because a name may take seconds to be found.
+                    let addresses: Vec<_> = address
+                        .to_socket_addrs()
+                        .map_err(|error| told(&error, Trouble::BadAddress))?
+                        .collect();
+                    cast_session::pair_with(&address, &code, &identity, &known, || {
+                        quic::meet(addresses, &identity, ClientPipeline::RECEIVE_LIMITS)
+                    })
+                    .map(|_| address)
+                }
+                Whom::Named(name, server) => {
+                    let speak = |found| pipe::connect(found, &identity);
+                    cast_session::pair_through(&server, name, &code, &identity, &known, speak)
+                        .map(|host| host.address)
+                }
+            };
+            paired.map_err(|error| told(&error, Trouble::from(&error)))
         })
     }
 

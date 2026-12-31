@@ -965,9 +965,14 @@ Then:
         [ADR 0065](adr/0065-a-direct-path-that-may-fail.md). One whose server
         passes streams on has that since
         [ADR 0072](adr/0072-a-relay-of-the-users-own.md); this is for the others
-  - [ ] Pairing through the server. A client that has a code does not know whom
+  - [x] Pairing through the server. A client that has a code does not know whom
         to ask for: a short name for a host while it pairs, which says nothing
         of the code and cannot be guessed in the time there is
+        ([ADR 0085](adr/0085-paired-from-another-network.md))
+  - [ ] That tried by hand between two networks, in the interface of both
+  - [ ] A computer that was let in to this one shown here without a code and without
+        an address, where both have the same server: it is known by its fingerprint,
+        which is all that the server takes
   - [x] The interface: where to enter the server, the option in the orders of
         `cast-local`, and troubles of their own for a server that is not there,
         a host that is not, and no way between the two

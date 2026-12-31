@@ -26,11 +26,14 @@ use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder, Watched};
 use cast_updates::{Known, Version};
 
-use crate::machine::{Checked, Machine, Newest, Running};
+use crate::machine::{Checked, Machine, Newest, Running, Whom};
 use crate::settings::Settings;
 
 /// The code that its host shows.
 pub(crate) const CODE: &str = "4821-7730";
+
+/// What a host is asked for by on other networks.
+pub(crate) const SHORT_NAME: &str = "012-345-678";
 
 /// The port that is free on it, whichever is not.
 pub(crate) const OTHER_PORT: u16 = 28_800;
@@ -47,6 +50,8 @@ pub(crate) struct Pretended {
     pub(crate) hosts: RefCell<Vec<KnownHost>>,
     pub(crate) clients: RefCell<Vec<KnownClient>>,
     pub(crate) host: RefCell<Option<Status>>,
+    /// What the server calls its host while that shows a code, if there is one.
+    pub(crate) short_name: Cell<Option<&'static str>>,
     pub(crate) now: Cell<SystemTime>,
     /// What was asked of its host.
     pub(crate) asked: RefCell<Vec<Ask>>,
@@ -84,6 +89,7 @@ impl Default for Pretended {
             hosts: RefCell::default(),
             clients: RefCell::default(),
             host: RefCell::default(),
+            short_name: Cell::default(),
             now: Cell::new(SystemTime::UNIX_EPOCH + Duration::from_hours(500_000)),
             asked: RefCell::default(),
             host_orders: RefCell::default(),
@@ -174,6 +180,7 @@ impl Pretended {
                 Some(Ask::Invite { may, .. }) if trouble.is_none() => {
                     status.invitation = Some(Invitation {
                         code: CODE.to_owned(),
+                        short_name: self.short_name.get().map(str::to_owned),
                         may: *may,
                         until,
                     });
@@ -219,10 +226,19 @@ impl Pretended {
 
     fn pairing_ends_with(&self, outcome: Result<Option<String>, Trouble>) {
         let Pairing {
-            address,
+            whom,
             outcome: sender,
         } = self.pairing.borrow_mut().take().unwrap();
-        let outcome = outcome.map(|server| self.remembers(&address, fingerprint(1), server));
+        let outcome = outcome.map(|server| {
+            let (address, server) = match whom {
+                Whom::At(address) => (address, server),
+                Whom::Named(_, through) => {
+                    (fingerprint(1).first_digits(), Some(through.to_string()))
+                }
+            };
+            self.remembers(&address, fingerprint(1), server);
+            address
+        });
         sender.send(outcome).unwrap();
     }
 
@@ -344,8 +360,8 @@ fn ask_id(number: usize) -> AskId {
 
 /// A pairing that a test has yet to end.
 struct Pairing {
-    address: String,
-    outcome: Sender<Result<(), Trouble>>,
+    whom: Whom,
+    outcome: Sender<Result<String, Trouble>>,
 }
 
 struct Started {
@@ -386,10 +402,10 @@ impl Machine for Pretended {
         Ok(())
     }
 
-    fn pair(&self, address: &str, _code: &Code) -> Receiver<Result<(), Trouble>> {
+    fn pair(&self, whom: &Whom, _code: &Code) -> Receiver<Result<String, Trouble>> {
         let (sender, receiver) = mpsc::channel();
         *self.pairing.borrow_mut() = Some(Pairing {
-            address: address.to_owned(),
+            whom: whom.clone(),
             outcome: sender,
         });
         receiver

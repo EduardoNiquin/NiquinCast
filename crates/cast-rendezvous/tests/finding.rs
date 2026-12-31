@@ -7,13 +7,15 @@
 )]
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cast_identity::{Fingerprint, Identity, tls};
 use cast_rendezvous::{
-    FindError, Introduction, Met, Presence, ReachError, Server, ServerAddress, find,
+    FindError, Introduction, Met, Presence, ReachError, Server, ServerAddress, ShortName,
+    Strangers, find, find_by_name,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpSocket, TcpStream};
@@ -55,14 +57,15 @@ impl Host {
     fn known_to(server: &ServerAddress, clients: &[&Identity]) -> Self {
         let identity = identity();
         let clients: Vec<_> = clients.iter().map(|client| client.fingerprint()).collect();
-        let (met, pipes) = mpsc::channel();
+        let (came, pipes) = mpsc::channel();
         let is_known = move |client| clients.contains(&client);
-        let presence = Presence::begin(server.clone(), &identity, is_known, move |_, by| {
+        let meet = move |_, by| {
             let Met::Pipe(pipe) = by else {
                 panic!("the server has no relay")
             };
-            let _ = met.send(pipe);
-        });
+            let _ = came.send(pipe);
+        };
+        let presence = Presence::begin(server.clone(), &identity, is_known, meet, None);
         Self {
             identity,
             presence: presence.unwrap(),
@@ -295,6 +298,118 @@ fn whoever_does_not_name_the_protocol_is_turned_away() {
         })
     };
 
-    assert!(answered(&[b"niquincast-signal/2"]));
+    assert!(answered(&[b"niquincast-signal/3"]));
     assert!(!answered(&[]));
+}
+
+/// A host that knows nobody, and shows a code while `invitation` is not 0.
+struct Inviting {
+    presence: Presence,
+    invitation: Arc<AtomicU64>,
+    pipes: mpsc::Receiver<DuplexStream>,
+}
+
+impl Inviting {
+    fn at(server: &ServerAddress, identity: &Identity) -> Self {
+        let invitation = Arc::new(AtomicU64::new(0));
+        let open = Arc::clone(&invitation);
+        let (came, pipes) = mpsc::channel();
+        let strangers = Strangers {
+            invitation: Box::new(move || Some(open.load(Ordering::Relaxed)).filter(|&it| it != 0)),
+            meet: Box::new(move |pipe| {
+                let _ = came.send(pipe);
+            }),
+        };
+        let meet = |_, _| panic!("a client is met that the host does not know");
+        let presence = Presence::begin(server.clone(), identity, |_| false, meet, Some(strangers));
+        Self {
+            presence: presence.unwrap(),
+            invitation,
+            pipes,
+        }
+    }
+
+    /// Shows the code numbered `number`, or none if that is 0, and returns the
+    /// name that the host then has, once that is another than `before`.
+    fn shows(&self, number: u64, before: Option<ShortName>) -> Option<ShortName> {
+        self.invitation.store(number, Ordering::Relaxed);
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let name = self.presence.name();
+            if name != before && name.is_some() == (number != 0) {
+                return name;
+            }
+            assert!(Instant::now() < deadline, "the name stays {name:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn a_client_finds_a_host_that_does_not_know_it_by_the_name_it_has_while_it_pairs() {
+    let (_server, address) = server_on(0, &identity(), vec![]);
+    let (own, client) = (identity(), identity());
+    let host = Inviting::at(&address, &own);
+
+    let name = host.shows(1, None).unwrap();
+    let mut found = find_by_name(&address, name, &client).unwrap();
+    let mut pipe = host.pipes.recv_timeout(PATIENCE).expect("nobody came");
+
+    assert!(are_joined(&mut found, &mut pipe));
+    // Whoever asks by the fingerprint is a stranger still.
+    let by_fingerprint = find(&address, own.fingerprint(), &client);
+    assert!(matches!(by_fingerprint, Err(FindError::NotThere)));
+}
+
+#[test]
+fn a_name_is_good_for_one_code_and_for_as_long_as_that_is() {
+    let (_server, address) = server_on(0, &identity(), vec![]);
+    let (own, client) = (identity(), identity());
+    let host = Inviting::at(&address, &own);
+
+    let first = host.shows(1, None);
+    let second = host.shows(2, first);
+    let is_found = |name: Option<ShortName>| match find_by_name(&address, name.unwrap(), &client) {
+        Ok(_) => true,
+        Err(FindError::NoSuchName) => false,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(!is_found(first));
+    assert!(is_found(second));
+
+    host.shows(0, second);
+    assert!(!is_found(second));
+}
+
+#[test]
+fn whoever_tries_many_names_learns_nothing_even_of_one_that_is_right() {
+    let (_server, address) = server_on(0, &identity(), vec![]);
+    let own = identity();
+    let host = Inviting::at(&address, &own);
+    let name = host.shows(1, None).unwrap();
+    let guess = |name: ShortName| {
+        let begun = Instant::now();
+        let found = find_by_name(&address, name, &identity());
+        (found.is_ok(), begun.elapsed())
+    };
+    let wrong: ShortName = if name.to_string().starts_with('0') {
+        "100-000-000".parse().unwrap()
+    } else {
+        "000-000-000".parse().unwrap()
+    };
+
+    // At once, as somebody would who wants to be fast.
+    let guesses = thread::scope(|scope| {
+        let guessing: Vec<_> = (0..8).map(|_| scope.spawn(|| guess(wrong))).collect();
+        let guessed = guessing.into_iter().map(|guess| guess.join().unwrap());
+        guessed.collect::<Vec<_>>()
+    });
+    let (is_found, took) = guess(name);
+
+    assert!(!is_found, "a name was looked up after too many");
+    for (is_found, waited) in guesses {
+        assert!(!is_found);
+        // As long as for one that is not looked up at all.
+        assert!(waited.abs_diff(took) < Duration::from_secs(1));
+    }
 }

@@ -59,7 +59,7 @@ fn nobody_is_named_in_the_log_whoever_asks_for_whom() {
     let is_known = move |who| who == known;
     let (meet, _met) = mpsc::channel();
     let meet = move |_, met| drop(meet.send(met));
-    let presence = Presence::begin(address.clone(), &host, is_known, meet).unwrap();
+    let presence = Presence::begin(address.clone(), &host, is_known, meet, None).unwrap();
     let deadline = Instant::now() + PATIENCE;
     let relayed = loop {
         match find(&address, host.fingerprint(), &client) {

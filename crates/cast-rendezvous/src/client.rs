@@ -19,11 +19,15 @@ use crate::address::ServerAddress;
 use crate::carry::{PIPE_ROOM, QUEUE, carry};
 use crate::line::{Line, LineError};
 use crate::message::{ANSWER_TIME, Message, ONLY_VISIT};
+use crate::name::ShortName;
 use crate::reach::{ReachError, Reaching, runtime};
 use crate::relay::{self, Pass, RelayError};
 
 /// How long the server is waited for beyond the time in which it answers.
 const ON_ITS_WAY: Duration = Duration::from_secs(5);
+
+/// What a server did that does not keep to what is said here.
+const SOMETHING_ELSE: &str = "it said something else";
 
 /// Reasons why a client does not find a host.
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +41,12 @@ pub enum FindError {
          the same server, and be paired with this machine"
     )]
     NotThere,
+    /// The same of a host that was asked for by a name.
+    #[error(
+        "no host has this name: it has one for as long as it shows a code and is connected to the \
+         same server, and another with each code"
+    )]
+    NoSuchName,
     /// The server left before it had answered.
     #[error("the server ended the connection before it had answered: {0}")]
     HungUp(String),
@@ -80,7 +90,7 @@ pub fn find(
     let runtime = runtime()?;
     let asked = runtime.block_on(async {
         let mut line = reaching.connect().await?;
-        let Some(pass) = ask(&mut line, host).await? else {
+        let Some(pass) = ask(&mut line, &Message::Ask(host)).await? else {
             let (pipe, other_end) = duplex(PIPE_ROOM);
             tokio::spawn(carry_over(line, other_end));
             return Ok(Met::Pipe(pipe));
@@ -105,19 +115,62 @@ pub fn find(
     relayed
 }
 
-/// Asks for `host`. Returns the pass to a relay, if the two are not given a pipe
-/// over this `line`.
+/// Asks the server at `server` for the host that has `name` now, because it
+/// pairs, as the client that proves `identity`. Whoever has the name may come,
+/// so nothing is to be said in the pipe but what finds out who is there.
+///
+/// Blocks for some seconds at the most. Must not be called inside an async
+/// runtime.
+///
+/// # Errors
+///
+/// Returns a [`FindError`] when the server cannot be reached, or no host has
+/// that name: it may be mistyped, or have been tried too often.
+pub fn find_by_name(
+    server: &ServerAddress,
+    name: ShortName,
+    identity: &Identity,
+) -> Result<Introduction, FindError> {
+    let reaching = Reaching::of(server.clone(), identity)?;
+    let runtime = runtime()?;
+    let asked = runtime.block_on(async {
+        let mut line = reaching.connect().await?;
+        match ask(&mut line, &Message::AskByName(name)).await {
+            Ok(None) => {}
+            // Who pairs is given no relay.
+            Ok(Some(_)) => return Err(FindError::HungUp(SOMETHING_ELSE.to_owned())),
+            Err(FindError::NotThere) => return Err(FindError::NoSuchName),
+            Err(error) => return Err(error),
+        }
+        let (pipe, other_end) = duplex(PIPE_ROOM);
+        tokio::spawn(carry_over(line, other_end));
+        Ok(pipe)
+    });
+    match asked {
+        Ok(pipe) => Ok(Introduction {
+            pipe,
+            runtime: Some(runtime),
+        }),
+        Err(error) => {
+            runtime.shutdown_background();
+            Err(error)
+        }
+    }
+}
+
+/// Asks for a host with the message `asks`. Returns the pass to a relay, if the
+/// two are not given a pipe over this `line`.
 async fn ask(
     line: &mut Line<TlsStream<TcpStream>>,
-    host: Fingerprint,
+    asks: &Message,
 ) -> Result<Option<Pass>, FindError> {
     let hung_up = |error: LineError| FindError::HungUp(error.to_string());
-    line.say(&Message::Ask(host)).await.map_err(hung_up)?;
+    line.say(asks).await.map_err(hung_up)?;
     match timeout(ANSWER_TIME + ON_ITS_WAY, line.next()).await {
         Ok(Ok(Message::Answer(ONLY_VISIT))) => Ok(None),
         Ok(Ok(Message::Relay(ONLY_VISIT, pass))) => Ok(Some(pass)),
         Ok(Ok(Message::NotThere)) => Err(FindError::NotThere),
-        Ok(Ok(_)) => Err(FindError::HungUp("it said something else".to_owned())),
+        Ok(Ok(_)) => Err(FindError::HungUp(SOMETHING_ELSE.to_owned())),
         Ok(Err(error)) => Err(hung_up(error)),
         Err(_) => Err(FindError::HungUp("it said nothing".to_owned())),
     }

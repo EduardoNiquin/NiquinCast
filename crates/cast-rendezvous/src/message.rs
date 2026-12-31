@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use cast_identity::Fingerprint;
 
+use crate::name::ShortName;
 use crate::relay::{Pass, SEALED_LEN};
 
 /// Application protocol both ends must name in the TLS handshake. The number
 /// is the version of these messages.
-pub(crate) const ALPN: &[u8] = b"niquincast-signal/2";
+pub(crate) const ALPN: &[u8] = b"niquincast-signal/3";
 
 /// The most bytes of a pipe that one message carries.
 pub(crate) const MOST_WORDS: usize = 1_024;
@@ -48,6 +49,11 @@ const RELAY: u8 = 0x09;
 const ENTER: u8 = 0x0A;
 const READY: u8 = 0x0B;
 const CLOSED: u8 = 0x0C;
+const INVITE: u8 = 0x0D;
+const INVITED: u8 = 0x0E;
+const UNINVITE: u8 = 0x0F;
+const ASK_BY_NAME: u8 = 0x10;
+const ASKED_BY_NAME: u8 = 0x11;
 
 /// A message, either way.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +83,18 @@ pub(crate) enum Message {
     Ready,
     /// The relay is closed to whoever has this pass.
     Closed,
+    /// A host shows a code, and wants a name to be asked for by. One that it
+    /// had is good no more.
+    Invite,
+    /// This is the name.
+    Invited(ShortName),
+    /// The host shows no code any more, and its name is good no more.
+    Uninvite,
+    /// A client asks for the host that has this name now.
+    AskByName(ShortName),
+    /// A client asks for the host by its name, which the host need not know:
+    /// it is not told who that is.
+    AskedByName(u32),
 }
 
 /// Bytes that are no message.
@@ -126,6 +144,20 @@ impl Message {
             }
             Self::Ready => body.push(READY),
             Self::Closed => body.push(CLOSED),
+            Self::Invite => body.push(INVITE),
+            Self::Invited(name) => {
+                body.push(INVITED);
+                body.extend(name.number().to_le_bytes());
+            }
+            Self::Uninvite => body.push(UNINVITE),
+            Self::AskByName(name) => {
+                body.push(ASK_BY_NAME);
+                body.extend(name.number().to_le_bytes());
+            }
+            Self::AskedByName(visit) => {
+                body.push(ASKED_BY_NAME);
+                body.extend(visit.to_le_bytes());
+            }
         }
         let len = u16::try_from(body.len() - LENGTH_LEN).expect("no message is that long");
         body[..LENGTH_LEN].copy_from_slice(&len.to_le_bytes());
@@ -143,6 +175,10 @@ impl Message {
             let bytes: [u8; 32] = bytes.try_into().map_err(|_| Malformed)?;
             Ok(Fingerprint::from(bytes))
         };
+        let name = |bytes: &[u8]| {
+            let number = u32::from_le_bytes(bytes.try_into().map_err(|_| Malformed)?);
+            ShortName::from_number(number).ok_or(Malformed)
+        };
         let nothing_after = |message, rest: &[u8]| {
             if rest.is_empty() {
                 Ok(message)
@@ -156,6 +192,14 @@ impl Message {
             NOT_THERE => nothing_after(Self::NotThere, rest),
             READY => nothing_after(Self::Ready, rest),
             CLOSED => nothing_after(Self::Closed, rest),
+            INVITE => nothing_after(Self::Invite, rest),
+            INVITED => Ok(Self::Invited(name(rest)?)),
+            UNINVITE => nothing_after(Self::Uninvite, rest),
+            ASK_BY_NAME => Ok(Self::AskByName(name(rest)?)),
+            ASKED_BY_NAME => {
+                let (visit, rest) = of_a_visit()?;
+                nothing_after(Self::AskedByName(visit), rest)
+            }
             RELAY => {
                 let (visit, pass) = of_a_visit()?;
                 Ok(Self::Relay(visit, Pass::read(pass).ok_or(Malformed)?))
@@ -202,7 +246,11 @@ mod tests {
         }
     }
 
-    fn every_message() -> [Message; 12] {
+    fn name() -> ShortName {
+        ShortName::from_number(0x0403_0201).unwrap()
+    }
+
+    fn every_message() -> [Message; 17] {
         [
             Message::Here,
             Message::Beat,
@@ -216,6 +264,11 @@ mod tests {
             Message::Enter([6; SEALED_LEN]),
             Message::Ready,
             Message::Closed,
+            Message::Invite,
+            Message::Invited(name()),
+            Message::Uninvite,
+            Message::AskByName(name()),
+            Message::AskedByName(7),
         ]
     }
 
@@ -243,6 +296,17 @@ mod tests {
         assert_eq!(relay[..11], [174, 0, 0x09, 1, 0, 0, 0, 1, 2, 3, 4]);
         assert_eq!(relay[11..43], [5; 32]);
         assert_eq!(relay[43..], [6; 133]);
+        assert_eq!(Message::Invite.written(), [1, 0, 0x0D]);
+        assert_eq!(Message::Invited(name()).written(), [5, 0, 0x0E, 1, 2, 3, 4]);
+        assert_eq!(Message::Uninvite.written(), [1, 0, 0x0F]);
+        assert_eq!(
+            Message::AskByName(name()).written(),
+            [5, 0, 0x10, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            Message::AskedByName(0x0403_0201).written(),
+            [5, 0, 0x11, 1, 2, 3, 4]
+        );
     }
 
     #[test]
@@ -261,6 +325,9 @@ mod tests {
             let longer = [body, &[0]].concat();
             assert_eq!(Message::read(&longer), Err(Malformed), "{message:?}");
         }
-        assert_eq!(Message::read(&[0x0D]), Err(Malformed));
+        assert_eq!(Message::read(&[0x12]), Err(Malformed));
+        // A number of more digits than a name has.
+        let too_large = [&[INVITED][..], &u32::MAX.to_le_bytes()].concat();
+        assert_eq!(Message::read(&too_large), Err(Malformed));
     }
 }

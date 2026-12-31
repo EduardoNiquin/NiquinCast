@@ -40,7 +40,7 @@ use cast_transport::backend::quic::Direct;
 use cast_words::Language;
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
-use crate::hosts::{HostOptions, NotPaired};
+use crate::hosts::{HostOptions, NotPaired, no_address};
 use crate::reach::{Ways, found_at};
 
 /// What the title bar of the window says.
@@ -54,7 +54,8 @@ const WINDOW_TITLE: &str = "NiquinCast";
     reason = "each is a flag of its own on the command line"
 )]
 struct Cli {
-    /// Address of the host, as `ip:port` or `name:port`.
+    /// Address of the host, as `ip:port` or `name:port`, or what `--paired`
+    /// calls it.
     #[arg(required_unless_present_any = ["paired", "forget"])]
     host: Option<String>,
 
@@ -74,12 +75,13 @@ struct Cli {
     /// Find the host through this server, from any network, if it does not
     /// answer at its address within a second: what `cast-signal` prints when
     /// it starts, as `name:port/fingerprint`. The host has to be started with
-    /// the same, and be paired with this machine. The two then connect through
+    /// the same, and be paired with this machine, which `--pair` does through
+    /// it too. The two then connect through
     /// their routers, for which a public STUN server is asked for the address
     /// of this machine, unless `--no-direct` says otherwise. A host that was
     /// started with a server when the two were paired has named it, and is
     /// looked for through that one without this.
-    #[arg(long, value_name = "SERVER", conflicts_with = "pair")]
+    #[arg(long, value_name = "SERVER")]
     signal: Option<ServerAddress>,
 
     /// Receive and count the frames without showing them, as a machine
@@ -181,16 +183,16 @@ fn watch(cli: &Cli, host: &str, known: &KnownHosts) -> anyhow::Result<()> {
         Some(server) => Some(server.clone()),
         None => cli.which.server_of(host, known)?,
     };
-    // With a server it need not lead anywhere from here.
-    let addresses = if server.is_some() {
-        Vec::new()
-    } else {
-        found_at(host).with_context(|| format!("`{host}` is not a valid host address"))?
-    };
+    // With a server, or a name to pair by, it need not lead anywhere from here.
+    if server.is_none() && !cli.which.is_to_pair() {
+        found_at(host).with_context(|| no_address(host))?;
+    }
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
         .context("could not load the identity of this machine")?;
     tracing::info!(fingerprint = %identity.fingerprint(), "this machine proves this identity");
-    let expected = cli.which.expected_of(host, &addresses, &identity, known)?;
+    let expected = cli
+        .which
+        .expected_of(host, server.as_ref(), &identity, known)?;
     let Some(expected) = expected else {
         if !cli.no_explaining {
             let (mut renderer, _) = renderer(cli, language)?;
@@ -354,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_is_looked_for_through_a_server_too_once_the_two_are_paired() {
+    fn a_host_is_looked_for_through_a_server_too_also_to_pair_with_it() {
         let server = format!("find.example:443/{}", "ab".repeat(32));
         let parse = |extra: &[&str]| {
             let named = ["cast-client", "192.0.2.1:47800", "--signal", &server];
@@ -363,7 +365,7 @@ mod tests {
 
         assert_eq!(parse(&[]).unwrap().signal.unwrap().to_string(), server);
         assert!(parse(&["--no-direct"]).is_ok());
-        assert!(parse(&["--pair", "1234-5678"]).is_err());
+        assert!(parse(&["--pair", "1234-5678"]).is_ok());
     }
 
     #[test]

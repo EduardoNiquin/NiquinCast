@@ -321,6 +321,19 @@ in the place of the transcript, which `K` has in it already:
   client followed by that of the host, 66 bytes. The proof of the host is the
   same with `KcB`.
 
+### Pairing through a server
+
+Two that share no address say the same through the pipe that a
+[server](#signaling) gives them
+([ADR 0085](adr/0085-paired-from-another-network.md)). They speak TLS 1.3 in it, the
+client as the client, with the ALPN name `niquincast-pairing/1`, and each proves an
+identity that the other takes whichever it is. Every message then goes as its length, a
+`u32` of 4,096 at the most, and its bytes, and all of them are reliable. The end of the
+connection is that of TLS: one without its last word is lost.
+
+Both greet as on any connection, and neither lists a codec. A client that lists one is
+refused with *unpaired*. What comes then is as above.
+
 `crates/cast-identity/testdata/exchange.py` computes all of it once more, and
 the tests of `cast-identity` hold the crate to its values.
 
@@ -1112,12 +1125,13 @@ Neither side sends more by the relay than the rate it was told.
 
 ## Signaling
 
-Version: **2**. Implemented by `cast-rendezvous`, whose tests pin what follows.
-See [ADR 0070](adr/0070-found-through-a-server.md) and, for the relay,
-[ADR 0072](adr/0072-a-relay-of-the-users-own.md).
+Version: **3**. Implemented by `cast-rendezvous`, whose tests pin what follows.
+See [ADR 0070](adr/0070-found-through-a-server.md), for the relay
+[ADR 0072](adr/0072-a-relay-of-the-users-own.md), and for the names
+[ADR 0085](adr/0085-paired-from-another-network.md).
 
 A host and a client connect to a server over TCP, on port 443 unless its user
-chose another, and speak TLS 1.3 with the ALPN name `niquincast-signal/2`, where
+chose another, and speak TLS 1.3 with the ALPN name `niquincast-signal/3`, where
 the number is the version of what is said. The server proves an identity whose
 fingerprint its user gave to both. They prove theirs to the server.
 
@@ -1138,6 +1152,11 @@ Each side then sends messages: the length of what follows as a `u16`, at most
 | `0x0A` | Enter | sealed part of a pass, 133 bytes | Host, client | It has come to the relay. The first it says, on a connection of its own |
 | `0x0B` | Ready | | Server | Both have come. Datagrams follow |
 | `0x0C` | Closed | | Server | The pass is good for nothing |
+| `0x0D` | Invite | | Host | It shows a code, and wants a name. One that it had is over |
+| `0x0E` | Invited | name `u32` | Server | To a host: its name from now on, a number below 1,000,000,000 |
+| `0x0F` | Uninvite | | Host | It shows no code any more, and its name is over |
+| `0x10` | Ask by name | name `u32` | Client | It asks for the host that has this name now. The first it says |
+| `0x11` | Asked by name | visit `u32` | Server | To a host: a client asks for it by its name |
 
 - A *visit* is a client that asks for a host. The server numbers those of each
   host. A client has one, which is number 0 to it.
@@ -1157,7 +1176,16 @@ Each side then sends messages: the length of what follows as a `u16`, at most
   connections beyond its limits before the handshake, without a word. Whoever
   names no protocol in ALPN is let go of after the handshake.
 
-What goes through the pipe of a visit is [an introduction](#an-introduction).
+- A name is shown and typed as nine digits, with zeros in front, in groups of
+  three. The server makes it up at random. It ends with the connection of the host,
+  and whoever has asked by it goes on.
+- A host answers a client that asks *by name* while it shows a code, whoever that is.
+  The two are always given a pipe and never a relay. A name that no host has, or that
+  is asked for from an address that has tried 6 and then one every 10 seconds, is
+  answered as a host that is not there is.
+
+What goes through the pipe of a visit is [an introduction](#an-introduction), or for
+one that asked by name [a pairing](#pairing-through-a-server).
 
 ### The relay
 

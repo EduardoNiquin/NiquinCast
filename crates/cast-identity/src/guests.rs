@@ -42,6 +42,8 @@ pub struct Guests {
 /// An invitation that is open, for the user of the host to see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invited {
+    /// By which it is told from any other of this host.
+    pub number: u64,
     /// What the client has to have.
     pub code: Code,
     /// What it may do from then on.

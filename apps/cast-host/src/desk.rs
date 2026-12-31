@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use cast_core::going::Going;
 use cast_core::trouble::Trouble;
@@ -9,7 +10,7 @@ use cast_core::{app, paths};
 use cast_identity::{Fingerprint, Guests, Rights};
 use cast_local::HostOrder;
 use cast_local::desk::{Attended, Desk};
-use cast_rendezvous::Presence;
+use cast_rendezvous::{Presence, ShortName};
 use cast_session::{Place, StopSignal};
 
 use crate::awake::Awake;
@@ -17,6 +18,9 @@ use crate::controls::Controls;
 use crate::sign::Sign;
 use crate::stop::Stop;
 use crate::trouble;
+
+/// How long a server may take to be connected to and to give the host a name.
+const NAMING: Duration = Duration::from_secs(5);
 
 /// The desk of this host, if it has one, attended to until this is dropped.
 pub(crate) struct Reachable {
@@ -84,6 +88,12 @@ impl Reachable {
         let _ = self.host.presence.set(presence);
     }
 
+    /// What a client on another network asks for the host by, which has just
+    /// invited somebody, if a server finds it.
+    pub(crate) fn short_name(&self) -> Option<ShortName> {
+        self.host.presence.get()?.name_within(NAMING)
+    }
+
     /// Shows the user of this machine that the host lets its `guests` in, for
     /// as long as what is returned lives.
     pub(crate) fn sign(&self, guests: &Arc<Guests>) -> Sign {
@@ -148,6 +158,11 @@ impl Attended for Host {
 
     fn is_findable(&self) -> Option<bool> {
         self.presence.get().map(Presence::is_connected)
+    }
+
+    fn short_name(&self) -> Option<String> {
+        let name = self.presence.get()?.name()?;
+        Some(name.to_string())
     }
 
     fn has_icon(&self) -> Option<bool> {

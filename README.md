@@ -426,9 +426,20 @@ on by the address you gave; the two look for a direct path again and take it
 once there is one.
 
 Two machines that share no network at all find each other through a small server
-of yours, `cast-signal`, on a machine that both can reach. Pair them first, over
-an address that both can use. Then start both programs with what the server
-prints when it starts:
+of yours, `cast-signal`, on a machine that both can reach. Start both programs with
+what the server prints when it starts. If they are not paired yet, the host shows a
+second number, which stands for its address:
+
+```bash
+cast-host --signal signal.example:443/<fingerprint of the server> --pair control
+cast-client --signal signal.example:443/<fingerprint of the server> \
+  --pair 4821-7730 671-283-471
+```
+
+In the interface the server goes into *Settings* at both, and the second number into
+the field for the address. The server learns nothing of the code and cannot pair in
+the place of either. From then on `cast-client --paired` says what the host is called.
+Two that were paired at an address are found so too:
 
 ```bash
 cast-host --signal signal.example:443/<fingerprint of the server>

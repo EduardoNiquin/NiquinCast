@@ -112,8 +112,16 @@ start `cast-host` and `cast-client` with: --signal <name or address of this mach
 
 ## Using it
 
-Pair the two machines first, over an address that both can use, as on one
-network or in a VPN. Then, with the name or the address of the server:
+Two machines that are not paired yet pair through it, each on its own network. The
+host shows a code and a second number, and says what to type at the other machine
+([ADR 0085](../../docs/adr/0085-paired-from-another-network.md)):
+
+```bash
+cast-host --signal signal.example:443/3f9c… --pair
+cast-client --signal signal.example:443/3f9c… --pair 4821-7730 671-283-471
+```
+
+With two that are paired already, at an address that both can use:
 
 ```bash
 cast-host --signal signal.example:443/3f9c…

@@ -75,11 +75,15 @@ pub(crate) struct Words {
     pub(crate) add: &'static str,
     pub(crate) pairing: &'static str,
     pub(crate) wrong_address: &'static str,
+    /// Of a name that a server would have to find.
+    pub(crate) needs_a_server: &'static str,
     pub(crate) wrong_code: &'static str,
     pub(crate) save: &'static str,
     /// The server that a computer named when it was added, by its name and
     /// port.
     pub(crate) found_through: fn(&str) -> String,
+    /// The same of one that was added without an address.
+    pub(crate) found_only_through: fn(&str) -> String,
     /// Another computer is known at the address, by this name.
     pub(crate) address_taken: fn(&str) -> String,
     /// What the other computer may do at this one.
@@ -140,6 +144,8 @@ pub(crate) struct Words {
     /// How many minutes and seconds a code is good for.
     pub(crate) time_left: fn(u64, u64) -> String,
     pub(crate) take_code_back: &'static str,
+    /// What to type in the place of the address on another network: the name.
+    pub(crate) elsewhere: fn(&str) -> String,
     pub(crate) paired: fn(&str) -> String,
     pub(crate) code_unused: &'static str,
     pub(crate) who_may_come_in: &'static str,

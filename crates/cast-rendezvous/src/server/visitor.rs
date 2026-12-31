@@ -13,6 +13,7 @@ use super::limits::Pace;
 use super::register::ToClient;
 use crate::line::Line;
 use crate::message::{ANSWER_TIME, Message, ONLY_VISIT, SILENCE};
+use crate::name::ShortName;
 
 /// How long a client may talk to a host through the server. What the two
 /// have to agree on takes seconds, thirty at the worst.
@@ -23,6 +24,15 @@ const VISIT_TIME: Duration = Duration::from_secs(40);
 /// client.
 const HOST_BURST: u32 = 400;
 const HOST_PACE: Duration = Duration::from_millis(50);
+
+/// What a client knows the host by that it asks for.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Whom {
+    /// The host that proves this.
+    Known(Fingerprint),
+    /// The one that has this name now, because it pairs.
+    Named(ShortName),
+}
 
 /// Attends to the host that proved `who` for as long as it is there.
 pub(super) async fn host(
@@ -63,6 +73,14 @@ pub(super) async fn host(
                         entered.end(visit);
                         continue;
                     }
+                    Message::Invite => match entered.give_a_name() {
+                        Some(name) => Message::Invited(name),
+                        None => continue,
+                    },
+                    Message::Uninvite => {
+                        entered.take_the_name_back();
+                        continue;
+                    }
                     _ => return,
                 }
             }
@@ -73,22 +91,28 @@ pub(super) async fn host(
     }
 }
 
-/// Asks `host` for the client that proved `who` and is from `origin`, and
-/// carries what they say if it answers.
+/// Asks the host that is meant by `whom` for the client that proved `who` and is
+/// from `origin`, and carries what they say if it answers.
 ///
 /// Whoever is not answered is told so at one and the same time after they
 /// asked, whether the host is not there, does not know them, or was asked too
-/// often: they learn nothing from it.
+/// often, or they have tried too many names: they learn nothing from it.
 pub(super) async fn client(
     line: &mut Line<impl AsyncRead + AsyncWrite + Unpin>,
     who: Fingerprint,
     origin: Origin,
-    host: Fingerprint,
+    whom: Whom,
     service: &Service,
 ) {
     let asked_at = Instant::now();
     service.census.asked();
-    let asking = service.register.ask(host, who, origin);
+    let asking = match whom {
+        Whom::Known(host) => service.register.ask(host, who, origin),
+        Whom::Named(name) if service.names.allow(origin, asked_at) => {
+            service.register.ask_by_name(name, who, origin)
+        }
+        Whom::Named(_) => None,
+    };
     let (asking, mut to_say) = asking.unzip();
     let answered = async {
         if let Some(to_say) = &mut to_say {
@@ -172,7 +196,7 @@ mod tests {
                 timeout(ANSWER_TIME * 2, to_host.recv()).await
             };
             tokio::select! {
-                () = client(&mut line, client_of_it, origin, host, &service) => {
+                () = client(&mut line, client_of_it, origin, Whom::Known(host), &service) => {
                     panic!("the client took it");
                 }
                 told = told => assert_eq!(told, Ok(Some(Message::Over(0)))),
