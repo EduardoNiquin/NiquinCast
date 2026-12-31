@@ -24,7 +24,9 @@ use cast_session::{ClientPipeline, HostPipeline, StopSignal};
 use cast_transport::Delivery;
 use cast_transport::backend::loopback;
 
-use crate::common::{BatchingHost, Noting, SIZE, in_background, next_message};
+use crate::common::{
+    BatchingHost, Noting, PATIENCE, SIZE, in_background, next_message, next_message_or_ping,
+};
 
 /// What a screen is asked for until a client says what it shows.
 const AT_FIRST: NonZeroU32 = NonZeroU32::new(60).unwrap();
@@ -231,6 +233,12 @@ fn a_client_tells_its_host_how_often_its_display_refreshes_and_when_that_changes
     let greeting = next_message(&mut host.hears);
     assert!(matches!(greeting, Some(Message::Hello { .. })));
 
+    // A client goes on asking what the clock reads, whatever else it says.
+    let mut says_by = |deadline: Instant| {
+        std::iter::from_fn(|| next_message_or_ping(&mut host.hears))
+            .take_while(|_| Instant::now() < deadline)
+            .find(|message| !matches!(message, Message::Ping { .. }))
+    };
     // Its window goes to another display, and to one that does not say.
     for on in [60, 144, 0] {
         refreshes.store(on, Ordering::Relaxed);
@@ -238,7 +246,7 @@ fn a_client_tells_its_host_how_often_its_display_refreshes_and_when_that_changes
         let told = Message::DisplayRate {
             refreshes: NonZeroU16::new(on),
         };
-        assert_eq!(next_message(&mut host.hears), Some(told));
+        assert_eq!(says_by(Instant::now() + PATIENCE), Some(told));
     }
 
     host.close();

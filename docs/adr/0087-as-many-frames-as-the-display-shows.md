@@ -127,7 +127,7 @@ What mutter does was not looked at.
 - NVENC refers back to 16 frames at the most. At 165 a second that is 97 ms
   instead of 267: a frame lost on a longer round trip costs a keyframe sooner.
 - A sender keeps the datagrams of its last 256 messages to send them again, and
-  no more its last 64, which were a second at 60. How many bytes it keeps is
+  no longer its last 64, which were a second at 60. How many bytes it keeps is
   bounded as before. A receiver still puts 64 messages together at once: a
   connection that carries nothing for longer than 388 ms at 165 frames a second
   goes on by a recovery and not by repairs.

@@ -545,13 +545,13 @@ fn a_source_that_gives_more_when_it_is_asked_for_more_is_followed_once_it_does()
     assert_eq!(host.frame_rate(), 144);
     assert_eq!(host.rate.affordable(), None);
 
-    // Back on a display of 60.
+    // Back on a display of 60: told so at once, and nothing else after it.
+    host.told.clear();
     host.source = NonZeroU32::new(60);
     host.source_at(60);
-    host.run(MS, None);
-    assert_eq!(host.frame_rate(), 60);
     host.run(3_000 * MS, None);
-    assert_eq!(host.frame_rate(), 60);
+    let told: Vec<Target> = host.told.iter().map(|(_, target)| *target).collect();
+    assert_eq!(told, [target(20 * MBIT, 60)]);
 }
 
 #[test]
