@@ -329,6 +329,65 @@ fn windows_own_encoder_goes_on_without_a_keyframe_at_a_new_rate() {
     );
 }
 
+/// A picture that no encoder takes, whatever its level, is made smaller. What
+/// it becomes has the shape it had, with the same on its left and its right.
+#[test]
+fn windows_own_encoder_is_given_a_picture_that_is_too_large_as_large_as_it_takes() {
+    let size = Size::new(17_920, 640);
+    let Some(mut session) = in_software(size, 8_000_000) else {
+        return;
+    };
+
+    let made = session.encode(&frame(size, 0, halves), false).unwrap();
+
+    assert!(made.keyframe);
+    #[cfg(feature = "ffmpeg")]
+    assert_halves_of(
+        size,
+        EncodedFrame {
+            codec: Codec::H264,
+            keyframe: true,
+            pts: pts_of(0),
+            data: made.data.into(),
+        },
+    );
+}
+
+/// Blue on the left of a picture 16,384 or 17,920 wide, and white on the right.
+fn halves(x: u32, _y: u32, _index: u32) -> [u8; 4] {
+    if x < 8_192 {
+        [255, 0, 0, 0]
+    } else {
+        [255, 255, 255, 0]
+    }
+}
+
+/// Fails unless `made`, the first frame of a stream, is a picture of `halves`
+/// of the shape of `size`, and no larger.
+#[cfg(feature = "ffmpeg")]
+fn assert_halves_of(size: Size, made: EncodedFrame) {
+    use cast_frame::FrameBuffer;
+
+    use super::super::fitting::fitting;
+
+    let picture = decoded(vec![made]).remove(0);
+    let is = picture.size();
+
+    assert!(is.width <= size.width, "{is:?}");
+    assert_eq!(is, fitting(size, is), "the shape of {size:?} is lost");
+    let FrameBuffer::Yuv420(planes) = picture.buffer() else {
+        panic!("a video codec decoded to something other than planes");
+    };
+    let (width, height) = (is.width as usize, is.height as usize);
+    let row = &planes.luma()[height / 2 * width..][..width];
+    let (left, right) = (row[width / 8], row[width * 7 / 8]);
+    // Blue and white, as `testdata` has them.
+    assert!(
+        left.abs_diff(41) <= 4 && right.abs_diff(235) <= 4,
+        "{left} on the left and {right} on the right"
+    );
+}
+
 /// The card of this machine, which the tests below need: one for all of
 /// them, as a host has one.
 fn device() -> Device {
@@ -806,5 +865,23 @@ fn a_picture_on_the_card_becomes_a_frame_before_the_next_one_comes() {
             median < pts_of(1),
             "{codec:?}: half of the frames took {median:?} at most, 95 of 100 {slow:?}"
         );
+    }
+}
+
+/// As wide as a texture can be, which is more than most cards encode. What
+/// the card does take is not made smaller, and passes too.
+#[test]
+#[ignore = "needs a graphics card that Media Foundation encodes on"]
+fn a_picture_wider_than_the_card_encodes_is_made_smaller_wherever_it_is() {
+    let size = Size::new(16_384, 640);
+    for codec in codecs() {
+        for picture in [frame(size, 0, halves), on_card(size, 0, halves)] {
+            let made = on_the_card(codec, 20_000_000).encode(&picture);
+
+            let made = made.unwrap_or_else(|failure| panic!("{codec:?}: {failure:?}"));
+            assert!(made.keyframe);
+            #[cfg(feature = "ffmpeg")]
+            assert_halves_of(size, made);
+        }
     }
 }

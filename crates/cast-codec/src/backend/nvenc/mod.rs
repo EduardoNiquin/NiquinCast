@@ -14,7 +14,6 @@
 mod api;
 #[cfg(target_os = "linux")]
 mod cuda;
-mod fitting;
 mod floor;
 mod library;
 #[cfg(not(target_os = "linux"))]
@@ -32,11 +31,11 @@ use cast_frame::{Codec, EncodedFrame, Frame, FrameBuffer, PixelFormat, Size};
 pub(crate) use self::card::Device;
 #[cfg(target_os = "linux")]
 use self::cuda as card;
-use self::fitting::{Order, Shrinker, fitting};
 use self::floor::{FINE, Floor};
 #[cfg(not(target_os = "linux"))]
 use self::no_device as card;
 use self::session::{Input, Pixels, Session, SessionError, Shape};
+use crate::backend::fitting::{Order, Shrinker, fitting};
 use crate::{CodecError, Encoder, Target};
 
 /// Keeps the tests that open sessions of NVENC from doing so side by side:

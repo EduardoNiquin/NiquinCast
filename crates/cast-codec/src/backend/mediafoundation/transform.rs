@@ -23,10 +23,11 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
-    eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_SET_TYPE_TEST_ONLY, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_CBR,
+    eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncH264VProfile_High,
+    eAVEncH265VProfile_Main_420_8,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
@@ -39,6 +40,7 @@ use super::rate::{CAPPED, Rate};
 use super::references::{Order, PLACES};
 use super::session::Transform;
 use super::settings::{Control, Settings};
+use super::sizes;
 use super::turns::Event;
 
 /// Frames from one keyframe to the next that nobody asked for: the most
@@ -57,6 +59,8 @@ const TICKS_A_SECOND: u32 = 10_000_000;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Setup {
     pub(super) codec: Codec,
+    /// That of the pictures it is given. They are made smaller for an encoder
+    /// that takes none as large.
     pub(super) size: Size,
     pub(super) frame_rate: NonZeroU32,
     pub(super) rate: Rate,
@@ -112,11 +116,7 @@ impl Mft {
             activation,
             transform,
             settings,
-            pictures: Pictures {
-                library,
-                device,
-                size: setup.size,
-            },
+            pictures: Pictures::new(library, device, setup.size),
             interval: i64::from(TICKS_A_SECOND / setup.frame_rate),
             streams: (0, 0),
             room: None,
@@ -128,6 +128,9 @@ impl Mft {
         // Some of what follows is only heard before the types are set, and
         // the type of the frames has to be set before that of the pictures.
         encoder.configure(setup);
+        // One that takes none of the sizes says why when it is told the first.
+        let size = sizes::largest(setup.size, |size| encoder.takes(setup, size));
+        encoder.pictures.make_fit(size.unwrap_or(setup.size));
         encoder.set_types(setup)?;
         Ok(encoder)
     }
@@ -145,7 +148,7 @@ impl Mft {
     /// Unlocks an encoder that works on its own, which refuses every call
     /// until its caller says it knows of such, and hands it its card.
     fn take_on_device(&self) -> Result<(), MftError> {
-        let Some(device) = &self.pictures.device else {
+        let Some(device) = self.pictures.device() else {
             return Ok(());
         };
         // SAFETY: a call on an object that is alive.
@@ -242,10 +245,26 @@ impl Mft {
         self.wish(what, &CODECAPI_AVEncCommonRateControlMode, mode)
     }
 
+    /// Whether it takes pictures of `size` in a stream of `setup`. Nothing is
+    /// set by asking.
+    fn takes(&self, setup: &Setup, size: Size) -> bool {
+        let test = MFT_SET_TYPE_TEST_ONLY.0.cast_unsigned();
+        let asked = self.type_of_frames(setup, size).and_then(|frames| {
+            // SAFETY: a call on objects that are alive.
+            called("IMFTransform::SetOutputType(to test)", unsafe {
+                self.transform.SetOutputType(self.streams.1, &frames, test)
+            })
+        });
+        if let Err(failure) = &asked {
+            tracing::debug!(%failure, ?size, "an encoder takes no pictures of a size");
+        }
+        asked.is_ok()
+    }
+
     /// Says what the frames and the pictures are.
     fn set_types(&mut self, setup: &Setup) -> Result<(), MftError> {
         let (input, output) = self.streams;
-        let size = self.pictures.size;
+        let size = self.pictures.size();
         let frames = self.type_of_frames(setup, size)?;
         // SAFETY: calls on objects that are alive; the encoder takes
         // references to the types.
@@ -349,7 +368,7 @@ impl Mft {
     /// Tells the encoder that pictures come, and returns what it says from
     /// then on, if it is one that works on its own.
     pub(super) fn start(&self) -> Result<Receiver<Event>, MftError> {
-        let events = if self.pictures.device.is_some() {
+        let events = if self.pictures.device().is_some() {
             events::of(&self.transform)?
         } else {
             mpsc::channel().1

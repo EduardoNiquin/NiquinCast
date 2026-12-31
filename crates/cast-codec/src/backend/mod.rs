@@ -5,6 +5,11 @@ mod cuda;
 mod decoding;
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
+#[cfg(any(
+    feature = "nvenc",
+    all(feature = "mediafoundation", any(target_os = "windows", test))
+))]
+mod fitting;
 mod in_turn;
 #[cfg(all(feature = "mediafoundation", any(target_os = "windows", test)))]
 mod mediafoundation;
