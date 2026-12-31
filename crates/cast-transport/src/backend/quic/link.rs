@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use cast_core::urgent;
 use quinn::{EndpointConfig, ServerConfig, TokioRuntime};
 use tokio::runtime::{Handle, Runtime};
 
@@ -53,11 +54,13 @@ impl Endpoint {
         Self::on(socket, runtime, server)
     }
 
-    /// A runtime for one endpoint.
+    /// A runtime for one endpoint. Its one thread sends every packet and takes
+    /// what the peer acknowledges.
     pub(super) fn runtime() -> Result<Runtime, TransportError> {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .thread_name("cast-quic")
+            .on_thread_start(urgent::this_thread_is)
             .enable_all()
             .build()
             .map_err(setup_error)

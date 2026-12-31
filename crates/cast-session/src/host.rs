@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use cast_capture::{Captured, Capturer};
 use cast_codec::Encoder;
-use cast_core::metrics;
+use cast_core::{metrics, urgent};
 use cast_frame::{Codec, EncodedFrame, Frame, PadSlot};
 use cast_input::{Gamepads, Injector};
 use cast_proto::{Message, VideoPacket};
@@ -326,6 +326,7 @@ pub(crate) fn stream(
         gamepads,
         sound,
     } = stages;
+    urgent::this_thread_is();
     let mut encoder = encoder_for(encoders, shown)?;
     let rumbles = Arc::new(Rumbles::default());
     let pads = Pads::of(gamepads, Arc::clone(&rumbles));

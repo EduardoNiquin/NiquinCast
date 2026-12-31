@@ -11,6 +11,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
+use cast_core::urgent;
 use windows::Win32::Media::MediaFoundation::{
     IMFMediaEvent, IMFMediaEventGenerator, IMFTransform, MEError, METransformHaveOutput,
     METransformNeedInput, MF_E_SHUTDOWN, MF_EVENT_FLAG_NONE,
@@ -43,6 +44,7 @@ unsafe impl Send for Shared {}
 /// Passes on what the encoder of `generator` says, until it is shut down
 /// or nobody listens.
 fn listen(generator: &Shared, says: &Sender<Event>) {
+    urgent::this_thread_is();
     loop {
         // SAFETY: a call on an object that is alive. It waits until there
         // is an event, or the encoder is shut down.
