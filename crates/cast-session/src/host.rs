@@ -15,6 +15,7 @@
 mod asked;
 mod clock;
 mod control;
+mod gate;
 mod hearing;
 mod hold;
 mod pace;
@@ -43,6 +44,7 @@ use cast_transport::{Connection, MessageSender, ReceiveLimits, TransportError};
 
 use self::clock::HostClock;
 use self::control::Control;
+use self::gate::{Due, Shut};
 use self::hearing::{Heard, Said};
 use self::pace::Pace;
 use self::pads::Pads;
@@ -61,19 +63,6 @@ use crate::handshake::{self, Greeting, Outcome};
 use crate::messaging::VERDICT_PATIENCE;
 use crate::rumbles::Rumbles;
 use crate::{SessionError, StopSignal, farewell, messaging};
-
-/// How long the host sends nothing to a congested connection before it
-/// sends a frame anyway.
-///
-/// A connection that stays congested may belong to a client that stopped
-/// taking data. Only a send finds that out: the transport gives up on a
-/// peer that takes nothing, and a frame that is held back asks nothing of
-/// it.
-const SKIPPING_PATIENCE: Duration = Duration::from_secs(2);
-
-/// How long the host waits before it looks again at a connection that was
-/// congested when a frame was ready to go.
-const RETRY_INTERVAL: Duration = Duration::from_millis(5);
 
 /// The least time between two keyframes of a stream.
 ///
@@ -471,9 +460,11 @@ impl Serving<'_> {
         // a screen that then stands still would otherwise be left showing
         // an older picture for as long as it does.
         let mut held: Option<Held> = None;
-        let mut waits_for = WaitsFor::Connection;
+        // What stands in its way.
+        let mut shut = Shut::until(last_sent, WaitsFor::Connection);
         let ending = loop {
-            let wait = patience_with_the_source(held.is_some(), &still);
+            let waits = held.is_some().then_some(shut.until);
+            let wait = patience_with_the_source(waits, &still);
             let captured = self.capturer.next_frame(wait)?;
             let taken = Instant::now();
             // Before the client is sent a frame of a display that has changed,
@@ -504,7 +495,7 @@ impl Serving<'_> {
                     // again was no frame of the source, and is not counted.
                     if let Some(Held::Captured(_)) = held.replace(Held::Captured(frame)) {
                         tally.skipped += 1;
-                        if let Some(report) = window.skipped(waits_for, taken) {
+                        if let Some(report) = window.skipped(shut.waits_for, taken) {
                             report.publish();
                         }
                     }
@@ -522,16 +513,16 @@ impl Serving<'_> {
             // sent by a stream that is to end by now: serving the client may
             // have taken as long as the client liked.
             let is_to_end = until.requested().is_some();
-            let shut = self.shut_for(&setback, &pace, last_sent);
-            if is_to_end || shut.is_some() {
-                waits_for = shut.unwrap_or(waits_for);
+            let still_shut = self.shut(&setback, &pace, last_sent);
+            if is_to_end || still_shut.is_some() {
+                shut = still_shut.unwrap_or(shut);
                 held = Some(next);
                 continue;
             }
             let sequence = tally.sent;
             let answer = requests.answer(encoder);
             let Some(compressed) = setback.encode(encoder, next.frame())? else {
-                waits_for = WaitsFor::Encoder;
+                shut = Shut::until(Instant::now(), WaitsFor::Encoder);
                 held = Some(next);
                 continue;
             };
@@ -573,14 +564,17 @@ impl Serving<'_> {
         Ok(ending)
     }
 
-    /// What the next frame has to wait for now, of an encoder after a
+    /// What stands in the way of the next frame now, of an encoder after a
     /// `setback` and for a client of this `pace`, with the last one gone at
     /// `last_sent`.
-    fn shut_for(&mut self, setback: &Setback, pace: &Pace, last_sent: Instant) -> Option<WaitsFor> {
+    fn shut(&mut self, setback: &Setback, pace: &Pace, last_sent: Instant) -> Option<Shut> {
         let now = Instant::now();
+        let due = Due {
+            encoder: setback.over_at(),
+            client: pace.due(),
+        };
         let idle = now.saturating_duration_since(last_sent);
-        let is_congested = || self.sender.is_congested();
-        shut_for(setback.allows(now), pace.allows(now), idle, is_congested)
+        gate::shut(now, due, idle, || self.sender.is_congested())
     }
 
     /// The message that carries the frame numbered `sequence`, `compressed` by
@@ -866,41 +860,17 @@ impl Keyframes {
 /// screen that does not change.
 ///
 /// The wait is cut short so that the stop signal and the client are looked
-/// at meanwhile, shorter still while a frame waits for the connection, which
-/// `is_one_held` says, and so that the picture `still` holds is sent again in
-/// time.
-fn patience_with_the_source(is_one_held: bool, still: &StillPicture) -> Duration {
-    if is_one_held {
-        return RETRY_INTERVAL;
-    }
-    let due = still.due_in(Instant::now());
+/// at meanwhile, so that a frame that is held `until` some moment goes then,
+/// and so that the picture `still` holds is sent again in time.
+fn patience_with_the_source(until: Option<Instant>, still: &StillPicture) -> Duration {
+    let now = Instant::now();
+    let due = match until {
+        Some(until) => Some(until.saturating_duration_since(now)),
+        None => still.due_in(now),
+    };
     due.map_or(StopSignal::CHECK_INTERVAL, |due| {
         due.min(StopSignal::CHECK_INTERVAL)
     })
-}
-
-/// What a frame has to wait for before it is encoded and sent: until the
-/// encoder is given one again after it failed, which `is_working` says, until
-/// the client is due one, which `is_due` says, and until the connection has
-/// room for it, unless it `is_congested` while no frame has gone for so long,
-/// `idle`, that one goes anyway. None if it may go.
-///
-/// A picture sent again, a keyframe that is asked for, and a frame that
-/// answers frames the client lacks, wait for the client too: the decoder has
-/// to decode them as it does any frame.
-fn shut_for(
-    is_working: bool,
-    is_due: bool,
-    idle: Duration,
-    is_congested: impl FnOnce() -> bool,
-) -> Option<WaitsFor> {
-    if !is_working {
-        return Some(WaitsFor::Encoder);
-    }
-    if !is_due {
-        return Some(WaitsFor::Client);
-    }
-    (idle < SKIPPING_PATIENCE && is_congested()).then_some(WaitsFor::Connection)
 }
 
 /// The picture `still` holds, as a frame to send again, if it is due now
@@ -954,24 +924,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_frame_says_what_it_waits_for() {
-        let none = Duration::ZERO;
+    fn a_frame_that_is_held_goes_when_it_is_due_and_not_when_the_host_happens_to_look() {
+        let still = StillPicture::new(Instant::now());
+        let waits =
+            |after: Duration| patience_with_the_source(Some(Instant::now() + after), &still);
 
-        assert_eq!(shut_for(true, true, none, || false), None);
-        let congested = |is_working, is_due, idle| shut_for(is_working, is_due, idle, || true);
-        assert_eq!(congested(true, true, none), Some(WaitsFor::Connection));
-        assert_eq!(congested(true, false, none), Some(WaitsFor::Client));
-        assert_eq!(congested(false, false, none), Some(WaitsFor::Encoder));
-        // One goes now and then, however little the connection carries. But
-        // for the others there is no such hurry.
-        assert_eq!(congested(true, true, SKIPPING_PATIENCE), None);
+        let soon = Duration::from_micros(800);
+        assert!(waits(soon) <= soon);
+        // And it looks at its client meanwhile.
+        assert_eq!(waits(Duration::from_secs(1)), StopSignal::CHECK_INTERVAL);
         assert_eq!(
-            congested(true, false, SKIPPING_PATIENCE),
-            Some(WaitsFor::Client)
-        );
-        assert_eq!(
-            congested(false, true, SKIPPING_PATIENCE),
-            Some(WaitsFor::Encoder)
+            patience_with_the_source(None, &still),
+            StopSignal::CHECK_INTERVAL
         );
     }
 

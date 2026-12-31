@@ -58,9 +58,10 @@ impl Pace {
         self.most
     }
 
-    /// Whether a frame may go at `now`.
-    pub(crate) fn allows(&self, now: Instant) -> bool {
-        self.due.is_none_or(|due| now >= due)
+    /// From when on the next frame may go, while the client is sent only so
+    /// many.
+    pub(crate) const fn due(&self) -> Option<Instant> {
+        self.due
     }
 
     /// Takes note that a frame went at `now`.
@@ -94,6 +95,11 @@ mod tests {
         NonZeroU16::new(frames)
     }
 
+    /// Whether a frame may go at `now`.
+    fn allows(pace: &Pace, now: Instant) -> bool {
+        pace.due().is_none_or(|due| now >= due)
+    }
+
     /// The moments among `offered` at which a frame goes, each held back
     /// until the first moment at or after which `pace` allows it, as the
     /// host looks again every `looks` while it holds a frame. Newer frames
@@ -107,7 +113,7 @@ mod tests {
             while offered.next_if(|&at| at <= now).is_some() {
                 held = Some(());
             }
-            if held.is_some() && pace.allows(now) {
+            if held.is_some() && allows(pace, now) {
                 held = None;
                 pace.sent(now);
                 sent += 1;
@@ -125,7 +131,7 @@ mod tests {
 
         for frame in 0..100 {
             let now = start + MS * frame;
-            assert!(pace.allows(now));
+            assert!(allows(&pace, now));
             pace.sent(now);
         }
         assert_eq!(pace.most(), None);
@@ -170,8 +176,8 @@ mod tests {
         let moves = start + 1_000 * MS;
         pace.sent(moves);
 
-        assert!(!pace.allows(moves + 99 * MS));
-        assert!(pace.allows(moves + 100 * MS));
+        assert!(!allows(&pace, moves + 99 * MS));
+        assert!(allows(&pace, moves + 100 * MS));
     }
 
     #[test]
@@ -203,11 +209,11 @@ mod tests {
         let mut pace = Pace::default();
         pace.asked(most(1), start);
         pace.sent(start);
-        assert!(!pace.allows(start + 500 * MS));
+        assert!(!allows(&pace, start + 500 * MS));
 
         pace.asked(None, start + CHANGE_SPACING);
 
-        assert!(pace.allows(start + CHANGE_SPACING));
+        assert!(allows(&pace, start + CHANGE_SPACING));
     }
 
     #[test]

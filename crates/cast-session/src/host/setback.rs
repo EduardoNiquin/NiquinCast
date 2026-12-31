@@ -30,7 +30,7 @@ pub(super) struct Setback {
 impl Setback {
     /// Has `encoder` encode `frame`. None if it failed and the stream is to
     /// go on: the frame is to be tried again once this
-    /// [allows](Self::allows) it, and becomes a keyframe.
+    /// [is over](Self::over_at), and becomes a keyframe.
     pub(super) fn encode(
         &mut self,
         encoder: &mut dyn Encoder,
@@ -72,10 +72,9 @@ impl Setback {
         self.has_worked && now.saturating_duration_since(since) < PATIENCE
     }
 
-    /// Whether the encoder is to be given a frame at `now`.
-    pub(super) fn allows(&self, now: Instant) -> bool {
-        self.failing
-            .is_none_or(|(_, last)| now.saturating_duration_since(last) >= PAUSE)
+    /// From when on the encoder is to be given a frame again, once it failed.
+    pub(super) fn over_at(&self) -> Option<Instant> {
+        self.failing.map(|(_, last)| last + PAUSE)
     }
 }
 
@@ -87,15 +86,14 @@ mod tests {
     fn an_encoder_that_failed_is_tried_again_after_a_pause() {
         let start = Instant::now();
         let mut setback = Setback::default();
-        assert!(setback.allows(start));
+        assert_eq!(setback.over_at(), None);
         assert_eq!(setback.is_over(start), None);
 
         assert!(setback.may_pass(start));
 
-        assert!(!setback.allows(start + PAUSE / 2));
-        assert!(setback.allows(start + PAUSE));
+        assert_eq!(setback.over_at(), Some(start + PAUSE));
         assert_eq!(setback.is_over(start + PAUSE), Some(PAUSE));
-        assert!(setback.allows(start + PAUSE));
+        assert_eq!(setback.over_at(), None);
     }
 
     #[test]

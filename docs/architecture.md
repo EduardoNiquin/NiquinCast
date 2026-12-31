@@ -352,18 +352,21 @@ on the card tells its source to keep to memory before the first frame. See
 [ADR 0036](adr/0036-nvenc-by-its-own-interface.md) and
 [ADR 0056](adr/0056-on-the-card-without-being-asked.md).
 
-On Windows the capturer has no thread of its own. The thread that streams
-asks Windows for a picture and copies it there and then: on the card of the
-encoder, whose video processor turns it into NV12, or through memory. While
-it waits for a picture, Direct3D keeps the device from every other thread,
-so an encoder must have finished a frame when it hands it over. A display
+On Windows the thread that streams asks Windows for a picture and copies it
+there and then: on the card of the encoder, whose video processor turns it
+into NV12, or through memory. While it waits for a picture, Direct3D keeps
+the device from every other thread, so an encoder must have finished a frame
+when it hands it over. While that thread is busy, as with encoding, a second
+one of the capturer takes the pictures that come and keeps the newest. It
+never waits for one, so that the encoder has the device. A display
 that Windows keeps to itself, as while the desktop is locked, is asked for
 again every 100 ms, and is a screen that stands still meanwhile. The same
 wait ends when the pointer moves or looks different, which is told without a
 frame. For up to 16 ms after a frame the display is not looked at, nor is its
 pointer. See
-[ADR 0057](adr/0057-the-screen-of-windows.md) and
-[ADR 0062](adr/0062-the-pointer-of-windows.md).
+[ADR 0057](adr/0057-the-screen-of-windows.md),
+[ADR 0062](adr/0062-the-pointer-of-windows.md) and
+[ADR 0084](adr/0084-a-picture-taken-while-one-is-encoded.md).
 
 On Windows an encoder of Media Foundation works on its own and says when it
 takes a picture and when it has a frame. A thread of the backend listens to

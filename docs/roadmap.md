@@ -755,8 +755,11 @@ Then:
         resolution, a display that is turned; and `place=Card` with its
         colours once an encoder takes pictures there
   - [ ] Whether an encoder that works on threads of its own is held up by
-        the capture, which keeps the device while it waits for a picture.
-        If it is, the wait has to be cut in short ones with pauses between
+        the capture, which keeps the device while it waits for a picture. The
+        thread that looks ahead while a frame is encoded never waits there
+        ([ADR 0084](adr/0084-a-picture-taken-while-one-is-encoded.md)); that
+        this is enough is for `cargo xtask hardware screen` to say on the
+        laptop
   - [x] What the pointer of Windows looks like and where it is, for the
         client to draw, and to find out when a game holds it. The three ways
         Windows draws one become pixels, what inverts the picture black with
@@ -1178,8 +1181,11 @@ it is in the way, or between steps.
         game 2 dB more at 40 Mbit/s for no time, and a second pass gives text
         in H.264 up to 2 dB more for half a millisecond
         ([ADR 0078](adr/0078-a-picture-in-heavy-motion.md))
-  - [ ] Capture on Windows goes on while a frame is encoded, if the trial shows
-        that pictures are missed because of it
+  - [x] Capture on Windows goes on while a frame is encoded: a second thread
+        takes the pictures that come meanwhile and keeps the newest. Done
+        before the trial, which can now tell what the encoder alone loses
+        ([ADR 0084](adr/0084-a-picture-taken-while-one-is-encoded.md))
+    - [ ] What it gains on a real host, by the procedure of that record
   - [ ] The most a stream takes by default follows the size of the screen:
         1440p needs one and a half times what 1080p does for the same picture,
         and 40 Mbit/s gives a game at 1080p 2 dB more than the 20 of now. How

@@ -1,6 +1,6 @@
 # 0078. A picture in heavy motion
 
-- Status: accepted
+- Status: accepted; refined by 0084 (a Windows host captures while it encodes)
 - Date: 2026-12-29
 - Refines: 0021 (the floor on quality), 0036 (what NVENC is asked for) and
   0015 (what a host reports)
