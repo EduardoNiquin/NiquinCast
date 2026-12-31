@@ -62,8 +62,9 @@ that was to be measured and is not: the machine was in use. By the table of
 [ADR 0078](0078-a-picture-in-heavy-motion.md) a picture in heavy motion goes on
 getting better with every doubling of the bits, 2 dB each, up to the 40 Mbit/s
 it was measured at. So there is no bitrate known at which more frames cost
-nothing, and none was made up. The rule is one that cannot leave a stream worse
-off than at 60:
+nothing, and none was made up. The rule is one that needs no such number, and by
+which a stream is no worse off than at 60 but for the moment before it acts. By
+how it is built, that is: no card has shown it yet.
 
 - A stream has more than 60 frames a second only while they take no more than
   three quarters of the bitrate. An encoder that spends less than it may has
@@ -96,8 +97,9 @@ for each, which its decoders know, and is opened for what it is told.
 
 - *The desktop.* The stream of PipeWire is negotiated anew, with new buffers.
   Against a PipeWire of its own and a desktop that the test plays, starting and
-three changes took 0.11 to 0.15 s together in six runs. What a real KWin takes
-to make its buffers again was not measured: the picture stands still meanwhile. So the desktop is asked only when the number is another one.
+  three changes took 0.11 to 0.15 s together in six runs. What a real KWin takes
+  to make its buffers again was not measured: the picture stands still meanwhile.
+  So the desktop is asked only when the number is another one.
 - *Windows.* Nothing: the same pictures are asked for more often.
 - *NVENC.* Nothing: the rate is set by the bitrate, in the session that runs. No
   keyframe.
@@ -111,8 +113,8 @@ By the source of KWin 6.8.4, the most it offers is the refresh rate of the
 screen, and what is settled on is a clock of its own: it records what the screen
 shows at the ticks of a clock of that many a second, and not at every n-th
 refresh. Asked for 144 on a screen of 165 Hz it gives 144, evenly, and not 82.
-This is by its source, and was not run. A picture waits for the next tick, half of one on average: 8 ms at 60,
-3.5 at 144. A higher rate so takes some of the latency away as well.
+This is by its source, and was not run. A picture waits for the next tick, half
+of one on average: 8 ms at 60, 3.5 at 144. A higher rate so takes some of the latency away as well.
 
 Windows hands out a picture when it is asked, and the host asks when the next
 one is due, with a twentieth to spare. By the test of that, a display of 165 Hz
@@ -140,7 +142,8 @@ What mutter does was not looked at.
 
 ### Still to be measured
 
-None of it was, and no hardware encoded anything above 60 frames a second yet.
+None of it was, and no hardware encoded anything above 60 frames a second for
+this yet. Nor were the tests that depend on time run beside busy processors.
 On a machine that nobody uses meanwhile:
 
 1. What a frame loses at a higher rate, on an NVIDIA card. The table has
