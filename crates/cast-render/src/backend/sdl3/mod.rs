@@ -429,7 +429,9 @@ impl Sdl3Renderer {
             Some(notice) => notice.draw(&mut self.canvas)?,
             None => self.report.draw(&mut self.canvas)?,
         }
-        self.say_title()?;
+        if self.handovers.repaint(Instant::now()) == Repaint::AnyTime {
+            self.say_title()?;
+        }
         self.feedback.before_present();
         if self.canvas.present() {
             self.pointer.is_drawn();
@@ -456,16 +458,25 @@ impl Sdl3Renderer {
     /// been handed over. At any other the desktop would begin to put its picture
     /// together too soon for the next frame.
     fn catch_up_without_a_frame(&mut self, now: Instant) -> Result<(), RenderError> {
-        let is_to_be_painted = match self.handovers.repaint(now) {
+        let (is_to_be_painted, is_to_be_titled) = match self.handovers.repaint(now) {
             Repaint::NotNow => return Ok(()),
-            Repaint::Now => self.pointer.is_outdated() || self.report.is_outdated(),
-            Repaint::AnyTime => self.pointer.is_overdue(now) || self.report.is_overdue(now),
+            Repaint::Now => (
+                self.pointer.is_outdated() || self.report.is_outdated(),
+                self.title.is_outdated(),
+            ),
+            Repaint::AnyTime => (
+                self.pointer.is_overdue(now) || self.report.is_overdue(now),
+                self.title.is_overdue(now),
+            ),
         };
         if is_to_be_painted {
             self.draw()?;
-            self.handovers.painted();
-        } else if self.title.is_overdue(now) {
+        }
+        if is_to_be_titled {
             self.say_title()?;
+        }
+        if is_to_be_painted || is_to_be_titled {
+            self.handovers.painted();
         }
         Ok(())
     }
@@ -675,10 +686,20 @@ impl Renderer for Sdl3Renderer {
     }
 
     fn next_handover(&mut self, now: Instant) -> Option<Instant> {
-        match self.pacing {
-            Pacing::Display => self.handovers.next(now, self.screen.refreshes()?),
-            Pacing::Immediate => None,
+        if self.pacing == Pacing::Immediate {
+            return None;
         }
+        let refreshes = self.screen.refreshes()?;
+        let handover = self.handovers.next(now, refreshes)?;
+        if !self.title.is_long_overdue(now) {
+            return Some(handover);
+        }
+        // No refresh went without a frame for long: the title takes this one.
+        if let Err(error) = self.say_title() {
+            tracing::debug!(%error, "the title bar does not say how the stream does");
+        }
+        self.handovers.painted();
+        self.handovers.next(now, refreshes)
     }
 }
 
@@ -1067,8 +1088,33 @@ mod tests {
         renderer.catch_up_without_a_frame(just_before).unwrap();
         assert_eq!(title(&renderer), "test");
 
+        // It does not go with a frame, which it would make late.
+        let red = quarters(Size::new(16, 9), [RED; 4], 0);
+        renderer.present(&red).unwrap();
+        assert_eq!(title(&renderer), "test");
+
+        let handover = renderer.next_handover(handover).unwrap();
         renderer.catch_up_without_a_frame(handover).unwrap();
         assert_eq!(title(&renderer), "test \u{b7} 60 fps");
+        let after = renderer.next_handover(handover).unwrap();
+        assert!(after >= handover + REFRESH, "it has the refresh to itself");
+    }
+
+    #[test]
+    fn a_title_that_waited_for_long_takes_a_refresh_from_the_frames() {
+        let mut renderer = InMemory::with_pacing(Size::new(64, 36), Pacing::Display);
+        let title = |renderer: &InMemory| renderer.canvas.window().title();
+        let start = Instant::now() + Duration::from_secs(20);
+        let handover = refreshing_from(&mut renderer, start);
+        assert_eq!(renderer.next_handover(start), Some(handover));
+
+        renderer.caption("60 fps").unwrap();
+        let after = renderer.next_handover(start).unwrap();
+
+        assert_eq!(title(&renderer), "test \u{b7} 60 fps");
+        assert_eq!(after, handover + 2 * REFRESH);
+        // It has said it.
+        assert_eq!(renderer.next_handover(after), Some(after));
     }
 
     #[test]
