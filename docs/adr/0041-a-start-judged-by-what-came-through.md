@@ -1,6 +1,7 @@
 # 0041. A start judged by what came through
 
-- Status: accepted
+- Status: accepted; refined by 0086 (a start goes on where a late round trip
+  carried little)
 - Date: 2026-12-22
 - Refines: 0019 (what the rate falls to when the start ends) and 0037 (the
   start's own fall, which it kept)
