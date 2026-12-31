@@ -6,6 +6,11 @@ mod decoding;
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
 mod in_turn;
+#[cfg(any(
+    feature = "nvenc",
+    all(feature = "mediafoundation", any(target_os = "windows", test))
+))]
+mod level;
 #[cfg(all(feature = "mediafoundation", any(target_os = "windows", test)))]
 mod mediafoundation;
 #[cfg(all(target_os = "linux", feature = "nvdec"))]
