@@ -94,6 +94,8 @@ pub(crate) struct Editing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) address: String,
+    /// Whether it may answer there, or its server alone finds it.
+    pub(crate) has_address: bool,
     pub(crate) fingerprint: Fingerprint,
     pub(crate) name: Option<String>,
     /// The server through which it is found from other networks, as it said
@@ -135,10 +137,12 @@ impl Adding {
     /// Which computer the user means, which `server` finds if it is on another
     /// network.
     fn whom(&self, server: Option<&ServerAddress>) -> Result<Whom, Wrong> {
-        // Without a code there is nothing that a short name is for.
-        if self.known.is_none()
-            && let Ok(name) = self.address.parse::<ShortName>()
-        {
+        if let Ok(name) = self.address.parse::<ShortName>() {
+            // Without a code there is nothing that it is for, and it would be
+            // kept as the name of a machine that no network has.
+            if self.known.is_some() {
+                return Err(Wrong::Address);
+            }
             let server = server.ok_or(Wrong::NoServer)?;
             return Ok(Whom::Named(name, server.clone()));
         }
@@ -171,6 +175,7 @@ impl Computers {
         let known = self.known.as_ref().map_err(|&trouble| trouble)?;
         let entry = |host: &KnownHost| Entry {
             address: host.address.clone(),
+            has_address: host.has_address(),
             fingerprint: host.fingerprint,
             name: host.name.clone(),
             server: host.server.clone(),

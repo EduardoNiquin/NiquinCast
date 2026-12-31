@@ -75,7 +75,8 @@ struct Cli {
     /// Find the host through this server, from any network, if it does not
     /// answer at its address within a second: what `cast-signal` prints when
     /// it starts, as `name:port/fingerprint`. The host has to be started with
-    /// the same, and be paired with this machine. The two then connect through
+    /// the same, and be paired with this machine, which `--pair` does through
+    /// it too. The two then connect through
     /// their routers, for which a public STUN server is asked for the address
     /// of this machine, unless `--no-direct` says otherwise. A host that was
     /// started with a server when the two were paired has named it, and is

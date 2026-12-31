@@ -86,7 +86,12 @@ fn show_entry(
         note(ui, &entry.address);
     }
     if let Some(at) = entry.server_at() {
-        note(ui, &(words.found_through)(at));
+        let how = if entry.has_address {
+            words.found_through
+        } else {
+            words.found_only_through
+        };
+        note(ui, &how(at));
     }
     if let Form::Editing(editing) = &mut computers.form
         && editing.address == entry.address

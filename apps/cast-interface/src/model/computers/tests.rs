@@ -294,8 +294,12 @@ fn a_computer_that_was_let_in_here_is_added_by_its_address_alone() {
     assert!(!computers.has(laptop.fingerprint));
 
     computers.begin_adding_known(&laptop);
-    computers.add(&machine, None);
-    assert_eq!(adding(&mut computers).wrong, Some(Wrong::Address));
+    // The number that it may show is for a code, and no address.
+    for no_address in ["", "012-345-678"] {
+        adding(&mut computers).address = no_address.to_owned();
+        computers.add(&machine, Some(&SERVER.parse().unwrap()));
+        assert_eq!(adding(&mut computers).wrong, Some(Wrong::Address));
+    }
     adding(&mut computers).address = "192.0.2.23".to_owned();
     computers.add(&machine, None);
 

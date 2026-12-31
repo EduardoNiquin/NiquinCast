@@ -59,6 +59,11 @@ pub(super) const WORDS: Words = Words {
              then that you look for it."
         )
     },
+    found_only_through: |at| {
+        format!(
+            "It is looked for through its server, {at}, which learns then that you look for it."
+        )
+    },
     address_taken: |name| {
         format!(
             "You know “{name}” at that address already, which is another computer. If that has \
@@ -172,10 +177,10 @@ pub(super) const WORDS: Words = Words {
     vsync_note: "Without this the picture comes a little sooner, but it may tear.",
     connection: "Connection",
     server: "Server that finds your computers (optional)",
-    server_note: "With one, computers that are paired find each other from any network. Write the \
-                  line that cast-signal shows when it starts. Whoever is let in with a code from \
-                  then on gets it from this computer, and uses it to find this one alone. On the \
-                  others, write the same one.",
+    server_note: "With one, computers on any network find each other, also to be added with a code. \
+                  Write the line that cast-signal shows when it starts. Whoever is let in with \
+                  a code from then on gets it from this computer, and uses it to find this one \
+                  alone. On the others, write the same one.",
     wrong_server: "That is not the whole line of the server, so it does not count yet. It looks \
                    like find.example:443/ and 64 more letters and digits.",
     server_of_another: |name, at| {

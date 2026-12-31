@@ -170,8 +170,12 @@ fn a_computer_on_another_network_is_added_through_the_server_of_the_settings() {
     window.machine.pairing_ends(Ok(()));
     window.settle();
 
-    let hosts = window.machine.hosts.borrow();
-    assert_eq!(hosts[0].server.as_deref(), Some(SERVER));
+    {
+        let hosts = window.machine.hosts.borrow();
+        assert_eq!(hosts[0].server.as_deref(), Some(SERVER));
+    }
+    // There is no address at which it could answer first.
+    assert!(window.says("It is looked for through its server, find.example:443"));
 }
 
 #[test]

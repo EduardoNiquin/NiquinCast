@@ -82,6 +82,8 @@ pub(crate) struct Words {
     /// The server that a computer named when it was added, by its name and
     /// port.
     pub(crate) found_through: fn(&str) -> String,
+    /// The same of one that was added without an address.
+    pub(crate) found_only_through: fn(&str) -> String,
     /// Another computer is known at the address, by this name.
     pub(crate) address_taken: fn(&str) -> String,
     /// What the other computer may do at this one.

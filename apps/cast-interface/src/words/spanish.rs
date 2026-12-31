@@ -59,6 +59,9 @@ pub(super) const WORDS: Words = Words {
              buscas."
         )
     },
+    found_only_through: |at| {
+        format!("Se busca a través de su servidor, {at}, que sabe entonces que lo buscas.")
+    },
     address_taken: |name| {
         format!(
             "En esa dirección ya conoces a «{name}», que es otro equipo. Si ha cambiado, olvida \
@@ -172,10 +175,10 @@ pub(super) const WORDS: Words = Words {
     vsync_note: "Sin esto la imagen llega un poco antes, pero puede verse cortada.",
     connection: "Conexión",
     server: "Servidor que encuentra tus equipos (opcional)",
-    server_note: "Con uno, los equipos ya emparejados se encuentran desde cualquier red. Escribe \
-                  la línea que muestra cast-signal al arrancar. Quien entre con un código a partir \
-                  de entonces la recibe de este equipo, y la usa solo para encontrarlo. En los \
-                  demás, escribe la misma.",
+    server_note: "Con uno, los equipos se encuentran desde cualquier red, también para añadirlos \
+                  con un código. Escribe la línea que muestra cast-signal al arrancar. Quien \
+                  entre con un código a partir de entonces la recibe de este equipo, y la usa \
+                  solo para encontrarlo. En los demás, escribe la misma.",
     wrong_server: "Esa no es la línea completa del servidor, así que todavía no cuenta. Es como \
                    find.example:443/ y otras 64 letras y cifras.",
     server_of_another: |name, at| {
