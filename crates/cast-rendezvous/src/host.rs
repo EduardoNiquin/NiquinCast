@@ -604,6 +604,35 @@ mod tests {
     }
 
     #[test]
+    fn those_that_the_host_does_not_know_are_few_and_leave_room_for_those_that_it_does() {
+        let strangers = Strangers {
+            invitation: Box::new(|| Some(1)),
+            meet: Box::new(|_| {}),
+        };
+        let host = Arc::new(Host {
+            reaching: nowhere(),
+            is_known: Box::new(|_| true),
+            meet: Box::new(|_, _| {}),
+            places: Arc::new(Semaphore::new(MOST_VISITS)),
+            strangers: Some(strangers),
+            for_strangers: Arc::new(Semaphore::new(MOST_STRANGERS)),
+        });
+        let (say, _to_say) = mpsc::channel(100);
+        runtime().unwrap().block_on(async {
+            let mut visits = visits_to(&host);
+            // Each waits for the server to say how it is carried.
+            for visit in 0..20 {
+                visits.take(Message::AskedByName(visit), &say);
+            }
+            assert_eq!(visits.open.len(), MOST_STRANGERS);
+            for visit in 20..40 {
+                visits.take(asked(visit), &say);
+            }
+            assert_eq!(visits.open.len(), MOST_STRANGERS + MOST_VISITS);
+        });
+    }
+
+    #[test]
     fn a_server_that_says_nonsense_is_given_no_more_than_the_places() {
         let held = Arc::new(Mutex::new(Vec::new()));
         let pipes = Arc::clone(&held);

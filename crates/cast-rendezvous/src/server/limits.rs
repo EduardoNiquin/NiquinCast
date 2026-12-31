@@ -27,9 +27,9 @@ const CONNECTIONS: Often = Often {
 
 /// How often one address may ask for a host by a name, whether there is one of
 /// that name or not. A user types a name once or twice. So one address guesses
-/// the nine digits of a host once in some twenty million times while a code is
-/// good, and all that the server has places for, once in some twenty thousand
-/// (ADR 0085).
+/// the nine digits of a host once in some 28 million times while a code is
+/// good. However many addresses somebody has, they share [`RATES`] paces, and
+/// guess it once in some seven thousand (ADR 0085).
 const NAMES: Often = Often {
     burst: 6,
     pace: Duration::from_secs(10),
@@ -152,6 +152,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv6Addr;
+
     use super::*;
 
     fn origin(number: u32) -> Origin {
@@ -210,5 +212,25 @@ mod tests {
         });
 
         assert_eq!(tried.count(), 6 + 29);
+    }
+
+    #[test]
+    fn whoever_has_any_number_of_addresses_tries_no_more_names_than_there_are_paces() {
+        let rates = Rates::of_names();
+        let now = Instant::now();
+
+        // A network of IPv6 that one can rent has as many as these.
+        let networks = (0..=u16::MAX).map(|number| {
+            let address = Ipv6Addr::new(0x2001, 0xdb8, 0, number, 0, 0, 0, 1);
+            Origin::of(address.into())
+        });
+        let origins: Vec<_> = networks.collect();
+        let mut tried = 0;
+        for _ in 0..NAMES.burst {
+            tried += origins.iter().filter(|&&it| rates.allow(it, now)).count();
+        }
+
+        // Spelled out: the odds in ADR 0085 are worked out from it.
+        assert!(tried <= 4_096 * 6, "{tried}");
     }
 }
