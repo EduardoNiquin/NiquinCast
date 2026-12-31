@@ -880,8 +880,24 @@ Then:
   - [ ] Measured on the laptop with Windows and on a real desktop of Wayland,
         by the procedure of [ADR 0077](adr/0077-on-time-everywhere.md): in a
         window, in full screen, and with `--no-vsync`, with the client of
-        before and this one. Without a display, `--no-vsync` was quicker, at 15
-        to 17 ms, and nobody knows yet why
+        before and this one
+  - [x] Why `--no-vsync` was quicker without a display: the caption changed the
+        title of the window just before a frame, the desktop began its picture
+        without that frame, and more was then given to all of them. The rest was
+        when in a refresh the frames were ready. A title now goes with a frame,
+        and the window is painted without one only once none came for a refresh
+        ([ADR 0083](adr/0083-nothing-just-before-a-frame.md))
+  - [ ] What that wins, measured on a quiet machine by the procedure of
+        [ADR 0083](adr/0083-nothing-just-before-a-frame.md). One pair of runs at
+        one place within a refresh took 29.8 ms before and 15.9 after
+  - [ ] The first ten seconds of a stream, in which it is learned how long before
+        a refresh a frame is handed over: some are left out or a refresh late.
+        Learned sooner, or begun from what was learned for that display before
+  - [ ] Why Windows takes the layer of the display away from a window in full
+        screen, and has the desktop put its picture together at times. With a
+        video of 24 frames a second the log went between the two, and
+        `desktop_ms` was 18 in the median and 33 in the 95th percentile over
+        81 s, on 2026-12-31
   - [ ] The host captures at the moment that suits the display of its client:
         half a refresh is lost on average, 8 ms at 60 Hz, because the two know
         nothing of each other. The client would have to say when its display

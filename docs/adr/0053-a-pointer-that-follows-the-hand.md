@@ -1,7 +1,8 @@
 # 0053. A pointer that follows the hand at once
 
 - Status: accepted; refined by 0059 (which pointer that is not to be seen a
-  program holds) and 0062 (the pointer of Windows)
+  program holds), 0062 (the pointer of Windows) and 0083 (when the window is
+  painted again for it)
 - Date: 2026-12-28
 - Refines: 0011 (the pointer is no part of the picture where the desktop can
   leave it out), 0021 (a pointer that moves is no change of the screen),
