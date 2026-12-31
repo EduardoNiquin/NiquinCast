@@ -11,7 +11,7 @@ mod common;
 
 use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use cast_capture::backend::synthetic::{SyntheticCapturer, SyntheticConfig};
@@ -30,8 +30,10 @@ use crate::common::{BatchingHost, Noting, SIZE, in_background, next_message};
 const AT_FIRST: NonZeroU32 = NonZeroU32::new(60).unwrap();
 /// What the screen of the host has.
 const REFRESHES: u32 = 165;
-/// Enough for every frame of it.
+/// More than twice what every frame of it takes.
 const PLENTY: u32 = 8_000_000;
+/// The bytes of a frame at its finest.
+const FINEST: u32 = 2_000;
 
 /// A screen of [`REFRESHES`] a second whose picture always changes, for two
 /// seconds.
@@ -71,8 +73,12 @@ impl Capturer for Screen {
 }
 
 /// An encoder that gives each frame what a second takes divided by the frames
-/// a second it is told of.
-struct KeepsToTheRate(Target);
+/// a second it is told of, up to [`FINEST`].
+struct KeepsToTheRate {
+    target: Target,
+    /// The frames a second it was told of last.
+    told: Arc<AtomicU32>,
+}
 
 impl Encoder for KeepsToTheRate {
     fn codec(&self) -> Codec {
@@ -82,12 +88,12 @@ impl Encoder for KeepsToTheRate {
     fn request_keyframe(&mut self) {}
 
     fn encode(&mut self, frame: &Frame) -> Result<EncodedFrame, CodecError> {
-        let bytes = self.0.bitrate.get() / 8 / self.0.frame_rate;
+        let share = self.target.bitrate.get() / 8 / self.target.frame_rate;
         Ok(EncodedFrame {
             codec: Codec::Hevc,
             keyframe: frame.pts() == Duration::ZERO,
             pts: frame.pts(),
-            data: vec![0; usize::try_from(bytes.max(1)).unwrap()].into(),
+            data: vec![0; usize::try_from(share.clamp(1, FINEST)).unwrap()].into(),
         })
     }
 
@@ -96,11 +102,12 @@ impl Encoder for KeepsToTheRate {
     }
 
     fn target(&self) -> Option<Target> {
-        Some(self.0)
+        Some(self.target)
     }
 
     fn retarget(&mut self, target: Target) {
-        self.0 = target;
+        self.target = target;
+        self.told.store(target.frame_rate.get(), Ordering::Relaxed);
     }
 }
 
@@ -114,8 +121,9 @@ fn hello() -> Message {
 
 /// The frames of the second second of the screen that a client is sent which
 /// says that its display `refreshes` so often, or nothing, by a host whose
-/// stream may take `bitrate`: how many there are, and the size of the last.
-fn frames_for(refreshes: Option<u16>, bitrate: u32) -> (usize, usize) {
+/// stream may take `bitrate`: how many there are, and how many a second its
+/// encoder was told of last.
+fn frames_for(refreshes: Option<u16>, bitrate: u32) -> (usize, u32) {
     let (host, mut client) = loopback::pair(NonZeroUsize::new(1_024).unwrap());
     let shows = refreshes.map(|refreshes| Message::DisplayRate {
         refreshes: NonZeroU16::new(refreshes),
@@ -124,28 +132,27 @@ fn frames_for(refreshes: Option<u16>, bitrate: u32) -> (usize, usize) {
         let sent = client.sender.send(Delivery::Reliable, message.encode());
         sent.unwrap();
     }
-    let encoder = KeepsToTheRate(Target {
-        bitrate: NonZeroU32::new(bitrate).unwrap(),
-        frame_rate: AT_FIRST,
-    });
+    let told = Arc::new(AtomicU32::new(AT_FIRST.get()));
+    let encoder = KeepsToTheRate {
+        target: Target {
+            bitrate: NonZeroU32::new(bitrate).unwrap(),
+            frame_rate: AT_FIRST,
+        },
+        told: Arc::clone(&told),
+    };
     let host = HostPipeline::new(Box::new(Screen::opened()), vec![Box::new(encoder)], host);
     let host = in_background(move || host.run(&StopSignal::new()));
 
-    let mut sizes = Vec::new();
+    let mut frames = 0;
     while let Some(message) = next_message(&mut client) {
         if let Message::Video(packet) = message
             && packet.frame.pts >= Duration::from_secs(1)
         {
-            sizes.push(packet.frame.data.len());
+            frames += 1;
         }
     }
     host.finished().unwrap();
-    (sizes.len(), *sizes.last().unwrap())
-}
-
-/// The bytes of a frame of `PLENTY` when there are `frame_rate` a second.
-fn share_of(frame_rate: u32) -> usize {
-    usize::try_from(PLENTY / 8 / frame_rate).unwrap()
+    (frames, told.load(Ordering::Relaxed))
 }
 
 /// Whether `frames` are those of a second at `frame_rate`: not one more than
@@ -156,37 +163,38 @@ fn is_a_second_of(frame_rate: usize, frames: usize) -> bool {
 
 #[test]
 fn a_client_is_sent_as_many_frames_as_its_display_shows() {
-    let (frames, last) = frames_for(Some(144), PLENTY);
+    let (frames, told) = frames_for(Some(144), PLENTY);
 
     assert!(is_a_second_of(144, frames), "{frames} frames");
     // And the encoder is told so.
-    assert_eq!(last, share_of(144));
+    assert_eq!(told, 144);
 }
 
 #[test]
 fn a_client_whose_display_is_faster_than_the_screen_is_sent_every_picture() {
-    let (frames, last) = frames_for(Some(u16::MAX), PLENTY);
+    let (frames, told) = frames_for(Some(u16::MAX), PLENTY);
 
     assert!(is_a_second_of(165, frames), "{frames} frames");
-    assert_eq!(last, share_of(165));
+    assert_eq!(told, 165);
 }
 
 #[test]
 fn a_client_that_does_not_say_what_it_shows_is_sent_60_frames_a_second() {
     for refreshes in [None, Some(0)] {
-        let (frames, last) = frames_for(refreshes, PLENTY);
+        let (frames, told) = frames_for(refreshes, PLENTY);
 
         assert!(is_a_second_of(60, frames), "{frames} frames");
-        assert_eq!(last, share_of(60));
+        assert_eq!(told, 60);
     }
 }
 
 #[test]
 fn a_bitrate_that_is_not_enough_for_more_than_60_frames_a_second_is_spent_on_60() {
-    // Not two bits for a frame of 144 pixels.
-    let (frames, _) = frames_for(Some(165), 100);
+    // A frame takes all it is given, even of 60 a second.
+    let (frames, told) = frames_for(Some(165), 60 * 8 * FINEST / 2);
 
     assert!(is_a_second_of(60, frames), "{frames} frames");
+    assert_eq!(told, 60);
 }
 
 /// A renderer on a display that refreshes as often as the test says.

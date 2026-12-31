@@ -78,14 +78,18 @@ const FLOOR: (u64, u64) = (1, 128);
 /// its client or its connection does.
 const COMMON: u32 = 60;
 
-/// Bits a pixel of a frame needs, as a fraction, for a stream to have more
-/// than [`COMMON`] frames a second. With fewer, more frames cost the picture
-/// more than the motion gains. Not measured yet.
-const ENOUGH: (u64, u64) = (1, 40);
+/// The share of the bitrate that a stream of more than [`COMMON`] frames a
+/// second may take, as a fraction. One that takes more has frames that get
+/// coarser for one another's sake, and goes on at [`COMMON`], as if there were
+/// no faster displays.
+const UNCROWDED: (u64, u64) = (3, 4);
 
-/// The bits a pixel gets for more frames than it has now, over those of
-/// [`ENOUGH`]: a stream whose bitrate wanders about there keeps to one of them.
-const ENOUGH_FOR_MORE: (u64, u64) = (5, 4);
+/// The share it would have to take at the most to have every frame again.
+const ROOMY: (u64, u64) = (1, 2);
+
+/// Over how long what a stream of more than [`COMMON`] frames a second takes is
+/// judged, so that motion that begins is not coarse for longer.
+const CROWDED_FOR: Duration = Duration::from_millis(250);
 
 /// How long the frames given to the encoder are counted over.
 const MEASURED_OVER: Duration = Duration::from_secs(1);
@@ -114,9 +118,9 @@ pub(crate) struct RateControl {
     most: NonZeroU32,
     /// The frames a second its source gives at the most.
     source: NonZeroU32,
-    /// The most frames a second the bitrate is enough for, of those that the
-    /// source gives.
-    affordable: NonZeroU32,
+    /// Since when the stream has no more than [`COMMON`] frames a second,
+    /// because the bitrate is too little for all that the source gives.
+    crowded_since: Option<Instant>,
     /// What the encoder is told now.
     current: Target,
     /// When each frame of the last [`MEASURED_OVER`] was given to the
@@ -161,7 +165,7 @@ impl RateControl {
         Self {
             most: most.bitrate,
             source: most.frame_rate,
-            affordable: most.frame_rate,
+            crowded_since: None,
             current: most,
             frames: VecDeque::new(),
             spent: VecDeque::new(),
@@ -207,7 +211,7 @@ impl RateControl {
         // more, it would spend less on each frame than it may.
         let frame_rate = client_most.map_or(frame_rate, |most| frame_rate.min(most.into()));
         let bitrate = self.bitrate(now, carried, frame_rate);
-        self.affordable = self.affordable_at(bitrate);
+        self.crowded_since = self.crowded(now, bitrate);
         let frame_rate = self
             .affordable()
             .map_or(frame_rate, |most| frame_rate.min(most.into()));
@@ -225,32 +229,38 @@ impl RateControl {
     /// The most frames a second the bitrate is enough for, if not for all that
     /// the source gives.
     pub(crate) fn affordable(&self) -> Option<NonZeroU16> {
-        let affordable = (self.affordable < self.source).then_some(self.affordable)?;
-        affordable.try_into().ok()
+        let common = self.crowded_since.map(|_| COMMON)?;
+        u16::try_from(common).ok().and_then(NonZeroU16::new)
     }
 
-    /// The most of the [`rates`] of the source, down to [`COMMON`], that
-    /// `bitrate` gives [`ENOUGH`] bits a pixel at, and some more for one above
-    /// what it was enough for before. Every one before the first frame.
-    fn affordable_at(&self, bitrate: NonZeroU32) -> NonZeroU32 {
-        let Some(size) = self.picture else {
-            return self.source;
+    /// Since when `bitrate` is too little for every frame of the source, if it
+    /// is at `now`, by what the encoder spends on a frame.
+    ///
+    /// An encoder that spends less than it may has made its frames as fine as
+    /// it makes them, so that more of them take nothing from each other. A
+    /// source that gives no more than [`COMMON`] has all of its frames whatever
+    /// they take, and so has one whose frames are not judged yet.
+    fn crowded(&self, now: Instant, bitrate: NonZeroU32) -> Option<Instant> {
+        if self.source.get() <= COMMON {
+            return None;
+        }
+        let (judged_over, share) = match self.crowded_since {
+            Some(since) if now.saturating_duration_since(since) < ROOM_FOR => return Some(since),
+            Some(_) => (MEASURED_OVER, ROOMY),
+            None => (CROWDED_FOR, UNCROWDED),
         };
-        let pixels = u64::from(size.width) * u64::from(size.height);
-        let is_enough = |rate: u32| {
-            let enough = scale(pixels.saturating_mul(rate.into()), ENOUGH);
-            let is_more = rate > self.affordable.get();
-            let enough = if is_more {
-                scale(enough, ENOUGH_FOR_MORE)
-            } else {
-                enough
-            };
-            u64::from(bitrate.get()) >= enough
+        let judged = || {
+            let is_recent = |at: Instant| now.saturating_duration_since(at) < judged_over;
+            self.spent.iter().filter(move |&&(at, _)| is_recent(at))
         };
-        rates(self.source)
-            .find(|&rate| rate <= COMMON || is_enough(rate))
-            .and_then(NonZeroU32::new)
-            .unwrap_or(self.source)
+        let frames = judged().count();
+        if frames < FEWEST_JUDGED {
+            return self.crowded_since;
+        }
+        let spent: u64 = judged().map(|&(_, bits)| bits).sum();
+        let per_frame = spent / u64::try_from(frames).unwrap_or(u64::MAX);
+        let takes = per_frame.saturating_mul(self.source.get().into());
+        (takes > scale(bitrate.get().into(), share)).then(|| self.crowded_since.unwrap_or(now))
     }
 
     /// The frames a second to tell the encoder of at `now`, of a source that
@@ -268,10 +278,6 @@ impl RateControl {
     fn frame_rate(&mut self, now: Instant, source: Option<NonZeroU32>) -> NonZeroU32 {
         let before = self.source;
         self.source = source.unwrap_or(before);
-        if self.source != before {
-            // Judged anew: none of its rates is one more than it had.
-            self.affordable = self.source;
-        }
         let told = self.current.frame_rate;
         if self.source < before {
             // The frames counted are those it gave before.
