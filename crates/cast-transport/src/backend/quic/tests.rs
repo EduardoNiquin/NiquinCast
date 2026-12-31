@@ -12,6 +12,7 @@ mod hostile;
 mod prompt;
 mod rate;
 mod raw_peer;
+mod simulated;
 mod slow_link;
 mod socket_buffers;
 mod stalled;
