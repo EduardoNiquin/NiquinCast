@@ -30,7 +30,7 @@ const NODE: Need = Need {
     missing: "CAST_PIPEWIRE_NODE names no node, by its id in `pw-cli ls Node`",
 };
 
-const GROUPS: [Group; 13] = [
+const GROUPS: [Group; 14] = [
     Group {
         name: "nvidia",
         about: "NVENC, NVDEC and CUDA, on an NVIDIA card",
@@ -140,6 +140,20 @@ const GROUPS: [Group; 13] = [
         except: &[],
         only_named: Some("only by name: plugs in a gamepad, which the desktop notices"),
         need: None,
+    },
+    Group {
+        name: "priority",
+        about: "Has a thread put first by the RealtimeKit of a Linux system",
+        tests: &["backend::realtimekit::tests::"],
+        except: &[],
+        only_named: None,
+        need: Some(Need {
+            is_met: |_| {
+                let service = "org.freedesktop.RealtimeKit1";
+                answers(Command::new("busctl").args(["--system", "status", service]))
+            },
+            missing: "no RealtimeKit answers on the system bus",
+        }),
     },
     Group {
         name: "quality",
@@ -298,7 +312,9 @@ mod tests {
 
     /// The groups that may run without being named, by a list kept apart
     /// from the table: moving one in there takes a second look.
-    const LEAVE_THE_PERSON_ALONE: [&str; 5] = ["nvidia", "direct3d", "wayland", "pipewire", "node"];
+    const LEAVE_THE_PERSON_ALONE: [&str; 6] = [
+        "nvidia", "direct3d", "wayland", "pipewire", "node", "priority",
+    ];
 
     fn root() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()

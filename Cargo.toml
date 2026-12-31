@@ -23,6 +23,7 @@ cast-identity = { path = "crates/cast-identity" }
 cast-impair = { path = "crates/cast-impair" }
 cast-input = { path = "crates/cast-input" }
 cast-local = { path = "crates/cast-local" }
+cast-priority = { path = "crates/cast-priority" }
 cast-proto = { path = "crates/cast-proto" }
 cast-render = { path = "crates/cast-render" }
 cast-rendezvous = { path = "crates/cast-rendezvous" }
@@ -55,6 +56,9 @@ ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avco
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Only to write the pictures that the tests of the interface draw.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Only for the signal that Linux sends a real-time thread which runs for too long,
+# and to make it an ordinary one again (ADR 0089).
+libc = "0.2"
 # Only to load the libraries of a graphics card's driver when a program
 # runs, so that it builds and runs where they are missing (ADR 0031).
 libloading = "0.8"

@@ -32,7 +32,7 @@ use cast_codec::Encoder;
 use cast_codec::Target;
 use cast_codec::backend::Hardware;
 use cast_codec::backend::raw::RawEncoder;
-use cast_core::{app, paths};
+use cast_core::{app, paths, urgent};
 use cast_frame::{Codec, GpuDevice, Size};
 use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights};
 use cast_local::{ClicksIgnored, HostOrder};
@@ -398,6 +398,14 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
         let stop = Arc::clone(&stop);
         move || stop.request()
     })?;
+    // Before anything of PipeWire's runs, and any thread that a stream waits for.
+    match cast_priority::backend::put_first() {
+        Ok(how) => urgent::put_first_by(how),
+        Err(error) => {
+            let error = app::chain(&error);
+            tracing::warn!(error, "a busy machine may hold the stream up");
+        }
+    }
     // Not before it is known how this host ends.
     let _console = ClicksIgnored::from_now_on();
     let identity = Identity::load_or_generate(&paths::identity_dir()?)
