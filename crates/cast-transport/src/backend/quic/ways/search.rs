@@ -30,6 +30,13 @@ const LONGEST_WAIT: Duration = Duration::from_mins(5);
 /// at that moment, as it is when a stream begins.
 const MEASURED: Duration = Duration::from_secs(1);
 
+/// A first way of which nobody has to look for that long: no machine that is
+/// near is so busy that several answers in a row take it this long.
+const A_LONG_WAY: Duration = Duration::from_millis(100);
+
+/// The time in which those several leave, on which it is told.
+const SEVERAL_BEATS: Duration = Duration::from_millis(150);
+
 /// Between the two beats that measure it. A peer may wait before it
 /// acknowledges one packet, for longer than the way takes between two that
 /// are near, and does not for the second of two.
@@ -153,15 +160,31 @@ impl Looking {
 /// notice: nothing that goes there and back in the time that this looks is
 /// [near](Going::FAR). Has `ways` say more meanwhile, to be answered.
 async fn is_far(ways: &Ways, first: &quinn::Connection) -> bool {
-    let is_near = async {
-        while newest_round_trip(first).is_none_or(|newest| newest >= Going::FAR) {
-            ways.say_now.notify_one();
-            tokio::time::sleep(IN_A_ROW).await;
-            ways.say_now.notify_one();
-            tokio::time::sleep(BEAT_INTERVAL.saturating_sub(IN_A_ROW)).await;
+    let began = Instant::now();
+    let mut least: Option<Duration> = None;
+    while began.elapsed() < enough_to_tell(least) {
+        if let Some(newest) = newest_round_trip(first) {
+            if newest < Going::FAR {
+                return false;
+            }
+            least = Some(least.map_or(newest, |least| least.min(newest)));
         }
-    };
-    tokio::time::timeout(MEASURED, is_near).await.is_err()
+        ways.say_now.notify_one();
+        tokio::time::sleep(IN_A_ROW).await;
+        ways.say_now.notify_one();
+        tokio::time::sleep(BEAT_INTERVAL.saturating_sub(IN_A_ROW)).await;
+    }
+    true
+}
+
+/// How long a first way has to be looked at of which `least` is the least that
+/// anything took there and back so far.
+fn enough_to_tell(least: Option<Duration>) -> Duration {
+    match least {
+        // Until the last of several that left in that time is answered.
+        Some(least) if least >= A_LONG_WAY => MEASURED.min(SEVERAL_BEATS + least),
+        _ => MEASURED,
+    }
 }
 
 /// The host's side, over `first` for as long as that lasts, and `ways` do. A
@@ -246,6 +269,16 @@ impl Waits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_way_that_is_long_by_every_answer_is_told_sooner() {
+        let enough = |least| enough_to_tell(Some(Duration::from_millis(least)));
+
+        assert_eq!(enough_to_tell(None), MEASURED);
+        assert_eq!(enough(99), MEASURED);
+        assert_eq!(enough(270), Duration::from_millis(420));
+        assert_eq!(enough(5_000), MEASURED);
+    }
 
     #[test]
     fn a_client_that_finds_no_path_looks_less_and_less_often() {

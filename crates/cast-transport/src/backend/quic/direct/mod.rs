@@ -26,7 +26,7 @@ use cast_identity::Fingerprint;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use quinn::{RecvStream, SendStream};
 use tokio::runtime::Runtime;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use self::ends::{Addresses, End, Ends};
 pub(super) use self::offer::Offer;
@@ -47,10 +47,20 @@ const SERVERS: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302
 const HOST_PORT: u16 = 47_810;
 
 /// How many times a client tries, each with a new end on both sides.
-const ATTEMPTS: usize = 4;
+const ATTEMPTS: usize = 5;
 
-/// How long a client waits for its checks to be answered, each time. Longer
-/// than any round trip worth having.
+/// How many of these are over as soon as nobody has answered for a moment, the
+/// first ones. Towards a network that has to learn the first is lost whatever
+/// it lasts, and each one more is a chance that it has learned meanwhile.
+const HASTY_ATTEMPTS: usize = 3;
+
+/// That moment. A path that takes longer there and back, or that was busy, is
+/// found by the attempts after those.
+const HASTE: Duration = Duration::from_millis(200);
+
+/// How long a client waits for its checks to be answered, each time, if it is
+/// in no haste or somebody has answered. Longer than any round trip worth
+/// having.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long either side waits for what the other says, which may first have
@@ -242,11 +252,13 @@ async fn open_to_the_host(
     talk: &mut Talk,
 ) -> Result<(Path, SocketAddrV4), NoPath> {
     let mut ends = Ends::from_port(0).map_err(|_| NoPath::NoSocket)?;
+    let mut before = None;
     for attempt in 1..=ATTEMPTS {
-        if attempt > 1 {
-            ends.renew().map_err(|_| NoPath::NoSocket)?;
+        if let Some(before) = before {
+            ends.renew(before).map_err(|_| NoPath::NoSocket)?;
         }
         let here = ends.addresses(&direct.servers).await;
+        let asked = Instant::now();
         talk.say(Word::At(here.ok_or(NoPath::Unseen)?))
             .await
             .ok_or(NoPath::Declined)?;
@@ -261,8 +273,10 @@ async fn open_to_the_host(
 
         let given = given();
         let limit = given.unwrap_or(Duration::MAX);
-        let Some(answered) = first_answer(&mut ends, host, limit).await else {
+        let silence = silence_of(attempt, given.is_none().then(|| asked.elapsed()));
+        let Some(answered) = first_answer(&mut ends, host, limit, silence).await else {
             tracing::debug!(attempt, "nobody answered on the direct path");
+            before = Some(host);
             continue;
         };
         let Answered {
@@ -295,15 +309,32 @@ struct Answered {
     round_trip: Duration,
 }
 
+/// How long nobody may answer in `attempt`, counted from 1, before it is given
+/// up. If the two have no connection yet, what they said to each other took
+/// `asked` there and back.
+fn silence_of(attempt: usize, asked: Option<Duration>) -> Duration {
+    if attempt > HASTY_ATTEMPTS {
+        return ATTEMPT_TIMEOUT;
+    }
+    // Without a connection there is nothing to go on by meanwhile. What was said
+    // went by somebody else and back, which no path takes longer than.
+    asked.map_or(HASTE, |asked| asked.clamp(HASTE, ATTEMPT_TIMEOUT))
+}
+
 /// Checks the paths from both of `ends` to those of `host` at once. Returns
 /// the first that proves faster than `given`, or else the fastest that was
-/// answered while the attempt lasted.
-async fn first_answer(ends: &mut Ends, host: Addresses, given: Duration) -> Option<Answered> {
+/// answered while the attempt lasted. One is given up after `silence`.
+async fn first_answer(
+    ends: &mut Ends,
+    host: Addresses,
+    given: Duration,
+    silence: Duration,
+) -> Option<Answered> {
     let mut checks: FuturesUnordered<_> = ends
         .towards(host)
         .into_iter()
         .map(|(end, path, host)| async move {
-            let round_trip = checked(path, host, given).await?;
+            let round_trip = checked(path, host, given, silence).await?;
             Some(Answered {
                 end,
                 host,
@@ -326,21 +357,29 @@ async fn first_answer(ends: &mut Ends, host: Addresses, given: Duration) -> Opti
 
 /// Checks `path` to `host` for as long as an attempt lasts, or until an
 /// answer took less there and back than `given`. Returns the least that any
-/// took, or `None` if nobody answered.
+/// took, or `None` if nobody answered within `silence`.
 ///
 /// One answer that is late says little of a path: either machine may have
 /// been busy at that moment, and what is decided by it holds for the whole
 /// connection.
-async fn checked(path: &mut Path, host: SocketAddrV4, given: Duration) -> Option<Duration> {
+async fn checked(
+    path: &mut Path,
+    host: SocketAddrV4,
+    given: Duration,
+    silence: Duration,
+) -> Option<Duration> {
+    let began = Instant::now();
     let mut least: Option<Duration> = None;
-    let _ = timeout(ATTEMPT_TIMEOUT, async {
-        while least.is_none_or(|least| least >= given) {
-            if let Heard::Answer(round_trip) = path.hear(host).await {
+    while least.is_none_or(|least| least >= given) {
+        let lasts = least.map_or(silence, |_| ATTEMPT_TIMEOUT);
+        match timeout_at(began + lasts, path.hear(host)).await {
+            Ok(Heard::Answer(round_trip)) => {
                 least = Some(least.map_or(round_trip, |least| least.min(round_trip)));
             }
+            Ok(Heard::Quic) => {}
+            Err(_) => break,
         }
-    })
-    .await;
+    }
     least
 }
 
@@ -457,8 +496,8 @@ async fn open_to_the_client(direct: &Direct, talk: &mut Talk) -> Option<(Path, S
             tracing::debug!(?named, "a client named an address that is not public");
             return None;
         }
-        if client.is_some() {
-            ends.renew().ok()?;
+        if let Some(before) = client {
+            ends.renew(before).ok()?;
         }
         let Some(here) = ends.addresses(&direct.servers).await else {
             talk.say(Word::Stay).await?;

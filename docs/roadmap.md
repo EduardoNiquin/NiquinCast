@@ -1030,11 +1030,12 @@ Then:
         2026-12-29: the path opened in three runs of three, at the second
         attempt, with 5 to 13 ms there and back in place of 280 to 299, and
         the whole latency went from 160 to 185 ms down to 21 to 36
-  - [ ] The second attempt sooner, since the first never works towards such a
-        network. An attempt lasts a second, and an answer that takes longer
-        than the first connection is of no use: it could end after little
-        more than that. How long the network takes to learn is not known,
-        and has to be tried between the two machines
+  - [x] The second attempt sooner, since the first never works towards such a
+        network: half a second after the first where it was 1.3
+        ([ADR 0091](adr/0091-ways-that-come-back.md)). What is left:
+    - [ ] That tried between the two machines: at which attempt the path opens,
+          which the log of the client says, and how long after the start. If it
+          is the fourth, the network takes longer to learn than was hoped
   - [x] The first connection made again when it is lost while the stream
         goes by the direct path: until then nothing is left to go back to
         ([ADR 0091](adr/0091-ways-that-come-back.md)). What is left:

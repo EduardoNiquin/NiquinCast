@@ -1003,8 +1003,12 @@ the whole search, and one that is new in each attempt.
    send STUN binding requests (RFC 8489, no attributes) from each of their
    ends to the address of the one it goes with, every 50 ms, and answer each
    other's with a success response that has `XOR-MAPPED-ADDRESS`.
-3. If none of the client's is answered in a second, both sides open another
-   end in place of the new one and start again at 1, up to four times.
+3. If none of the client's is answered in time, both sides open another
+   end in place of the new one and start again at 1, up to five times. In time
+   is within 200 ms for the first three attempts, and within a second for the
+   others. The new end that is replaced goes on sending requests until a second
+   after its first, and takes no notice of what comes
+   ([ADR 0091](adr/0091-ways-that-come-back.md)).
 4. If one is, and the path is the faster one, the client opens a second
    QUIC connection over it, with the ALPN name `niquincast/6`, on which it
    proves the identity it proved on the first. The host closes one that
@@ -1027,7 +1031,8 @@ client begins with the first one without a wait, and with none while the first
 connection takes less than 10 ms there and back. For that it measures for up to a
 second, each time before it would search, and the least counts: twenty times it
 sends two [beats](#a-connection-that-moves) 5 ms apart, of which the host
-acknowledges the second at once. It waits a second after a path stopped working, and twice as long after every search
+acknowledges the second at once. If the least is 100 ms or more, that much and
+150 ms are enough. It waits a second after a path stopped working, and twice as long after every search
 that finds none, up to five minutes; a path that lasted a minute has it
 begin with a second again. This host begins no more than one search a
 second.

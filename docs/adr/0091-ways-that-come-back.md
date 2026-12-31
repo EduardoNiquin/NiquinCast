@@ -15,6 +15,11 @@ opens, and goes back when that dies (ADR 0065). Three things were left:
 - **The first connection was not made again.** A server that was started again,
   or a VPN that was away for some seconds, took it away while the stream went by
   the path. Nobody noticed. When the path died hours later, the stream ended.
+- **Between two machines the first attempt never opened a path, and the second
+  always did.** One of the networks sends the first session to an address the long
+  way and learns from it. An attempt lasted a second. A stream on 2026-12-31 went
+  over 2.1 seconds after it began, 2.7 after its client had connected, and up to then
+  ran on a way of 270 ms.
 
 ## Decision
 
@@ -49,6 +54,57 @@ opens, and goes back when that dies (ADR 0065). Three things were left:
 - **The mapping keeps its number.** A host from before does not know the name and
   refuses the handshake. Its client then goes on as it did, and tries less and less
   often.
+
+### An attempt ends when nobody has answered for a moment
+
+- **The first three attempts are given up after 200 ms of silence**, and the two
+  after them after a second, as all were. Of what a second holds nothing was of use: a
+  path that takes longer than 200 ms there and back saves little where the first
+  connection takes 270, and towards a network that learns an attempt is lost however
+  long it lasts.
+- **A distant peer is not given up on.** The fourth attempt waits for it a second,
+  and an attempt in which anybody has answered lasts that second too, for one answer
+  that is late says little (ADR 0043). Where the two have nothing but a pipe, a path
+  is all there is, so the first three wait for as long as a word took there and back
+  through the pipe.
+- **What overlaps is the session, not the attempt.** How long the network has to see a
+  session before it has learned is not known: only that a second is enough. So a
+  socket whose attempt is over goes on with its checks until a second after the
+  first. The network sees as much of it as before, and a new session begins
+  beside it every half second, where it was every 1.3. One of the first four begins
+  after the network has learned, whenever within 1.4 seconds that was.
+- **Two attempts at once** would save another round trip of the first connection, by
+  naming the next addresses while the answers to the last are on their way. A host
+  goes by the last addresses that it was told, and would have to serve two. It was
+  left: with a host from before it would lose the answer it waits for.
+- **It costs little more than it did.** Each side asks its STUN server six times in a
+  search and not five. A search in which nobody answers sends the other side about 150
+  packets, as before, within three to four seconds in place of five. As
+  many as 120 may leave a host in one second, 48 bytes each with their headers,
+  if a client that it knows hurries it, where it was 40.
+- **The first connection is measured for less time** before the search, if it is a
+  long one. A second is needed to tell two machines in one house from two that are
+  15 ms apart, as a busy machine answers late (ADR 0080). None of
+  those is so busy that every answer of several takes 100 ms. So 150 ms and one
+  round trip are enough then: 420 ms where it takes 270.
+- **Nothing of what is said has changed.** A host from before helps with four
+  attempts and does not answer in the fifth.
+
+## Measured
+
+On 2026-12-31, on one machine with others at work on it, by a relay for each link.
+
+**From the moment in which the client is connected until both ends go by the path**,
+with a first connection of 270 ms there and back and a path that takes no time, five
+times each:
+
+| In front of | Before | Now |
+|---|---|---|
+| nobody: the first attempt opens the path | 1.28 to 1.36 s | 0.75 to 0.82 s |
+| the client: a network that learns from one packet | 2.56 to 2.57 s | 1.22 to 1.23 s |
+| the host: the same | 2.56 s | 1.22 to 1.23 s |
+
+Between the two machines it was 2.7 s before. It was not tried there since.
 
 ## Consequences
 
