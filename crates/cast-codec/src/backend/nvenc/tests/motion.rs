@@ -16,7 +16,8 @@ use cast_frame::Size;
 /// The side of the textures, which repeat.
 const SIDE: usize = 1024;
 
-/// How many frames a scene of the film lasts: a second.
+/// How long a scene of the film lasts, in sixtieths of a second, which is what
+/// all that moves here is timed by.
 const SCENE: u32 = 60;
 
 /// Something that moves.
@@ -38,11 +39,17 @@ impl Clip {
     pub(super) const ALL: [Self; 3] = [Self::Film, Self::Game, Self::Text];
 
     /// The pixels of frame `index`, blue, green, red and a byte that says
-    /// nothing, of a picture of `size`.
-    pub(super) fn pixels(self, size: Size, index: u32) -> Vec<u8> {
+    /// nothing, of a picture of `size`. Everything moves as fast at any
+    /// `frame_rate`, so that at a higher one it moves less from one frame to
+    /// the next.
+    pub(super) fn pixels(self, size: Size, index: u32, frame_rate: u32) -> Vec<u8> {
         let [width, height] = [size.width, size.height].map(|side| usize::try_from(side).unwrap());
         // Made before the threads are, which would each wait for it.
         let world = world();
+        let moment = Moment {
+            index,
+            time: f64::from(index) * f64::from(SCENE) / f64::from(frame_rate),
+        };
         let mut pixels = vec![0; width * height * 4];
         let rows = height.div_ceil(thread::available_parallelism().map_or(1, usize::from));
         thread::scope(|threads| {
@@ -51,7 +58,7 @@ impl Clip {
                     for (row, pixels) in pixels.chunks_exact_mut(width * 4).enumerate() {
                         let y = part * rows + row;
                         for (x, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                            let colour = self.colour(world, x, y, (width, height), index);
+                            let colour = self.colour(world, x, y, (width, height), moment);
                             pixel[..3].copy_from_slice(&colour);
                         }
                     }
@@ -67,14 +74,13 @@ impl Clip {
         x: usize,
         y: usize,
         (width, height): (usize, usize),
-        index: u32,
+        Moment { index, time }: Moment,
     ) -> [u8; 3] {
         let (left, top) = (real(x), real(y));
-        let time = f64::from(index);
+        let scene = (time / f64::from(SCENE)) as u32;
         match self {
             Self::Film => {
-                let scene = index / SCENE;
-                let since = f64::from(index % SCENE);
+                let since = time % f64::from(SCENE);
                 let zoom = 0.4 + since * 0.0008;
                 let begins = f64::from(scene * 311);
                 let sampled = sample(
@@ -104,8 +110,8 @@ impl Clip {
                 )
             }
             Self::Text => {
-                let page = usize::try_from(index / SCENE).unwrap() * height;
-                let row = y + page + 3 * usize::try_from(index).unwrap();
+                let page = usize::try_from(scene).unwrap() * height;
+                let row = y + page + (3.0 * time) as usize;
                 let is_margin = x < 60 || x + 60 > width;
                 if !is_margin && is_stroke(x, row) {
                     // Words in colours, as an editor has them.
@@ -121,6 +127,15 @@ impl Clip {
             }
         }
     }
+}
+
+/// When a frame is.
+#[derive(Clone, Copy)]
+struct Moment {
+    /// How many came before it.
+    index: u32,
+    /// Sixtieths of a second since the first.
+    time: f64,
 }
 
 /// A picture with something of every size in it, as those of the world have:
