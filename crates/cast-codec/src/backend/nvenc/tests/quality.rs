@@ -259,8 +259,7 @@ fn the_quality_of_a_picture_in_heavy_motion_is_written_down() {
 /// ADR 0087: the same second of motion, at each rate.
 ///
 /// ```text
-/// CAST_QUALITY_TABLE=/tmp/table.tsv cargo test -p cast-codec --all-features -- \\
-///     --ignored at_higher_rates
+/// CAST_QUALITY_TABLE=<file> cargo xtask hardware rates
 /// ```
 #[test]
 #[ignore = "needs an NVIDIA card and minutes, and CAST_QUALITY_TABLE to name the file to write"]
