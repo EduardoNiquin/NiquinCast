@@ -78,7 +78,7 @@ pub(super) fn connect(
     let (connection, _) = ways::establish(
         &endpoint,
         First::Relayed(connection),
-        Search::Client(direct.clone(), Box::new(over_a_path)),
+        Search::by_the_client(direct.clone(), over_a_path, None),
         limits,
         STALL_TIMEOUT,
     );
@@ -155,7 +155,7 @@ pub(super) fn accept(
         connection,
         endpoint: Some(Aside::keeping(endpoint)),
         moves: Some(Moves {
-            search: Search::Host(Arc::clone(offer)),
+            search: Search::Host(Arc::clone(offer), None),
             relayed: true,
         }),
         route: Route::by(By::Server),

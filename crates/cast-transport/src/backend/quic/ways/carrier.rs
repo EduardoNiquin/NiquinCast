@@ -8,7 +8,7 @@ use quinn::SendStream;
 
 use super::super::line::Line;
 use super::super::reliable;
-use super::{Farewell, Ways};
+use super::{Farewell, Ways, Which};
 use crate::TransportError;
 
 /// What a way is to write next.
@@ -23,24 +23,27 @@ enum Next {
     Over,
 }
 
-/// Writes on `line`, the way `number` of `ways`, what goes by it, until
+/// Writes on `line`, the way of `which` among `ways`, what goes by it, until
 /// either ends. Whenever its turn comes it begins with the oldest message
 /// that the peer has not confirmed.
 ///
 /// A message that was begun is written whole, whatever happens meanwhile: the
 /// next one, however much later, follows it on the same stream.
-pub(super) async fn carry(ways: Arc<Ways>, number: u32, line: Line) {
+pub(super) async fn carry(ways: Arc<Ways>, which: Which, line: Line) {
     let mut stream = None;
     loop {
-        let begin = ways
-            .until(|state| {
-                let turn = state.goes_by(number).then(|| state.unconfirmed.first());
-                state.ended.is_some().then_some(None).or(turn.map(Some))
-            })
-            .await;
+        let turn = ways.until(|state| {
+            let turn = state.goes_by(which).then(|| state.unconfirmed.first());
+            state.ended.is_some().then_some(None).or(turn.map(Some))
+        });
+        let begin = tokio::select! {
+            begin = turn => begin,
+            // Its turn never comes again. A connection may lose many ways.
+            _ = line.connection.closed() => return,
+        };
         let Some(mut next) = begin else { return };
         loop {
-            match ways.next_for(number, next).await {
+            match ways.next_for(which, next).await {
                 Next::Message(at, message) => {
                     // How the way ended is told by the task that reads it.
                     if write(&line, &mut stream, at, message).await.is_err() {
@@ -62,14 +65,14 @@ pub(super) async fn carry(ways: Arc<Ways>, number: u32, line: Line) {
 }
 
 impl Ways {
-    /// Waits for what the way `number`, which has written every message
+    /// Waits for what the way of `which`, which has written every message
     /// before `next` that the peer may lack, is to write.
-    async fn next_for(&self, number: u32, next: u64) -> Next {
+    async fn next_for(&self, which: Which, next: u64) -> Next {
         self.until(|state| {
             if state.ended.is_some() {
                 return Some(Next::Over);
             }
-            if !state.goes_by(number) {
+            if !state.goes_by(which) {
                 return Some(Next::OtherWay);
             }
             if let Some((at, message)) = state.unconfirmed.at(next) {

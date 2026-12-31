@@ -10,6 +10,7 @@ use quinn::{IdleTimeout, TransportConfig, VarInt};
 
 use super::congestion::RealTimeControllers;
 use super::socket::RECEIVE_BUFFER;
+use super::standstill::ThroughStandstills;
 
 use crate::ReceiveLimits;
 
@@ -144,7 +145,9 @@ pub(super) fn transport_within(
         // burst of losses, and a message cut for them would lose every
         // datagram that waited, and every repair of it (ADR 0037).
         .mtu_discovery_config(None)
-        .congestion_controller_factory(Arc::new(RealTimeControllers { ceiling }));
+        .congestion_controller_factory(Arc::new(ThroughStandstills(Arc::new(
+            RealTimeControllers { ceiling },
+        ))));
     Arc::new(transport)
 }
 

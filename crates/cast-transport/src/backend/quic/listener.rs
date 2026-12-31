@@ -14,7 +14,7 @@ use super::line::CLOSE_ABORTED;
 use super::link::{self, Aside, Endpoint, setup_error};
 use super::tls;
 use super::waiting_room::{Client, Moves, WaitingRoom};
-use super::ways::{self, First, Search};
+use super::ways::{self, First, Search, Streams};
 use crate::{Accepted, HangUp, Listener, ReceiveLimits, TransportError};
 
 /// Accepts connections from clients.
@@ -93,7 +93,10 @@ impl QuicListener {
         stall_timeout: Duration,
         offer: Option<Offer>,
     ) -> Result<Self, TransportError> {
-        let config = tls::server(identity, limits, offer.is_some())?;
+        let config = match offer {
+            Some(_) => tls::listener(identity, limits)?,
+            None => tls::server(identity, limits, false)?,
+        };
         let endpoint = Endpoint::open(address, Some(config))?;
         let local_address = endpoint.quic.local_addr().map_err(setup_error)?;
 
@@ -207,7 +210,11 @@ impl Drop for QuicListener {
 /// Each handshake runs on its own, so a slow or failing client delays nobody.
 /// Nothing a stranger can cause is logged above `debug`: the log is not
 /// theirs to fill.
+///
+/// One that is back for a stream that goes on has a place until it is with
+/// that, and is given to nobody.
 async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Option<Arc<Offer>>) {
+    let streams = Streams::default();
     while let Some(incoming) = quic.accept().await {
         let remote = incoming.remote_address();
 
@@ -226,7 +233,7 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
             incoming.refuse();
             continue;
         };
-        let offer = offer.clone();
+        let (offer, streams) = (offer.clone(), streams.clone());
         tokio::spawn(async move {
             // Connecting stops when it is given up on: what waits for it is
             // dropped.
@@ -235,7 +242,12 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
                 Ok(Ok(client)) => {
                     tracing::debug!(%remote, "a client connected");
                     place.seat(match offer {
-                        Some(offer) if direct::is_wanted_by_both(&client) => moving(client, offer),
+                        Some(offer) if tls::is_back(&client) => {
+                            return streams.take_back(client, offer).await;
+                        }
+                        Some(offer) if direct::is_wanted_by_both(&client) => {
+                            moving(client, offer, streams)
+                        }
                         Some(_) => {
                             let client = Client::from(client);
                             client.route.is_declined();
@@ -254,12 +266,12 @@ async fn admit_clients(quic: quinn::Endpoint, room: Arc<WaitingRoom>, offer: Opt
 /// A client at the other end of `first` that looks for direct paths. It is one
 /// also if the `offer` is not for it: both ends said in the handshake how they
 /// carry messages.
-fn moving(first: quinn::Connection, offer: Arc<Offer>) -> Client {
+fn moving(first: quinn::Connection, offer: Arc<Offer>, streams: Streams) -> Client {
     // One search at a time, for as long as the connection lasts.
     first.set_max_concurrent_bi_streams(VarInt::from_u32(1));
     Client {
         moves: Some(Moves {
-            search: Search::Host(offer),
+            search: Search::Host(offer, Some(streams)),
             relayed: false,
         }),
         ..first.into()
