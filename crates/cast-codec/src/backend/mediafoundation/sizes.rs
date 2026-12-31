@@ -29,6 +29,18 @@ pub(super) fn largest(size: Size, mut takes: impl FnMut(Size) -> bool) -> Option
     [size].into_iter().chain(smaller).find(|&size| takes(size))
 }
 
+/// Whether `made` is what a picture of `size` becomes under some limit: one of
+/// its sides is the limit's, and the other the largest even one that keeps the
+/// shape. Which side that is cannot be told from `made` alone. As the other is
+/// rounded down, a picture made to fit in `made` would come out smaller still.
+#[cfg(test)]
+pub(super) fn is_made_from(made: Size, size: Size) -> bool {
+    let is_no_larger = made.width <= size.width && made.height <= size.height;
+    let by_width = fitting(size, Size::new(made.width, u32::MAX));
+    let by_height = fitting(size, Size::new(u32::MAX, made.height));
+    is_no_larger && [by_width, by_height].contains(&made)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +85,30 @@ mod tests {
             Some(Size::new(3_686, 2_304))
         );
         assert_eq!(fits(wide, Size::new(640, 480)), None);
+    }
+
+    #[test]
+    fn every_size_that_is_asked_for_has_the_shape_of_the_picture_and_no_other_has() {
+        // Wide, high, and one whose sides never come out even.
+        for size in [
+            Size::new(17_920, 640),
+            Size::new(1_600, 9_000),
+            Size::new(9_998, 8_334),
+        ] {
+            let (_, asked) = found(size, Size::new(0, 0));
+            assert!(asked.len() > 3, "{asked:?}");
+            for made in asked {
+                assert!(is_made_from(made, size), "{made:?} of {size:?}");
+            }
+        }
+
+        let wide = Size::new(17_920, 640);
+        // 292 and a half, rounded down.
+        assert!(is_made_from(Size::new(8_192, 292), wide));
+        for other in [(8_192, 290), (8_192, 294), (8_190, 294), (17_920, 1_280)] {
+            let other = Size::new(other.0, other.1);
+            assert!(!is_made_from(other, wide), "{other:?}");
+        }
     }
 
     #[test]

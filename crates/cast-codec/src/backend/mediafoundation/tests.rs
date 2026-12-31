@@ -371,13 +371,15 @@ fn halves(x: u32, _y: u32, _index: u32) -> [u8; 4] {
 fn assert_halves_of(size: Size, made: EncodedFrame) {
     use cast_frame::FrameBuffer;
 
-    use super::super::fitting::fitting;
+    use super::sizes::is_made_from;
 
     let picture = decoded(vec![made]).remove(0);
     let is = picture.size();
 
-    assert!(is.width <= size.width, "{is:?}");
-    assert_eq!(is, fitting(size, is), "the shape of {size:?} is lost");
+    assert!(
+        is_made_from(is, size),
+        "{is:?} is not the shape of {size:?}"
+    );
     let FrameBuffer::Yuv420(planes) = picture.buffer() else {
         panic!("a video codec decoded to something other than planes");
     };
