@@ -13,7 +13,7 @@ audio from host to client.
 Today host and client run as separate programs connected over QUIC. The host
 captures the screen, or generates a test pattern, and encodes the stream on
 an NVIDIA card, in HEVC or H.264, or on Windows on any card whose driver
-brings an encoder of H.264. Where a Linux desktop
+brings an encoder of either. Where a Linux desktop
 lends its screen on that card, the picture stays there from the desktop to
 the encoder. The client decodes it and shows it in a window: on the graphics
 card the window draws with, where that is the card of a Windows machine or an
@@ -58,7 +58,7 @@ Crates are created when their first real code is written.
 | `cast-frame` | Raw and encoded frame types and encoded sound, exchanged between layers, what a user does to the picture, and the pointer that comes beside it | exists: packed pixels and planes in system memory; pictures on the graphics card: for a renderer and an encoder, on Windows and on Linux |
 | `cast-proto` | Wire messages and versioning ([protocol.md](protocol.md)) | exists: greeting, video, keyframe request, sound, missing frames, clock, decode rate, control, what the user does, the pointer of the host, how gamepads rumble, refusal, pairing |
 | `cast-capture` | Screen capture | exists: synthetic, PipeWire (Linux) and DXGI's duplication of a display (Windows), in memory or onto the encoder's graphics card; the pointer beside the picture where the desktop can leave it out |
-| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
+| `cast-codec` | Video encoding and decoding | exists: raw; NVENC through its own interface, from memory or from the graphics card (Linux); HEVC and H.264 on any vendor's card through Media Foundation, from either too (Windows); NVDEC through its own interface, to the graphics card or to memory (Linux); through FFmpeg, decoding on the graphics card (Windows) or in software |
 | `cast-transport` | Message transport, and what waits for clients | exists: loopback, QUIC with a congestion controller for video, unreliable messages in datagrams rebuilt by parity, prompt ones ahead of them, and a direct path looked for between the public addresses of both sides, with the first connection kept for when it stops working, or without a first one through a pipe that somebody else carries. QUIC over a relay that somebody else is |
 | `cast-rendezvous` | How two machines that share no address find each other through a server: its messages, the server, and the sides of a host and a client; and the relay by which the server passes a stream on, by UDP or TCP | exists |
 | `cast-input` | Input: moves the pointer of this machine, presses its buttons and keys, turns its wheel, and holds gamepads | exists: synthetic; libei through the desktop's portal, and gamepads through `uinput` (Linux); `SendInput` (Windows) |
@@ -716,12 +716,13 @@ These gaps are deliberate and are closed by the step that first needs them.
   [ADR 0077](adr/0077-on-time-everywhere.md).
 - **Codec:** on Linux hardware encodes on NVIDIA cards alone, through NVENC's
   own interface, which has no device on Windows yet. There Media Foundation
-  encodes, in H.264 alone, and one card has run it, Intel's Iris Xe: what
-  other drivers make of what they are asked for is not known. On a machine
+  encodes, and one card has run it, Intel's Iris Xe, in H.264: what other
+  drivers make of what they are asked for is not known, nor what any makes of
+  HEVC ([ADR 0082](adr/0082-hevc-and-large-pictures-on-windows.md)). On a machine
   whose processors are busy, one frame in twenty takes 13 to 33 ms there
   ([ADR 0068](adr/0068-an-encoder-served-on-time-on-windows.md)). A lost frame costs it a keyframe unless
   the host is started with `--long-term-references`, which the decoder of
-  Fedora may not take. It takes no picture of odd size
+  Fedora may not take, and with which it encodes in H.264 alone. It takes no picture of odd size
   ([ADR 0058](adr/0058-an-encoder-for-any-card-on-windows.md)). For NVENC, a
   frame captured in memory is copied twice on its way to the card, one captured
   on the card not at all. A frame a client lacks is left out of what later
@@ -740,11 +741,12 @@ These gaps are deliberate and are closed by the step that first needs them.
   FFmpeg of its system. Fedora's has no HEVC, and its H.264 is a frame late.
   Where a card gives up on a stream the processor goes on with it, if it
   decodes the codec, and otherwise the client connects again without it, which
-  the user sees. A screen wider or higher than NVENC encodes, 4,096 in H.264,
-  is made smaller by the processor, and with it all that is written there. The
-  encoder of Windows has a limit too, which nobody asked it for: a larger screen
-  ends the stream there ([ADR 0066](adr/0066-what-a-machine-can-do.md),
-  [ADR 0076](adr/0076-streams-that-go-on.md)). The floor on
+  the user sees. A screen wider or higher than the card encodes, 4,096 in H.264 for NVENC,
+  is made smaller, and with it all that is written there: by the processor, or
+  on Windows by the card where the picture is there
+  ([ADR 0066](adr/0066-what-a-machine-can-do.md),
+  [ADR 0076](adr/0076-streams-that-go-on.md),
+  [ADR 0082](adr/0082-hevc-and-large-pictures-on-windows.md)). The floor on
   quality was set by the brightness of a desktop and of pictures in motion made
   for the purpose, not by eye on a real screen, and that of Media Foundation
   was not measured. The colours of a stream are at half the width and height of

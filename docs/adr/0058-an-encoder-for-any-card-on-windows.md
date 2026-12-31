@@ -1,6 +1,7 @@
 # 0058. An encoder for any card on Windows
 
 - Status: accepted; refined by 0076 (a card that is lost is looked for anew)
+  and 0082 (HEVC too, and pictures larger than it takes)
 - Date: 2026-12-28, amended 2026-12-29 with what a first card made of it
 - Refines: 0009 (a library of the system's, loaded when a program runs),
   0013 (cards that are not NVIDIA's), 0031 (an encoder that takes pictures

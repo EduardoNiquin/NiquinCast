@@ -7,7 +7,7 @@ with an encrypted QUIC transport, in which the client verifies the host. The
 host streams the screen of a Linux desktop, encoded in HEVC or H.264 on an
 NVIDIA card; with NVIDIA's own driver the screen goes from the desktop to
 the encoder without leaving the card. A host on Windows streams one of its
-displays, encoded in H.264 by any graphics card whose driver brings an
+displays, encoded in HEVC or H.264 by any graphics card whose driver brings an
 encoder for Media Foundation. The client decodes the stream and shows it in
 a window. On Windows, and on Linux with an NVIDIA card and its own driver, it
 decodes on the graphics card where the card takes the stream, and in software
