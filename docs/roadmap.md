@@ -757,7 +757,17 @@ Then:
         encoding took 9 ms instead of 3. The frames left out there were the
         window's, not the threads' (ADR 0086), so it is to be measured again
         first. In the simulation a host held up for 60 ms every two seconds
-        still loses a frame each time
+        still loses a frame each time. How it would be done, and what is to be
+        measured first with which commands, is in
+        [ADR 0089](adr/0089-a-host-under-load.md)
+    - [ ] Measured by that record: the host as it is, with real-time threads,
+          and with a lower nice value. The code waits on the branch
+          `feat/a-host-under-load`, and is merged only if it gains something
+    - [ ] Whether a desktop under load draws fewer pictures, or finds no buffer
+          free because the thread that captures is late
+    - [ ] On Windows, a game that takes every processor, before and after
+    - [ ] The sound, what the client says, the thread of the relay, and the
+          client's threads that decode and present, under load too
 - [ ] A stream of more than 60 frames a second, for a client whose display
       refreshes faster. `SCREEN_FRAME_RATE` in `cast-capture` is a constant
       of 60, for PipeWire and for DXGI alike, and the encoder and the rate
