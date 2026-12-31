@@ -52,8 +52,13 @@ impl Report {
         self.outdated.get_or_insert(now);
     }
 
+    /// Whether the window shows something else than what this says.
+    pub(super) const fn is_outdated(&self) -> bool {
+        self.outdated.is_some()
+    }
+
     /// Whether the window has to be painted again for it, since no frame
-    /// has come to be drawn with.
+    /// has come to be drawn with, where nobody knows when one would.
     pub(super) fn is_overdue(&self, now: Instant) -> bool {
         self.outdated
             .is_some_and(|since| now.saturating_duration_since(since) >= PATIENCE)
