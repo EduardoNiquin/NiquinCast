@@ -891,8 +891,22 @@ Then:
         and the window is painted without one only once none came for a refresh
         ([ADR 0083](adr/0083-nothing-just-before-a-frame.md))
   - [ ] What that wins, measured on a quiet machine by the procedure of
-        [ADR 0083](adr/0083-nothing-just-before-a-frame.md). One pair of runs at
-        one place within a refresh took 29.8 ms before and 15.9 after
+        [ADR 0083](adr/0083-nothing-just-before-a-frame.md). One to three runs
+        at each of four places within a refresh had it quicker at one, 15 and 25
+        ms where it was 26 to 31, and as quick at the others once a stream had
+        settled. About ten of each are needed, by the commands of
+        [ADR 0090](adr/0090-on-time-from-the-start.md)
+  - [x] A title that changes has a refresh to itself: with a frame, it still
+        made that one late
+        ([ADR 0090](adr/0090-on-time-from-the-start.md))
+  - [ ] That measured, by the commands there: no compositor has run it yet
+  - [ ] Frames that come unevenly, at 60 a second on a display of 60 Hz. A client
+        on Windows left out 154 in 85 s with none lost: one of them at most for
+        the clocks, and most of the others likely for this. One frame held back
+        would show them, for a refresh more of latency. First a line in the log
+        for each frame left out, which says why: too late, two at once, or a
+        refresh left out by the lead
+        ([ADR 0090](adr/0090-on-time-from-the-start.md))
   - [ ] The first ten seconds of a stream, in which it is learned how long before
         a refresh a frame is handed over: some are left out or a refresh late.
         Learned sooner, or begun from what was learned for that display before

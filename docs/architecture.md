@@ -290,16 +290,17 @@ window meanwhile, and starts the other two anew once there is a connection. The
 decoders, emptied, the player and the counts of the stream go on. See
 [ADR 0076](adr/0076-streams-that-go-on.md).
 
-The report drawn over the picture is drawn with each frame, and the title of
-the window changes with one. The window is painted again without a frame when
+The report drawn over the picture is drawn with each frame. The window is painted again without a frame when
 the system lost what it showed, and when the report has changed and no frame
 came for it. Where the system says when the display refreshes, that is once the
 moment named for a frame has passed without one: sooner, the desktop would begin
 to put its picture together before the next frame is there, and show that frame a
-refresh late. Elsewhere it is after 100 ms. A title waits as long, and then for
-that moment too. Such a picture is not counted as a frame. See
-[ADR 0049](adr/0049-the-window-over-the-whole-display.md) and
-[ADR 0083](adr/0083-nothing-just-before-a-frame.md).
+refresh late. Elsewhere it is after 100 ms. Such a picture is not counted as a
+frame. The title of the window changes at the same moments, and takes a refresh
+from the frames where none went without one for ten seconds. See
+[ADR 0049](adr/0049-the-window-over-the-whole-display.md),
+[ADR 0083](adr/0083-nothing-just-before-a-frame.md) and
+[ADR 0090](adr/0090-on-time-from-the-start.md).
 
 The pointer of the host comes beside the picture where its desktop can leave
 it out. The capturer wakes the thread that streams with what became of it,
