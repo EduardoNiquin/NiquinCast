@@ -14,6 +14,7 @@ use cast_identity::{Code, Fingerprint, KnownClient, KnownHost};
 use cast_local::desk::{Ask, AskId, Status};
 use cast_local::login::AtLogin;
 use cast_local::{ClientOrder, HostOrder, Program, Watched};
+use cast_rendezvous::{ServerAddress, ShortName};
 use cast_updates::{Known, Version};
 
 pub(crate) use self::this::{HOST, ThisMachine};
@@ -31,9 +32,10 @@ pub(crate) trait Machine {
     fn rename_host(&self, address: &str, name: Option<String>) -> Result<(), Trouble>;
     /// Forgets the host at `address`.
     fn forget_host(&self, address: &str) -> Result<(), Trouble>;
-    /// Pairs with the host at `address`, in the background. The host is known
-    /// from then on, with the server through which it is found if it named one.
-    fn pair(&self, address: &str, code: &Code) -> Receiver<Result<(), Trouble>>;
+    /// Pairs with the host that `whom` means, in the background. The host is
+    /// known from then on, with the server through which it is found if it named
+    /// one, at the address that is returned.
+    fn pair(&self, whom: &Whom, code: &Code) -> Receiver<Result<String, Trouble>>;
     /// Knows the one that proves `fingerprint` as the host at `address` from
     /// now on, which it was paired with as a client.
     fn know_host(&self, address: &str, fingerprint: Fingerprint) -> Result<(), Trouble>;
@@ -94,6 +96,16 @@ pub(crate) trait Machine {
 
     /// What its clock reads.
     fn now(&self) -> SystemTime;
+}
+
+/// A host that is to be paired with, as its user says which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Whom {
+    /// The one at this address.
+    At(String),
+    /// The one, on whichever network, that shows this name and is found through
+    /// this server.
+    Named(ShortName, ServerAddress),
 }
 
 /// The newest version, or none if there is none.

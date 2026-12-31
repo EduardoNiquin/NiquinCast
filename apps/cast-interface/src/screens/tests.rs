@@ -15,7 +15,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use super::*;
 use crate::look;
 use crate::testing::canvas::Textures;
-use crate::testing::{Pretended, SERVER, a_client, a_display, a_host, a_newer_version};
+use crate::testing::{Pretended, SERVER, SHORT_NAME, a_client, a_display, a_host, a_newer_version};
 use crate::words;
 
 mod pictures;
@@ -148,6 +148,34 @@ fn who_knows_no_computer_is_told_how_to_add_one_and_can() {
 
     assert!(window.says("Desk"));
     assert!(window.says("192.0.2.1:47800"));
+}
+
+#[test]
+fn a_computer_on_another_network_is_added_through_the_server_of_the_settings() {
+    let mut window = Window::of(Pretended::default());
+    let add = |window: &mut Window| {
+        window.press("Add a computer");
+        window.type_in("Address", SHORT_NAME);
+        window.type_in("Code", "4821-7731");
+        window.press("Add");
+    };
+    add(&mut window);
+    assert!(window.says("this computer has none"));
+    window.press("Cancel");
+
+    window.turn_to(Page::Settings);
+    window.type_in("Server that finds your computers (optional)", SERVER);
+    window.turn_to(Page::Computers);
+    add(&mut window);
+    window.machine.pairing_ends(Ok(()));
+    window.settle();
+
+    {
+        let hosts = window.machine.hosts.borrow();
+        assert_eq!(hosts[0].server.as_deref(), Some(SERVER));
+    }
+    // There is no address at which it could answer first.
+    assert!(window.says("It is looked for through its server, find.example:443"));
 }
 
 #[test]
@@ -420,10 +448,11 @@ fn others_are_let_in_with_a_button_and_a_code() {
         name: None,
     };
     assert_eq!(window.asked(), [asked]);
+    window.machine.short_name.set(Some(SHORT_NAME));
     window.machine.host_answers(None);
     window.settle();
 
-    for said in ["4821-7730", "192.0.2.7:47800", "Good for 5:00"] {
+    for said in ["4821-7730", "192.0.2.7:47800", SHORT_NAME, "Good for 5:00"] {
         assert!(window.says(said), "{said}");
     }
 }

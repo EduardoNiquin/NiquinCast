@@ -7,10 +7,11 @@ use cast_core::trouble::Trouble;
 use cast_identity::{Code, Fingerprint, KnownClient, KnownHost, Rights};
 use cast_local::Watched;
 use cast_local::desk::AskId;
+use cast_rendezvous::{ServerAddress, ShortName};
 
 use super::this_computer::ThisComputer;
 use super::{address, name_in};
-use crate::machine::{Machine, Running};
+use crate::machine::{Machine, Running, Whom};
 use crate::settings::Settings;
 
 /// The computers that this one was paired with, and what goes on with each.
@@ -33,7 +34,8 @@ pub(crate) enum Form {
 /// A computer that is to be added.
 #[derive(Default)]
 pub(crate) struct Adding {
-    /// Its address, as it is typed.
+    /// Its address, or the name that it shows for other networks, as it is
+    /// typed.
     pub(crate) address: String,
     /// What it proves, if the two know each other because it was let in to
     /// this one. No code is needed then.
@@ -44,14 +46,9 @@ pub(crate) struct Adding {
     pub(crate) name: String,
     /// What keeps it from being added.
     pub(crate) wrong: Option<Wrong>,
-    pairing: Option<Pairing>,
-}
-
-/// A pairing that is under way.
-struct Pairing {
-    /// The address in full.
-    address: String,
-    outcome: Receiver<Result<(), Trouble>>,
+    /// What comes of the pairing that is under way, if one is: the address at
+    /// which the computer is known then.
+    pairing: Option<Receiver<Result<String, Trouble>>>,
 }
 
 /// What is wrong with a computer that is to be added.
@@ -61,6 +58,9 @@ pub(crate) enum Wrong {
     Address,
     /// What was typed is no code.
     Code,
+    /// What was typed is the name that a computer shows for other networks, and
+    /// this one has no server that could find it.
+    NoServer,
     /// Another computer is known there, by this name. The user would take
     /// whatever answers there for that one.
     TakenBy(String),
@@ -94,6 +94,8 @@ pub(crate) struct Editing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) address: String,
+    /// Whether it may answer there, or its server alone finds it.
+    pub(crate) has_address: bool,
     pub(crate) fingerprint: Fingerprint,
     pub(crate) name: Option<String>,
     /// The server through which it is found from other networks, as it said
@@ -132,6 +134,22 @@ impl Editing {
 }
 
 impl Adding {
+    /// Which computer the user means, which `server` finds if it is on another
+    /// network.
+    fn whom(&self, server: Option<&ServerAddress>) -> Result<Whom, Wrong> {
+        if let Ok(name) = self.address.parse::<ShortName>() {
+            // Without a code there is nothing that it is for, and it would be
+            // kept as the name of a machine that no network has.
+            if self.known.is_some() {
+                return Err(Wrong::Address);
+            }
+            let server = server.ok_or(Wrong::NoServer)?;
+            return Ok(Whom::Named(name, server.clone()));
+        }
+        let address = address::of_a_host(&self.address);
+        address.map(Whom::At).ok_or(Wrong::Address)
+    }
+
     /// Whether the two are pairing just now.
     pub(crate) fn is_pairing(&self) -> bool {
         self.pairing.is_some()
@@ -157,6 +175,7 @@ impl Computers {
         let known = self.known.as_ref().map_err(|&trouble| trouble)?;
         let entry = |host: &KnownHost| Entry {
             address: host.address.clone(),
+            has_address: host.has_address(),
             fingerprint: host.fingerprint,
             name: host.name.clone(),
             server: host.server.clone(),
@@ -240,39 +259,39 @@ impl Computers {
     }
 
     /// Pairs with the computer that was filled in, or says what is wrong with
-    /// it.
-    pub(crate) fn add(&mut self, machine: &dyn Machine) {
+    /// it. One on another network is found through `server`.
+    pub(crate) fn add(&mut self, machine: &dyn Machine, server: Option<&ServerAddress>) {
         let Form::Adding(adding) = &mut self.form else {
             return;
         };
         if adding.is_pairing() {
             return;
         }
-        let Some(address) = address::of_a_host(&adding.address) else {
-            adding.wrong = Some(Wrong::Address);
-            return;
+        let whom = match adding.whom(server) {
+            Ok(whom) => whom,
+            Err(wrong) => {
+                adding.wrong = Some(wrong);
+                return;
+            }
         };
-        if let Some(fingerprint) = adding.known {
+        if let (Some(fingerprint), Whom::At(address)) = (adding.known, &whom) {
             let known = self.known.as_deref().unwrap_or_default();
-            let there = known.iter().find(|host| host.is_at(&address));
+            let there = known.iter().find(|host| host.is_at(address));
             if let Some(other) = there.filter(|host| host.fingerprint != fingerprint) {
                 let title = other.name.as_ref().unwrap_or(&other.address);
                 adding.wrong = Some(Wrong::TakenBy(title.clone()));
                 return;
             }
-            let kept = machine.know_host(&address, fingerprint);
-            let named = kept.and_then(|()| named(machine, &address, adding));
-            return self.settled(machine, address, named);
+            let kept = machine.know_host(address, fingerprint);
+            let named = kept.and_then(|()| named(machine, address, adding));
+            return self.settled(machine, address.clone(), named);
         }
         let Ok(code) = adding.code.parse::<Code>() else {
             adding.wrong = Some(Wrong::Code);
             return;
         };
         adding.wrong = None;
-        adding.pairing = Some(Pairing {
-            outcome: machine.pair(&address, &code),
-            address,
-        });
+        adding.pairing = Some(machine.pair(&whom, &code));
     }
 
     /// Keeps what was changed of a computer, and nothing else: what the user
@@ -377,7 +396,7 @@ impl Computers {
         let Form::Adding(adding) = &mut self.form else {
             return;
         };
-        let Some(Pairing { address, outcome }) = &adding.pairing else {
+        let Some(outcome) = &adding.pairing else {
             return;
         };
         let outcome = match outcome.try_recv() {
@@ -386,8 +405,7 @@ impl Computers {
             Err(TryRecvError::Disconnected) => Err(Trouble::Other),
         };
         match outcome {
-            Ok(()) => {
-                let address = address.clone();
+            Ok(address) => {
                 let named = named(machine, &address, adding);
                 self.settled(machine, address, named);
             }

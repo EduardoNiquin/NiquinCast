@@ -50,6 +50,7 @@ impl Invitation {
     /// What the user of the host sees of it.
     pub(super) fn to_be_seen(&self) -> Invited {
         Invited {
+            number: self.number,
             code: self.code.clone(),
             may: self.may,
             until: self.until,

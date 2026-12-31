@@ -200,6 +200,9 @@ A host that is found through a server has a runtime of its own for the
 connection to it, which is made again whenever it is lost. Each client that the
 server announces is met on a thread, four at once, which opens the path to it
 and leaves it with the listener: from there on it is a client like any other.
+One that the host does not know, and that came by the name it has while it shows a
+code, is paired with on a thread of its own and never gets to the listener
+([ADR 0085](adr/0085-paired-from-another-network.md)).
 Neither the thread that calls `serve` nor a stream has to do with the server, unless
 it passes the stream on. Then each side has a thread more for as long as the
 connection lasts, which carries datagrams between QUIC and the server through two
@@ -287,11 +290,16 @@ window meanwhile, and starts the other two anew once there is a connection. The
 decoders, emptied, the player and the counts of the stream go on. See
 [ADR 0076](adr/0076-streams-that-go-on.md).
 
-The report drawn over the picture is drawn with each frame. The window is
-painted again without one when the system lost what it showed, and when the
-report has changed and no frame came for 100 ms; such a picture is not
-counted as a frame. See
-[ADR 0049](adr/0049-the-window-over-the-whole-display.md).
+The report drawn over the picture is drawn with each frame, and the title of
+the window changes with one. The window is painted again without a frame when
+the system lost what it showed, and when the report has changed and no frame
+came for it. Where the system says when the display refreshes, that is once the
+moment named for a frame has passed without one: sooner, the desktop would begin
+to put its picture together before the next frame is there, and show that frame a
+refresh late. Elsewhere it is after 100 ms. A title waits as long, and then for
+that moment too. Such a picture is not counted as a frame. See
+[ADR 0049](adr/0049-the-window-over-the-whole-display.md) and
+[ADR 0083](adr/0083-nothing-just-before-a-frame.md).
 
 The pointer of the host comes beside the picture where its desktop can leave
 it out. The capturer wakes the thread that streams with what became of it,
@@ -302,7 +310,8 @@ the system of the client draws it, with the shape it has on the host, where
 the hand is. The host does not tell the client those places: it knows them
 from what its listening thread was asked for in the last second. A pointer
 that something else moves, or that a client only watches, is drawn over the
-picture, with the next frame or after 20 ms without one. See
+picture, with the next frame or without one, as the report is, but after 20 ms
+where nobody knows when the display refreshes. See
 [ADR 0053](adr/0053-a-pointer-that-follows-the-hand.md).
 
 A pointer that is not to be seen, and that the client moves to a place
@@ -596,14 +605,14 @@ These gaps are deliberate and are closed by the step that first needs them.
   path opens. Until the first connection has shown
   what it carries, the frames that go by it are small or few. See
   [ADR 0065](adr/0065-a-direct-path-that-may-fail.md).
-- **Found through a server:** the two have to be paired first, at an address.
-  Unless the server passes streams on, a connection that began so has no other way:
-  the client has to connect again when its path dies, and where no path opens there is no stream. Two
-  machines behind one router may not find each other so. A network that lets its users out through a
-  web proxy alone keeps them from the server. Who knows the fingerprint of a
+- **Found through a server:** unless the server passes streams on, a connection
+  that began so has no other way: the client has to connect again when its path
+  dies, and where no path opens there is no stream. Two machines behind one
+  router may not find each other so. A network that lets its users out through
+  a web proxy alone keeps them from the server. Who knows the fingerprint of a
   host can keep its clients from being heard for as long as they go on, if they
-  have about 32 addresses: one customer has that many in IPv6, where a network of
-  64 bits counts as one. With eight it lasts some 15 seconds. Behind a web
+  have about 32 addresses: one customer has that many in IPv6, where a network
+  of 64 bits counts as one. With eight it lasts some 15 seconds. Behind a web
   server that passes connections on, all share what one address may have, so it
   has a port or an address of its own. It was not tried over the internet yet.
   See [ADR 0070](adr/0070-found-through-a-server.md).

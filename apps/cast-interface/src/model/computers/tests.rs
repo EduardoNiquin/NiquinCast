@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Pretended, a_client, a_host};
+use crate::testing::{Pretended, SERVER, a_client, a_host};
 
 const DESK: &str = "192.0.2.1:47800";
 
@@ -40,7 +40,7 @@ fn fill_in(computers: &mut Computers, machine: &Pretended, address: &str, code: 
     computers.begin_adding();
     adding(computers).address = address.to_owned();
     adding(computers).code = code.to_owned();
-    computers.add(machine);
+    computers.add(machine, None);
 }
 
 #[test]
@@ -125,6 +125,27 @@ fn what_is_no_address_or_no_code_is_said_before_anybody_is_asked() {
         assert_eq!(adding(&mut computers).wrong, Some(wrong));
         assert!(!adding(&mut computers).is_pairing());
     }
+}
+
+#[test]
+fn a_computer_on_another_network_is_added_by_the_number_that_it_shows() {
+    let machine = Pretended::default();
+    let mut computers = Computers::of(&machine);
+    // Without a server nobody would know whose number it is.
+    fill_in(&mut computers, &machine, "012 345 678", "1234-5678");
+    assert_eq!(adding(&mut computers).wrong, Some(Wrong::NoServer));
+    assert!(!adding(&mut computers).is_pairing());
+
+    computers.add(&machine, Some(&SERVER.parse().unwrap()));
+    adding(&mut computers).name = "Desk".to_owned();
+    machine.pairing_ends(Ok(()));
+    computers.refresh(&machine);
+
+    let entry = only_entry(&computers);
+    assert_eq!(entry.title(), "Desk");
+    assert_eq!(entry.server.as_deref(), Some(SERVER));
+    // It is looked for by what it is known as, and not by the number.
+    assert_eq!(entry.address, "01010101");
 }
 
 #[test]
@@ -273,10 +294,14 @@ fn a_computer_that_was_let_in_here_is_added_by_its_address_alone() {
     assert!(!computers.has(laptop.fingerprint));
 
     computers.begin_adding_known(&laptop);
-    computers.add(&machine);
-    assert_eq!(adding(&mut computers).wrong, Some(Wrong::Address));
+    // The number that it may show is for a code, and no address.
+    for no_address in ["", "012-345-678"] {
+        adding(&mut computers).address = no_address.to_owned();
+        computers.add(&machine, Some(&SERVER.parse().unwrap()));
+        assert_eq!(adding(&mut computers).wrong, Some(Wrong::Address));
+    }
     adding(&mut computers).address = "192.0.2.23".to_owned();
-    computers.add(&machine);
+    computers.add(&machine, None);
 
     assert!(matches!(computers.form, Form::None));
     assert!(computers.has(laptop.fingerprint));

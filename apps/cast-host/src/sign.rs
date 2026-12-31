@@ -184,6 +184,10 @@ mod tests {
             None
         }
 
+        fn short_name(&self) -> Option<String> {
+            None
+        }
+
         fn is_findable(&self) -> Option<bool> {
             None
         }

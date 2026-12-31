@@ -38,6 +38,7 @@ use cast_identity::{Fingerprint, Guests, Identity, KnownClients, Rights};
 use cast_local::{ClicksIgnored, HostOrder};
 use cast_rendezvous::{Presence, ServerAddress};
 use cast_session::{HostPipeline, HostSound, HostStages, OpenError, Place, StageFactory};
+use cast_transport::backend::pipe;
 use cast_transport::backend::quic::{Direct, QuicListener};
 use clap::{Args, CommandFactory, FromArgMatches, Parser};
 
@@ -80,7 +81,8 @@ struct Cli {
     /// without a port opened in either, for which a public STUN server is
     /// asked for the address of this machine, unless `--no-direct` says
     /// otherwise. This host needs no address for that, and `--listen` counts
-    /// beside it as ever.
+    /// beside it as ever. With `--pair` it also shows a number by which a
+    /// client on another network finds it while the code is good.
     #[arg(long, value_name = "SERVER")]
     signal: Option<ServerAddress>,
 
@@ -443,7 +445,8 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
     }
 
     // The last thing before it can be used: its time runs from here.
-    cli.guests.invite(&guests, listener.local_address())?;
+    cli.guests
+        .invite(&guests, listener.local_address(), || desk.short_name())?;
     if guests.is_nobody()? {
         tracing::warn!(
             "no client is paired with this host, so none is let in; `--pair` lets one in"
@@ -472,7 +475,8 @@ fn stream(cli: &Cli, known: KnownClients) -> anyhow::Result<()> {
 
 /// Has the host behind `listener`, which proves `identity`, found by its
 /// `guests` through `server`, for as long as what is returned lives, and
-/// reached by a `direct` path if one may be looked for.
+/// reached by a `direct` path if one may be looked for. Whoever they invite
+/// pairs with it there too.
 fn found_through(
     server: &ServerAddress,
     listener: &QuicListener,
@@ -486,11 +490,16 @@ fn found_through(
     };
     let introducer = listener.introducer(identity, direct, is_known)?;
     let meet = move |client, met| introducer.introduce(client, met);
+    let speak = {
+        let identity = identity.clone();
+        move |pipe| pipe::accept(pipe, &identity)
+    };
     Ok(cast_session::be_found(
         server.clone(),
         identity,
         guests,
         meet,
+        speak,
     )?)
 }
 

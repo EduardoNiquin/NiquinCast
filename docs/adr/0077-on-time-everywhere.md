@@ -1,6 +1,7 @@
 # 0077. On time everywhere
 
-- Status: accepted
+- Status: accepted; refined by 0083 (a title that changes made frames late, and
+  why `--no-vsync` was quicker)
 - Date: 2026-12-29
 - Refines: 0032 (what is told of the wait for the screen, and Linux tells
   it too), 0034 (how long before a refresh a frame is handed over, and what

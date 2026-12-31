@@ -284,6 +284,46 @@ fn no_refresh_is_named_for_two_frames() {
     }
 }
 
+#[test]
+fn a_window_is_painted_again_once_no_frame_came_for_a_refresh() {
+    let start = Instant::now();
+    let refreshes = Refreshes::new(start, REFRESH).unwrap();
+    let mut handovers = Handovers::default();
+    assert_eq!(handovers.repaint(start), Repaint::AnyTime);
+
+    let handover = handovers.next(start + MS, refreshes).unwrap();
+
+    let just_before = handover.checked_sub(Duration::from_nanos(1)).unwrap();
+    assert_eq!(handovers.repaint(just_before), Repaint::NotNow);
+    assert_eq!(handovers.repaint(handover), Repaint::Now);
+
+    // The refresh has its frame, and none is named for the next one yet.
+    handovers.handed_over(1, handover);
+    assert_eq!(handovers.repaint(handover), Repaint::AnyTime);
+}
+
+#[test]
+fn no_frame_is_handed_over_for_a_refresh_that_shows_a_window_painted_again() {
+    let start = Instant::now();
+    let refreshes = Refreshes::new(start, REFRESH).unwrap();
+    let mut handovers = Handovers::default();
+    let mut now = start;
+    let mut last = start;
+    // Every other refresh goes without a frame.
+    for turn in 1..=20 {
+        now = handovers.next(now, refreshes).unwrap();
+        let named = handovers.named.unwrap().refresh;
+        assert_eq!(refreshes.between(last, named), 1, "turn {turn}");
+        last = named;
+
+        if turn % 2 == 0 {
+            handovers.painted();
+        } else {
+            handovers.handed_over(turn, now);
+        }
+    }
+}
+
 /// Whether the `frame`-th is one of those that are late by chance, one in
 /// `one_in`.
 fn is_unlucky(frame: u64, one_in: u64) -> bool {

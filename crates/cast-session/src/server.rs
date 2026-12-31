@@ -14,7 +14,7 @@ mod left_off;
 mod lost_card;
 mod opened;
 mod opening;
-mod pairing;
+pub(crate) mod pairing;
 mod place;
 mod visit;
 

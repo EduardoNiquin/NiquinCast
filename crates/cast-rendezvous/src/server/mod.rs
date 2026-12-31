@@ -32,6 +32,7 @@ use self::limits::{Place, Places, Rates};
 use self::register::Register;
 pub use self::relays::Relaying;
 use self::relays::Relays;
+use self::visitor::Whom;
 use crate::line::Line;
 use crate::message::{ALPN, Message};
 use crate::relay::frames::OverTcp;
@@ -136,6 +137,7 @@ impl Server {
             tls: TlsAcceptor::from(Arc::new(config)),
             hosts,
             register: Register::default(),
+            names: Rates::of_names(),
             relays,
             census: Census::default(),
         });
@@ -227,6 +229,8 @@ struct Service {
     /// The hosts that may be found, or none if any may.
     hosts: Vec<Fingerprint>,
     register: Register,
+    /// How often each address asks for a host by a name.
+    names: Rates,
     /// What passes streams on, if this server does.
     relays: Option<Relays>,
     census: Census,
@@ -248,7 +252,10 @@ impl Service {
                 visitor::host(&mut line, who, self).await;
             }
             Ok(Ok(Message::Ask(host))) => {
-                visitor::client(&mut line, who, origin, host, self).await;
+                visitor::client(&mut line, who, origin, Whom::Known(host), self).await;
+            }
+            Ok(Ok(Message::AskByName(name))) => {
+                visitor::client(&mut line, who, origin, Whom::Named(name), self).await;
             }
             Ok(Ok(Message::Enter(sealed))) => match &self.relays {
                 Some(relays) => return relays::by_tcp::attend(line, who, &sealed, relays).await,
@@ -281,7 +288,7 @@ async fn look_after_the_relay(service: Arc<Service>) {
 /// One beyond the limits is let go of before it has cost anything.
 async fn let_in(listener: TcpListener, service: Arc<Service>) {
     let places = Places::default();
-    let rates = Rates::default();
+    let rates = Rates::of_connections();
     loop {
         let (stream, from) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -339,6 +346,7 @@ mod tests {
             tls: TlsAcceptor::from(Arc::new(tls::server(identity, &[ALPN]).unwrap())),
             hosts: Vec::new(),
             register: Register::default(),
+            names: Rates::of_names(),
             relays: None,
             census: Census::default(),
         }
